@@ -18,12 +18,44 @@ it('trusts only hello host, deduplicates replay, persists outbox and rejects Vie
   const record = { room, relay, key: encode(key), name: 'A', member: 'm' };
   const env = { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 };
   const g = new GuestRoom(store, 'A', record, env);
+  await store.write('A', g.record);
   await g.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: false, access: 'collaborator' });
   await g.send('held'); expect((await store.rooms('A'))[0].outbox).toHaveLength(1);
   const body = seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'hello' })));
   await g.onFrame({ type: 'event', from: 'other', body, seq: 1 }); expect(g.record.events).toBeUndefined();
   await g.onFrame({ type: 'event', from: 'host-id', body, seq: 1 }); await g.onFrame({ type: 'event', from: 'host-id', body, seq: 1 }); expect(Object.keys(g.record.events!)).toEqual(['e1']);
   await g.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'viewer' }); await expect(g.send('no')).rejects.toThrow('Viewers');
+});
+
+it('keeps another tab’s queued message when a stale socket receives a host event', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const record = { room, relay, key: encode(key), name: 'A', member: 'm', admitted: true, access: 'collaborator' };
+  await store.write('A', record);
+  const env = { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 };
+  const [first, second] = (await Promise.all([store.rooms('A'), store.rooms('A')])).map(([saved]) => new GuestRoom(store, 'A', saved, env));
+  await second.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' });
+  await first.send('Queued from the first tab');
+  const body = seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'Host update' })));
+  await second.onFrame({ type: 'event', from: 'host-id', body, seq: 1 });
+  expect((await store.rooms('A'))[0]).toMatchObject({ events: { e1: { text: 'Host update' } }, outbox: [{ text: 'Queued from the first tab' }] });
+  first.stop(); second.stop();
+});
+
+it('does not restore a forgotten room when a stale socket receives a host event', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const record = { room, relay, key: encode(key), name: 'A', member: 'm' };
+  await store.write('A', record);
+  const stale = vi.fn();
+  const guest = new GuestRoom(store, 'A', record, { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale, now: () => 1000 });
+  await guest.onFrame({ type: 'hello', host: 'host-id', member: 'm', admitted: true, access: 'collaborator' });
+  await store.write('A', room);
+  const body = seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'After leaving' })));
+  await guest.onFrame({ type: 'event', from: 'host-id', body, seq: 1 });
+  expect(await store.rooms('A')).toEqual([]);
+  expect(stale).not.toHaveBeenCalled();
+  guest.stop();
 });
 
 it('finishes pending rooms on hello without redeeming and retains network failures', async () => {
@@ -57,7 +89,7 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
   const wire: any[] = [];
   const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
   const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm', last_seq: 7 }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
-  await g.connect(); socket.onopen!({} as Event); expect(wire[0]).toEqual({ type: 'auth', token: 'test-access', since: 7 });
+  await store.write('A', g.record); await g.connect(); socket.onopen!({} as Event); expect(wire[0]).toEqual({ type: 'auth', token: 'test-access', since: 7 });
   await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: false, access: 'collaborator' });
   const id = await g.send('@app review the chart', undefined, 'app'); expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
   await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' }); expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
@@ -80,6 +112,15 @@ it('reads a single-use invite that carries a one-time token in place of the room
   expect(parseLink(`${relay}/join/${room}#k=${encode(key)}&i=abc&w=${token}`, relay, [relay])).toEqual({ room, relay, key: encode(key), secret: 'abc' });
   expect(() => parseLink(`${relay}/join/${room}#i=abc&w=short`, relay, [relay])).toThrow('damaged');
 });
+it('keeps the project name and trusted relay with a single-use invite', () => {
+  const transport = 'https://relay-staging.yoke.is';
+  const token = encode(new Uint8Array(32).fill(7));
+  const invite = `${relay}/join/${room}#i=abc&w=${token}&relay=${transport}&n=Browser%20project`;
+  expect(parseLink(invite, relay, [relay, transport], true)).toEqual({
+    room, relay: transport, key: '', secret: 'abc', key_token: token, projectName: 'Browser project',
+  });
+  expect(() => parseLink(invite, relay, [relay], true)).toThrow('untrusted');
+});
 it('asks the host for the room key, waits for it, then opens what came meanwhile', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const roomKey = parseKey(wrapped.key)!;
@@ -89,7 +130,7 @@ it('asks the host for the room key, waits for it, then opens what came meanwhile
     const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => { socket.onclose?.({ code: 1000, reason: '' } as CloseEvent); }, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
     sockets.push({ wire, socket }); return socket;
   }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
-  await g.connect(); sockets[0].socket.onopen!({} as Event);
+  await store.write('A', g.record); await g.connect(); sockets[0].socket.onopen!({} as Event);
   await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
   // Only the ask goes, in the shape the relay lets through, and nothing reads as let in yet.
   expect(sockets[0].wire.filter(f => f.type === 'send')).toEqual([{ v: 1, type: 'send', body: askBody(wrapped.secret, wrapped.token, wrapped.room, wrapped.member) }]);
@@ -123,7 +164,7 @@ it('drops what the old socket still had queued behind the key, and asks once per
     const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => { socket.onclose?.({ code: 1000, reason: '' } as CloseEvent); }, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
     sockets.push({ wire, socket }); return socket;
   }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
-  await g.connect();
+  await store.write('A', g.record); await g.connect();
   const hear = (i: number, f: object) => sockets[i].socket.onmessage!({ data: JSON.stringify(f) } as MessageEvent);
   const sealed = (type: string, id: string, value: unknown) => seal(roomKey, 'host', type, wrapped.room, id, new TextEncoder().encode(JSON.stringify(value)));
   hear(0, { type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
@@ -228,7 +269,7 @@ it('passes over the room key the host hands to someone whose link had none', asy
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const socket = { send: () => {}, close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
   const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
-  await g.connect();
+  await store.write('A', g.record); await g.connect();
   const hear = (f: object) => socket.onmessage!({ data: JSON.stringify(f) } as MessageEvent);
   const said = seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'hello' })));
   hear({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
@@ -249,7 +290,7 @@ it('detects a silent socket at 60s and reconnects with backoff and token refresh
     const socket = { send: () => {}, close: () => { socket.onclose?.({ code: 1006, reason: '' } as CloseEvent); }, onclose: null } as unknown as WebSocket; sockets.push(socket); return socket;
   }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now() });
   try {
-    await g.connect(); expect(sockets).toHaveLength(1);
+    await store.write('A', g.record); await g.connect(); expect(sockets).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(59000); expect(sockets).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1000); expect(g.connected).toBe(false);
     await vi.advanceTimersByTimeAsync(1000);

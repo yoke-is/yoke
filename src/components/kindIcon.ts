@@ -8,13 +8,14 @@ import gemini from "../assets/kinds/gemini.svg?raw";
 import grok from "../assets/kinds/grok.svg?raw";
 import type { Kind, KindKey } from "../agentLogic";
 import { h } from "../dom";
+import { trustedSvg } from "../trustedMarkup";
 
 const SVG: Record<KindKey, string> = { claude, codex, gemini, antigravity, grok };
 
 export function kindIcon(k: Kind): HTMLElement {
   const span = h("span", { class: "kind", title: k.label, role: "img", "aria-label": k.label });
   // Bundled files from this repo, not data from an agent.
-  span.innerHTML = SVG[k.key];
+  span.append(trustedSvg(SVG[k.key]));
   span.querySelector("title")?.remove();
   return span;
 }

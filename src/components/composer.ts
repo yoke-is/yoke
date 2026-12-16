@@ -31,6 +31,7 @@ import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
 import { isGuestIn, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
+import { browserGuest } from "../platform";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -368,13 +369,13 @@ function setDraft(b: Built, text: string) {
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
-  const attach = attachIcons(() => shown);
+  const attach = browserGuest ? [] : attachIcons(() => shown);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
   const pasted = h("div", { class: "paste-slot" });
   const vc = createVoiceComposer({
-    tools: [...attach, terminal],
+    tools: browserGuest ? [] : [...attach, terminal],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
@@ -537,7 +538,7 @@ function build(): Built {
     (e) => {
       if (e.target !== text || e.isComposing) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
-      if (e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !choices.length && !!text.value.trim();
+      if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !choices.length && !!text.value.trim();
       if (choices.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
