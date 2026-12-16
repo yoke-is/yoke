@@ -4,7 +4,9 @@
 //! posting account is set up). A review the person asks for in the Deploy tab joins the same
 //! queue, ahead of the automatic ones, in Automatic and On request projects; Off refuses it and
 //! drops one still waiting. The queue is kept in `knightwatch-queue.json` so a head is
-//! reviewed once across restarts; a review that was running when Yoke quit runs again.
+//! reviewed once across restarts; a review that was running when Yoke quit runs again. One
+//! that fails to start is tried again on the next passes, up to three times, before it shows
+//! Failed; Review now in the Deploy tab gives it its tries back.
 //! Global Stop starts nothing and ends the review in flight, as quitting Yoke does.
 //! Known limit: the CLI's `review pr` takes no commit, so it reviews the PR's head when it
 //! starts; a head that moved after it was queued is reviewed at the newer commit, which is
@@ -21,6 +23,8 @@ pub const EVERY: Duration = Duration::from_secs(60);
 /// How long a cancelled review has to stop before it is killed.
 const GRACE: Duration = Duration::from_secs(3);
 const FILE: &str = "knightwatch-queue.json";
+/// How many times a review that fails to start is tried, one pass apart, before it shows Failed.
+const MAX_STARTS: u8 = 3;
 
 /// One queued review. Kept as a list, oldest first: JSON can't key a map by a `Job`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,6 +34,13 @@ pub struct Entry {
     /// The project the person asked for this one in: it starts first, and without Automatic.
     #[serde(default)]
     pub requested: Option<String>,
+    /// How many times it failed to start; at `MAX_STARTS` it shows Failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_starts: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// One open PR and what its review here is doing: waiting, running, failed, or nothing now.
@@ -242,11 +253,21 @@ impl Runner {
                 entries[i].state = State::Running;
             }
             Err(e) => {
+                // A spawn can fail for a moment (the Mac under load): it is tried again on the
+                // next passes, and shows Failed only once its tries are used up.
+                let entry = &mut entries[i];
+                entry.failed_starts = entry.failed_starts.saturating_add(1);
+                let last = entry.failed_starts >= MAX_STARTS;
+                if last {
+                    entry.state = State::Failed;
+                }
                 crate::applog::write(&format!(
-                    "Knightwatch: couldn't start a review of {} #{}: {e}",
-                    job.repo, job.pr
+                    "Knightwatch: couldn't start a review of {} #{} (try {} of {MAX_STARTS}{}): {e}",
+                    job.repo,
+                    job.pr,
+                    entry.failed_starts,
+                    if last { ", giving up" } else { "" }
                 ));
-                entries[i].state = State::Failed;
             }
         }
         self.save(entries);
@@ -388,11 +409,13 @@ impl Runner {
             Some(e) => {
                 e.state = State::Pending;
                 e.requested = Some(id.into());
+                e.failed_starts = 0;
             }
             None => entries.push(Entry {
                 job,
                 state: State::Pending,
                 requested: Some(id.into()),
+                failed_starts: 0,
             }),
         }
         self.save(entries);
@@ -472,6 +495,7 @@ fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeS
                         job,
                         state: State::Pending,
                         requested: None,
+                        failed_starts: 0,
                     });
                 }
             }
@@ -672,6 +696,8 @@ mod tests {
         lists: AtomicUsize,
         review: Mutex<Arc<Flags>>,
         uninstalled: AtomicBool,
+        /// How many of the next starts fail, as a transient spawn error does.
+        start_fails: AtomicUsize,
         /// Told when `open_prs` is entered; `open_prs` then waits for `hold` to be sent.
         entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
@@ -711,6 +737,11 @@ mod tests {
             !self.unready.load(Ordering::SeqCst)
         }
         fn start(&self, job: &Job) -> Result<Box<dyn Review>, String> {
+            let fails = self.start_fails.load(Ordering::SeqCst);
+            if fails > 0 {
+                self.start_fails.store(fails - 1, Ordering::SeqCst);
+                return Err("couldn't spawn the CLI".into());
+            }
             self.started.lock().unwrap().push(job.clone());
             let flags = Arc::new(Flags::default());
             *self.review.lock().unwrap() = Arc::clone(&flags);
@@ -745,6 +776,53 @@ mod tests {
 
     fn finish(m: &Mac, ok: bool) {
         *m.review.lock().unwrap().ended.lock().unwrap() = Some(ok);
+    }
+
+    /// The saved queue as written, without `load` turning a running review back to waiting.
+    fn states(dir: &Path) -> Vec<(u64, State)> {
+        let saved: Vec<Entry> = crate::store::read_json(&dir.join(FILE)).unwrap().unwrap();
+        saved.iter().map(|e| (e.job.pr, e.state)).collect()
+    }
+
+    #[test]
+    fn a_review_that_fails_to_start_is_tried_again_on_later_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(3, "a")]);
+        m.start_fails
+            .store(MAX_STARTS as usize - 1, Ordering::SeqCst);
+        let r = Runner::new(dir.path());
+        for _ in 1..MAX_STARTS {
+            r.tick(&m);
+            assert!(heads(&m).is_empty());
+            assert_eq!(
+                states(dir.path()),
+                [(3, State::Pending)],
+                "it waits for another try"
+            );
+        }
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#3 a"], "the last try starts it");
+        assert_eq!(states(dir.path()), [(3, State::Running)]);
+    }
+
+    #[test]
+    fn a_review_that_never_starts_fails_after_its_tries_until_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(3, "a")]);
+        m.start_fails.store(usize::MAX, Ordering::SeqCst);
+        let r = Runner::new(dir.path());
+        for _ in 0..MAX_STARTS + 2 {
+            r.tick(&m);
+        }
+        assert_eq!(states(dir.path()), [(3, State::Failed)]);
+        // Asking again in the Deploy tab gives it its tries back.
+        m.start_fails
+            .store(MAX_STARTS as usize - 1, Ordering::SeqCst);
+        r.request(&m, "p", 3).unwrap();
+        for _ in 0..MAX_STARTS {
+            r.tick(&m);
+        }
+        assert_eq!(heads(&m), ["#3 a"]);
     }
 
     #[test]
