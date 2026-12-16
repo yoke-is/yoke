@@ -278,7 +278,7 @@ mod tests {
         let (audible, levels) = render(1.0);
         let (silent, muted_levels) = render(0.0);
         assert_eq!(levels, muted_levels);
-        assert!(audible.iter().any(|s| *s == 0.5));
+        assert!(audible.contains(&0.5));
         assert!(silent.iter().all(|s| *s == 0.0));
         assert_eq!(
             levels
