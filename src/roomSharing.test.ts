@@ -629,4 +629,26 @@ it("reads the history again when someone joins, and hides it while a read is fai
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
   expect(document.querySelector(".share-invite")).toBeNull();
+  // Try again: the old rows stay hidden while it runs, and the button says so.
+  let answer!: () => void;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_invites") return new Promise((_, reject) => (answer = () => reject({ message: "Still busy." })));
+    return [];
+  });
+  find("Try again")!.click();
+  await vi.waitFor(() => expect(find("Trying…")?.disabled).toBe(true));
+  expect(document.querySelector(".share-invite")).toBeNull();
+  answer();
+  await vi.waitFor(() => expect(find("Try again")).toBeDefined());
+  // Someone joins while the read is failing: it is read again, without Try again.
+  failing = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_invites") return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee", "user_eve"] }];
+    return [];
+  });
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("EveWaiting for Admit"));
 });
