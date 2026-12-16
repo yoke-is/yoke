@@ -181,7 +181,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
-  if (before) void tellArci(projectId, before, beads);
+  if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
@@ -284,9 +284,17 @@ export async function loadThreads(projects: Project[]) {
 export async function sendMessage(p: Project, text: string, context?: string, help = true): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
   if (help) text = continueHelp(text, threadTurns(p.id));
-  // A guest's message goes to the room's own sous, whatever it @-mentions.
-  if (state.role === "guest") return sendTo(p, p.id, text, context);
   const cooks = projectCooks(p);
+  // A guest writes in the room's own project: to one of its agents by name, else to its
+  // Concierge. Other projects and Plow chats are the host's.
+  if (state.role === "guest") {
+    const g = route(text, p, [p], NO_BOTS, cooks);
+    if (g.kind !== "cook") return sendTo(p, p.id, text, context);
+    if (saysSomething(g.body)) return sendTo(p, p.id, text, context, g.cook);
+    chat.sendError.set(p.id, `Say something after @${g.cook}.`);
+    render();
+    return false;
+  }
   let t = route(text, p, state.projects, chat.bots, cooks);
   if (t.kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
