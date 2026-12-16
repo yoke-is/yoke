@@ -20,6 +20,16 @@ export interface RailAnswer {
   open: () => void;
 }
 
+/** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
+ *  fading out over `fade` ms. Pressing it calls `open`. */
+export interface RailBack {
+  el: HTMLElement;
+  at: number;
+  stay: number;
+  fade: number;
+  open: () => void;
+}
+
 /** One dot on the rail: prompts `first`..`last` (one, or a cluster), at `y` px. */
 export interface Dot {
   y: number;
@@ -110,6 +120,8 @@ export interface Rail {
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
   update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
+  /** Show `mark` as the place the reader came from, or none; then `layout`. */
+  back: (mark: RailBack | null) => void;
 }
 
 /** The rail for `thread`, which shows `prompts`. */
@@ -121,6 +133,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, answerMarks, card);
   let answers: RailAnswer[] = [];
   let answerEls: HTMLButtonElement[] = [];
+  let backMark: RailBack | null = null;
+  let backEl: HTMLButtonElement | null = null;
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
   let hot: HTMLElement | null = null;
@@ -155,6 +169,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
     }
+    if (backMark && backEl) backEl.style.top = `${(backMark.el.offsetTop / (total || 1)) * view}px`;
     mark();
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
@@ -189,7 +204,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
 
   el.addEventListener("pointerdown", (e) => {
-    if ((e.target as Element).closest(".rail-answer")) return;
+    if ((e.target as Element).closest(".rail-answer, .rail-back")) return;
     drag = { y0: e.clientY, moved: false };
     el.classList.add("scrub");
     el.setPointerCapture?.(e.pointerId);
@@ -198,7 +213,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
     hoverY = y;
-    showCard(!drag && (e.target as Element).closest(".rail-answer") ? null : nearest(y));
+    showCard(!drag && (e.target as Element).closest(".rail-answer, .rail-back") ? null : nearest(y));
     if (!drag) return;
     drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
     if (!drag.moved) return;
@@ -255,5 +270,23 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     answerMarks.replaceChildren(...answerEls);
     claim();
   };
-  return { el, layout, update };
+  const back = (next: RailBack | null) => {
+    // The same mark keeps its button, so its fade carries on through redraws.
+    if (next?.at !== backMark?.at) {
+      backEl?.remove();
+      backEl = null;
+      if (next) {
+        const label = "Back to where you were reading";
+        backEl = button(null, () => backMark?.open(), "rail-back");
+        backEl.setAttribute("aria-label", label);
+        backEl.title = label;
+        backEl.style.animationDuration = `${next.fade}ms`;
+        backEl.style.animationDelay = `${next.at + next.stay - Date.now()}ms`;
+        el.append(backEl);
+      }
+    }
+    backMark = next;
+    layout();
+  };
+  return { el, layout, update, back };
 }
