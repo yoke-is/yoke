@@ -163,8 +163,9 @@ describe("task mentions in the composer", () => {
     ["guest", "@app", "@app re: yoke-msd7.1", "app"],
     ["guest", "@app: review", "@app: re: yoke-msd7.1 review", "app"],
     ["guest", "@app, review", "@app, re: yoke-msd7.1 review", "app"],
+    ["guest", "@app's review", "re: yoke-msd7.1 @app's review", undefined],
     ["guest", "@nobody review", "re: yoke-msd7.1 @nobody review", undefined],
-  ])("as %s, sends %s with a picked task to its agent, keeping the reference", async (role, draft, text, cook) => {
+  ])("as %s, preserves the routing of %s when a task is picked", async (role, draft, text, cook) => {
     const { box, type } = await load();
     app.state.role = role;
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] });

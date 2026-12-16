@@ -1348,8 +1348,13 @@ impl KitchenBridge {
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
         if project.kitchen.host != LOCAL {
-            crate::remote_recovery::running(self)
-                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+            crate::remote_recovery::running(self).map_err(|e| {
+                if author.role == Role::Guest {
+                    BridgeError::Refused(e.to_string())
+                } else {
+                    BridgeError::NotDelivered(e.to_string())
+                }
+            })?;
         }
         // Once kitchen ran, a failure or timeout may come after the supervisor queued the
         // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.

@@ -50,7 +50,7 @@ for (const code of [4005, 4004, 4003, 4001]) it(`ends joined rooms on ${code}`, 
   await g.closed(code, 'unauthorized'); expect(g.removed).toBe(true); expect(g.deleted).toBe(code === 4005); expect(g.left_org).toBe(code === 4004);
 });
 
-it('authenticates with since, resends held messages after Admit, and applies their ack', async () => {
+it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in this project any more." }])('resends an addressed message after Admit and stops after $status', async (ack) => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const wire: any[] = [];
   const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
@@ -64,8 +64,12 @@ it('authenticates with since, resends held messages after Admit, and applies the
     expect(decoded.id).toBe(id);
     expect(JSON.parse(new TextDecoder().decode(decoded.plain))).toEqual({ text: '@app review the chart', cook: 'app' });
   }
-  const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack: { status: 'sent' } })));
-  await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 }); expect((await store.rooms('A'))[0].outbox![0].ack?.status).toBe('sent'); g.stop();
+  const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack })));
+  await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 });
+  expect((await store.rooms('A'))[0].outbox![0].ack).toEqual(ack);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
+  g.stop();
 });
 it('reads relay= while r= remains the native role hint', () => {
   const link = `${relay}/join/${room}#k=${encode(key)}&i=secret&r=viewer&relay=https://relay-staging.yoke.is`;
