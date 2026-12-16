@@ -4,7 +4,10 @@
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
+
+/** Keyed like the account menu's own items (accountMenu.ts menuFocusKey). */
+const menuFocusKey = <T extends HTMLElement>(el: T, name: string): T => focusKeyed(el, `account-menu:${name}`, "account-menu:Help");
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
@@ -222,12 +225,14 @@ export function updateMenuItems(close: () => void): HTMLElement[] {
   }, "item check-item");
   auto.setAttribute("role", "menuitemcheckbox");
   auto.setAttribute("aria-checked", String(automatic));
+  menuFocusKey(auto, "auto-update");
   return [
     h("div", { class: "menu-version" }, h("span", {}, `Yoke v${updates.version}`), note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null),
-    menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }),
-    note.restart
+    menuFocusKey(menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }), "whats-new"),
+    // One place for both, so focus stays on it when Check for updates turns into Update now.
+    menuFocusKey(note.restart
       ? menuItem("Update now", () => { close(); void restartToUpdate(); })
-      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }),
+      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }), "update"),
     auto,
   ];
 }

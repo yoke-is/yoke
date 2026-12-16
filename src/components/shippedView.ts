@@ -1,12 +1,11 @@
 import { ExternalLink, Globe, Lock } from "lucide";
 import { call, render, setView } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { icon } from "./icons";
 import { canGo, deployedLine, productKey, stateLabel, type Product } from "./shippedLogic";
 import { sidePanel } from "./sidePanel";
-import { redrawKeepingFocus } from "./focusKeep";
 
 /** A project's products while Shipped shows them; `open` is the tile whose panel is open. */
 interface Shelf { loading: boolean; products?: Product[]; error?: string; open?: string; shown?: HTMLElement }
@@ -26,7 +25,7 @@ async function load(p: Project, s: Shelf) {
     // Kept tiles no longer vouch for their state.
     s.products = s.products?.map((pr) => ({ ...pr, state: "unknown" }));
   }
-  finally { s.loading = false; redraw(); }
+  finally { s.loading = false; render(); }
 }
 
 function thumbnail(pr: Product, big = false): HTMLElement {
@@ -35,7 +34,7 @@ function thumbnail(pr: Product, big = false): HTMLElement {
     thumbs.set(key, null);
     asking.add(key);
     void call<string | null>("product_thumbnail", { project: pr.project })
-      .then((url) => { if (url) { thumbs.set(key, url); redraw(); } }, () => {})
+      .then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {})
       .finally(() => asking.delete(key));
   }
   const url = thumbs.get(key);
@@ -68,26 +67,12 @@ function status(pr: Product, checking = false): HTMLElement {
 
 /** The open product's panel, as sidePanel draws it. */
 const PANEL = '.side-panel[data-panel="shipped"]';
-/** The panel controls focus can be put back on after a redraw. */
-const PANEL_CONTROLS = [".side-panel-close", ".shipped-go", ".side-panel-resize"];
 
 /** Focus `control` in the open panel; false when it isn't there or can't take focus. */
 function focusInPanel(control: string): boolean {
   const el = document.querySelector<HTMLElement>(`${PANEL} ${control}`);
   el?.focus({ preventScroll: true });
   return !!el && document.activeElement === el;
-}
-
-/** Redraw when the view's own data changes, and put focus back on the tile or panel control
- *  that had it: the redraw replaces them, which would leave a keyboard user on the page. A
- *  control that can't take focus now (Go to, while checking) hands it to the panel's X. */
-function redraw() {
-  redrawKeepingFocus(
-    render,
-    { controls: ".shipped-open", key: "data-product" },
-    // One spot per control, so each is found again by what it is, never by its place.
-    ...PANEL_CONTROLS.map((controls) => ({ within: PANEL, controls, fallback: `${PANEL} .side-panel-close` })),
-  );
 }
 
 /** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
@@ -97,7 +82,8 @@ function focusTile(key: string) {
 
 function tile(pr: Product, s: Shelf, now: number): HTMLElement {
   const key = productKey(pr);
-  const open = h("button", { type: "button", class: "shipped-open", "data-product": key, "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
+  // A redraw replaces the tile; its key hands focus to the new one (dom.ts keepingFocus).
+  const open = h("button", { type: "button", class: "shipped-open", "data-product": key, "data-focus-key": `shipped:${key}`, "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
   open.addEventListener("click", () => {
     s.open = s.open === key ? undefined : key;
     render();
@@ -115,7 +101,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
 function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const go = button([icon(ExternalLink, 14), "Go to"], () => void call("open_url", { url: pr.url }).catch(() => {}), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
-  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
+  const el = sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
     thumbnail(pr, true),
     pr.description ? h("p", {}, pr.description) : null,
     h("dl", { class: "shipped-facts" },
@@ -126,6 +112,11 @@ function panel(pr: Product, s: Shelf, now: number): HTMLElement {
       h("dt", {}, "Address"), h("dd", { class: "shipped-url" }, pr.url.replace(/^https:\/\//, ""))),
     h("div", { class: "shipped-visibility-row" }, visibility(), h("span", { class: "shipped-soon" }, "Private coming soon")),
     go);
+  // A redraw replaces the panel; these keys hand focus to the same control in the new one, and a
+  // control that can't take it then (Go to, while checking) hands it to the X (dom.ts keepingFocus).
+  const keys: [string, string][] = [[".side-panel-close", "close"], [".shipped-go", "go"], [".side-panel-resize", "resize"]];
+  for (const [control, key] of keys) focusKeyed(el.querySelector<HTMLElement>(control)!, `shipped-panel:${key}`, "shipped-panel:close");
+  return el;
 }
 
 /** What project `p` has shipped: its products as tiles, and the open one's panel. Read again
