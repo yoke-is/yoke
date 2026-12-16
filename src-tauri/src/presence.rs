@@ -1009,6 +1009,11 @@ mod tests {
         assert!(copied(&format!(
             "Start with `{marker}` when it isn't for you."
         )));
+        assert!(copied(&format!("~~~\n{marker}\n~~~")));
+        // A fence that never closes runs to the end, as in src/thread.ts.
+        assert!(copied(&format!("```\n{marker}")));
+        // Inline code can't span a line break, so the marker on the next line still counts.
+        assert!(!copied(&format!("a ` that never closes\n{marker}")));
         assert!(copied("Done."));
     }
 
