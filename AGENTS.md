@@ -127,7 +127,7 @@ YOKE_AGENT_JSON
 
 ## Honesty in the UI
 - Everything the user sees must be true. A blocked agent never shows green. "Queued" and "done" are different states with different words. Counts match everywhere.
-- Never hide something a person must act on (no "+N more" over actionable rows).
+- Never hide something a person must act on (no "+N more" over actionable rows). This holds for UI that is collapsed by default too: before choosing what a closed row hides, list each line the row can show and keep the ones that need action (a held or blocked reason) visible when closed.
 - A setting the user picks stays picked. The app never quietly reverts it.
 - User-facing copy is code. Never claim something the code doesn't do. No branch names or raw errors on a user-facing surface.
 - No agent ever reads or types into the person's terminal, and agent work never needs a terminal from the person. The person's own terminal drawer is fine.
