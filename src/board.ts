@@ -1493,7 +1493,7 @@ class Board {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
-    if (unread && !plan.blockers.length) plan.how = "Its instructions are in comments Yoke hasn't read yet.";
+    if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
