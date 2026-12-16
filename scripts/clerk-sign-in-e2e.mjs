@@ -265,7 +265,8 @@ export async function driveHostedPage(page, { relay, email, shot }, finished) {
     if (/\.accounts\.dev$/.test(u.hostname) && (await allow.count()) && !done.has("consent")) {
       done.add("consent"); log("ACT consent:", await allow.first().innerText()); await allow.first().click();
     }
-  }  return done;
+  }
+  return done;
 }
 
 async function main([mode, ...rest]) {

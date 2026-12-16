@@ -60,7 +60,10 @@ async function signIn(s: ReturnType<typeof setup>, code = "code-1") {
   return s.auth.finishSignIn(new URL(`${cfg.redirect}?code=${code}&state=${state}`));
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("PKCE", () => {
   it("asks for the scopes the desktop app asks for", () => {
@@ -105,6 +108,12 @@ describe("callback", () => {
     expect(s.c.tokenCalls()).toHaveLength(0);
   });
 
+  it("refuses a corrupt saved sign-in as an auth error", async () => {
+    const s = setup();
+    s.env.session.setItem("yoke.pkce", "{not json");
+    await expect(s.auth.finishSignIn(new URL(`${cfg.redirect}?code=c&state=s`))).rejects.toMatchObject({ kind: "auth" });
+  });
+
   it("refuses a callback in a tab that started no sign-in", async () => {
     const s = setup();
     await expect(s.auth.finishSignIn(new URL(`${cfg.redirect}?code=c&state=s`))).rejects.toMatchObject({ kind: "auth" });
@@ -120,7 +129,6 @@ describe("callback", () => {
     expect(stored).not.toContain(ACCESS);
     expect(Object.fromEntries((s.env.session as MemStorage).m)).toEqual({ "yoke.refresh": "rt-1", "yoke.sub": "user_1" });
     expect(local.m.size).toBe(0);
-    vi.unstubAllGlobals();
   });
 });
 
@@ -152,6 +160,33 @@ describe("tokens", () => {
     await expect(s.auth.getAccessToken()).rejects.toMatchObject({ kind: "auth" });
     expect((s.env.session as MemStorage).m.size).toBe(0);
     expect(await s.auth.answer("auth_person")).toBeNull();
+  });
+});
+
+describe("refresh failures", () => {
+  it("keeps the session when Clerk fails with no OAuth error", async () => {
+    const s = setup();
+    await signIn(s);
+    s.tick(3600 * 1000);
+    s.c.fetch.mockImplementationOnce(async () => new Response("bad gateway", { status: 502 }));
+    await expect(s.auth.getAccessToken()).rejects.toMatchObject({ kind: "failed" });
+    expect((s.env.session as MemStorage).m.get("yoke.refresh")).toBe("rt-1");
+  });
+
+  it("a sign-out during a refresh stays signed out, and the token that refresh got is revoked", async () => {
+    const s = setup();
+    await signIn(s);
+    s.tick(3600 * 1000);
+    let answer!: (r: Response) => void;
+    s.c.fetch.mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+    const late = s.auth.getAccessToken();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await s.auth.answer("auth_sign_out");
+    answer(json(200, { access_token: ACCESS, expires_in: 3600, refresh_token: "rt-late" }));
+    await expect(late).rejects.toMatchObject({ kind: "auth" });
+    expect((s.env.session as MemStorage).m.size).toBe(0);
+    expect(await s.auth.answer("auth_person")).toBeNull();
+    await vi.waitFor(() => expect(s.c.calls.some((c) => c.url.endsWith("/revoke") && c.body!.get("token") === "rt-late")).toBe(true));
   });
 });
 
@@ -194,13 +229,16 @@ describe("sign out", () => {
     expect(ch.postMessage).not.toHaveBeenCalled();
   });
 
-  it("a second tab signing in leaves the first signed in", async () => {
-    const a = setup();
+  it("over a real BroadcastChannel: another tab's sign-in leaves this one alone, its sign-out signs this one out", async () => {
+    const name = `t-${Math.random()}`;
+    const a = setup({ channel: new BroadcastChannel(name) as never });
+    const b = setup({ channel: new BroadcastChannel(name) as never });
     await signIn(a);
-    const b = setup();
     await signIn(b);
     expect(await a.auth.answer("auth_person")).toMatchObject({ user_id: "user_1" });
-    expect((a.env.session as MemStorage).m.get("yoke.refresh")).toBe("rt-1");
+    await b.auth.answer("auth_sign_out");
+    await vi.waitFor(() => expect((a.env.session as MemStorage).m.size).toBe(0));
+    for (const t of [a, b]) (t.env.channel as unknown as BroadcastChannel).close();
   });
 });
 
@@ -214,7 +252,10 @@ describe("commands", () => {
     const s = setup();
     await signIn(s);
     s.c.fetch.mockImplementationOnce(async () => new Response(null, { status: 204 }));
+    const post = vi.fn();
+    s.env.channel = { postMessage: post, onmessage: null };
     await s.auth.answer("auth_delete_account", { expectedUser: "user_1" });
+    expect(post).toHaveBeenCalledWith({ type: "signed-out", sub: "user_1" });
     const del = s.c.fetch.mock.calls.find(([u]) => u === "https://relay.test/api/account")!;
     expect(del[1]).toMatchObject({ method: "DELETE", headers: { authorization: `Bearer ${ACCESS}` } });
     expect(await s.auth.answer("auth_person")).toBeNull();
