@@ -3,7 +3,7 @@ import type { Column } from "./boardLogic";
 import { workLine } from "./workStateLogic";
 
 const cols = (o: Record<string, Column>) => new Map(Object.entries(o));
-const owners = (o: Record<string, string> = {}) => new Map(Object.entries(o).map(([k, v]) => [k, [v]]));
+const owners = (o: Record<string, string> = {}) => new Map(Object.entries(o));
 
 describe("a message's work state", () => {
   it("says nothing without a filed task: a reply alone is no evidence", () => {

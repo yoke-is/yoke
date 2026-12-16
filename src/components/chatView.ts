@@ -265,7 +265,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside a turn that its nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.beadStatus, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
     identity(chat.threads.get(p.id)),
@@ -481,8 +481,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
   const marks = chat.beadMarks.get(t.to);
   // Waiting on its person, as each task's (or epic's) own mark says.
-  const waits = new Set(filed.filter((id) => marks?.get(id)?.color === NEEDS_YOU_COLOR));
-  const work = filed.length ? workLine(filed, chat.beadStatus.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), waits) : null;
+  const waits = new Set((chat.workFor.get(t.to)?.get(t.id) ?? []).filter((id) => marks?.get(id)?.color === NEEDS_YOU_COLOR));
+  const tasks = chat.workFor.get(t.to)?.get(t.id) ?? [];
+  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), waits) : null;
   if (work) {
     const column = WORK_COLUMN[work.state];
     const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
