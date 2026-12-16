@@ -1245,6 +1245,9 @@ mockIPC(async (cmd, args) => {
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
+      // As the backend does: a task nobody is Responsible for can't go In progress.
+      if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
+        throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");

@@ -502,9 +502,29 @@ pub enum Write {
     },
 }
 
+/// Why `bead` may not go In progress: a task needs someone Responsible for it (its
+/// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
+/// tasks.
+pub fn start_refusal(bead: &Bead) -> Option<String> {
+    let nobody = bead.assignee.as_deref().is_none_or(|a| a.trim().is_empty());
+    (bead.issue_type != "epic" && nobody).then(|| {
+        "Nobody is Responsible for this task yet. Pick who has it before it goes In progress."
+            .to_string()
+    })
+}
+
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
+    if matches!(w, Write::Status { status } if status == "in_progress") {
+        let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+        if let Some(why) = start_refusal(&bead) {
+            return Err(BridgeError::Refused(why));
+        }
+    }
     for args in commands {
         bd(
             b,
@@ -735,6 +755,70 @@ mod tests {
             "id": id, "status": status, "issue_type": "task"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_task_with_someone_responsible_may_go_in_progress() {
+        let held = |who: &str| Bead {
+            assignee: Some(who.into()),
+            ..task("a", "open")
+        };
+        assert!(start_refusal(&task("a", "open")).is_some());
+        assert!(
+            start_refusal(&held("  ")).is_some(),
+            "a blank assignee is nobody"
+        );
+        assert_eq!(start_refusal(&held("cl-1")), None);
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "open")
+        };
+        assert_eq!(
+            start_refusal(&epic),
+            None,
+            "an epic's status comes from its tasks"
+        );
+    }
+
+    #[test]
+    fn moving_a_task_nobody_holds_to_in_progress_is_refused_before_bd_writes() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let show = rig.dir.path().join("show.json");
+        let start = Write::Status {
+            status: "in_progress".into(),
+        };
+        let updates = || rig.calls().iter().filter(|c| c[0] == "update").count();
+
+        std::fs::write(
+            &show,
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task"}]"#,
+        )
+        .unwrap();
+        let refused = write(&rig.bridge, &p, "r-1", &start, "Pat");
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why.contains("Responsible")),
+            "{refused:?}"
+        );
+        assert_eq!(updates(), 0);
+
+        std::fs::write(
+            &show,
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"cl-1"}]"#,
+        )
+        .unwrap();
+        write(&rig.bridge, &p, "r-1", &start, "Pat").unwrap();
+        assert_eq!(updates(), 1);
+
+        // Other moves don't ask who holds the task.
+        std::fs::remove_file(&show).unwrap();
+        let back = Write::Status {
+            status: "open".into(),
+        };
+        write(&rig.bridge, &p, "r-1", &back, "Pat").unwrap();
+        assert_eq!(updates(), 2);
     }
 
     #[test]
