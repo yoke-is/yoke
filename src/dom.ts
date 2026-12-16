@@ -23,7 +23,8 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
  * Run `f`, which may move the element holding focus elsewhere (moving it blurs it),
  * and give focus back to it, with a text field's caret, if it is still on the page
  * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
- * focus to the one that carries the same `data-focus-key`.
+ * focus to the one that carries the same `data-focus-key` (unique on the page: the first
+ * match takes it).
  */
 export function keepingFocus(f: () => void) {
   const el = document.activeElement;
