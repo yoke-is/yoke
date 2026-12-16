@@ -603,7 +603,7 @@ export function waitingCards(p: Project): HTMLElement[] {
     h(
       "section",
       { class: "agent-prompt", "aria-label": `${m.name} is waiting to join` },
-      h("h3", {}, `${m.name} is waiting to join`),
+      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), `${m.name} is waiting to join`),
       // A Viewer can't send, so there are no messages to wait.
       h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them."}`),
       h(

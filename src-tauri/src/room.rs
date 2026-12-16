@@ -3799,11 +3799,19 @@ pub(crate) mod tests {
             called(&mut h, "m1", "Samantha", COLLABORATOR),
             picks("Samantha", "Pat", 3)
         );
-        let log = std::fs::read_to_string(d.path().join(crate::accountable::LOG)).unwrap();
-        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        // The task's log says it is the same person, not that another took over.
+        let log: Vec<_> = crate::accountable::history(d.path(), "P", "demo-1")
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.by, c.before, c.after, c.renamed))
+            .collect();
+        let name = |n: &str| Some(n.to_string());
         assert_eq!(
-            (&last["by"], &last["before"], &last["after"]),
-            (&"Samantha".into(), &"Sam".into(), &"Samantha".into())
+            log,
+            [
+                ("Pat".into(), None, name("Sam"), false),
+                ("Samantha".into(), name("Sam"), name("Samantha"), true),
+            ]
         );
         // New capitals are the same name.
         assert_eq!(

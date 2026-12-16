@@ -206,12 +206,14 @@ it("the header's read never holds off a room change's read", async () => {
 
 it("someone waiting to join is a card in the host's chat with Admit and Remove, gone once handled", async () => {
   const p = { id: "waiting", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
-  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", admitted, role: "viewer" }] });
+  const photo = "https://img.clerk.com/waiting";
+  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", photo, admitted, role: "viewer" }] });
   app.call.mockReset();
-  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "room_act" ? room(true) : room(false)));
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? "data:waiting" : cmd === "room_act" ? room(true) : room(false)));
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
-  expect(cards.map((c) => c.querySelector("h3")?.textContent)).toEqual(["Wren Ito is waiting to join"]);
+  expect(cards.map((c) => c.querySelector("h3")?.lastChild?.textContent)).toEqual(["Wren Ito is waiting to join"]);
+  await vi.waitFor(() => expect(waitingCards(p)[0].querySelector("h3 .member-avatar img")?.getAttribute("src")).toBe("data:waiting"));
   const buttons = [...cards[0].querySelectorAll("button")];
   expect(buttons.map((b) => b.textContent)).toEqual(["Admit Wren Ito", "Remove"]);
   buttons[0].click();
