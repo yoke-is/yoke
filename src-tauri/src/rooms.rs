@@ -512,6 +512,24 @@ impl Rooms {
         Ok(i)
     }
 
+    /// Hand the invite `id` to the host's mail app with `open`. One it doesn't take is withdrawn:
+    /// the window shows no row for it, so the host couldn't, and the relay may have emailed it
+    /// after all without saying so.
+    pub fn mail_or_withdraw(
+        &self,
+        project: &str,
+        id: &str,
+        open: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let opened = open();
+        if opened.is_err() {
+            if let Err(e) = self.revoke_link(project, id) {
+                eprintln!("yoke: couldn't withdraw an invite that went nowhere: {e}");
+            }
+        }
+        opened
+    }
+
     /// A single-use invite, not sent yet, and the room's relay when it says it can email it.
     fn new_invite(
         &self,
@@ -549,13 +567,14 @@ impl Rooms {
     }
 
     /// Revoke one of the project room's secret links, or withdraw an invite to it, and log it.
-    pub fn revoke_link(&self, project: &str, id: &str) -> Result<(), String> {
+    /// True for an invite someone had already used: they stay until the host removes them.
+    pub fn revoke_link(&self, project: &str, id: &str) -> Result<bool, String> {
         let (link, withdrew) = self.with(project, |h, _, api| {
             let gone = h.revoke_link(id, api);
             let gone = gone.and_then(|link| Ok((link, h.withdraw(id, api)?)));
             (gone, Vec::new())
         })?;
-        if withdrew {
+        if withdrew.is_some() {
             self.log_link(project, "withdraw", id, None, "invite them again");
         }
         if let Some(l) = link {
@@ -567,7 +586,7 @@ impl Rooms {
                 "create a new link for this role",
             );
         }
-        Ok(())
+        Ok(withdrew == Some(true))
     }
 
     fn log_link(
@@ -886,7 +905,7 @@ mod tests {
         let i = r
             .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || false)
             .unwrap();
-        r.revoke_link("p", &i.id).unwrap();
+        assert!(!r.revoke_link("p", &i.id).unwrap(), "nobody had used it");
         // One already withdrawn: nothing to ask the relay, and nothing to log.
         r.revoke_link("p", &i.id).unwrap();
         let asked = asked.lock().unwrap();
@@ -903,6 +922,24 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tokens, 0, "its link's token is forgotten");
+    }
+
+    #[test]
+    fn an_invite_the_mail_app_didnt_take_is_withdrawn() {
+        let d = tempfile::tempdir().unwrap();
+        let (base, asked) = mailing_relay(false.into(), SENT);
+        let r = hosting(d.path(), &base);
+        let i = r
+            .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || false)
+            .unwrap();
+        r.mail_or_withdraw("p", &i.id, || Ok(())).unwrap();
+        assert_eq!(asked.lock().unwrap().len(), 1, "it opened, so it stays");
+        let refused = r.mail_or_withdraw("p", &i.id, || Err("no mail app".into()));
+        assert_eq!(refused.unwrap_err(), "no mail app");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP")));
+        assert_eq!(link_log(d.path()).0[0]["action"], "withdraw");
     }
 
     #[test]
