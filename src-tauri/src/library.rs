@@ -20,6 +20,11 @@ pub const MAX_URL: usize = 2048;
 /// How long a removed item can still be brought back.
 pub const KEEP_REMOVED_MS: u64 = 24 * 60 * 60 * 1000;
 const EXCERPT: usize = 280;
+/// The longest text item a message carries whole; a longer one goes as its file's path.
+pub const REF_TEXT_MAX: usize = 16 * 1024;
+/// The most text one message carries from all the items it names; once it's used, the rest go
+/// as paths, so naming many items can't outgrow a command line.
+pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
@@ -279,6 +284,12 @@ impl Library {
 
     /// An item's media type and saved bytes.
     pub fn bytes(&self, item: &str) -> io::Result<(String, Vec<u8>)> {
+        let (found, path) = self.stored(item)?;
+        Ok((found.mime, fs::read(path)?))
+    }
+
+    /// A listed item and the path of its saved file.
+    fn stored(&self, item: &str) -> io::Result<(Item, PathBuf)> {
         let found = {
             let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             self.read()?.items.into_iter().find(|i| i.id == item)
@@ -286,8 +297,149 @@ impl Library {
         let found = found.ok_or_else(|| not_found(item))?;
         let file = found
             .file
+            .clone()
             .ok_or_else(|| invalid("A link has no saved content."))?;
-        Ok((found.mime, fs::read(self.files().join(file))?))
+        Ok((found, self.files().join(file)))
+    }
+
+    /// The saved file of an item that's safe to hand to its default app: a document, picture,
+    /// recording or text. Yoke's own copies carry no quarantine flag, so anything that could run
+    /// (an app, a script, a shortcut, a web page, a format that carries macros or script) is
+    /// refused here and can only be downloaded, where the copy is quarantined.
+    pub fn openable(&self, item: &str) -> io::Result<PathBuf> {
+        let (_, path) = self.stored(item)?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if OPENS.contains(&ext.as_str()) {
+            Ok(path)
+        } else {
+            Err(invalid("This file can only be downloaded."))
+        }
+    }
+
+    /// Copy an item's saved file into `dir` under its title, never over an existing file:
+    /// "deck.pdf", then "deck 2.pdf" and so on, marked as downloaded (quarantined) the way a
+    /// browser marks its downloads, so macOS checks anything runnable before it opens and Office
+    /// opens documents in Protected View. Returns where it went.
+    pub fn download(&self, item: &str, dir: &Path) -> io::Result<PathBuf> {
+        let (found, path) = self.stored(item)?;
+        let mut source = fs::File::open(&path)?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+        let name = file_name(&found.title);
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, e)) if !stem.is_empty() && e.eq_ignore_ascii_case(ext) => {
+                (stem.to_string(), e.to_string())
+            }
+            _ => (name, ext.to_string()),
+        };
+        for n in 1..1000 {
+            let to = dir.join(if n == 1 {
+                format!("{stem}.{ext}")
+            } else {
+                format!("{stem} {n}.{ext}")
+            });
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)
+            {
+                Ok(mut f) => {
+                    // A copy that's partly written or can't be quarantined isn't left behind.
+                    let done = io::copy(&mut source, &mut f).and_then(|_| quarantine(&to));
+                    if let Err(e) = done {
+                        let _ = fs::remove_file(&to);
+                        return Err(e);
+                    }
+                    return Ok(to);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(invalid("Too many copies of this file in Downloads."))
+    }
+
+    /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
+    /// order of first mention: the item's title and kind, then a text item's text, a link's
+    /// address, or the path of a file or recording on this Mac. `text` itself is unchanged, and
+    /// comes back alone when it names no item, or when the Library can't be read (rather than
+    /// calling every item missing).
+    pub fn with_refs(&self, text: &str) -> String {
+        let ids = refs_in(text);
+        if ids.is_empty() {
+            return text.to_string();
+        }
+        let Ok(items) = self.list() else {
+            return text.to_string();
+        };
+        let mut out = format!(
+            "{text}\n\nLibrary items named above, from this project's Library on this Mac:"
+        );
+        let mut budget = REF_TEXT_TOTAL;
+        for id in ids {
+            out.push_str(&format!("\n- lib-{id}: "));
+            let Some(item) = items.iter().find(|i| i.id == id) else {
+                out.push_str("not in this project's Library (removed, or from another project).");
+                continue;
+            };
+            let title = item
+                .title
+                .replace(['\n', '\r'], " ")
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            out.push_str(&format!("\"{title}\", "));
+            let path = item.file.as_ref().map(|f| self.files().join(f));
+            let read_at = |p: &Option<PathBuf>| match p {
+                Some(p) => format!("Read it at {}", p.display()),
+                None => "Its file is missing.".to_string(),
+            };
+            match item.kind {
+                Kind::Url => out.push_str(&format!(
+                    "link: {}",
+                    item.url.as_deref().unwrap_or(&item.excerpt)
+                )),
+                Kind::Text => {
+                    let body = path
+                        .as_ref()
+                        .filter(|_| item.size as usize <= REF_TEXT_MAX.min(budget))
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .filter(|b| b.len() <= REF_TEXT_MAX.min(budget));
+                    if let Some(b) = &body {
+                        budget -= b.len();
+                    }
+                    match body {
+                        Some(body) => {
+                            let fence = "`".repeat(longest_run(&body, '`').max(2) + 1);
+                            out.push_str(&format!(
+                                "pasted text. Its text, quoted:\n{fence}\n{}\n{fence}",
+                                body.trim_end_matches('\n')
+                            ));
+                        }
+                        None => out.push_str(&format!(
+                            "pasted text ({} bytes). {}",
+                            item.size,
+                            read_at(&path)
+                        )),
+                    }
+                }
+                Kind::File | Kind::Audio => out.push_str(&format!(
+                    "{} ({}, {} bytes). {}",
+                    if item.kind == Kind::Audio {
+                        "voice recording"
+                    } else {
+                        "file"
+                    },
+                    item.mime,
+                    item.size,
+                    read_at(&path)
+                )),
+            }
+        }
+        out.push('\n');
+        out
     }
 
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
@@ -322,6 +474,32 @@ impl Library {
         self.write(index, now)?;
         Ok(back)
     }
+}
+
+/// The item ids `text` names as `lib-<id>`, once each, in order of first mention: the same
+/// references the window shows as pills (`src/libraryRefLogic.ts`).
+fn refs_in(text: &str) -> Vec<&str> {
+    static REF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = REF.get_or_init(|| regex::Regex::new("lib-([0-9A-HJKMNP-TV-Z]{26})").unwrap());
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut ids = Vec::new();
+    for m in re.captures_iter(text) {
+        let whole = m.get(0).unwrap();
+        if text[..whole.start()].chars().next_back().is_some_and(word)
+            || text[whole.end()..].chars().next().is_some_and(word)
+        {
+            continue;
+        }
+        let id = m.get(1).unwrap().as_str();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn longest_run(s: &str, c: char) -> usize {
+    s.split(|x| x != c).map(str::len).max().unwrap_or(0)
 }
 
 /// Deletes a removed project's Library, its files included. A project with none is fine.
@@ -404,6 +582,79 @@ fn clean_mime(mime: &str) -> String {
     }
 }
 
+/// Saved-file extensions that open in their default app; see [`Library::openable`]. Not the
+/// formats that can carry macros or script (legacy Office, OpenDocument, SVG): without a
+/// quarantine flag they would open with those enabled.
+const OPENS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "txt", "md", "csv",
+    "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov",
+    "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages",
+];
+
+/// Mark a file as downloaded, with the attribute and value format browsers write.
+#[cfg(target_os = "macos")]
+fn quarantine(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let value = format!("0083;{secs:08x};Yoke;");
+    let file = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid("A file name can't hold a NUL."))?;
+    // SAFETY: both names are NUL-terminated C strings, and the value pointer and length
+    // describe one live buffer.
+    let rc = unsafe {
+        libc::setxattr(
+            file.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quarantine(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A title made safe as one file name in a folder: no slashes, colons or control characters,
+/// not hidden, not empty.
+fn file_name(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .map(|c| {
+            if c == '/' || c == ':' || c == '\\' || c.is_control() || invisible(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.').trim();
+    let clean: String = clean.chars().take(120).collect();
+    let clean = clean.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    if clean.is_empty() {
+        "Library item".into()
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Format characters that change how a name reads without showing: direction overrides and
+/// isolates (which can make "exe.pdf" read as "fdp.exe"), and zero-width characters.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
 /// The content file's extension: the uploaded name's own, else one for its media type.
 fn extension(kind: Kind, title: &str, mime: &str) -> String {
     if kind == Kind::Text {
@@ -445,6 +696,323 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn add_text(l: &Library, title: &str, text: &str) -> Item {
+        l.add(
+            NewItem {
+                kind: Some(Kind::Text),
+                title: title.into(),
+                text: Some(text.into()),
+                ..Default::default()
+            },
+            "AD",
+            1,
+        )
+        .unwrap()
+    }
+
+    fn add_file(l: &Library, title: &str, mime: &str, bytes: &[u8]) -> Item {
+        l.add(
+            NewItem {
+                kind: Some(Kind::File),
+                title: title.into(),
+                mime: mime.into(),
+                data: Some(b64(bytes)),
+                ..Default::default()
+            },
+            "AD",
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn documents_open_but_anything_that_could_run_only_downloads() {
+        let (_dir, l) = lib();
+        let deck = add_file(&l, "deck.pdf", "application/pdf", b"%PDF");
+        let sheet = add_file(&l, "Pricing model Q1.xlsx", "", b"PK");
+        assert_eq!(fs::read(l.openable(&deck.id).unwrap()).unwrap(), b"%PDF");
+        assert!(l.openable(&sheet.id).is_ok());
+        let shouty = add_file(&l, "SCAN.PDF", "", b"%PDF");
+        assert!(l.openable(&shouty.id).is_ok());
+        for risky in [
+            "old.xls",
+            "memo.doc",
+            "sheet.ods",
+            "logo.svg",
+            "run.command",
+            "Tool.app",
+            "x.sh",
+            "page.html",
+            "go.webloc",
+            "noext",
+        ] {
+            let i = add_file(&l, risky, "", b"#!");
+            assert!(l.openable(&i.id).is_err(), "{risky}");
+        }
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        assert!(l.openable(&link.id).is_err());
+        assert!(l.download(&link.id, Path::new("/nonexistent")).is_err());
+        assert!(l.openable("missing").is_err());
+    }
+
+    #[test]
+    fn a_download_is_named_by_its_title_and_never_overwrites() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        let deck = add_file(&l, "deck.pdf", "application/pdf", b"%PDF");
+        let first = l.download(&deck.id, out.path()).unwrap();
+        let second = l.download(&deck.id, out.path()).unwrap();
+        assert_eq!(first, out.path().join("deck.pdf"));
+        assert_eq!(second, out.path().join("deck 2.pdf"));
+        assert_eq!(fs::read(&second).unwrap(), b"%PDF");
+        // A title that's a path, hidden, or without the file's extension still lands as one file here.
+        let odd = add_file(&l, "../../.secret/plan:v2", "image/png", b"PNG");
+        let to = l.download(&odd.id, out.path()).unwrap();
+        assert_eq!(to.parent().unwrap(), out.path());
+        assert_eq!(to.file_name().unwrap(), "-..-.secret-plan-v2.png");
+        assert_eq!(fs::read(to).unwrap(), b"PNG");
+    }
+
+    #[test]
+    fn a_download_skips_a_folder_with_its_name_and_reads_as_its_real_name() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        fs::create_dir(out.path().join("notes.txt")).unwrap();
+        let notes = add_file(&l, "notes.txt", "text/plain", b"hi");
+        assert_eq!(
+            l.download(&notes.id, out.path()).unwrap(),
+            out.path().join("notes 2.txt")
+        );
+        // A right-to-left override would make this read as "...fdp.command" in Finder.
+        let spoof = add_file(&l, "invoice\u{202E}fdp.command", "", b"#!");
+        let to = l.download(&spoof.id, out.path()).unwrap();
+        assert_eq!(to.file_name().unwrap(), "invoice-fdp.command");
+        let dotted = add_file(&l, "draft. . ", "image/png", b"PNG");
+        let to = l.download(&dotted.id, out.path()).unwrap();
+        assert_eq!(to.file_name().unwrap(), "draft.png");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_downloaded_copy_is_quarantined_like_a_browser_download() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        let script = add_file(&l, "run.command", "", b"#!/bin/sh");
+        let to = l.download(&script.id, out.path()).unwrap();
+        let got = std::process::Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&to)
+            .output()
+            .unwrap();
+        assert!(got.status.success(), "no quarantine flag on {to:?}");
+        let value = String::from_utf8(got.stdout).unwrap();
+        assert!(
+            value.starts_with("0083;") && value.trim_end().ends_with(";Yoke;"),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn a_message_naming_items_carries_each_ones_title_kind_and_content_or_path() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Brief", "Ship it\n```js\nx()\n```");
+        let pdf = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "spec.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(b64(b"%PDF")),
+                    ..Default::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com/a".into()),
+                    ..Default::default()
+                },
+                "AD",
+                3,
+            )
+            .unwrap();
+        let gone = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let msg = format!(
+            "Read lib-{} and lib-{}, then lib-{} (lib-{} again) and lib-{gone}.",
+            note.id, pdf.id, link.id, note.id
+        );
+        let out = l.with_refs(&msg);
+        assert!(
+            out.starts_with(&msg),
+            "the person's words go first, unchanged: {out}"
+        );
+        let extra = &out[msg.len()..];
+        assert_eq!(
+            extra.matches(&format!("- lib-{}:", note.id)).count(),
+            1,
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!("- lib-{}: \"Brief\", pasted text.", note.id)),
+            "{extra}"
+        );
+        // The text's own fence can't close the quote.
+        assert!(
+            extra.contains("````\nShip it\n```js\nx()\n```\n````"),
+            "{extra}"
+        );
+        let path = l.files().join(pdf.file.as_ref().unwrap());
+        assert!(path.is_file());
+        assert!(
+            extra.contains(&format!(
+                "- lib-{}: \"spec.pdf\", file (application/pdf, 4 bytes). Read it at {}",
+                pdf.id,
+                path.display()
+            )),
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!(
+                "- lib-{}: \"example.com\", link: https://example.com/a",
+                link.id
+            )),
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!("- lib-{gone}: not in this project's Library")),
+            "{extra}"
+        );
+        // Order of first mention.
+        let at = |id: &str| extra.find(&format!("- lib-{id}:")).unwrap();
+        assert!(
+            at(&note.id) < at(&pdf.id) && at(&pdf.id) < at(&link.id) && at(&link.id) < at(gone)
+        );
+    }
+
+    #[test]
+    fn a_message_without_a_reference_is_left_as_written() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Brief", "x");
+        for msg in [
+            "no refs here".to_string(),
+            format!("xlib-{}", item.id),
+            format!("lib-{}x", item.id),
+            format!("lib-{}-2", item.id),
+            "lib-01arz3ndektsv4rrffq69g5fav".to_string(),
+        ] {
+            assert_eq!(l.with_refs(&msg), msg);
+        }
+        assert!(l
+            .with_refs(&format!("(lib-{}).", item.id))
+            .contains("\"Brief\""));
+    }
+
+    #[test]
+    fn many_named_items_carry_at_most_the_total_text_then_paths() {
+        let (_dir, l) = lib();
+        let n = REF_TEXT_TOTAL / REF_TEXT_MAX + 2;
+        let items: Vec<Item> = (0..n)
+            .map(|i| add_text(&l, &format!("Part {i}"), &"c".repeat(REF_TEXT_MAX)))
+            .collect();
+        let msg: String = items.iter().map(|i| format!("lib-{} ", i.id)).collect();
+        let out = l.with_refs(&msg);
+        assert_eq!(
+            out.matches("Its text, quoted").count(),
+            REF_TEXT_TOTAL / REF_TEXT_MAX
+        );
+        assert_eq!(
+            out.matches("Read it at ").count(),
+            n - REF_TEXT_TOTAL / REF_TEXT_MAX
+        );
+        assert!(
+            out.len() < msg.len() + REF_TEXT_TOTAL + 4096,
+            "{}",
+            out.len()
+        );
+    }
+
+    #[test]
+    fn a_small_item_still_fits_after_a_large_one_uses_most_of_the_total() {
+        let (_dir, l) = lib();
+        let big: Vec<Item> = (0..REF_TEXT_TOTAL / REF_TEXT_MAX)
+            .map(|i| add_text(&l, &format!("Big {i}"), &"d".repeat(REF_TEXT_MAX - 10)))
+            .collect();
+        let small = add_text(&l, "Small", &"e".repeat(10 * big.len()));
+        let fits_not = add_text(&l, "One more", "f");
+        let msg: String = big
+            .iter()
+            .chain([&small, &fits_not])
+            .map(|i| format!("lib-{} ", i.id))
+            .collect();
+        let out = l.with_refs(&msg);
+        assert!(
+            out.contains(&"e".repeat(10 * big.len())),
+            "the small item uses exactly what's left"
+        );
+        assert!(
+            out.contains(&format!(
+                "- lib-{}: \"One more\", pasted text (1 bytes). Read it at ",
+                fits_not.id
+            )),
+            "{}",
+            &out[out.len() - 400..]
+        );
+    }
+
+    #[test]
+    fn the_message_is_kept_verbatim_and_a_quote_in_a_title_is_escaped() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "The \"plan\" in C:\\dir\\", "x");
+        let msg = format!("see lib-{}  \n", item.id);
+        let out = l.with_refs(&msg);
+        assert!(out.starts_with(&msg), "{out:?}");
+        assert!(
+            out.contains(r#""The \"plan\" in C:\\dir\\", pasted text"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_library_leaves_the_message_as_written() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Brief", "x");
+        fs::write(l.index_path(), "not json").unwrap();
+        let msg = format!("see lib-{}", item.id);
+        assert_eq!(l.with_refs(&msg), msg);
+    }
+
+    #[test]
+    fn a_long_text_item_is_sent_as_its_path() {
+        let (_dir, l) = lib();
+        let long = "a".repeat(REF_TEXT_MAX + 1);
+        let item = add_text(&l, "Log", &long);
+        let out = l.with_refs(&format!("see lib-{}", item.id));
+        assert!(!out.contains(&long));
+        let path = l.files().join(item.file.as_ref().unwrap());
+        assert!(
+            out.contains(&format!("Read it at {}", path.display())),
+            "{out}"
+        );
+        let short = add_text(&l, "Short", &"b".repeat(REF_TEXT_MAX));
+        assert!(l
+            .with_refs(&format!("lib-{}", short.id))
+            .contains(&"b".repeat(REF_TEXT_MAX)));
     }
 
     #[test]

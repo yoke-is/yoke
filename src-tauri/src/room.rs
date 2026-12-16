@@ -853,7 +853,7 @@ impl HostRoom {
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
                         self.add_invite(&invite);
-                        Answer::Link(invite_link(&self.room, &secret))
+                        Answer::Link(invite_link_role(invite_link(&self.room, &secret), *role))
                     }),
                 ),
                 // Only someone in the room's list, as the relay gave it: the id goes into a
@@ -1459,7 +1459,7 @@ impl HostRoom {
         LinkView {
             id: l.id.clone(),
             role: l.role,
-            url: invite_link(&self.room, &l.secret),
+            url: invite_link_role(invite_link(&self.room, &l.secret), l.role),
             created: l.created,
             joined,
         }
@@ -2165,6 +2165,11 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
         }
         None => Ok(link),
     }
+}
+
+/// A display hint for the join page. Admission still uses the relay's stored role.
+pub fn invite_link_role(link: String, role: RoomRole) -> String {
+    format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
 
 /// `link` with the project's display name (`&n=`), for the join page to show.
@@ -3036,6 +3041,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
+        let key = RoomKey::random().encode();
+        let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            let link = invite_link_role(plain.clone(), role);
+            assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
+            let invite = crate::guest::parse_link(&link, "").unwrap();
+            assert_eq!((&invite.key, invite.secret.as_str()), (&key, "abc"));
+        }
+    }
+
+    #[test]
     fn an_invite_link_carries_the_project_display_name_encoded() {
         let link = "https://yoke.is/join/r#k=a&i=b".to_string();
         assert_eq!(
@@ -3837,7 +3854,10 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         let (first, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(made);
-        assert_eq!(first.url, invite_link(&h.room, "secret0"));
+        assert_eq!(
+            first.url,
+            invite_link_role(invite_link(&h.room, "secret0"), first.role)
+        );
         assert_eq!(
             (first.id.as_str(), first.created, first.joined),
             ("l0", 100, Some(0))

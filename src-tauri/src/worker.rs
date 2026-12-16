@@ -2036,13 +2036,46 @@ IFS= read -r code
         tool("rustc", "#!/bin/sh\nexit 0\n");
         tool("kitchen", "#!/bin/sh\nexit 0\n");
         tool("tmux", "#!/bin/sh\nexit 0\n");
-        let node = std::process::Command::new("/bin/sh")
-            .args(["-c", "command -v node"])
-            .output()
-            .unwrap();
-        let node = String::from_utf8(node.stdout).unwrap();
-        std::os::unix::fs::symlink(node.trim(), bin.join("node")).unwrap();
+        // The sign-in runs a real Node script; the probe counts only Node 18 or later as ready.
+        let path = std::env::var("PATH").unwrap_or_default();
+        let node = node_18_on(&path).unwrap_or_else(|| {
+            panic!("these worker tests need Node 18 or later on PATH; none in {path}")
+        });
+        std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
         root
+    }
+    /// The first `node` on `path` that worker/probe.sh would count as ready, skipping older ones.
+    fn node_18_on(path: &str) -> Option<std::path::PathBuf> {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("node"))
+            .filter(|node| node.is_file())
+            .find(|node| {
+                std::process::Command::new(node)
+                    .args([
+                        "-e",
+                        "process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+    #[test]
+    fn the_fake_worker_takes_the_first_node_18_on_path_not_an_older_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let node = |name: &str, code: u8| {
+            let d = dir.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("node"), format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(d.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            d
+        };
+        let (old, new, empty) = (node("v16", 1), node("v22", 0), dir.path().join("none"));
+        let path = std::env::join_paths([&empty, &old, &new]).unwrap();
+        assert_eq!(node_18_on(path.to_str().unwrap()), Some(new.join("node")));
+        assert_eq!(node_18_on(old.to_str().unwrap()), None);
     }
     fn read_pid(path: &std::path::Path) -> i32 {
         std::fs::read_to_string(path)

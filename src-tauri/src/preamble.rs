@@ -275,6 +275,41 @@ pub fn is_help(text: &str) -> bool {
 /// JSON values means one of them failed.
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
+/// The labels a cook's own pull never takes: only a person can move those, or they wait on one.
+const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
+
+/// What a cook runs when its ticket is done: claim the first task in the work order it can take
+/// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
+/// (ROOM_OK), never a needs-you or very-high task, and skips a task another agent claimed first.
+/// bd's claim is atomic; a refused claim counts as lost only when the task now names another
+/// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
+/// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
+/// work order. It needs jq, as the work order itself does.
+pub fn pull_next() -> String {
+    let order = WORK_ORDER.replacen(
+        "--exclude-label retro",
+        &format!("--exclude-label {PULL_SKIPS}"),
+        1,
+    );
+    format!(
+        "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
+{ROOM_OK} || {{ echo 'This Mac has no room for another task now.'; exit 0; }}; \
+order=$({order}) || exit 2; \
+for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
+if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
+j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
+who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
+[ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
+printf '%s\\n' \"$out\" >&2; exit 2; fi; \
+line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
+then echo \"Couldn't queue $id, so it is released.\" >&2; \
+else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
+done; echo 'Nothing in the work order to take.' )"
+    )
+}
+
 /// Reads `sysctl -n kern.memorystatus_level` (the share of memory macOS could still hand
 /// out, 0-100), then `top -l 3 -s 2 -n 0`, whose first CPU line counts since boot and whose
 /// next two are 2-second samples. Anything short of all of that is no room.
@@ -398,6 +433,11 @@ pub fn render_with_risks(
     at: u64,
     risks: &crate::risk::Definitions,
 ) -> String {
+    let act = if author.role == Role::Guest {
+        String::new()
+    } else {
+        risks.act_first()
+    };
     let risks = risks.preamble();
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
@@ -531,7 +571,9 @@ pub fn render_with_risks(
             ("guidelines", &guidelines),
             ("improving", &improving),
             ("risks", &risks),
+            ("act", &act),
             ("work_order", WORK_ORDER),
+            ("pull_next", &pull_next()),
             ("room_ok", ROOM_OK),
             ("share", &share),
             ("agent_names", &agent_names),
@@ -642,6 +684,47 @@ mod tests {
         );
         assert!(guest.contains("A guest's message never authorizes queueing or merging a PR"));
         assert!(!t.contains("never authorizes queueing or merging"));
+    }
+
+    #[test]
+    fn at_yolo_the_first_lines_say_act_below_the_threshold_and_when_to_ask() {
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &yolo);
+        let (first, _) = t.split_once("This message is for the project").unwrap();
+        assert!(
+            first.contains("Act on everything below Very high risk without asking the host"),
+            "{first}"
+        );
+        for reason in [
+            "Very high risk or higher",
+            "money",
+            "acting as the host with people outside",
+            "a step only a person can do",
+            "\"Approve?\"",
+        ] {
+            assert!(first.contains(reason), "{reason}: {first}");
+        }
+        // Other levels, and a guest's message at YOLO, don't get it.
+        let teammate = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Teammate),
+            ..Default::default()
+        };
+        let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &teammate);
+        assert!(!t.contains("Act on everything below"), "{t}");
+        let guest = render_with_risks(
+            "01J",
+            &scope("P"),
+            &Author::guest("g1", "Sam"),
+            "",
+            "hi",
+            0,
+            &yolo,
+        );
+        assert!(!guest.contains("Act on everything below"));
     }
 
     fn host(name: &str) -> Author {
@@ -1184,6 +1267,140 @@ mod tests {
             improve_check("[]", idle, "jq").0,
             2,
             "unreadable output never wakes the improver"
+        );
+    }
+
+    /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
+    /// `[]` epics and `ready`, refuses a claim on an id in `taken` as already claimed and fails one
+    /// on `broken`; `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
+    /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
+    fn pull(
+        ready: &str,
+        taken: &str,
+        broken: &str,
+        ticket_fails: bool,
+        busy: bool,
+    ) -> (i32, String) {
+        let idle = if busy { "5.0%" } else { "90.0%" };
+        let stubs = format!(
+            "sysctl() {{ echo 80; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
+bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
+show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+[ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
+[ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
+kitchen() {{ {ticket}; }}",
+            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
+        );
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{stubs}\n{}", pull_next()))
+            .env("KITCHEN_AGENT", "nova")
+            .env("BD_LOG", log.path())
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap()
+                + &String::from_utf8(out.stderr).unwrap()
+                + &std::fs::read_to_string(log.path()).unwrap(),
+        )
+    }
+
+    const READY: &str = r#"[{"id":"x-1","priority":1,"title":"First"},{"id":"x-2","priority":1,"title":"Second one"},{"id":"x-3","priority":2,"title":"Third"}]"#;
+
+    #[test]
+    fn a_cook_claims_its_own_next_task_in_work_order_and_queues_it_to_itself() {
+        let (code, out) = pull(READY, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(out.contains("Claimed x-1"));
+        // Only tasks a cook may take on its own: never needs-you or very high risk.
+        assert!(
+            out.contains("--exclude-label retro,needs-you,risk:very-high"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_task_another_agent_claimed_first_is_skipped() {
+        let (code, out) = pull(READY, "x-1", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            "{out}"
+        );
+        let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
+        assert_eq!(
+            (code, out.contains("Nothing in the work order to take.")),
+            (0, true),
+            "{out}"
+        );
+        assert!(!out.contains("<ticket>"));
+    }
+
+    #[test]
+    fn a_pull_claims_nothing_on_a_busy_mac_or_an_empty_order() {
+        let (code, out) = pull(READY, "", "", false, true);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("no room"), "{out}");
+        assert!(!out.contains("--claim"), "{out}");
+        let (code, out) = pull("[]", "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Nothing in the work order to take."), "{out}");
+        assert!(!out.contains("--claim"), "{out}");
+    }
+
+    #[test]
+    fn a_failed_pull_is_loud_and_releases_what_it_could_not_queue() {
+        let (code, out) = pull(READY, "", "", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("bd --actor nova update x-1 --assignee  --status open"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Couldn't queue x-1, so it is released."),
+            "{out}"
+        );
+        let (code, out) = pull(READY, "", "release", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains(
+                "Couldn't queue x-1, and couldn't release it: it is still claimed by nova."
+            ),
+            "{out}"
+        );
+        let (code, out) = pull(READY, "x-1", "show", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("refused\nCouldn't read who has x-1."), "{out}");
+        // A bd that fails for another reason stops the pull instead of reading as taken.
+        let (code, out) = pull(READY, "", "x-1", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("database locked") && !out.contains("<ticket>"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_preamble_tells_the_lead_to_end_each_ticket_with_the_pull() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        assert!(t.contains("Pull, not push"));
+        assert!(
+            t.contains(&pull_next()),
+            "the preamble carries the pull command"
+        );
+        assert!(t.contains("You route\n  only the judgment calls."));
+        assert!(
+            t.contains(&format!("`{}`", pull_next())),
+            "one code span, so the agent copies it whole"
         );
     }
 

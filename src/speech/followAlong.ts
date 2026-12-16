@@ -3,6 +3,7 @@
 // (macOS 13), the paragraph being read is outlined instead.
 import { prepareSpeech, spokenRange, type SpokenParagraph } from "./prepare";
 import type { PlayerState } from "./player";
+import { followsReading, type Span } from "./followAlongLogic";
 
 export type Painter = {
   /** `word` is the word being said, `said` what was read before it, `block` its paragraph. */
@@ -113,6 +114,22 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     if (start > 0) said.push(spokenRange(p, 0, start));
     const block = blockOf(word ?? spokenRange(p, 0, p.text.length));
     painter.paint(word, said.filter((r): r is Range => r !== null), block);
-    if (newParagraph) block?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    if (newParagraph && block) {
+      // What the person was watching: the paragraph just read, as the page now draws it, or at
+      // the start, the reply.
+      const before = paragraph > 0 ? blockOf(spokenRange(ps[paragraph - 1], 0, ps[paragraph - 1].text.length)) : null;
+      const reading = before ?? block.closest(".reply-body") ?? block;
+      if (followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }
   };
+}
+
+/** The part of the page `el` scrolls in: its nearest ancestor that scrolls up and down, else the
+ *  window. One that only scrolls sideways (a code block or a wide table) computes overflow-y as
+ *  auto too, but holds no more than it shows. */
+function viewOf(el: Element): Span {
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY) && a.scrollHeight > a.clientHeight) return a.getBoundingClientRect();
+  }
+  return { top: 0, bottom: window.innerHeight };
 }

@@ -70,6 +70,83 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a sent message's attachments", () => {
+  const pic = "data:image/png;base64,AAAA";
+  const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
+
+  it("show the host a Finder link under their own picture, and a guest's file name as plain text", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const sent = { type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" } as const;
+    chat.threads.set("p", [sent]);
+    let view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")?.textContent).toBe("Shot-1.png");
+    expect(view.textContent).not.toContain("/private");
+    // A guest chose the path their message names: the host's Finder doesn't go there.
+    chat.threads.set("p", [{ ...sent, author: { id: "g1", name: "Sam", role: "guest" } }]);
+    view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")).toBeNull();
+    expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+
+  it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const { keepingFocus } = await import("../dom");
+    const root = document.body.appendChild(document.createElement("main"));
+    // As main.ts's render() does: the whole window is rebuilt inside keepingFocus.
+    const redraw = async () => {
+      keepingFocus(() => root.replaceChildren(chatView(p as never)));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await redraw();
+    const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
+    first.focus();
+    await redraw();
+    expect(root.querySelector("button.attach-caption")).not.toBe(first);
+    expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
+    const other = document.body.appendChild(document.createElement("button"));
+    other.focus();
+    await redraw();
+    expect(document.activeElement).toBe(other);
+    // A click away that leaves the name in place: focus stays on the page, not the name.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    (document.activeElement as HTMLElement).blur();
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    // A name that had focus and left with its thread doesn't take focus when it is drawn again.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    keepingFocus(() => root.replaceChildren());
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    root.remove();
+    other.remove();
+  });
+
+  it("keep focus on the second of two pictures of the same file, not the first", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const twice = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: twice, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    const names = () => [...root.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
+    expect(names().length).toBe(2);
+    names()[1].focus();
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    expect(document.activeElement).toBe(names()[1]);
+    root.remove();
+  });
+});
+
 describe("the user's own message bubble", () => {
   it("renders Markdown, keeping @-mentions and links", async () => {
     const { chat } = await import("../chat");

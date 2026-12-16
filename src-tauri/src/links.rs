@@ -83,11 +83,24 @@ pub fn open_mail(to: &str, subject: &str, body: &str) -> Result<(), BridgeError>
     run_open(&mailto(to, subject, body)?)
 }
 
+/// Open a file on this Mac in its default app. The caller decides which files may open.
+pub fn open_file(path: &Path) -> Result<(), BridgeError> {
+    run_open_args(&[path.to_string_lossy().into_owned()])
+}
+
+/// Show a file selected in a Finder window.
+pub fn reveal(path: &Path) -> Result<(), BridgeError> {
+    run_open_args(&["-R".into(), path.to_string_lossy().into_owned()])
+}
+
 fn run_open(target: &str) -> Result<(), BridgeError> {
-    let args = [target.to_string()];
+    run_open_args(&[target.to_string()])
+}
+
+fn run_open_args(args: &[String]) -> Result<(), BridgeError> {
     let out = exec::run(Spec {
         program: "/usr/bin/open",
-        args: &args,
+        args,
         cwd: Path::new("/"),
         path: "/usr/bin:/bin",
         stdin: None,

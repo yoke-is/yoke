@@ -21,6 +21,8 @@ export { OPENING_QUESTION };
 /** Wide enough for the composer's controls in one row, Auto-send included (they need ~430 px). */
 const WIDTH = 520;
 const GAP = 8;
+/** How long the opening question waits, so Esc right after the drag still sends nothing. */
+export const OPENING_GRACE_MS = 1500;
 
 export interface Popover {
   el: HTMLElement;
@@ -87,10 +89,19 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     render();
     throw { kind: "send", message };
   }
-  ask(OPENING_QUESTION).catch((e: { message?: string }) => {
-    failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
-    failed.hidden = false;
-  });
+  let opening: Promise<void> | null = null;
+  const openingTimer = window.setTimeout(() => void openingQuestion(), OPENING_GRACE_MS);
+  /** Sends the opening question once; a question typed in the grace waits for it, to keep their order. */
+  function openingQuestion(): Promise<void> {
+    window.clearTimeout(openingTimer);
+    // Closed (Esc, ×) before it went: a send the closing flushes asks nothing.
+    if (closed) return Promise.resolve();
+    opening ??= ask(OPENING_QUESTION).catch((e: { message?: string }) => {
+      failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
+      failed.hidden = false;
+    });
+    return opening;
+  }
 
   void (async () => {
     // One composer owns the mic and ⌘ at a time.
@@ -98,7 +109,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     if (closed) return;
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
-      send: ask,
+      send: async (text) => {
+        await openingQuestion();
+        // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
+        if (!closed) return ask(text);
+      },
     });
     // While this composer has the mic, the project's marked answers are counted here.
     restoreRoomHandler = chat.onRoomConversation;
@@ -112,6 +127,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   async function close() {
     if (closed) return;
     closed = true;
+    window.clearTimeout(openingTimer);
     if (restoreRoomHandler !== undefined) chat.onRoomConversation = restoreRoomHandler;
     window.clearInterval(timer);
     el.remove();
