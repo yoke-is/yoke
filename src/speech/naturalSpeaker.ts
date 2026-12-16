@@ -1,3 +1,4 @@
+import { toUiError } from "../logic";
 import type { MacSpeaker } from "./macSpeaker";
 import type { MeterRefusal, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
 
@@ -134,8 +135,12 @@ export function readAloudSpeakers(
         if (result.status === "partial") handlers.error("The natural voice stopped before the paragraph finished.");
         else handlers.done();
       };
-      void run().catch(() => {
-        if (!signal.aborted) handlers.error("Natural voices are unavailable.");
+      void run().catch((error) => {
+        if (signal.aborted) return;
+        const { kind, message } = toUiError(error);
+        if (kind === "stopped") return refused({ ok: false, reason: "stopped", notice: message });
+        if (kind === "ai_off") return refused({ ok: false, reason: "ai_off" });
+        handlers.error("Natural voices are unavailable.");
       });
     },
     stop() {

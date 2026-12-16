@@ -100,7 +100,7 @@ it("debits exact escaped SSML units before the provider, then streams only the p
   const total = billable.reduce((sum, chars) => sum + chars, 0);
   upstream.mockImplementation(async (url, options) => {
     expect(url).toBe("https://texttospeech.googleapis.com/v1beta1/text:synthesize");
-    expect(options?.redirect).toBe("error");
+    expect(new Request(url, options).redirect).toBe("manual");
     expect(new Headers(options?.headers).get("x-goog-api-key")).toBe(TEST_KEY);
     expect(options?.body).not.toContain("private neighboring text");
     expect((await account().account()).balance_units).toBe(SIGNUP_UNITS - total * PRICE);

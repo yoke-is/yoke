@@ -51,7 +51,7 @@ try {
     setMode({ kind: "settings" });
   });
 
-  const optIn = page.getByRole("switch", { name: "Google natural voice" });
+  const optIn = page.getByRole("switch", { name: "Use Google natural voice" });
   await optIn.waitFor();
   assert.equal(await optIn.isChecked(), false);
   await page.getByText(/Yoke sends the prepared reply text to Google/).waitFor();
@@ -147,6 +147,23 @@ try {
   assert.equal((await log("tts_natural")).length, beforeZero, "a fresh zero balance must not send prepared text");
   assert.equal((await log("tts_charge")).length, 1);
   console.log("Paid fallback reused the playback, partial audio played before the error, and ambiguous or insufficient outcomes did not bill twice.");
+
+  await page.evaluate(() => localStorage.setItem("yoke-mock-credit-units", "10000000"));
+  const observedRefusals = [];
+  const expectedRefusals = [
+    { kind: "stopped", message: "Everything is stopped. Resume to read a reply aloud." },
+    { kind: "ai_off", message: "AI Enabled is off on this Mac." },
+  ];
+  for (const refusal of expectedRefusals) {
+    await page.evaluate((refusal) => { window.__naturalSpeech = () => { throw refusal; }; }, refusal);
+    await start();
+    await reply.locator(".listen-notice").waitFor();
+    observedRefusals.push(await reply.locator(".listen-notice").textContent());
+  }
+  assert.deepEqual(observedRefusals, expectedRefusals.map(({ message }) => message));
+  assert.equal((await log("tts_charge")).length, 1, "native Stop and AI refusals must not fall back to paid Mac speech");
+  console.log("Natural playback kept the Global Stop and AI Enabled refusal notices.");
+
 } finally {
   await browser.close();
 }

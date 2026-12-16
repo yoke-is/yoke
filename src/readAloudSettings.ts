@@ -73,8 +73,24 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
 
   function draw() {
     const play = voicePreview();
-    element.hidden = !choices || !list.length || !play || ai?.enabled !== true;
-    if (element.hidden || !choices) return element.replaceChildren();
+    const macControls = choices && list.length && play;
+    element.hidden = ai?.enabled !== true || (!macControls && natural === null);
+    if (element.hidden) return element.replaceChildren();
+    const naturalVoice = h("input", {
+      type: "checkbox", role: "switch", "aria-describedby": "read-aloud-natural-help",
+    });
+    naturalVoice.checked = natural === true;
+    naturalVoice.disabled = savingNatural;
+    naturalVoice.onchange = () => void saveNatural(naturalVoice.checked);
+    const header = [
+      h("h2", {}, "Read aloud"),
+      ...(natural === null ? [] : [
+        h("label", { class: "check" }, naturalVoice, "Use Google natural voice"),
+        h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio after removing code blocks, full links and text that looks like a secret."),
+      ]),
+    ];
+    const status = message ? [h("p", { role: "status" }, message)] : [];
+    if (!choices || !play || !list.length) return element.replaceChildren(...header, ...status);
     const current = choices.voices[SOURCE]?.default ?? "";
     const rate = resolveSpeed(choices, "");
 
@@ -83,7 +99,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     voice.value = list.some((v) => v.id === current) ? current : "";
     voice.onchange = () => save({ kind: "voice", source: SOURCE, agent: null, voice: voice.value || null }, "voice");
     const preview = h("button", { type: "button" }, "Preview");
-    preview.onclick = () => play!(voice.value || null, rate);
+    preview.onclick = () => play(voice.value || null, rate);
 
     const speed = h("select", { "aria-label": "Default reading speed" }, ...SPEEDS.map((s) => h("option", { value: String(s) }, speedLabel(s))));
     speed.value = String(rate);
@@ -95,20 +111,8 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       draw();
     });
 
-    const naturalVoice = h("input", {
-      type: "checkbox", role: "switch", "aria-label": "Google natural voice",
-      "aria-describedby": "read-aloud-natural-help",
-    });
-    naturalVoice.checked = natural === true;
-    naturalVoice.disabled = savingNatural;
-    naturalVoice.onchange = () => void saveNatural(naturalVoice.checked);
-
     element.replaceChildren(
-      h("h2", {}, "Read aloud"),
-      ...(natural === null ? [] : [
-        h("label", { class: "check" }, naturalVoice, "Use Google natural voice"),
-        h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio after removing code blocks, full links and text that looks like a secret."),
-      ]),
+      ...header,
       h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
@@ -117,7 +121,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
         : "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
       settingsHelp("To give one agent its own voice or speed, use the ⋯ menu on its row."),
-      ...(message ? [h("p", { role: "status" }, message)] : []),
+      ...status,
     );
   }
 

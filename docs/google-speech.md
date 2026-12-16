@@ -23,8 +23,8 @@ returns HTTP 409 with `operation_closed`. It cannot restart synthesis.
 
 The relay allows 30 requests per minute per verified account, one active request
 per account and 20,000 input code points per UTC day. The shared monthly budget
-counts reserved Google-billable SSML characters. It keeps the reservation even
-when a provider failure or cancellation could still incur provider usage. The
+uses one shared counter and counts reservations for Google-billable SSML.
+Provider failure and cancellation leave that reservation counted. The
 account ledger records each audio/alignment pair just before putting it in the
 response stream and refunds remaining clips. If a stop prevents a recorded pair
 from entering the stream, settlement refunds that pair too. After an abrupt
