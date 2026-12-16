@@ -55,26 +55,29 @@ describe("the attachment viewer", () => {
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
-    for (const button of buttons.slice(2, 4)) {
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      expect(button.title).toContain("coming soon");
-      button.click();
-    }
+    expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
+    expect(buttons[3].getAttribute("aria-disabled")).toBe("true");
+    expect(buttons[3].title).toContain("coming soon");
+    buttons[3].click();
     for (const action of [copy, download, chat]) expect(action).not.toHaveBeenCalled();
 
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     expect(document.activeElement).toBe(buttons[0]);
+    viewer.querySelector("img")!.src = page(1);
     buttons[0].click();
     await flush();
     expect(copy).toHaveBeenCalledOnce();
+    expect(copy).toHaveBeenCalledWith(page(1));
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied.");
     buttons[1].click();
     await flush();
     expect(download).toHaveBeenCalledOnce();
+    expect(download).toHaveBeenCalledWith(page(1));
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image saved.");
     expect(viewer.isConnected).toBe(true);
     buttons[4].click();
     expect(chat).toHaveBeenCalledOnce();
+    expect(chat).toHaveBeenCalledWith(page(1));
     expect(viewer.isConnected).toBe(false);
   });
 

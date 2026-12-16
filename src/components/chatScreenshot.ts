@@ -1,14 +1,12 @@
-import { call, selectedProject } from "../app";
-import { withAttachments, type Attachment } from "../attachLogic";
+import { selectedProject } from "../app";
+import { PNG_URL } from "../base64";
 import { openPopover } from "../drag/popover";
+import { attachQuestionImage } from "../drag/questionImage";
 import { contextBlock } from "../drag/selection";
 import type { Project } from "../logic";
-import { isGuestIn } from "../role";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { pngViewerActions } from "./pngViewerActions";
 import { toast } from "./toast";
-
-const PNG = "data:image/png;base64,";
 
 /** Room delivery can re-encode a kept screenshot. The shared viewer saves and copies PNG. */
 async function asPng(picture: string): Promise<string> {
@@ -24,27 +22,21 @@ async function asPng(picture: string): Promise<string> {
   return canvas.toDataURL("image/png");
 }
 
-async function withScreenshot(project: Project, text: string, image: Viewed, png: string): Promise<string> {
-  // The room can shrink an image to fit its message limit. Reuse those bytes in invited Chat.
-  if (isGuestIn(project.id)) return `${text}\n\n![Screenshot](${image.picture})`;
-  const path = await call<string>("drawing_save", { png: png.slice(PNG.length) });
-  const file = await call<Attachment>("chat_attach", { id: project.id, path });
-  return withAttachments(text, [{ ...file, name: image.name }]);
-}
-
 export function openChatScreenshot(project: Project, message: string, image: Viewed, opener: () => HTMLElement | null): void {
   const display = (png: string) => {
     if (selectedProject()?.id !== project.id || !opener()?.isConnected) return;
-    openViewer({ ...image, picture: png }, opener, pngViewerActions(png, image.name, () => {
+    openViewer({ ...image, picture: png }, opener, pngViewerActions(image.name, (picture) => {
       const current = selectedProject();
       const anchor = opener();
       if (current?.id !== project.id || !anchor?.isConnected) return;
+      // The room may have compressed the original to fit its message limit.
+      const roomPicture = picture === png ? image.picture : undefined;
       const block = contextBlock([{ kind: "region", text: `${image.name} from msg-${message}` }], current.name, "screenshot");
       const popover = openPopover(current, anchor.getBoundingClientRect(), block, () => {
         document.removeEventListener("pointerdown", outside, true);
         document.removeEventListener("keydown", escape, true);
         opener()?.focus();
-      }, (text) => withScreenshot(current, text, image, png));
+      }, (text) => attachQuestionImage(current, text, image.name, picture, roomPicture), "screenshot");
       const outside = (event: PointerEvent) => {
         if (event.target instanceof Node && !popover.el.contains(event.target)) void popover.close();
       };
@@ -58,6 +50,6 @@ export function openChatScreenshot(project: Project, message: string, image: Vie
       document.addEventListener("keydown", escape, true);
     }));
   };
-  if (image.picture.startsWith(PNG)) display(image.picture);
+  if (image.picture.startsWith(PNG_URL)) display(image.picture);
   else void asPng(image.picture).then(display).catch(() => toast("Couldn't prepare the screenshot."));
 }
