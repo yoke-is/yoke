@@ -314,6 +314,11 @@ pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
     if stopped {
         return Some(Pause::Stopped);
     }
+    autonomy_pause(dir)
+}
+
+/// Autonomy that asks before medium-risk actions, or can't be read, holds staffing (`Live::paused`).
+pub fn autonomy_pause(dir: &Path) -> Option<Pause> {
     match crate::risk::load(dir) {
         Err(_) => Some(Pause::UnreadableAutonomy),
         Ok(r) if r.action_threshold() <= crate::risk::Level::Medium => Some(Pause::Autonomy),
@@ -718,7 +723,7 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
 }
 impl World for Live<'_> {
     fn paused(&self) -> bool {
-        (self.paused)() || pause(false, self.b.store().dir()).is_some()
+        (self.paused)() || autonomy_pause(self.b.store().dir()).is_some()
     }
     fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
         let projects = self
@@ -1065,6 +1070,33 @@ mod tests {
         }
         std::fs::write(dir.path().join("risk-levels.json"), "not json").unwrap();
         assert_eq!(pause(false, dir.path()), Some(Pause::UnreadableAutonomy));
+    }
+    #[test]
+    fn stopped_disabled_and_unknown_outcomes_never_start_or_retry_staffing() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: true,
+            calls: Default::default(),
+        };
+        r.tick(&w, 100).unwrap();
+        assert!(w.calls.borrow().is_empty());
+        r.set(true).unwrap();
+        w.paused.set(true);
+        r.tick(&w, 100).unwrap();
+        assert!(w.calls.borrow().is_empty());
+        w.paused.set(false);
+        assert!(r.tick(&w, 100).is_err());
+        assert_eq!(w.calls.borrow().len(), 1);
+        r.tick(&w, 1000).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
+        assert!(r.state().unwrap().pending.is_some());
+        assert!(
+            std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl"))
+                .unwrap()
+                .contains("unconfirmed")
+        );
     }
     #[test]
     fn confirmed_hire_is_logged_and_cooldown_survives_restart() {
