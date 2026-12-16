@@ -3,10 +3,12 @@
 //! rollback, kept in `thumbnails/<preview id>/<at>.png` beside the log. A thumbnail is named after
 //! the deploy it shows, so a newer deploy never shows an older page: until its own screenshot
 //! lands, or when it can't be taken, the product has none and the UI shows a placeholder.
+use crate::library::{Artifact, Library};
 use crate::site_deploy::{self, Entry};
 use crate::store::{Project, Store};
 use base64::Engine;
 use serde::Serialize;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -64,15 +66,75 @@ pub fn shoot_as_host<'a>(
 /// and the Mac runs at most one headless browser for them.
 static SHOOTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Screenshot the page a deploy or rollback that went through put live, replacing the preview's
-/// older thumbnails. A screenshot that fails leaves none, and one of a page that stopped being
-/// live while it was taken (a newer deploy, a rollback, a takedown) is dropped. The deploy is
-/// untouched either way.
-pub fn refresh(
+/// Keep a new deploy's screenshot in its Library only when the browser used the public address.
+/// A screenshot taken with the host's access grant stays in Shipped.
+pub(crate) fn refresh_preview(
+    store: &Store,
+    entry: &Entry,
+    by: &str,
+    stopped: &dyn Fn() -> bool,
+    open: &dyn Fn(&str) -> Option<String>,
+    shoot: Shoot<'_>,
+) {
+    let bare_address = Cell::new(false);
+    let open = |url: &str| {
+        let page = open(url)?;
+        bare_address.set(page == url);
+        Some(page)
+    };
+    let _ = refresh_with(
+        store,
+        entry,
+        stopped,
+        &shoot_as_host(&open, shoot),
+        |path| {
+            if entry.action != "deploy" || !bare_address.get() || stopped() {
+                return;
+            }
+            let title = entry
+                .product
+                .as_ref()
+                .map(|product| format!("{} preview screenshot", product.name));
+            let picture = Artifact::Picture {
+                path,
+                source: &entry.project,
+                title: title.as_deref().unwrap_or("Preview screenshot"),
+                limit: MAX_THUMBNAIL,
+            };
+            if let Err(error) = Library::keep_artifact(
+                store,
+                site_deploy::project_of(&entry.project),
+                picture,
+                by,
+                crate::chat::now_ms(),
+            ) {
+                eprintln!("yoke: couldn't keep the preview screenshot in the Library: {error}");
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+fn refresh(
     store: &Store,
     entry: &Entry,
     stopped: &dyn Fn() -> bool,
-    shoot: Shoot,
+    shoot: Shoot<'_>,
+) -> Option<PathBuf> {
+    refresh_with(store, entry, stopped, shoot, |_| {})
+}
+
+/// Screenshot the page a deploy or rollback that went through put live, replacing the preview's
+/// older thumbnails. A screenshot that fails leaves none, and one of a page that stopped being
+/// live while it was taken (a newer deploy, a rollback, a takedown) is dropped. The deploy is
+/// untouched either way. Run `keep` while the screenshot is still locked so that a later capture
+/// cannot replace its bytes before they are kept.
+fn refresh_with(
+    store: &Store,
+    entry: &Entry,
+    stopped: &dyn Fn() -> bool,
+    shoot: Shoot<'_>,
+    keep: impl FnOnce(&Path),
 ) -> Option<PathBuf> {
     let url = entry.url.as_deref().filter(|_| entry.ok && !stopped())?;
     let path = thumbnail_path(store, entry)?;
@@ -88,6 +150,9 @@ pub fn refresh(
         && live()
         && std::fs::rename(&part, &path).is_ok();
     prune(store, &entry.project);
+    if kept && live() {
+        keep(&path);
+    }
     kept.then_some(path)
 }
 
@@ -330,6 +395,173 @@ mod tests {
             "kitchen": {"host": "local", "name": "k"}
         }))
         .unwrap()
+    }
+
+    fn project_with_library(store: &Store) -> (String, Library) {
+        let project = store
+            .add_project(
+                "Metrics",
+                store.dir().to_str().unwrap(),
+                crate::store::KitchenRef {
+                    host: crate::store::LOCAL.into(),
+                    name: "metrics".into(),
+                },
+            )
+            .unwrap();
+        let library = Library::of(store.dir(), &project.id).unwrap();
+        (project.id, library)
+    }
+
+    #[test]
+    fn a_public_deploy_screenshot_is_kept_under_the_hosts_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let (project, library) = project_with_library(&store);
+        let url = "https://p1.workers.dev";
+        let entry = log_by(
+            &store,
+            &project,
+            "deploy",
+            &deployed(url),
+            100,
+            &Who {
+                by: Some("account@example.test".into()),
+                ..Who::default()
+            },
+        );
+        refresh_preview(
+            &store,
+            &entry,
+            "Ada",
+            &|| false,
+            &|url| Some(url.into()),
+            &writes(PNG),
+        );
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].added_by, "Ada");
+        assert_eq!(
+            library.bytes(&items[0].id).unwrap(),
+            ("image/png".into(), PNG.to_vec())
+        );
+    }
+
+    #[test]
+    fn named_previews_at_the_same_time_keep_separate_screenshots_in_one_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let (project, library) = project_with_library(&store);
+        let captures = [
+            ("docs", "Docs", b"\x89PNG\r\n\x1a\ndocs".as_slice()),
+            ("status", "Status", b"\x89PNG\r\n\x1a\nstatus".as_slice()),
+        ];
+        for (key, name, png) in captures {
+            let id = format!("{project}.{key}");
+            let url = format!("https://{key}.workers.dev");
+            let entry = log_by(
+                &store,
+                &id,
+                "deploy",
+                &deployed(&url),
+                100,
+                &Who {
+                    product: Some(site_deploy::Named {
+                        name: name.into(),
+                        folder: key.into(),
+                    }),
+                    ..Who::default()
+                },
+            );
+            refresh_preview(
+                &store,
+                &entry,
+                "Ada",
+                &|| false,
+                &|url| Some(url.into()),
+                &writes(png),
+            );
+            assert_eq!(
+                thumbnail_path(&store, &entry).unwrap(),
+                dir.path().join("thumbnails").join(id).join("100.png")
+            );
+        }
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 2);
+        for (_, name, png) in captures {
+            let title = format!("{name} preview screenshot");
+            let item = items.iter().find(|item| item.title == title).unwrap();
+            assert_eq!(library.bytes(&item.id).unwrap().1.as_slice(), png);
+        }
+    }
+
+    #[test]
+    fn granted_and_rollback_screenshots_stay_in_shipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let (project, library) = project_with_library(&store);
+        let url = "https://p1.workers.dev";
+        let granted = "https://p1.workers.dev/__yoke/access?grant=example";
+        let deploy = log(&store, &project, "deploy", &deployed(url), 100);
+        let shoot = |page: &str, out: &Path| {
+            assert_eq!(page, granted);
+            writes(PNG)(page, out)
+        };
+        refresh_preview(
+            &store,
+            &deploy,
+            "Ada",
+            &|| false,
+            &|_| Some(granted.into()),
+            &shoot,
+        );
+        assert!(thumbnail_data(&store, &project).is_some());
+        assert!(library.list().unwrap().is_empty());
+
+        let rollback = log(
+            &store,
+            &project,
+            "roll_back",
+            &Outcome::RolledBack { url: url.into() },
+            200,
+        );
+        refresh_preview(
+            &store,
+            &rollback,
+            "Ada",
+            &|| false,
+            &|url| Some(url.into()),
+            &writes(PNG),
+        );
+        assert!(thumbnail_path(&store, &rollback).unwrap().is_file());
+        assert!(library.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stopping_during_a_public_capture_prevents_keeping_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let (project, library) = project_with_library(&store);
+        let entry = log(
+            &store,
+            &project,
+            "deploy",
+            &deployed("https://p1.workers.dev"),
+            100,
+        );
+        let stopped = Cell::new(false);
+        let shoot = |page: &str, out: &Path| {
+            stopped.set(true);
+            writes(PNG)(page, out)
+        };
+        refresh_preview(
+            &store,
+            &entry,
+            "Ada",
+            &|| stopped.get(),
+            &|url| Some(url.into()),
+            &shoot,
+        );
+        assert!(library.list().unwrap().is_empty());
     }
 
     #[test]
