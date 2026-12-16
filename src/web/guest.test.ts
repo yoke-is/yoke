@@ -62,6 +62,19 @@ it('authenticates with since, resends held messages after Admit, and applies the
   const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack: { status: 'sent' } })));
   await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 }); expect((await store.rooms('A'))[0].outbox![0].ack?.status).toBe('sent'); g.stop();
 });
+it('passes over the room key the host hands to someone whose link had none', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const socket = { send: () => {}, close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm' }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await g.connect();
+  const hear = (f: object) => socket.onmessage!({ data: JSON.stringify(f) } as MessageEvent);
+  const said = seal(key, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'hello' })));
+  hear({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  hear({ type: 'ack', from: 'h', body: 'keywrap.k1.eyJ0byI6InNvbWVvbmUgZWxzZSJ9', seq: 1 });
+  hear({ type: 'event', from: 'h', body: said, seq: 2 });
+  await vi.waitFor(() => expect(Object.keys(g.record.events ?? {})).toEqual(['e1']));
+  expect(g.view().problem).toBeNull(); g.stop();
+});
 it('reads relay= while r= remains the native role hint', () => {
   const link = `${relay}/join/${room}#k=${encode(key)}&i=secret&r=viewer&relay=https://relay-staging.yoke.is`;
   expect(parseLink(link, relay, [relay, 'https://relay-staging.yoke.is']).relay).toBe('https://relay-staging.yoke.is');
