@@ -658,6 +658,14 @@ if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
 }
 
+// `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
+// "asked in chat".
+if (params.has("asked") && !thread(seed[0].id).some((e) => e.id === "01ASKED")) {
+  record(seed[0].id, { type: "sent", id: "01ASKED", at: Date.now() - 120_000, text: "Scale the countdown with how sure the transcript is.", to: seed[0].id, label: "AD" });
+  const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6");
+  if (b) b.description = "Filed from msg-01ASKED.";
+}
+
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";

@@ -11,7 +11,7 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -95,6 +95,8 @@ export interface ChatLinks {
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
   memory?: (key: string) => void;
+  /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
+  messageAuthor?: MessageAuthor;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -481,7 +483,7 @@ class Board {
     const people = accountablePeople(host, p.members);
     const chosen = this.accountable;
     const label = h("span", { class: "muted" }, "Accountable");
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
+    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, this.links.messageAuthor);
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },

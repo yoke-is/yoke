@@ -1,6 +1,7 @@
 /** Who is Accountable for a task: always a person, never an agent. The host chooses it on the task
  *  page (kept by Yoke, not bd, so agents can't change it); otherwise it comes from the task's epic,
- *  then from whoever created it when that's a person, then the project's host. */
+ *  then from whoever created it when that's a person, then from whoever wrote the chat message the
+ *  task was filed from (agents cite it as msg-<id>), then the project's host. */
 
 export interface Member {
   name: string;
@@ -21,12 +22,21 @@ export function accountablePeople(host: string, members: readonly Member[]): str
   return out;
 }
 
-export type AccountableFrom = "chosen" | "epic" | "creator" | "host";
+export type AccountableFrom = "chosen" | "epic" | "creator" | "message" | "host";
 
 interface Task {
   id: string;
   parent?: string | null;
   created_by?: string | null;
+  description?: string | null;
+}
+
+/** Who sent a chat message, by its id: a person's name, or the host. Null when it isn't a person's. */
+export type MessageAuthor = (id: string) => { name: string; host: boolean } | null;
+
+/** The chat message a task was filed from: the first msg-<id> in its description. */
+function sourceMessage(t: Task): string | null {
+  return /\bmsg-([0-9A-Za-z]+)/.exec(t.description ?? "")?.[1] ?? null;
 }
 
 /** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id. */
@@ -36,6 +46,7 @@ export function accountableFor(
   chosen: Readonly<Record<string, string>>,
   people: readonly string[],
   host: string,
+  messageAuthor: MessageAuthor = () => null,
 ): { name: string; from: AccountableFrom } {
   const person = (n: string | null | undefined) => people.find((p) => p.toLowerCase() === (n ?? "").trim().toLowerCase());
   const seen = new Set<string>();
@@ -46,17 +57,21 @@ export function accountableFor(
     const epic = t.parent ? byId.get(t.parent) : undefined;
     if (epic && !seen.has(epic.id)) {
       const up = of(epic);
-      // The host stays the host's: "from the epic" would say the epic chose them.
-      return up.from === "host" ? up : { ...up, from: "epic" };
+      // An epic that only falls back to the host leaves the task its own creator or message.
+      if (up.from !== "host") return { ...up, from: "epic" };
     }
     const creator = person(t.created_by);
-    return creator ? { name: creator, from: "creator" } : { name: host, from: "host" };
+    if (creator) return { name: creator, from: "creator" };
+    const msg = sourceMessage(t);
+    const by = msg ? messageAuthor(msg) : null;
+    const author = by ? (by.host ? host : person(by.name)) : undefined;
+    return author ? { name: author, from: "message" } : { name: host, from: "host" };
   };
   return of(b);
 }
 
 /** The picker's line for the default, saying where it comes from. */
 export function defaultLabel(a: { name: string; from: AccountableFrom }): string {
-  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "host" ? "project host" : "";
+  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "host" ? "project host" : "";
   return why ? `${a.name} (${why})` : a.name;
 }
