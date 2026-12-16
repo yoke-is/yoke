@@ -448,6 +448,12 @@ pub struct HostRoom {
     backlog_until: Option<u64>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
+    /// The app's data folder, which holds the project's Library.
+    store_dir: PathBuf,
+    /// Guests' Library asks, until their last part is in.
+    library_in: crate::library_room::Assembler,
+    /// How many more Library parts each guest may send now.
+    library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -496,6 +502,9 @@ impl HostRoom {
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
             offered: std::collections::HashMap::new(),
+            store_dir: app_dir.to_path_buf(),
+            library_in: crate::library_room::Assembler::default(),
+            library_budget: std::collections::HashMap::new(),
         })
     }
 
@@ -605,7 +614,11 @@ impl HostRoom {
                 if from == HOST || from.is_empty() {
                     return Vec::new();
                 }
-                return self.on_cursor(from, f.body.as_deref().unwrap_or(""));
+                let body = f.body.as_deref().unwrap_or("");
+                if crate::library_room::is_library(body) {
+                    return self.on_library(from, body, members);
+                }
+                return self.on_cursor(from, body);
             }
             // An error doesn't say which frame it refers to, so nothing waits on one.
             "error" => {
@@ -1013,6 +1026,147 @@ impl HostRoom {
         );
         if let Some(n) = &self.on_canvas {
             n();
+        }
+    }
+
+    /// A part of a guest's Library ask. The asker is the relay's authenticated member, checked
+    /// against the host's own record: any admitted guest may list and open items; only an Owner
+    /// or Collaborator may add, confirmed with the relay as Owner asks are.
+    fn on_library(&mut self, member: &str, body: &str, members: &dyn Members) -> Vec<Frame> {
+        use crate::library_room::{self as lr, Reply};
+        let let_in = self
+            .member(member)
+            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
+        if !let_in {
+            self.library_in.forget(member);
+            self.library_budget.remove(member);
+            return Vec::new();
+        }
+        let p = match lr::open(&self.key, Sender::Guest, &self.room.room, body) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("yoke: a Library part from room member {member:?} was refused: {e}");
+                return Vec::new();
+            }
+        };
+        let req = p.req.clone();
+        let Some(message) = self.library_in.take(member, p, std::time::Instant::now()) else {
+            return Vec::new();
+        };
+        let answer = message.and_then(|(header, payload)| {
+            let ask =
+                serde_json::from_slice(&header).map_err(|e| format!("not a Library ask: {e}"))?;
+            self.library_answer(member, ask, payload, members)
+        });
+        let (reply, payload) =
+            answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        let room = &self.room.room;
+        lr::seal(&self.key, Sender::Host, room, &req, &reply, &payload).unwrap_or_else(|error| {
+            lr::seal(
+                &self.key,
+                Sender::Host,
+                room,
+                &req,
+                &Reply::Refused { error },
+                &[],
+            )
+            .unwrap_or_default()
+        })
+    }
+
+    fn library_answer(
+        &mut self,
+        member: &str,
+        ask: crate::library_room::Ask,
+        payload: Vec<u8>,
+        members: &dyn Members,
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
+        // Charged before the work: what answering costs the host, not what the ask weighs.
+        let cost = match &ask {
+            Ask::List {} => crate::library_room::LIST_COST,
+            Ask::Get { item } => lib
+                .list()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find(|i| &i.id == item)
+                .map_or(0, |i| i.size),
+            Ask::Add { .. } => payload.len() as u64,
+        };
+        if !self
+            .library_budget
+            .entry(member.to_string())
+            .or_default()
+            .spend(std::time::Instant::now(), cost)
+        {
+            return Err(crate::library_room::TOO_MUCH.into());
+        }
+        match ask {
+            Ask::List {} => Ok((
+                Reply::Items {
+                    items: lib.list().map_err(|e| e.to_string())?,
+                },
+                Vec::new(),
+            )),
+            Ask::Get { item } => {
+                let (mime, bytes) = lib.bytes(&item).map_err(|e| e.to_string())?;
+                Ok((Reply::Content { mime }, bytes))
+            }
+            Ask::Add {
+                kind,
+                title,
+                mime,
+                url,
+            } => {
+                let may = |h: &HostRoom| {
+                    h.member(member).is_some_and(|m| {
+                        m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator)
+                    })
+                };
+                if !may(self) {
+                    return Err(VIEWER_ONLY.into());
+                }
+                // Checked with the relay's word as of now, in case they were made a Viewer since.
+                self.refresh(members).map_err(|e| {
+                    eprintln!("yoke: checking a guest's role with the relay: {e}");
+                    ROLE_UNCHECKED.to_string()
+                })?;
+                if !may(self) {
+                    return Err(VIEWER_ONLY.into());
+                }
+                let held = lib.list().map_err(|e| e.to_string())?;
+                crate::library_room::room_for_guest_add(&held, payload.len())?;
+                let by = self
+                    .member(member)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                let mut new = NewItem {
+                    kind: Some(kind),
+                    title,
+                    mime,
+                    url,
+                    ..NewItem::default()
+                };
+                match kind {
+                    Kind::Url => {}
+                    Kind::Text => {
+                        new.text = Some(
+                            String::from_utf8(payload)
+                                .map_err(|_| "That text isn't readable.".to_string())?,
+                        )
+                    }
+                    Kind::File | Kind::Audio => {
+                        use base64::Engine;
+                        new.data = Some(base64::engine::general_purpose::STANDARD.encode(payload))
+                    }
+                }
+                let item = lib
+                    .add(new, &by, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Added { item }, Vec::new()))
+            }
         }
     }
 

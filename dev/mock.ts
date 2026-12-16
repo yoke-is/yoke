@@ -824,7 +824,10 @@ mockIPC(async (cmd, args) => {
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
-  if (cmd.startsWith("library_")) return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320) });
+  if (cmd.startsWith("library_")) {
+    const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
+    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+  }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
