@@ -765,8 +765,8 @@ const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
-/// What an Away copy says: without the markers for Yoke, which stand at its start, after a review
-/// notice or on lines of their own, as Chat leaves them out. A marker quoted in a code block stays.
+/// What an Away copy says: without the markers for Yoke, which agents write at its start or on
+/// lines of their own (after a review notice, say). A marker quoted in a code block stays.
 fn copy_text(text: &str) -> Cow<'_, str> {
     let rest = feedback_markers(text).2;
     let mut fence: Option<&str> = None;
@@ -797,7 +797,7 @@ fn copy_text(text: &str) -> Cow<'_, str> {
     while out.contains("\n\n\n") {
         out = out.replace("\n\n\n", "\n\n");
     }
-    out.into()
+    out.trim().to_string().into()
 }
 
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
@@ -1770,6 +1770,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let example = format!("Mark an ask with:\n\n```\n{ask}\n```");
         assert_eq!(copy_text(&example), example);
         assert_eq!(copy_text("Plain."), "Plain.");
+        assert_eq!(copy_text(&format!("Ship it?\n\n{ask}\n")), "Ship it?");
     }
 
     #[test]
