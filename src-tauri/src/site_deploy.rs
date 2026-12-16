@@ -784,8 +784,11 @@ pub fn unlisted_while_quiet(
     write: &std::sync::Mutex<()>,
     read: impl FnOnce() -> Option<Vec<Hosted>>,
 ) -> Vec<Hosted> {
-    let Ok(_quiet) = write.try_lock() else {
-        return Vec::new();
+    // A deploy that panicked leaves the lock poisoned but nothing in flight.
+    let _quiet = match write.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
     };
     read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
 }

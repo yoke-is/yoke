@@ -1856,6 +1856,7 @@ async fn site_take_down(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
+    unlisted: Option<bool>,
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -1865,6 +1866,14 @@ async fn site_take_down(
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
             return Err(err);
+        }
+        // Pressed on a preview listed as missing from this Mac: a deploy since then may have
+        // logged it, and this would take down what was just deployed.
+        if unlisted == Some(true) && site_deploy::live(b.store(), &id).is_some() {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message: "This preview is on this Mac's list now. Refresh to see it.".into(),
+            });
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(

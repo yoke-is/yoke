@@ -211,7 +211,7 @@ async function takeDownUnlisted(state: Preview, id: string) {
   removals.set(id, removal);
   render();
   try {
-    const entry = await call<DeployEntry>("site_take_down", { id });
+    const entry = await call<DeployEntry>("site_take_down", { id, unlisted: true });
     if (!entry.ok) removal.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       removals.delete(id);
@@ -219,19 +219,20 @@ async function takeDownUnlisted(state: Preview, id: string) {
     }
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    removal.error = err?.kind === "stopped" && err.message ? err.message : "That didn't go through. Try again.";
+    removal.error = (err?.kind === "stopped" || err?.kind === "invalid") && err.message ? err.message : "That didn't go through. Try again.";
   } finally { removal.busy = false; render(); }
 }
 
 /** Kept apart from loading so it renders without a backend. */
-export function unlistedSection(projectId: string, preview: Unlisted, removal: Removal | undefined, takeDown: () => void): HTMLElement {
+export function unlistedSection(projectId: string, preview: Unlisted, removal: Removal | undefined, takeDown: () => void, waiting = false): HTMLElement {
   const own = preview.id === projectId;
   const title = own ? "Preview missing from this Mac" : "Product missing from this Mac";
   const address = preview.url?.replace(/^https:\/\//, "");
   const link = preview.url && address ? h("a", { href: preview.url, class: "deploy-live" }, address) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: preview.url }).catch(() => {}); });
   const down = button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down");
-  down.disabled = !!removal?.busy;
+  // While the project deploys, it may be deploying this very preview.
+  down.disabled = !!removal?.busy || waiting;
   const line = packLine(preview, true);
   return h("section", { class: "deploy-note deploy-preview deploy-unlisted", "aria-label": address ? `${title}: ${address}` : title },
     h("h3", {}, title),
@@ -249,7 +250,8 @@ export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement
   if (!first) return null;
   return h("div", {}, first,
     ...products.map(({ id, name }) => productSection(id, previewFor(id), name, checks)),
-    ...(state.value?.unlisted ?? []).map(u => unlistedSection(p.id, u, removals.get(u.id), () => void takeDownUnlisted(state, u.id))),
+    ...(state.value?.unlisted ?? []).map(u => unlistedSection(p.id, u, removals.get(u.id), () => void takeDownUnlisted(state, u.id),
+      !!state.busy || !!state.loading || !!drafts.get(p.id)?.busy)),
     state.value?.local ? addProduct(p, state) : null);
 }
 
