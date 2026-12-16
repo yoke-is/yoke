@@ -981,8 +981,31 @@ pub fn delete_account(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Sign this process in as `name` with `token`, keeping the Keychain out of it: for a test that
+    /// has a process of its own, since the session is the whole process's.
+    pub(crate) fn sign_in_as(name: &str, token: &str) {
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "client_yoke".into(),
+        };
+        let mut a = Auth::new(nowhere, Box::new(Mem::default()));
+        a.access = Some(Access {
+            token: token.into(),
+            renew_at: SystemTime::now() + Duration::from_secs(3600),
+        });
+        a.person = Some(Person {
+            user_id: sub_claim(token).unwrap(),
+            name: name.into(),
+            email: String::new(),
+            photo: None,
+            org: org_claim(token),
+            org_name: None,
+        });
+        *AUTH.lock().unwrap() = Some(a);
+    }
 
     #[test]
     fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {

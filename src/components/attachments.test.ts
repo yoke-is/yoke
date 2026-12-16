@@ -542,7 +542,7 @@ describe("composer attachments", () => {
   it("aren't offered in a guest's window", () => {
     const b = icons();
     app.state.role = "guest";
-    at.syncAttachIcons(b);
+    at.syncAttachIcons(b, here as never);
     expect(b.every((x) => x.hidden)).toBe(true);
   });
 

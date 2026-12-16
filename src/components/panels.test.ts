@@ -686,8 +686,11 @@ describe("remote agents", () => {
     // Messaging works as before: it opens the agent's own chat.
     click(r.querySelector("button.name"));
     expect(app.select).toHaveBeenCalledWith("ph");
-    // Its own panel doesn't list it under Remote.
+    // Its own panel doesn't list it under Remote, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-group")).toBeNull();
+    Object.assign(app.state, { joined: { room: "p" } });
+    expect(agentsPanel(p as never).querySelector(".remote-group")).toBeNull();
+    Object.assign(app.state, { joined: null });
   });
 
   it("puts a monitor icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {

@@ -73,7 +73,7 @@ const MIN_HOLD_MS = 300;
 /** Keys that move the caret or selection without typing: they pause the countdown like typing. */
 const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
-const localPrefs: Prefs = {
+export const localPrefs: Prefs = {
   get: (k) => {
     try {
       return localStorage.getItem(k);

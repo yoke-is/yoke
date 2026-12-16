@@ -13,6 +13,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
+import { isGuestIn } from "../role";
 import { ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
@@ -48,7 +49,7 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role === "guest") {
+    if (isGuestIn(p.id)) {
       // The host's tickets stay the host's: the room's agents name each task by its bead,
       // and the Board the room shares has the bead's title.
       const last = beadsReadFor.get(p.id);
@@ -80,7 +81,7 @@ export function agentsPanel(p: Project): HTMLElement {
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = state.role === "guest" ? null : agentChatLogButton(p);
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p);
   return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p), remoteGroup(p, remoteAgentRow));
 }
 
@@ -92,6 +93,7 @@ export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
 
 function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const r = agentRow(a);
+  const guest = isGuestIn(p.id);
   const kind = kindOf(a.backend);
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
@@ -106,10 +108,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const watchable = state.role !== "guest" && !remote;
+  const watchable = !guest && !remote;
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -128,8 +130,8 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
-  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
-  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const tone = agentTone(a);
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   const status = !opened && tone === "ok"
@@ -141,7 +143,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
-  const host = state.role !== "guest" && !sous && !remote;
+  const host = !guest && !sous && !remote;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
@@ -268,7 +270,7 @@ function roleText(text: string): HTMLElement {
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
-  if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
+  if (isGuestIn(p.id)) return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);
   pencil.classList.add("pencil");

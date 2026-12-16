@@ -114,11 +114,9 @@ it("an open remote cook reads no live screen and offers no actions that run on i
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "agent_peek")).toHaveLength(0);
 });
 
-it("a guest sees remote cooks' names but can't rename them", async () => {
+it("lists no remote cooks in someone else's project: they aren't its agents", async () => {
   app.state.role = "guest";
-  const el = await view();
-  expect(el.querySelector('.remote-cook[data-cook="ph-1"] button.name')).toBeNull();
-  expect(el.querySelector('.remote-cook[data-cook="ph-1"] .name')?.textContent).toBe('ph-1');
+  expect(await view()).toBeNull();
 });
 
 it("updates membership and states from a new bridge snapshot without showing stale cooks", async () => {

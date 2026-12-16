@@ -235,6 +235,27 @@ it("never reads a guest's replies automatically", async () => {
   expect(cmds()).not.toContain("tts_charge"); expect(spoken()).toHaveLength(0);
 });
 
+it("on a Mac that hosts, reads its own project's replies and not those in one it joined", async () => {
+  Object.assign(app.state, { joined: { room: "p" } });
+  try {
+    const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
+    mod.readNewReply("p:theirs", Date.now() + 1, "theirs", () => body("Theirs.")); await flush();
+    // Nor does it say why it can't, which is about this Mac's credits.
+    status = { ...ON, active: false, balance_units: 0 }; statusChanged(); await flush();
+    expect(document.querySelector(".speak-refusal")).toBeNull();
+    expect(cmds()).not.toContain("tts_charge");
+    mod.chatHidden();
+    statusChanged(); await flush();
+    expect(document.querySelector(".speak-refusal")).toBeNull();
+    status = ON; statusChanged(); await flush();
+    mod.chatShown("own", false); mod.chatShown("own", true);
+    mod.readNewReply("own:reply", Date.now() + 1, "reply", () => body("Ours.")); await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Ours."]);
+  } finally {
+    Object.assign(app.state, { joined: null });
+  }
+});
+
 it("shows the player's charge refusal visibly without repeating its announcement", async () => {
   const mod = await load(); (await import("../speech/playback")).setSpeakMode(true); charge = { status: "no_credits" };
   mod.readNewReply("p:refused", Date.now() + 1, "refused", () => body("Refused.")); await flush();

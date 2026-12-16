@@ -1,7 +1,8 @@
-//! The guest's side of a room (multiplayer, spec §6). A guest's Mac runs no
-//! tools: its one project is the host's room, drawn from the frames the host
+//! The guest's side of a room (multiplayer, spec §6). This Mac runs no tools for
+//! a joined project: it is the host's room, drawn from the frames the host
 //! broadcasts (thread events, beads and agents snapshots), and its messages go
-//! out as sealed `send` frames that the host turns into tickets.
+//! out as sealed `send` frames that the host turns into tickets. A Mac that hosts
+//! projects of its own goes on hosting them; one that only joins runs no tools at all.
 //!
 //! Messages wait in a disk-backed outbox until the host acks them, so one typed
 //! while offline survives a quit and goes when the room is reachable again.
@@ -36,7 +37,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
-/// What this copy of Yoke is: a host, a guest in a room, or not chosen yet.
+/// What this copy of Yoke is: a host, which may be a guest in one project too (`Guest::mode_in`),
+/// only a guest in a room, or not chosen yet.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -45,13 +47,13 @@ pub enum Mode {
     Fresh,
 }
 
-/// A joined room makes a guest. Otherwise an earlier "Host a room", or a
-/// project list from before guests existed, makes a host.
+/// An earlier "Host a room", or a project list from before guests existed, makes a
+/// host, whatever room it joined since. Otherwise a joined room makes a guest.
 pub fn launch_mode(dir: &Path) -> Mode {
-    if dir.join(FILE).exists() {
-        Mode::Guest
-    } else if dir.join("mode").exists() || dir.join("projects.json").exists() {
+    if dir.join("mode").exists() || dir.join("projects.json").exists() {
         Mode::Host
+    } else if dir.join(FILE).exists() {
+        Mode::Guest
     } else {
         Mode::Fresh
     }
@@ -1492,7 +1494,7 @@ impl GuestRoom {
             .collect()
     }
 
-    /// The room as the window's one project.
+    /// The room as a project in the window's list.
     pub fn project(&self) -> Project {
         let shared = self
             .j
@@ -1789,6 +1791,8 @@ pub struct Guest {
     dir: PathBuf,
     mode: Mutex<Mode>,
     live: Mutex<Option<Live>>,
+    /// The joined room's id, apart from `live`, whose lock waits while the room is busy.
+    room: Mutex<Option<String>>,
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     canvas_notify: Mutex<Option<crate::room::CanvasNotify>>,
     /// Set by the global stop: disconnected, not left; the room, its key and the outbox stay.
@@ -1804,6 +1808,7 @@ impl Guest {
             dir,
             mode: Mutex::new(mode),
             live: Mutex::new(None),
+            room: Mutex::new(None),
             notify: Mutex::new(None),
             canvas_notify: Mutex::new(None),
             halted: AtomicBool::new(false),
@@ -1815,14 +1820,44 @@ impl Guest {
         *self.mode.lock().unwrap()
     }
 
-    /// Host on this Mac. Refused while in a room; a saved room that couldn't be
-    /// read is set aside first.
-    pub fn choose_host(&self) -> Result<(), String> {
-        if self.live.lock().unwrap().is_some() {
-            return Err("Leave the project first.".into());
+    /// What this Mac is in project `id`: a guest in the one it joined, and anywhere else what
+    /// `mode` says.
+    pub fn mode_in(&self, id: &str) -> Mode {
+        if self.room.lock().unwrap().as_deref() == Some(id) {
+            Mode::Guest
+        } else {
+            self.mode()
         }
+    }
+
+    /// Whether this Mac hosts project `id`. An empty id names none, so it counts only while no
+    /// project is joined: it could be that one.
+    pub fn hosts(&self, id: &str) -> bool {
+        let room = self.room.lock().unwrap();
+        let theirs = room.as_deref().is_some_and(|r| id.is_empty() || id == r);
+        !theirs && self.mode() == Mode::Host
+    }
+
+    /// Whether a command's arguments name the joined project: its id, whole, is one of them, or a
+    /// value or a key inside one. An id within longer text isn't found: people write and paste those.
+    pub fn names_joined(&self, args: &serde_json::Value) -> bool {
+        fn has(v: &serde_json::Value, id: &str) -> bool {
+            match v {
+                serde_json::Value::String(s) => s == id,
+                serde_json::Value::Array(vs) => vs.iter().any(|v| has(v, id)),
+                serde_json::Value::Object(vs) => vs.iter().any(|(k, v)| k == id || has(v, id)),
+                _ => false,
+            }
+        }
+        let room = self.room.lock().unwrap();
+        room.as_deref().is_some_and(|id| has(args, id))
+    }
+
+    /// Host on this Mac, next to the joined room if there is one; a saved room that
+    /// couldn't be read is set aside first.
+    pub fn choose_host(&self) -> Result<(), String> {
         let saved = self.dir.join(FILE);
-        if saved.exists() {
+        if self.live.lock().unwrap().is_none() && saved.exists() {
             std::fs::rename(&saved, self.dir.join("guest.unreadable.json"))
                 .map_err(|e| e.to_string())?;
         }
@@ -1861,6 +1896,7 @@ impl Guest {
         if let Some(n) = self.canvas_notify.lock().unwrap().clone() {
             r.on_canvas = Some(n);
         }
+        let id = r.j.room.clone();
         let room = Arc::new(Mutex::new(r));
         let stop = Arc::new(AtomicBool::new(false));
         let notify = self.notify.lock().unwrap().clone();
@@ -1883,16 +1919,16 @@ impl Guest {
         if let Some((_, old)) = live.replace((room, stop)) {
             old.store(true, Ordering::Relaxed);
         }
+        // Under `live`'s lock, so leaving can't clear it before it is set.
+        *self.room.lock().unwrap() = Some(id);
         drop(live);
-        *self.mode.lock().unwrap() = Mode::Guest;
+        let mut mode = self.mode.lock().unwrap();
+        if *mode != Mode::Host {
+            *mode = Mode::Guest;
+        }
     }
 
     pub fn join(&self, link: &str, name: &str) -> Result<GuestView, String> {
-        if self.mode() == Mode::Host {
-            return Err(
-                "This Yoke hosts projects; join a project from another Mac or user.".into(),
-            );
-        }
         if self.live.lock().unwrap().is_some() {
             return Err("Leave this project before joining another.".into());
         }
@@ -1918,6 +1954,7 @@ impl Guest {
     fn leave_with(&self, token: crate::relay::Token) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
+            *self.room.lock().unwrap() = None;
             let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
             r.close().map_err(|e| e.to_string())?;
             if !self.halted.load(Ordering::SeqCst) {
@@ -1965,16 +2002,16 @@ impl Guest {
     }
 
     /// Canvas parts from the host since the last call.
-    pub fn take_canvas(&self) -> CanvasTake {
-        self.with("", |r| r.take_canvas()).unwrap_or_default()
+    pub fn take_canvas(&self, room: &str) -> CanvasTake {
+        self.with(room, |r| r.take_canvas()).unwrap_or_default()
     }
 
-    pub fn send_canvas(&self, parts: &[Part]) -> Result<(), String> {
-        self.with("", |r| r.queue_canvas(parts))?
+    pub fn send_canvas(&self, room: &str, parts: &[Part]) -> Result<(), String> {
+        self.with(room, |r| r.queue_canvas(parts))?
     }
 
-    pub fn send_cursor(&self, c: &Cursor) -> Result<(), String> {
-        self.with("", |r| r.queue_cursor(c))?
+    pub fn send_cursor(&self, room: &str, c: &Cursor) -> Result<(), String> {
+        self.with(room, |r| r.queue_cursor(c))?
     }
 
     /// Queue `text` for the host: to its agent `cook` when given, else to the Concierge.
@@ -2046,20 +2083,21 @@ impl Guest {
     }
 
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
-    pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
-        self.wait_for(ask, wait).map_err(|e| e.into_text(NO_ANSWER))
+    pub fn ask_host(&self, room: &str, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
+        self.wait_for(room, ask, wait)
+            .map_err(|e| e.into_text(NO_ANSWER))
     }
 
-    fn wait_for(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
+    fn wait_for(&self, room: &str, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
         let id = self
-            .with("", |r| r.ask(ask))
+            .with(room, |r| r.ask(ask))
             .and_then(|r| r)
             .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
             // Once sent, a failed read (the room left mid-wait) doesn't say the host didn't do it.
             if let Some(a) = self
-                .with("", |r| r.answer(&id))
+                .with(room, |r| r.answer(&id))
                 .map_err(|_| AskFailed::NoAnswer)?
             {
                 return a.map_err(AskFailed::Said);
@@ -2067,11 +2105,11 @@ impl Guest {
             // Stop ends the wait; the host may still have done it, as when it doesn't answer. An
             // answer already here is read first, above.
             if self.halted.load(Ordering::SeqCst) {
-                let _ = self.with("", |r| r.forget_ask(&id));
+                let _ = self.with(room, |r| r.forget_ask(&id));
                 return Err(AskFailed::NoAnswer);
             }
             if Instant::now() >= until {
-                let _ = self.with("", |r| r.forget_ask(&id));
+                let _ = self.with(room, |r| r.forget_ask(&id));
                 return Err(AskFailed::NoAnswer);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -2080,8 +2118,13 @@ impl Guest {
 
     /// A single-use invite link for `role`, made by the host's app for this Owner, naming the
     /// project `name` for the join page.
-    pub fn invite(&self, role: crate::room::RoomRole, name: &str) -> Result<String, String> {
-        match self.ask_host(OwnerAsk::Invite { role }, ASK_WAIT)? {
+    pub fn invite(
+        &self,
+        room: &str,
+        role: crate::room::RoomRole,
+        name: &str,
+    ) -> Result<String, String> {
+        match self.ask_host(room, OwnerAsk::Invite { role }, ASK_WAIT)? {
             Answer::Link(l) => Ok(crate::room::invite_link_named(l, name)),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -2089,18 +2132,24 @@ impl Guest {
 
     /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
     /// their role and every steer rule, and records them as its author. The steer as recorded.
-    pub fn steer(&self, cook: &str, text: &str) -> Result<Event, String> {
-        self.steer_within(cook, text, ASK_WAIT)
+    pub fn steer(&self, room: &str, cook: &str, text: &str) -> Result<Event, String> {
+        self.steer_within(room, cook, text, ASK_WAIT)
     }
 
-    fn steer_within(&self, cook: &str, text: &str, wait: Duration) -> Result<Event, String> {
+    fn steer_within(
+        &self,
+        room: &str,
+        cook: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<Event, String> {
         let ask = OwnerAsk::Steer {
             cook: cook.into(),
             text: text.into(),
         };
         // An unanswered steer may still have been typed: a resend could type it twice.
         let answer = self
-            .wait_for(ask, wait)
+            .wait_for(room, ask, wait)
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
@@ -2118,6 +2167,7 @@ impl Guest {
     /// it could take away a change made since.
     pub fn set_accountable(
         &self,
+        room: &str,
         bead: &str,
         name: &str,
         expect: Option<&str>,
@@ -2133,14 +2183,14 @@ impl Guest {
             version,
         };
         let undo = version.is_some();
-        let answer = match self.ask_host(ask(expect, version), ASK_WAIT) {
+        let answer = match self.ask_host(room, ask(expect, version), ASK_WAIT) {
             Err(e) => match old_host_retry(&e, expect.is_some() || undo, undo) {
                 OldHost::No => return Err(e),
                 OldHost::Undo => return Err(ACCOUNTABLE_UNDO_OLD_HOST.into()),
                 OldHost::AskPlain if self.halted.load(Ordering::SeqCst) => {
                     return Err(ACCOUNTABLE_STOPPED.into())
                 }
-                OldHost::AskPlain => self.ask_host(ask(None, None), ASK_WAIT)?,
+                OldHost::AskPlain => self.ask_host(room, ask(None, None), ASK_WAIT)?,
             },
             Ok(a) => a,
         };
@@ -2152,7 +2202,7 @@ impl Guest {
                 version,
             } if done == bead => {
                 // Shown at once, not put back by the snapshot from before the change.
-                let _ = self.with("", |r| r.note_accountable(bead, after.as_deref()));
+                let _ = self.with(room, |r| r.note_accountable(bead, after.as_deref()));
                 Ok(Some(crate::accountable::Changed {
                     before,
                     after,
@@ -2161,7 +2211,7 @@ impl Guest {
             }
             Answer::Accountable(chosen) => {
                 let after = chosen.get(bead).map(String::as_str);
-                let _ = self.with("", |r| r.note_accountable(bead, after));
+                let _ = self.with(room, |r| r.note_accountable(bead, after));
                 Ok(None)
             }
             _ => Err(OTHER_ANSWER.into()),
@@ -2169,14 +2219,14 @@ impl Guest {
     }
 
     /// The room's members as the host knows them, after this Owner's `ask` (list, admit, remove).
-    pub fn members(&self, ask: OwnerAsk) -> Result<Vec<crate::room::Member>, String> {
+    pub fn members(&self, room: &str, ask: OwnerAsk) -> Result<Vec<crate::room::Member>, String> {
         if !matches!(
             ask,
             OwnerAsk::Members | OwnerAsk::Admit { .. } | OwnerAsk::Remove { .. }
         ) {
             return Err("not a members ask".into());
         }
-        match self.ask_host(ask, ASK_WAIT)? {
+        match self.ask_host(room, ask, ASK_WAIT)? {
             Answer::Members(m) => Ok(m),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -2185,14 +2235,19 @@ impl Guest {
     /// The host's secret links after this Owner's `ask` (list, make one, revoke one), each
     /// naming the project `name` for the join page. Each url carries the room key: show it,
     /// never log it.
-    pub fn links(&self, ask: OwnerAsk, name: &str) -> Result<Vec<crate::room::LinkView>, String> {
+    pub fn links(
+        &self,
+        room: &str,
+        ask: OwnerAsk,
+        name: &str,
+    ) -> Result<Vec<crate::room::LinkView>, String> {
         if !matches!(
             ask,
             OwnerAsk::Links | OwnerAsk::Link { .. } | OwnerAsk::RevokeLink { .. }
         ) {
             return Err("not a links ask".into());
         }
-        match self.ask_host(ask, ASK_WAIT)? {
+        match self.ask_host(room, ask, ASK_WAIT)? {
             Answer::Links(ls) => Ok(ls.into_iter().map(|l| l.named(name)).collect()),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -2245,12 +2300,12 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
 
-    const ROOM: &str = "0123456789abcdef0123456789abcdef";
+    pub(crate) const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
     struct FakeRelay;
     impl Redeem for FakeRelay {
@@ -4318,6 +4373,230 @@ mod tests {
         gt.join().unwrap();
     }
 
+    /// Two people, each on a Mac that hosts a project, open each other's Owner invite, through a
+    /// running relay: the app's own `Rooms` and `Guest`, in one process each with a home folder and
+    /// sign-in of its own, and a stand-in for the swarm. Run it as `through_a_live_relay` is, e.g.
+    /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 YOKE_TEST_HOST_TOKEN=… YOKE_TEST_GUEST_TOKEN=… \
+    ///  cargo test -- --ignored --nocapture two_macs_that_host`
+    #[test]
+    #[ignore]
+    fn two_macs_that_host_join_each_others_projects_through_a_live_relay() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        if let Ok(me) = std::env::var("YOKE_TEST_ME") {
+            crate::auth::tests::sign_in_as(&me, &var("YOKE_TEST_TOKEN"));
+            let meet = PathBuf::from(var("YOKE_TEST_MEET"));
+            return match me.as_str() {
+                "Hana" => hosts_and_joins("Hana", "Rocket", "Gus", "Harbor", &meet),
+                _ => hosts_and_joins("Gus", "Harbor", "Hana", "Rocket", &meet),
+            };
+        }
+        let d = tempfile::tempdir().unwrap();
+        let mac = |me: &str, token: &str| {
+            let home = d.path().join(me);
+            std::fs::create_dir(&home).unwrap();
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--nocapture", "--exact"])
+                .arg("guest::tests::two_macs_that_host_join_each_others_projects_through_a_live_relay")
+                .env("HOME", &home)
+                .env("TMPDIR", &home)
+                .env("YOKE_DATA_DIR", home.join("app"))
+                .env("YOKE_RELAY", var("YOKE_TEST_RELAY"))
+                .env("YOKE_TEST_ME", me)
+                .env("YOKE_TEST_TOKEN", var(token))
+                .env("YOKE_TEST_MEET", d.path())
+                .spawn()
+                .unwrap()
+        };
+        let (mut hana, mut gus) = (
+            mac("Hana", "YOKE_TEST_HOST_TOKEN"),
+            mac("Gus", "YOKE_TEST_GUEST_TOKEN"),
+        );
+        assert!(hana.wait().unwrap().success() & gus.wait().unwrap().success());
+    }
+
+    /// One of those two Macs: `me` hosts `project`, joins `other`'s `theirs`, and starts Yoke again.
+    /// Gus then leaves, and goes on hosting Hana. They meet in files in `meet`, under their first names.
+    fn hosts_and_joins(me: &str, project: &str, other: &str, theirs: &str, meet: &Path) {
+        use crate::chat::Threads;
+        use crate::rooms::Rooms;
+        use crate::stop::Halt;
+        let done = |what: &str| eprintln!("{me}: {what}");
+        let tell = |what: &str, text: &str| {
+            let part = meet.join(format!("{me}.part"));
+            std::fs::write(&part, text).unwrap();
+            std::fs::rename(part, meet.join(format!("{me}.{what}"))).unwrap();
+        };
+        let hear = |what: &str| {
+            let file = meet.join(format!("{other}.{what}"));
+            wait_for(&format!("{other}'s {what}"), 120, || file.exists());
+            std::fs::read_to_string(file).unwrap()
+        };
+
+        let crate::bridge::tests::Rig { dir: tools, bridge } = crate::bridge::tests::Rig::new();
+        let bridge = Arc::new(bridge);
+        let folder = tools.path().join("work");
+        std::fs::create_dir(&folder).unwrap();
+        let own = bridge
+            .store()
+            .add_project(
+                project,
+                folder.to_str().unwrap(),
+                KitchenRef {
+                    host: "local".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        // Its agents answer each ticket in the file the ticket names.
+        std::fs::write(
+            tools.path().join("ticket-hook"),
+            format!(
+                r#"id=$(printf '%s' "$*" | sed -n 's|.*~/.yoke/replies/\([0-9A-Za-z]*\)\.md.*|\1|p' | head -n 1)
+mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/.yoke/replies/$id.md"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            tools.path().join("list.json"),
+            format!(
+                r#"[{{"id":"b-1","title":"{project}'s task","status":"open","issue_type":"task"}}]"#
+            ),
+        )
+        .unwrap();
+        let dir = bridge.store().dir().to_path_buf();
+        let launch = || {
+            let threads = Arc::new(Threads::new(&dir));
+            let guest = Guest::new(dir.clone());
+            assert_eq!(guest.mode(), Mode::Host, "what it is at launch");
+            let rooms = Rooms::new(dir.clone(), Arc::clone(&bridge), Arc::clone(&threads));
+            rooms.start_saved(Arc::new(|_| {}), Arc::new(|_| {}));
+            guest.start(Arc::new(|| {}), Arc::new(|| {}));
+            (guest, rooms, threads)
+        };
+        let online =
+            |rooms: &Rooms| wait_for("its own room", 60, || rooms.view(&own.id).unwrap().online);
+        // What its own project's thread, and the joined one's, hold from and for whom.
+        let wrote = |thread: &[Event], text: &str| {
+            thread.iter().any(
+                |e| matches!(e, Event::Sent { text: t, author, .. } if t == text && author.name.starts_with(other)),
+            )
+        };
+        let answered = |thread: &[Event], by: &str| {
+            let by = format!("{by}'s agents are on it.");
+            thread
+                .iter()
+                .filter(|e| matches!(e, Event::Reply { text, .. } if text.trim() == by))
+                .count()
+        };
+
+        let (guest, rooms, threads) = launch();
+        rooms.create(&own.id).unwrap();
+        online(&rooms);
+        let link = if me == "Hana" {
+            rooms
+                .link(&own.id, RoomRole::Owner)
+                .unwrap()
+                .named(project)
+                .url
+        } else {
+            rooms
+                .invite(&own.id, None, None, RoomRole::Owner, Some(project))
+                .unwrap()
+        };
+        tell("link", &link);
+        let room = guest.join(&hear("link"), me).unwrap().room;
+        let is = |g: &Guest| (g.mode(), g.mode_in(&own.id), g.mode_in(&room));
+        assert_eq!(is(&guest), (Mode::Host, Mode::Host, Mode::Guest));
+        done("opened the invite, and still hosts");
+
+        // Each lets in whoever is waiting, as the Admit button does, until both see the other's project.
+        let admit_waiting = || {
+            let members = rooms.view(&own.id).unwrap().members;
+            for m in members.iter().filter(|m| !m.admitted) {
+                let admitted = rooms.with(&own.id, |h, sous, api| {
+                    let (frames, done) = h.admit(&m.id, sous, api);
+                    (done, frames)
+                });
+                admitted.unwrap();
+            }
+        };
+        let opened = || {
+            guest.with(&room, |r| {
+                r.j.admitted && r.j.access == RoomRole::Owner && r.has_beads()
+            })
+        };
+        wait_for("the shared project", 90, || {
+            admit_waiting();
+            if opened() == Ok(true) {
+                tell("in", "");
+            }
+            opened() == Ok(true) && meet.join(format!("{other}.in")).exists()
+        });
+        assert_eq!(guest.projects()[0].name, theirs);
+        assert_eq!(
+            bridge.store().load_projects().unwrap().unwrap(),
+            std::slice::from_ref(&own)
+        );
+        done("sees the shared project next to its own");
+
+        // Each writes in the other's project, whose agents answer there and nowhere else.
+        let talk = |guest: &Guest, threads: &Threads, times: usize| {
+            let (say, heard) = (format!("{me} {times}"), format!("{other} {times}"));
+            guest.send(&room, &say, None, None).unwrap();
+            let joined = || guest.with(&room, |r| r.thread()).unwrap();
+            wait_for("an answer in the joined project", 90, || {
+                answered(&joined(), theirs) == times
+            });
+            wait_for("the other's message, answered", 90, || {
+                let t = threads.load(&own.id).unwrap();
+                wrote(&t, &heard) && answered(&t, project) == times
+            });
+            assert_eq!(answered(&joined(), project), 0);
+            assert_eq!(answered(&threads.load(&own.id).unwrap(), theirs), 0);
+        };
+        talk(&guest, &threads, 1);
+        done("was answered in the shared project, and its own answered its guest");
+        tell("talked", "");
+        hear("talked");
+
+        // Yoke quits and starts again.
+        guest.halt();
+        rooms.halt();
+        guest.settle();
+        rooms.settle();
+        drop((guest, rooms, threads));
+        let (guest, rooms, threads) = launch();
+        assert_eq!(is(&guest), (Mode::Host, Mode::Host, Mode::Guest));
+        online(&rooms);
+        talk(&guest, &threads, 2);
+        done("has both after starting again");
+        tell("again", "");
+        hear("again");
+
+        if me == "Gus" {
+            guest.leave().unwrap();
+            assert_eq!((guest.mode(), guest.projects().len()), (Mode::Host, 0));
+            tell("left", "");
+            wait_for("a guest's message after leaving", 90, || {
+                wrote(&threads.load(&own.id).unwrap(), "Hana 3")
+            });
+            hear("answered");
+            done("left, and its own project goes on");
+        } else {
+            hear("left");
+            guest.send(&room, "Hana 3", None, None).unwrap();
+            wait_for("an answer from someone who left hers", 90, || {
+                answered(&guest.with(&room, |r| r.thread()).unwrap(), theirs) == 3
+            });
+            tell("answered", "");
+        }
+        for h in [&guest as &dyn Halt, &rooms] {
+            h.halt();
+            h.settle();
+        }
+    }
+
     #[test]
     fn a_left_room_stays_forgotten_and_plain_http_stays_local() {
         let d = tempfile::tempdir().unwrap();
@@ -4973,7 +5252,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_room_in_a_folder_that_also_hosts_goes_back_to_host() {
+    fn leaving_a_room_tells_the_relay_and_keeps_hosting() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut room) = pair(d.path());
         let (base, t) = http_once(200, "{}");
@@ -4981,7 +5260,7 @@ mod tests {
         let dir = d.path().join("guest");
         choose_host(&dir).unwrap();
         let g = Guest::new(dir);
-        assert_eq!(g.mode(), Mode::Guest, "the joined room outranks hosting");
+        assert_eq!(g.mode(), Mode::Host);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
@@ -5005,29 +5284,26 @@ mod tests {
     }
 
     #[test]
-    fn a_hosting_mac_refuses_an_invite_and_joins_nothing() {
+    fn an_invalid_invite_leaves_the_host_and_its_disk_state_alone() {
         let d = tempfile::tempdir().unwrap();
         choose_host(d.path()).unwrap();
         let g = Guest::new(d.path().to_path_buf());
         assert_eq!(g.mode(), Mode::Host);
-        // Refused before the link is read, so no relay is asked.
+        // An invalid room id is refused before asking the relay.
         let e = g.join("https://relay.test/join/room#k=key&s=secret", "Sam");
-        assert_eq!(
-            e.unwrap_err(),
-            "This Yoke hosts projects; join a project from another Mac or user."
-        );
+        assert!(e.unwrap_err().starts_with("That isn't a Yoke invite link."));
         assert_eq!(g.mode(), Mode::Host);
         assert!(g.live.lock().unwrap().is_none());
         assert!(!d.path().join(FILE).exists());
     }
 
     #[test]
-    fn a_joined_room_on_disk_makes_a_guest_even_beside_hosted_projects() {
+    fn a_host_with_an_unreadable_joined_room_still_launches_as_host() {
         let d = tempfile::tempdir().unwrap();
         choose_host(d.path()).unwrap();
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
         std::fs::write(d.path().join(FILE), "{}").unwrap();
-        assert_eq!(launch_mode(d.path()), Mode::Guest);
+        assert_eq!(launch_mode(d.path()), Mode::Host);
     }
 
     #[test]
@@ -5058,6 +5334,129 @@ mod tests {
         let (_, g) = pair(e.path());
         assert_eq!(launch_mode(&e.path().join("guest")), Mode::Guest);
         drop(g);
+    }
+
+    /// The room `pair` joined under `d`, saved as from this app's own relay, so a restart opens it.
+    fn joined_room(d: &Path) -> GuestRoom {
+        let (_, mut room) = pair(d);
+        room.j.relay = crate::relay::base();
+        room.save().unwrap();
+        room
+    }
+
+    /// Yoke opened on `dir`. It is stopped, so a room opens without a connection.
+    fn opened(dir: &Path) -> Guest {
+        let g = Guest::new(dir.to_path_buf());
+        crate::stop::Halt::halt(&g);
+        g
+    }
+
+    /// A Mac with projects of its own that joined a room, and the folder it keeps them in.
+    pub(crate) fn host_that_joined(d: &Path) -> (Guest, PathBuf) {
+        let room = joined_room(d);
+        let dir = d.join("guest");
+        std::fs::write(dir.join("projects.json"), "[]").unwrap();
+        // As before the join: no room is saved yet.
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        let g = opened(&dir);
+        assert_eq!(g.mode(), Mode::Host);
+        room.save().unwrap();
+        g.connect(room);
+        (g, dir)
+    }
+
+    #[test]
+    fn a_mac_that_hosts_stays_a_host_when_it_joins_at_the_next_launch_and_after_leaving() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, dir) = host_that_joined(d.path());
+        assert_eq!(g.mode(), Mode::Host, "joining");
+        assert_eq!(g.view().unwrap().room, ROOM, "the room is open too");
+        let again = opened(&dir);
+        again.connect_saved();
+        assert_eq!(again.mode(), Mode::Host, "the next launch");
+        assert_eq!(again.view().unwrap().room, ROOM, "the room opens again");
+        g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+        assert_eq!(g.mode(), Mode::Host, "leaving");
+        assert!(g.view().is_none() && !dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn choosing_to_host_after_joining_keeps_the_joined_project() {
+        let d = tempfile::tempdir().unwrap();
+        drop(joined_room(d.path()));
+        let dir = d.path().join("guest");
+        let g = opened(&dir);
+        g.connect_saved();
+        let only_joined = (g.mode(), launch_mode(&dir));
+        assert_eq!(only_joined, (Mode::Guest, Mode::Guest));
+        g.choose_host().unwrap();
+        assert_eq!((g.mode(), g.mode_in(ROOM)), (Mode::Host, Mode::Guest));
+        let again = opened(&dir);
+        again.connect_saved();
+        assert_eq!(again.mode(), Mode::Host);
+        assert_eq!(again.view().unwrap().room, ROOM);
+    }
+
+    #[test]
+    fn a_host_may_join_but_only_one_project_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("projects.json"), "[]").unwrap();
+        let g = Guest::new(d.path().to_path_buf());
+        let e = g.join("not a link", "Sam").unwrap_err();
+        assert!(e.starts_with("That isn't a Yoke invite link."), "{e}");
+        let (joined, _) = host_that_joined(&d.path().join("joined"));
+        assert_eq!(
+            joined.join("not a link", "Sam").unwrap_err(),
+            "Leave this project before joining another."
+        );
+    }
+
+    #[test]
+    fn a_mac_that_hosts_is_a_guest_only_in_the_project_it_joined() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        assert_eq!(g.mode_in(ROOM), Mode::Guest);
+        assert_eq!(g.mode_in("01JF0000000000000000000000"), Mode::Host);
+        // A page or message with no project could be the joined one's.
+        let hosts = |g: &Guest| ["01JF0000000000000000000000", ROOM, ""].map(|id| g.hosts(id));
+        assert_eq!(hosts(&g), [true, false, false]);
+        g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+        assert_eq!(g.mode_in(ROOM), Mode::Host, "left: no project is theirs");
+        assert_eq!(hosts(&g), [true; 3]);
+
+        // A Mac that hosts nothing is what it is everywhere.
+        let fresh = Guest::new(d.path().join("fresh"));
+        assert_eq!(fresh.mode_in(ROOM), Mode::Fresh);
+        drop(joined_room(&d.path().join("only")));
+        let only = opened(&d.path().join("only").join("guest"));
+        only.connect_saved();
+        assert_eq!(only.mode_in(ROOM), Mode::Guest);
+        assert_eq!(only.mode_in("01JF0000000000000000000000"), Mode::Guest);
+        assert_eq!(hosts(&only), [false; 3]);
+    }
+
+    #[test]
+    fn arguments_name_the_joined_project_wherever_its_id_is_in_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = host_that_joined(d.path());
+        for args in [
+            serde_json::json!({ "id": ROOM }),
+            serde_json::json!({ "id": "mine", "to": ROOM }),
+            serde_json::json!({ "ids": ["mine", ROOM] }),
+            serde_json::json!({ "allocation": { "shares": { "mine": 60, ROOM: 40 } } }),
+        ] {
+            assert!(g.names_joined(&args), "{args}");
+        }
+        for args in [
+            serde_json::json!({}),
+            serde_json::json!({ "id": "mine" }),
+            // Words about the project aren't an argument that names it.
+            serde_json::json!({ "id": "mine", "text": format!("see {ROOM}") }),
+        ] {
+            assert!(!g.names_joined(&args), "{args}");
+        }
+        let alone = Guest::new(d.path().join("alone"));
+        assert!(!alone.names_joined(&serde_json::json!({ "id": ROOM })));
     }
 
     /// The relay's members: m1 (Sam) and m2 (Kim) with the given roles.
@@ -5200,10 +5599,11 @@ mod tests {
         // Nothing listens here, so no host ever answers.
         room.j.relay = "http://127.0.0.1:9".into();
         let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
         g.connect(room);
         std::thread::scope(|s| {
             let started = Instant::now();
-            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None, None));
+            let change = s.spawn(|| g.set_accountable(&id, "demo-1", "Kim", None, None));
             wait_for("the change to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
             });
@@ -5213,7 +5613,7 @@ mod tests {
             assert!(started.elapsed() < ASK_WAIT);
         });
         assert_eq!(
-            g.set_accountable("demo-1", "Kim", None, None),
+            g.set_accountable(&id, "demo-1", "Kim", None, None),
             Err(super::ACCOUNTABLE_STOPPED.to_string())
         );
     }
@@ -5227,16 +5627,17 @@ mod tests {
         // Nothing listens here, so no host ever answers.
         room.j.relay = "http://127.0.0.1:9".into();
         let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
         g.connect(room);
         let wait = Duration::from_millis(150);
         assert_eq!(
-            g.steer_within("eng1", "use v2", wait),
+            g.steer_within(&id, "eng1", "use v2", wait),
             Err(super::STEER_UNANSWERED.to_string())
         );
         assert!(!super::STEER_UNANSWERED.contains("try again"));
         // A room left while the steer waits can't say the host didn't type it either.
         std::thread::scope(|s| {
-            let steer = s.spawn(|| g.steer_within("eng1", "use v2", Duration::from_secs(30)));
+            let steer = s.spawn(|| g.steer_within(&id, "eng1", "use v2", Duration::from_secs(30)));
             // Leave only once the steer is sent: leaving first is a plain "not joined" refusal.
             wait_for("the steer to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
@@ -5250,7 +5651,7 @@ mod tests {
         });
         // Any other ask still says to try again.
         assert_eq!(
-            g.ask_host(OwnerAsk::Members, wait).err().as_deref(),
+            g.ask_host(&id, OwnerAsk::Members, wait).err().as_deref(),
             Some(super::NO_ANSWER)
         );
         crate::stop::Halt::halt(&g);
