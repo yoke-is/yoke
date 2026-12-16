@@ -24,8 +24,9 @@ jobs:
   # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
   # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
   # in it changes something they check: Rust, scripts, CI, Cargo or package files
-  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. So a Rust error
-  # first shows when the queue drops the PR; run cargo fmt, clippy and test before queueing.
+  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
+  # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
+  # when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
   changes:
     runs-on: ubuntu-latest
@@ -133,6 +134,21 @@ jobs:
         run: npm run build
       - name: UI tests
         run: npm test
+
+  # A PR skips the macOS legs (they run in the merge queue), so Rust formatting is checked here, on
+  # Linux, every run: rustfmt needs no build, and a fmt slip shows on the PR instead of dropping it
+  # from the queue.
+  rust-fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Rust format
+        working-directory: src-tauri
+        run: cargo fmt --check
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
@@ -251,10 +267,6 @@ jobs:
               break
             done
           done
-      - name: Rust format
-        if: matrix.ui
-        working-directory: src-tauri
-        run: cargo fmt --check
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
@@ -269,7 +281,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, build-and-test, app-bar-fit]
+    needs: [changes, web, relay, rust-fmt, build-and-test, app-bar-fit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -277,15 +289,17 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
+          RUST_FMT: ${{ needs.rust-fmt.result }}
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
           [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
+          [ "$RUST_FMT" = success ] || { echo "the Rust format check did not pass"; exit 1; }
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
