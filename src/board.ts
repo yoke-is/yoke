@@ -589,8 +589,9 @@ class Board {
 
   /** How a person reads a bead's id: task-… or epic-…, never the raw bd id (AGENTS.md). */
   private label(id: string): string {
+    // A bead not in the loaded list (mid-refresh, just removed) reads as a task.
     const b = this.beads?.find((x) => x.id === id);
-    return b ? beadLabel(id, isEpic(b)) : id;
+    return beadLabel(id, b ? isEpic(b) : false);
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1441,7 +1442,7 @@ class Board {
       if (this.starting.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       if (columnOf(b, byId) === "blocked") {
-        this.toast(`Can't start ${b.id}: ${blockedWhy(b, byId)}.`);
+        this.toast(`Can't start ${this.label(b.id)}: ${blockedWhy(b, byId)}.`);
         this.render();
         return;
       }

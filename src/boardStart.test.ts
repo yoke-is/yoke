@@ -58,6 +58,8 @@ it("refuses a drag to In progress while nobody is Responsible, without writing o
   const pointer = (type: string, x: number) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: 10 });
   card.dispatchEvent(pointer("pointerdown", 0)); lane.dispatchEvent(pointer("pointermove", 40)); lane.dispatchEvent(pointer("pointerup", 40));
   await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Nobody is Responsible"));
+  // Named by kind, as the card is, never by its raw bd id.
+  expect(el.querySelector(".board-toast")!.textContent).toContain("Can't move task-1 to In progress");
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   expect(tell).not.toHaveBeenCalled();
   expect(el.querySelector('[data-column="in_progress"] [data-bead="demo-1"]')).toBeNull();
@@ -69,6 +71,7 @@ it("says why a blocked task cannot start, without writing or sending a ticket", 
   const { start, call, tell, el } = await setup({ labels: ["stalled"] });
   start().click();
   await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Stalled"));
+  expect(el.querySelector(".board-toast")!.textContent).toContain("Can't start task-1:");
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   expect(tell).not.toHaveBeenCalled();
 });
