@@ -51,6 +51,8 @@ export interface GuestView {
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   outbox: Pending[];
+  /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
+  host?: { name: string; photo?: string | null } | null;
 }
 
 export const state = {
