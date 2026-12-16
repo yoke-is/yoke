@@ -171,8 +171,10 @@ describe("prepareSpeech", () => {
   });
 
   it("ends an address at a closing quote", () => {
-    const [p] = prepareSpeech(reply("<p>Try 'a.com/x','b.com/y' and myapp.vercel.app/#/x.</p>"));
-    expect(p.text).toBe("Try 'link to a.com','link to b.com' and link to myapp.vercel.app.");
+    const [p] = prepareSpeech(reply("<p>Try 'a.com/x','b.com/y', ‘c.com/x’,‘d.com/y’ and myapp.vercel.app/#/x.</p>"));
+    expect(p.text).toBe("Try 'link to a.com','link to b.com', ‘link to c.com’,‘link to d.com’ and link to myapp.vercel.app.");
+    const [q] = prepareSpeech(reply("<p>Reset at example.com/Zoë's/reset?token=abc and example.com/Zoë’s/reset?token=abc now.</p>"));
+    expect(q.text).toBe("Reset at link to example.com and link to example.com now.");
   });
 
   it("reads an uppercase HTTPS address in plain text as its host", () => {
