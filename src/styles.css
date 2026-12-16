@@ -338,6 +338,9 @@ input, select { font: inherit; color: inherit; }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
 .msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .reply-keep:hover { color: var(--ink); background: var(--side); }
+.msg:hover > .who .reply-keep, .msg .reply-keep:focus-visible { opacity: 1; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
 .msg .reply-body { display: contents; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
@@ -566,6 +569,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-kind { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px var(--rule); font: 600 11px/1.5 system-ui, sans-serif; letter-spacing: 0.02em; color: var(--ink); pointer-events: none; }
 .attach-actions-slot { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
 .attach-actions-slot:empty { display: none; }
+.attach-action { display: inline-flex; padding: 4px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, 0.92); color: var(--ink); box-shadow: 0 0 0 1px var(--rule); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.attach-tile:hover .attach-action, .attach-chip:hover .attach-action, .attach-action:focus-visible { opacity: 1; }
+.attach-chip > .attach-action { padding: 2px; margin-left: 2px; box-shadow: none; background: none; }
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
 /* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */

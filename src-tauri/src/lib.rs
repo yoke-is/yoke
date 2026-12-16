@@ -252,6 +252,8 @@ const HOST_ONLY: &[&str] = &[
     // Opening or downloading a Library file acts on the host's Mac; taking items out of a
     // project's Library, and Undo, are the host's too.
     "library_open",
+    // Reads a file the host attached, on the host's Mac.
+    "library_add_attachment",
     "library_download",
     "library_remove",
     "library_restore",
@@ -2810,6 +2812,26 @@ async fn library_content(
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
+/// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
+/// under the host's name. Only a file that message lists, in a message the host or an agent
+/// sent (`library::attached_in`).
+#[tauri::command]
+async fn library_add_attachment(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    msg: String,
+    path: String,
+) -> R<library::Item> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        let library = project_library(b, &id)?;
+        let by = b.host_author().name;
+        Ok(library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?)
+    })
+    .await
+}
+
 /// Open an item's saved file in its default app on this Mac.
 #[tauri::command]
 async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
@@ -4680,6 +4702,7 @@ pub fn run() {
             library_add,
             library_content,
             library_open,
+            library_add_attachment,
             library_download,
             library_remove,
             library_restore,

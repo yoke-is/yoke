@@ -69,6 +69,14 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       shelf.push(s);
       return s.item;
     }
+    // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
+    case "library_add_attachment": {
+      const name = String(a.path).split("/").pop() || "file";
+      const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now() }, data };
+      shelf.push(s);
+      return s.item;
+    }
     case "library_content": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
