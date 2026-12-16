@@ -669,9 +669,33 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
         .and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT)))
         .map_err(|e| e.to_string())?;
-    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| match e {
+        tungstenite::HandshakeError::Failure(e) => refused(e),
+        e => e.to_string(),
+    })?;
     read_for(&ws, READ_EVERY)?;
     Ok(ws)
+}
+
+/// A failed upgrade, with the relay's error code when its answer names one (`room_unavailable`),
+/// so the log says why. Only a plain name is kept: nothing else of the body is logged.
+fn refused(e: tungstenite::Error) -> String {
+    let code = match &e {
+        tungstenite::Error::Http(r) => r
+            .body()
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .filter(|c| {
+                (1..=40).contains(&c.len())
+                    && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            }),
+        _ => None,
+    };
+    match code {
+        Some(c) => format!("{e} ({c})"),
+        None => e.to_string(),
+    }
 }
 
 /// How long a read on `ws` waits for something to arrive.
@@ -1048,6 +1072,33 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn a_refused_upgrade_says_the_relays_error_code() {
+        let refused = |reply: String| {
+            let (base, _rx) = reply_once(reply);
+            let url = format!(
+                "{}/api/rooms/{}/ws",
+                base.replace("http", "ws"),
+                "a".repeat(32)
+            );
+            connect(&url).err().unwrap()
+        };
+        assert_eq!(
+            refused(json_reply(
+                "503 Service Unavailable",
+                r#"{"error":"room_unavailable"}"#
+            )),
+            "HTTP error: 503 Service Unavailable (room_unavailable)"
+        );
+        // A body that isn't the relay's, or a code that isn't a plain name, adds nothing.
+        for body in ["<html>Bad gateway</html>", r#"{"error":"Bearer abc.def"}"#] {
+            assert_eq!(
+                refused(json_reply("502 Bad Gateway", body)),
+                "HTTP error: 502 Bad Gateway"
+            );
+        }
     }
 
     #[test]

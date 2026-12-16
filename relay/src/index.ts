@@ -123,6 +123,17 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/** `request` answered by room `id`'s Durable Object. One that fails inside answers
+ * `room_unavailable`, so a client can name the cause; the error itself stays in the Worker's log. */
+async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  try {
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+  } catch (e) {
+    console.error("room failed:", e);
+    return json({ error: "room_unavailable" }, 503);
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname, search } = new URL(request.url);
@@ -153,7 +164,7 @@ const handler = {
       if (request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
       const url = new URL(request.url);
       url.pathname = "/";
-      return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
+      return toRoom(env, d[1], new Request(url, request));
     }
 
     if (pathname === "/api/orgs/own") return request.method === "POST" ? ownOrgFor(request, env) : json({ error: "method_not_allowed" }, 405);
@@ -179,7 +190,7 @@ const handler = {
     if (m) {
       const url = new URL(request.url);
       url.pathname = m[2];
-      return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
+      return toRoom(env, m[1], new Request(url, request));
     }
 
     if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse(env.WEB_JOIN_RELAY);
