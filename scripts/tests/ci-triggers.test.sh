@@ -127,6 +127,28 @@ classify_case merge_group package-lock.json true true
 classify_case merge_group scripts/check-app-bar-fit.mjs true true
 classify_case merge_group docs/ci.md false false
 classify_case merge_group relay/src/worker.ts false false
+# A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
+# requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
+fmt_job=$(awk '
+  /^  rust-fmt:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+gate=$(awk '/^  ci-gate:/ { g = 1 } g' .github/workflows/ci.yml)
+if grep -q 'runs-on: ubuntu-latest' <<<"$fmt_job" && grep -q 'run: cargo fmt --check' <<<"$fmt_job" &&
+    ! grep -q '^    if:' <<<"$fmt_job"; then
+  echo "ok   rust-fmt runs cargo fmt --check on Linux, on every run"
+else
+  echo "FAIL ci.yml needs a rust-fmt job on ubuntu-latest that always runs cargo fmt --check"
+  fail=1
+fi
+if grep -qE '^    needs: \[(.*[[:space:],])?rust-fmt[],]' <<<"$gate" &&
+    grep -qF 'RUST_FMT: ${{ needs.rust-fmt.result }}' <<<"$gate" && grep -qF '[ "$RUST_FMT" = success ]' <<<"$gate"; then
+  echo "ok   ci-gate requires rust-fmt"
+else
+  echo "FAIL ci-gate must need rust-fmt and require its result to be success"
+  fail=1
+fi
 # Main runs seed caches, so they always run the macOS legs.
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true

@@ -74,7 +74,7 @@ const app = {
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
-vi.mock("./versionLabel", () => ({ versionLabel: () => null }));
+vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
 const drawn = async (el: Element | null | undefined, name: string) => {
@@ -230,7 +230,8 @@ describe("sidebar", () => {
     expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
     plus.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
-    expect(await drawn(withText(el, "Settings")!, "Settings")).toBe(true);
+    // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
+    expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     app.state.role = "guest";
     expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
