@@ -1349,6 +1349,9 @@ struct SiteState {
     can_roll_back: bool,
     /// With the project's own preview: its named products that are up.
     products: Vec<site_deploy::Listed>,
+    /// With the project's own preview: its previews the relay has up that this Mac never logged
+    /// (`site_deploy::unlisted`).
+    unlisted: Vec<site_deploy::Hosted>,
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
@@ -1383,9 +1386,24 @@ async fn site_deploy_state(
                     .to_string()
             });
         let live = site_deploy::live_deploy(b.store(), &id);
-        let pack = (local && !stop.is_stopped())
-            .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
-            .flatten();
+        let write = b.preview_write(&p.id);
+        let store = b.store();
+        let (pack, unlisted) = std::thread::scope(|scope| {
+            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+                scope.spawn(|| {
+                    site_deploy::unlisted_while_quiet(store, &id, &write, || {
+                        site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                    })
+                })
+            });
+            let pack = (local && !stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten();
+            (
+                pack,
+                unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
+            )
+        });
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1404,6 +1422,7 @@ async fn site_deploy_state(
             } else {
                 Vec::new()
             },
+            unlisted,
         })
     })
     .await
@@ -1852,6 +1871,7 @@ async fn site_take_down(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
+    unlisted: Option<bool>,
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -1861,6 +1881,16 @@ async fn site_take_down(
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
             return Err(err);
+        }
+        // Pressed on a preview listed as missing from this Mac: a deploy since then may have
+        // logged it, and this would take down what was just deployed.
+        if let Some(message) =
+            site_deploy::refuse_unlisted_take_down(b.store(), &id, unlisted == Some(true))
+        {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message,
+            });
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
