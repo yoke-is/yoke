@@ -8,7 +8,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 const writeText = vi.fn(async (_t: string) => {});
 Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-const reply = "<!-- yoke:room-conversation -->\nRun this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->";
+const reply = "_Unreviewed: its reviewer is unavailable._\n\n<!-- yoke:needs-answer -->\n<!-- yoke:agent-chat -->\nRun this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->";
 
 async function view() {
   const { chat } = await import("../chat");
@@ -30,6 +30,28 @@ async function copyFrom(btn: HTMLButtonElement) {
 describe("copy on hover", () => {
   beforeEach(() => writeText.mockClear());
   afterEach(() => vi.useRealTimers());
+
+  it("keeps attention behind a review notice and hides metadata from every reading surface", async () => {
+    const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
+    const { quoteText } = await import("../replyLogic");
+    const { replyQuote } = await import("./replyQuote");
+    const { prepareSpeech } = await import("../speech/prepare");
+    const { chat } = await import("../chat");
+    const el = await view();
+    expect(needsAnswer(reply)).toBe(true);
+    expect(waitingOnYou(chat.threads.get("p")!, HOST, new Set())).toBe(1);
+    const body = el.querySelector(".reply-body")!;
+    const badge = el.querySelector(".who .review-badge")!;
+    expect(badge.textContent).toBe("Unreviewed");
+    expect(badge.getAttribute("title")).toBe("Unreviewed: its reviewer is unavailable.");
+    const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text: reply }, null);
+    const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
+    for (const text of [el.textContent!, body.innerHTML, quote.textContent!, quoteText(reply), copied, prepareSpeech(body).map(p => p.text).join(" ")]) {
+      expect(text).not.toContain("<!--");
+      expect(text).not.toContain("yoke:");
+    }
+    for (const text of [body.textContent!, quote.textContent!, copied]) expect(text).not.toContain("Unreviewed");
+  });
 
   it("strips the hidden yoke markers from a reply's Markdown source", async () => {
     const { copyableReply } = await import("./copyButton");
