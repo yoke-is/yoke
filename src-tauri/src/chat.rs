@@ -204,6 +204,18 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// The host pressed Escape on `cook` in `to`'s kitchen, ending the turn it was in the middle
+    /// of. The step under way stopped unfinished, and no report comes for it until the agent is
+    /// told to go on.
+    Interrupted {
+        id: String,
+        at: u64,
+        to: String,
+        label: String,
+        cook: String,
+        #[serde(default)]
+        author: Author,
+    },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
     Cancelled { id: String, at: u64 },
 }
@@ -338,7 +350,7 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } => Vec::new(),
+        Event::Cancelled { .. } | Event::Interrupted { .. } => Vec::new(),
     }
 }
 
@@ -435,7 +447,7 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } => Vec::new(),
+        Event::Cancelled { .. } | Event::Interrupted { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -917,11 +929,7 @@ impl Threads {
                 "Couldn't read {label}'s screen, so the steer wasn't sent. Try again, or press Enter to queue the message."
             ))
         })?;
-        let asking = agent.state == "blocked"
-            || agent.blocked.is_some()
-            || crate::asks::prompt(&screen.lines).is_some()
-            || yes_no_question(&screen.lines);
-        if asking {
+        if asking(agent, &screen.lines) {
             return Err(BridgeError::Invalid(format!(
                 "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
             )));
@@ -944,6 +952,78 @@ impl Threads {
         // The words already reached the agent: an error here would invite typing them twice.
         if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
             eprintln!("yoke: a steer to {cook} was typed but not recorded: {err}");
+        }
+        Ok(e)
+    }
+
+    /// The host's Escape on `cook`, ending the turn it is in the middle of; recorded in
+    /// `thread`. Refused when the agent shows a question (Escape would decline it) or isn't
+    /// mid-turn. Only the host interrupts.
+    pub fn interrupt_cook(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+    ) -> Result<Event> {
+        crate::agents::check_cook(cook)?;
+        let here = bridge.status(to)?;
+        let Some(agent) = here
+            .agents
+            .iter()
+            .find(|a| a.name == cook && a.role != "sous")
+        else {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} isn't an agent in {} any more.",
+                to.name
+            )));
+        };
+        let label = cook_label(bridge, to, cook)?;
+        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
+            eprintln!(
+                "yoke: couldn't read {cook}'s screen in {} before an interrupt: {e}",
+                to.id
+            );
+            BridgeError::Refused(format!(
+                "Couldn't read {label}'s screen, so nothing was pressed. Try again."
+            ))
+        })?;
+        if asking(agent, &screen.lines) {
+            return Err(BridgeError::Invalid(format!(
+                "{label} is waiting on a question or is blocked, and Escape would decline it. Answer it first."
+            )));
+        }
+        if agent.state != "busy" || !crate::agents::mid_turn(&screen.lines) {
+            return Err(BridgeError::Invalid(format!(
+                "{label} isn't in the middle of a turn, so there's nothing to interrupt."
+            )));
+        }
+        if let Err(err) = crate::agents::press_escape(bridge, to, cook) {
+            crate::report::record(&format!(
+                "yoke: interrupting {cook} in {} failed: {err}",
+                to.name
+            ));
+            return Err(BridgeError::Failed(format!(
+                "Escape may not have reached {label} ({err}). Open its live view to see whether it stopped."
+            )));
+        }
+        crate::report::record(&format!("yoke: interrupted {cook} in {}", to.name));
+        let author = bridge.host_author();
+        let e = Event::Interrupted {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            to: to.id.clone(),
+            label,
+            cook: cook.to_string(),
+            author: Author {
+                name: display_name(&author.name),
+                ..author
+            },
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Escape already went: an error here would invite pressing it again.
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            eprintln!("yoke: {cook} was interrupted but it wasn't recorded: {err}");
         }
         Ok(e)
     }
@@ -1622,6 +1702,15 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
+/// Whether `agent` waits on the person: blocked, or a question on its screen that a typed line
+/// would answer and Escape would decline. A blocked agent isn't working to steer or interrupt.
+fn asking(agent: &crate::bridge::AgentState, lines: &[String]) -> bool {
+    agent.state == "blocked"
+        || agent.blocked.is_some()
+        || crate::asks::prompt(lines).is_some()
+        || yes_no_question(lines)
+}
+
 /// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
 /// Lines below the question, such as an input box and a footer, can take several. Output that
 /// only mentions y/n also matches: refusing a steer is the safe side of that mistake.
@@ -2108,6 +2197,128 @@ mod tests {
         ] {
             assert!(!yes_no_question(&lines(&[not])), "{not}");
         }
+    }
+
+    #[test]
+    fn an_interrupt_presses_escape_mid_turn_only_and_is_recorded() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"busy"},{"name":"eng1","role":"eng","state":"busy"},{"name":"FAILPRESS","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "eng1", "Builder").unwrap();
+        let presses = |rig: &crate::bridge::tests::Rig| {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "press")
+                .collect::<Vec<_>>()
+        };
+        // An idle agent whose recent output quotes the hint isn't mid-turn.
+        let idle = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
+        );
+        let ip = idle.project(crate::store::LOCAL, "chef", "/work/chef");
+        let it = Threads::new(idle.bridge.store().dir());
+        fs::write(
+            idle.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"idle","lines":["✻ Working… (12s · esc to interrupt)","> "]}"#,
+        )
+        .unwrap();
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // A blocked agent's Escape would decline what it waits on, working line or not.
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng2")
+            .unwrap_err();
+        assert!(e.to_string().contains("Escape would decline it"), "{e}");
+        assert!(presses(&idle).is_empty());
+        // The default screen shows output but no working line: the turn is over.
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // The hint quoted in output above the last lines isn't a working line.
+        let mut old: Vec<String> = vec!["grep: esc to interrupt".into()];
+        old.extend((0..14).map(|i| format!("line {i}")));
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            serde_json::json!({"agent":"eng1","state":"busy","lines":old}).to_string(),
+        )
+        .unwrap();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // Escape on a question would decline it.
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["✻ Working… (3s · esc to interrupt)","Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+        )
+        .unwrap();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("Escape would decline it"), "{e}");
+        assert!(presses(&rig).is_empty());
+        assert!(t.load(&p.id).unwrap().is_empty());
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["● Editing src/api.rs","✻ Working… (12s · esc to interrupt)","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        // The Concierge and agents not in the kitchen aren't interrupted from chat.
+        for cook in ["sous", "ghost"] {
+            assert!(
+                t.interrupt_cook(&rig.bridge, &p.id, &p, cook).is_err(),
+                "{cook}"
+            );
+        }
+        assert!(presses(&rig).is_empty());
+        let e = t.interrupt_cook(&rig.bridge, &p.id, &p, "eng1").unwrap();
+        assert_eq!(
+            presses(&rig),
+            vec![vec![
+                "press".to_string(),
+                "--kitchen".into(),
+                "chef".into(),
+                "--expect=esc to interrupt".into(),
+                "--".into(),
+                "eng1".into(),
+                "Escape".into()
+            ]]
+        );
+        let Event::Interrupted {
+            label,
+            cook,
+            to,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            (label.as_str(), cook.as_str(), to.as_str()),
+            ("Builder", "eng1", p.id.as_str())
+        );
+        assert_eq!(author.role, Role::Host);
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        // A failed press is reported as maybe not reaching the agent, and not recorded.
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "FAILPRESS")
+            .unwrap_err();
+        assert!(e.to_string().contains("may not have reached"), "{e}");
+        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        // An unreadable screen refuses in words for the person, pressing nothing.
+        fs::write(rig.dir.path().join("peek.json"), "not json").unwrap();
+        let before = presses(&rig).len();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+        assert_eq!(presses(&rig).len(), before);
     }
 
     #[test]
