@@ -355,18 +355,12 @@ impl Threads {
         Ok(())
     }
 
-    /// Says once that an agent request is waiting in the outbox rather than holding it silently:
-    /// Stop holds it until Resume, an automatic review until the review ends. It names no sender
-    /// or recipient, since agent coordination stays off what a room's guests see.
-    pub(super) fn held_agent_note(
-        &self,
-        thread: &str,
-        post: &Outgoing,
-        review: bool,
-    ) -> Result<()> {
-        let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
-        let file = format!("agent-held-{}.md", &hash[..16]);
-        let key = format!("{thread}/{file}");
+    /// Says once that an agent request is waiting in the outbox rather than holding it silently.
+    /// Stop or an automatic review can hold it, and either can start while the outbox is read, so
+    /// the note names both. It names no sender or recipient, since agent coordination stays off
+    /// what a room's guests see.
+    pub(super) fn held_agent_note(&self, thread: &str, post: &Outgoing) -> Result<()> {
+        let key = held_key(thread, post);
         if self
             .held_notes
             .lock()
@@ -375,17 +369,21 @@ impl Threads {
         {
             return Ok(());
         }
-        let text = if review {
-            "Held: an automatic review of this project may still be running, so Yoke is keeping an agent request for now and sends it once the review ends."
-        } else {
-            "Held by Stop: an agent request is waiting in this project's outbox. Yoke sends it when you press Resume."
-        };
-        self.agent_note(thread, &file, text)?;
+        let file = format!("agent-held-{}.md", &key[key.len() - 16..]);
+        self.agent_note(thread, &file, "Held: an agent request is waiting in this project's outbox. Yoke sends it once Stop is off and no automatic review is running.")?;
         self.held_notes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key);
         Ok(())
+    }
+
+    /// Forgets that `post` was held, once it has gone out.
+    pub(super) fn held_agent_sent(&self, thread: &str, post: &Outgoing) {
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&held_key(thread, post));
     }
 
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
@@ -494,6 +492,12 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
     )
 }
 
+/// One held request: its outbox file and words, within `thread`.
+fn held_key(thread: &str, post: &Outgoing) -> String {
+    let hash = Sha256::digest(format!("{}\n{}", post.file, post.text).as_bytes());
+    format!("{thread}/{hash:x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_held_by_stop_says_so_once_and_sends_on_resume() {
+    fn a_held_request_says_so_once_and_sends_on_resume() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
@@ -532,9 +536,7 @@ mod tests {
             t.load(&source.id)
                 .unwrap()
                 .into_iter()
-                .filter(
-                    |e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held by Stop")),
-                )
+                .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
                 .count()
         };
         for _ in 0..3 {
@@ -560,16 +562,21 @@ mod tests {
     }
 
     #[test]
-    fn a_request_held_by_an_automatic_review_says_so() {
+    fn the_same_request_text_held_again_from_a_new_file_gets_its_own_note() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
-        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        request(&rig, &source, "one.md", "AD", "@AP ping");
+        request(&rig, &source, "two.md", "AD", "@AP ping");
         t.outbox_holding(&rig.bridge, &source.id, true, &|| false, None)
             .unwrap();
-        assert!(t.load(&source.id).unwrap().iter().any(
-            |e| matches!(e, Event::Posted { text, .. } if text.contains("automatic review") && text.contains("agent request"))
-        ));
+        let notes = t
+            .load(&source.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
+            .count();
+        assert_eq!(notes, 2);
     }
 
     #[test]
@@ -851,7 +858,7 @@ mod tests {
         assert!(matches!(
             &paused.events[..],
             [Event::Posted { text: held, .. }, Event::Posted { text, .. }]
-                if held.starts_with("Held by Stop") && text == "Ordinary update"
+                if held.starts_with("Held:") && text == "Ordinary update"
         ));
         assert!(dir.join("claimed/ask.md").exists());
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
@@ -877,7 +884,7 @@ mod tests {
         // The first request, then a note that Stop holds the second.
         assert!(matches!(
             &result.events[..],
-            [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held by Stop")
+            [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held:")
         ));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
         assert!(rig
