@@ -20,7 +20,7 @@ try {
 
   // The task read once, then bd starts failing: reopening it keeps its last copy.
   await card.click();
-  await page.locator('.drawer .task-more').first().waitFor();
+  await page.locator('.drawer .task-section').first().waitFor();
   await page.locator('.drawer button.close').click();
   await page.evaluate((e) => { window.__bdFails = e; }, timedOut);
   await card.click();
