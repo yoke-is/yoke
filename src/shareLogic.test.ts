@@ -14,6 +14,7 @@ describe("share logic", () => {
   it("opens the link on the card it was shared from", () => {
     expect(linkOn("https://yoke.is/join/r#k=K&i=S")).toBe("https://yoke.is/join/r#k=K&i=S");
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2");
+    expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2", "c2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2&c=c2");
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);

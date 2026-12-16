@@ -1,6 +1,7 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import keyAsk from "../../test-fixtures/key-ask.json";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
@@ -12,7 +13,9 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string; banned?: boolean; locked?: boolean }
+interface Seat { role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean }
+/** A person's picture fields, as Clerk gives them: without a photo of theirs there is still the address of one it drew. */
+const picture = (s: Seat) => ({ has_image: !!s.photo, image_url: s.photo ?? "https://img.clerk.com/drawn" });
 const clerk = {
   down: false,
   garbled: false,
@@ -93,7 +96,7 @@ beforeEach(() => {
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -101,7 +104,7 @@ beforeEach(() => {
     const user = url.searchParams.get("user_id")!;
     const seat = org.get(user);
     const data = seat
-      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
+      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email, ...picture(seat) } }]
       : [];
     return Response.json({ data, total_count: data.length });
   });
@@ -863,6 +866,19 @@ describe("membership", () => {
     expect(clerk.calls).toBe(before + 1);
   });
 
+  it("a room from before people were kept by Clerk instance asks again once, then uses the cache", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN issuer");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const before = clerk.calls;
+    for (let i = 0; i < 2; i++) (await authed(r.room, g.token)).ws.close();
+    expect(clerk.calls).toBe(before + 1);
+  });
+
   it("closes an open socket once its cached membership expires and the person has left the org", async () => {
     const r = await createRoom();
     const stay = await guest(r, { name: "Stay" });
@@ -1032,6 +1048,43 @@ describe("sockets", () => {
     cc.send({ type: "send", body: "hi" });
     expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
     await host.quiet();
+  });
+
+  it("a Viewer, let in or not, may ask the host for the room key, and send nothing else that way", async () => {
+    const r = await createRoom();
+    const waiting = await guest(r, { name: "Vi", access: "viewer", admit: false });
+    const inside = await guest(r, { name: "Val", access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 3);
+    for (const v of [waiting, inside]) {
+      const vc = await authed(r.room, v.token);
+      vc.send({ type: "send", body: keyAsk.body });
+      expect(await host.next()).toMatchObject({ type: "send", from: v.member, body: keyAsk.body });
+      for (const body of ["hi", "keyask.k1.hi", `${keyAsk.body} hi`, `hi ${keyAsk.body}`, `${keyAsk.body}\nhi`]) {
+        vc.send({ type: "send", body });
+        expect(await vc.next(), body).toEqual({ v: 1, type: "error", error: "viewer" });
+      }
+    }
+    await host.quiet();
+  });
+
+  it(`takes ${HELD_MAX} key asks a day from one member, apart from what else they send`, async () => {
+    const r = await createRoom();
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const cc = await authed(r.room, c.token);
+    const ask = { type: "send", body: keyAsk.body };
+    const heard = async (n: number, body: string) => {
+      for (let i = 0; i < n; i++) expect((await host.next()).body).toBe(body);
+    };
+    // Someone who wrote a lot today, and joined again: their ask still goes.
+    for (let i = 0; i <= HELD_MAX; i++) cc.send({ type: "send", body: "hi" });
+    await heard(HELD_MAX + 1, "hi");
+    for (let i = 0; i < HELD_MAX; i++) cc.send(ask);
+    await heard(HELD_MAX, keyAsk.body);
+    cc.send(ask);
+    expect(await cc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    cc.send({ type: "send", body: "hi" });
+    await heard(1, "hi");
   });
 
   it("a guest whose role changes while connected is told at once and held to it", async () => {
@@ -1250,6 +1303,66 @@ describe("sockets", () => {
     ]);
   });
 
+  it("appends to a full mixed backlog without reading it", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { storage } = state;
+      const instance = relay as unknown as { sql: Pick<SqlStorage, "exec">; forward(frame: Msg): void };
+      for (let i = 0; i < BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "event", body: "" });
+      for (let i = 0; i < YJS_BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "yjs", body: "" });
+
+      const queries: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      instance.sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = storage.sql.exec<T>(query, ...params);
+          queries.push(cursor);
+          return cursor;
+        },
+      };
+      try {
+        instance.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      } finally {
+        instance.sql = storage.sql;
+      }
+
+      expect(queries.some((query) => query.rowsWritten > 0)).toBe(true);
+      expect(queries.reduce((sum, query) => sum + query.rowsRead, 0)).toBeLessThan(20);
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 0").one())
+        .toEqual({ oldest: 2, n: BACKLOG_MAX });
+      expect(storage.sql.exec("SELECT count(*) AS n FROM frames WHERE yjs = 1").one().n).toBe(YJS_BACKLOG_MAX);
+
+      // A revocation deletes a frame directly, and expiry can remove another after a restart.
+      storage.sql.exec("DELETE FROM frames WHERE seq = ?", BACKLOG_MAX + 1);
+      storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = ?", Date.now() - BACKLOG_MS - 1000, BACKLOG_MAX + 2);
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "u", type: "yjs", body: "after restart" });
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 1").one())
+        .toEqual({ oldest: BACKLOG_MAX + 3, n: YJS_BACKLOG_MAX - 1 });
+    });
+  });
+
+  it("backfills counts and trims an oversized backlog from an older room", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TRIGGER frames_count_insert; DROP TRIGGER frames_count_delete; DROP TABLE frame_counts; DROP INDEX frames_by_time");
+      const ordinary = BACKLOG_MAX + 2;
+      const last = ordinary + 2;
+      sql.exec(`WITH RECURSIVE numbers(seq) AS (VALUES (1) UNION ALL SELECT seq + 1 FROM numbers WHERE seq < ?1)
+        INSERT INTO frames (seq, ts, frame, yjs) SELECT seq, ?2, '{}', seq > ?3 FROM numbers`, last, Date.now(), ordinary);
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(last));
+
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }]);
+      fresh.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      expect(sql.exec("SELECT yjs, min(seq) oldest, count(*) n FROM frames GROUP BY yjs ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, oldest: 4, n: BACKLOG_MAX }, { yjs: 1, oldest: ordinary + 1, n: 2 }]);
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }]);
+    });
+  });
+
   it("a room made before yjs had its own budget is upgraded when it starts", async () => {
     const { room } = await createRoom();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
@@ -1352,6 +1465,64 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("gives the host a member's photo when they redeem and in the member list, and none for a picture Clerk drew", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    const ada = seat(r.org, "Ada");
+    clerk.orgs.get(r.org)!.get(ada)!.photo = "https://img.clerk.com/ada";
+    const bo = seat(r.org, "Bo");
+    for (const who of [ada, bo]) expect((await redeem(r.room, await invite(r), await token(who))).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, photo: "https://img.clerk.com/ada" });
+    expect(await host.next()).not.toHaveProperty("photo");
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.photo])).toEqual([[ada, "https://img.clerk.com/ada"], [bo, null]]);
+  });
+
+  it("tells the host when a member's name or photo changes, at their role and without touching their admit", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    const seen = clerk.orgs.get(r.org)!.get(ada.member)!;
+    const recheck = async () => {
+      await ageCache(r.room);
+      await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    };
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    await recheck();
+    await host.quiet();
+    seen.first = "ADA";
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 2, name: "ADA Lovelace" });
+    seen.photo = "https://img.clerk.com/ada";
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 3, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
+    delete seen.photo;
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 4, name: "ADA Lovelace" });
+    await recheck();
+    await host.quiet();
+    await ac.quiet();
+  });
+
+  it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, ada.token, 1);
+    clerk.orgs.get(r.org)!.get(r.host)!.first = "HAL";
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    await ageCache(r.room);
+    const asked = lookupOf(ada.member);
+    const release = holdClerk(ada.member);
+    const alarm = runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    await asked;
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    release();
+    await alarm;
+    await host.quiet();
+  });
+
   it("a guest can't forge a member announcement", async () => {
     const r = await createRoom();
     const { room } = r;
@@ -1410,6 +1581,59 @@ describe("sockets", () => {
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
+  });
+});
+
+describe("leaving", () => {
+  it("a guest who leaves while waiting is no longer a member, and the host is told at once", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r, { admit: false });
+    const host = await authed(room, hostToken, 1);
+    const gc = await authed(room, g.token);
+    gc.send({ type: "send", body: "let me in" });
+    expect(await host.next()).toMatchObject({ type: "send", from: g.member });
+
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ from: "relay", type: "member", member: g.member, left: true });
+    expect(await gc.closed).toBe(4001);
+    const list = await call(`/api/rooms/${room}/members`, { method: "GET", token: hostToken });
+    expect(((await list.json()) as Msg).members).toEqual([]);
+    // A fresh invite lets them back in, to wait for Admit again.
+    expect((await redeem(room, await invite(r), g.token)).status).toBe(201);
+  });
+
+  it("a host that was offline gets only the leaving from the backlog, not the request or what they sent", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r, { admit: false });
+    const gc = await authed(room, g.token);
+    gc.send({ type: "send", body: "let me in" });
+    await stored(room, 2);
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    const host = await authed(room, hostToken);
+    expect(await host.next()).toMatchObject({ type: "member", member: g.member, left: true });
+    await host.quiet();
+  });
+
+  it("an admitted member's leave changes nothing on the relay", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r);
+    const host = await authed(room, hostToken, 1);
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    await host.quiet();
+    const list = await call(`/api/rooms/${room}/members`, { method: "GET", token: hostToken });
+    expect(((await list.json()) as Msg).members.map((m: Msg) => [m.id, m.admitted])).toEqual([[g.member, true]]);
+  });
+
+  it("needs a sign-in, and someone who isn't a member has nothing to leave", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken, 1);
+    expect((await call(`/api/rooms/${r.room}/leave`)).status).toBe(401);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: await token(seat(r.org, "Eve")) })).status).toBe(204);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: r.hostToken })).status).toBe(204);
+    await host.quiet();
   });
 });
 
@@ -1481,6 +1705,22 @@ describe("idle storage", () => {
     expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
+  });
+
+  it("gives a room made before photos its column, and learns the photos of who is already there", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN photo");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, g.token, 1);
+    clerk.orgs.get(r.org)!.get(g.member)!.photo = "https://img.clerk.com/ada";
+    await ageCache(r.room);
+    await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    expect(await host.next()).toMatchObject({ type: "member", member: g.member, photo: "https://img.clerk.com/ada" });
   });
 
   it("gives a room made before reusable links their columns; its invites still redeem once and are listed", async () => {
@@ -1873,14 +2113,28 @@ describe("project invitations with an organization owner", () => {
     const response = await redeem(r.room, secret, jwt);
     expect(response.status).toBe(201);
     expect((await response.json() as Msg).name).toBe("NewGuest Lovelace");
+    clerk.orgs.get(own)!.get(outsider)!.photo = "https://img.clerk.com/new";
+    await ageCache(r.room, outsider);
     expect(clerk.orgs.get(r.org)!.has(outsider)).toBe(false);
     expect((await call("/api/rooms", { token: jwt, body: { org: r.org }, from: `198.18.6.${++ip % 250}` })).status).toBe(403);
     expect((await call(`/api/rooms/${r.room}/invites`, { token: jwt })).status).toBe(403);
     const connection = await connect(r.room); connection.send({type:"auth",token:jwt});
     expect((await connection.next()).role).toBe("guest"); connection.ws.close();
+    const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
+    expect((await list.json() as Msg).members).toMatchObject([{ id: outsider, photo: "https://img.clerk.com/new" }]);
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
     expect(await removed.closed).toBe(4001);
+  });
+  it("tells the host when someone redeems again under a new name, and they stay admitted", async () => {
+    const r = await project(), own = newOrg(), id = seat(own, "Ada"), jwt = await token(id);
+    expect((await redeem(r.room, await invite(r), jwt)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${id}/admit`, { token: r.hostToken })).status).toBe(204);
+    const host = await authed(r.room, r.hostToken, 1);
+    clerk.orgs.get(own)!.get(id)!.first = "ADA";
+    expect((await redeem(r.room, await invite(r), jwt)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: id, name: "ADA Lovelace", role: "collaborator", admitted: true });
+    await host.quiet();
   });
   it("an invite to one project reaches no other project of the same owner, team member or not", async () => {
     const a = await project();
@@ -2062,5 +2316,34 @@ describe("room quota", () => {
     expect(tables).toEqual([]);
     // A plain request still gets a 404.
     expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
+  });
+});
+
+describe("a 4 MB request body", () => {
+  const huge = JSON.stringify({ name: "x".repeat(4 * 1024 * 1024) });
+  const post = (path: string, tok: string, method = "POST") =>
+    SELF.fetch(BASE + path, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "cf-connecting-ip": `203.0.113.${++ip % 250}` }, body: huge });
+
+  it("is refused as too large on every small JSON route, before any of it is used", async () => {
+    const r = await createRoom();
+    const control = await createControlRoom();
+    const g = await token(seat(r.org, "Gil"));
+    for (const [path, tok] of [
+      ["/api/rooms", r.hostToken],
+      [`/api/rooms/${r.room}/invites`, r.hostToken],
+      [`/api/rooms/${r.room}/redeem`, g],
+      [`/api/rooms/${control.room}/devices`, control.hostToken],
+      ["/api/speech/charge", g],
+      ["/api/memory/authorize", g],
+      ["/api/mail/macs", g],
+      ["/api/mail/grants", g],
+    ] as const) {
+      const res = await post(path, tok);
+      expect(`${path} ${res.status}`).toBe(`${path} 413`);
+      expect(await res.json()).toEqual({ error: "body_too_large" });
+    }
+    // Nothing was made from it: the room still has no invites.
+    const invites = await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken });
+    expect(((await invites.json()) as Msg).invites ?? []).toEqual([]);
   });
 });

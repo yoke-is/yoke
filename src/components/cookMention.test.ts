@@ -77,7 +77,7 @@ describe("@ a cook", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@sous hi" });
   });
 
-  it("promises a guest only the Concierge, the one their messages reach", async () => {
+  it("shows the named project agents to a Collaborator", async () => {
     const line = (id: string, role: "host" | "guest") => ({ type: "sent", id, at: Date.now(), text: "@codex-1 and @AD, look", to: "p", label: "AD", author: { id: role, name: role, role } });
     const open = async () => {
       vi.resetModules();
@@ -89,14 +89,14 @@ describe("@ a cook", () => {
     const asHost = await open();
     expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask another, ⌥↩ to steer it mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
-    expect(pills(asHost, "g1")).toEqual(["@AD"]);
-    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
-    const asGuest = await open();
-    expect(asGuest.querySelector("textarea")!.placeholder).toBe("Message AD");
-    expect(pills(asGuest, "h1")).toEqual(["@codex-1", "@AD"]);
-    expect(pills(asGuest, "g1")).toEqual(["@AD"]);
+    expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const asCollaborator = await open();
+    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask an agent");
+    expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
+    expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
-    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke"]);
+    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1"]);
   });
 
   it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {

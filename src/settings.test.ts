@@ -336,15 +336,17 @@ describe("Settings > Agents: an accepted update", () => {
 describe("Settings switch threshold", () => {
   it("shows the saved threshold, and saves a new one or Off", async () => {
     let saved = 90;
+    let finishSave: () => void;
+    const onSwitchAtSaved = vi.fn();
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, switch_at: saved, guidelines: "", instructions: "" };
-      if (cmd === "set_switch_at") saved = Number(a?.percent);
+      if (cmd === "set_switch_at") return new Promise<number>((resolve) => { finishSave = () => resolve(saved = Number(a?.percent)); });
       if (cmd === "accounts_list") return [];
       return null;
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call);
+    const el = settingsView(call, onSwitchAtSaved);
     document.body.append(el);
     try {
       await flush();
@@ -353,14 +355,61 @@ describe("Settings switch threshold", () => {
       expect([pick().value, [...pick().options].map((o) => o.textContent)]).toEqual(["90", ["Off", "70%", "80%", "85%", "90%", "95%"]]);
       pick().value = "80";
       pick().dispatchEvent(new Event("change"));
+      expect(pick().disabled).toBe(true);
+      expect(onSwitchAtSaved).not.toHaveBeenCalled();
+      finishSave!();
       await flush();
       expect([saved, pick().value]).toEqual([80, "80"]);
+      expect(pick().disabled).toBe(false);
+      expect(onSwitchAtSaved).toHaveBeenLastCalledWith(80);
       expect(el.textContent).toContain("Yoke will move running agents at 80% of an account's limit.");
       pick().value = "0";
       pick().dispatchEvent(new Event("change"));
+      finishSave!();
       await flush();
       expect([saved, pick().value]).toEqual([0, "0"]);
+      expect(onSwitchAtSaved).toHaveBeenLastCalledWith(0);
       expect(el.textContent).toContain("Yoke will move only agents already paused on a limit.");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
+describe("Settings backlog sweep", () => {
+  it("saves the opt-in and restores the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_backlog_sweep") {
+        if (args?.enabled === false) throw new Error("Everything is stopped");
+        saved = args?.enabled === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="backlog_sweep"]')!;
+    try {
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Idle agents");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_backlog_sweep", { enabled: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_backlog_sweep", { enabled: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
     } finally {
       closeSettings();
       el.remove();

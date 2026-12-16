@@ -74,7 +74,7 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this card" }, "Share");
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this canvas" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */

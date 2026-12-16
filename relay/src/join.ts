@@ -1,7 +1,8 @@
-// The invite page at /join/<roomId>. The room key and invite secret ride in the
-// URL fragment, which browsers never send to a server. The page reads it once,
-// clears it from the address bar and history, and hands it to the app. It loads
-// no analytics or other outside script, and its CSP forbids any network request.
+// The invite page at /join/<roomId>. The invite secret, and the room key (or, in a
+// single-use invite, a one-time token in its place), ride in the URL fragment,
+// which browsers never send to a server. The page reads it once, clears it from
+// the address bar and history, and hands it to the app. It loads no analytics or
+// other outside script, and its CSP forbids any network request.
 
 const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
 
@@ -17,7 +18,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   var path = w.location.pathname;
   if (w.location.hash) w.history.replaceState(null, "", path);
   var room = (path.match(/^\/join\/([0-9a-f]{32})\/?$/) || [])[1];
-  var ok = !!room && /(^|&)k=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
+  var ok = !!room && /(^|&)[kw]=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
   var d = w.document;
   var download = d.getElementById("download")!;
   if (!ok) {
@@ -31,8 +32,9 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   mac.href = "yoke://join/" + room + "#" + frag;
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // The deployed web app must be ready on the relay named in the invitation.
-  var app = relay === webRelay ? webApp : "";
+  // The deployed web app must be ready on the relay named in the invitation. It can't yet
+  // ask for a room key, so a single-use invite, which carries none, opens in the Mac app.
+  var app = relay === webRelay && /(^|&)k=[^&]+/.test(frag) ? webApp : "";
   var open = d.getElementById("open")!;
   open.hidden = !app;
   download.hidden = !!app;

@@ -45,7 +45,6 @@
 .agent .preview[hidden] { display: none; }
 .agent .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 /* Whose agent it is, under the name. */
-.agent .voice-line { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .owner { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
@@ -115,7 +114,12 @@
 .live-view .live-press[hidden] { display: none; }
 
 /* Remote: other Macs' agents, in every project's panel. */
-.remote-group h2 { margin-top: 22px; }
+.remote-group .panel-head { margin: 17px 0 7px; }
+.session-group h2 { margin-top: 22px; }
+/* A session's name does nothing when pressed, so it has no hover. */
+.session-group .name:hover { background: none; }
+/* A long name is cut short, not its mark. */
+.session-group .kind { flex: none; }
 .agent .badge { font-size: 10.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em; color: var(--muted); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .agents.remote .agent .name { font-style: normal; }
 .remote-cooks { list-style: none; margin: 0 0 8px 16px; }
@@ -143,21 +147,6 @@
 /* Kitchen's own words for a held agent wrap inside the panel. */
 .agent-menu:has(.held-details) { max-width: 100%; }
 .agent-menu .menu-note.held-details { white-space: normal; overflow-wrap: anywhere; }
-
-/* Read aloud: the Voice submenu opens in place, under its toggle; speeds are a row of chips. */
-.agent-menu .voice-toggle { display: flex; align-items: baseline; gap: 8px; }
-.agent-menu .voice-toggle .voice-current { margin-left: auto; font-size: 11px; color: var(--muted); }
-.agent-menu .voice-toggle .chev { font-size: 10px; color: var(--muted); }
-.agent-menu .voice-sub { display: flex; flex-direction: column; max-height: 260px; overflow-y: auto; margin: 0 0 4px 8px; padding-left: 4px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
-.agent-menu .voice-row { display: flex; align-items: center; }
-.agent-menu .voice-row [role="menuitemradio"] { flex: 1; }
-.agent-menu [role="menuitemradio"][aria-checked="true"] { font-weight: 600; }
-.agent-menu .voice-sub [role="menuitemradio"][aria-checked="true"]::before { content: "✓ "; }
-.agent-menu .voice-accent { padding-top: 8px; }
-.agent-menu .voice-preview { padding: 4px 8px; font-size: 10px; color: var(--muted); }
-.agent-menu .speed-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px; }
-.agent-menu .speed-chips .speed-chip { padding: 3px 7px; font-size: 11.5px; border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
-.agent-menu .speed-chips .speed-chip[aria-checked="true"] { background: var(--ink); color: #fff; box-shadow: none; }
 
 /* A remote failure stays visible, separate from an agent's idle state. */
 .remote-problem { grid-column: 2 / 4; display: grid; gap: 4px; margin: 6px 0 2px; font-size: 12px; line-height: 1.45; }

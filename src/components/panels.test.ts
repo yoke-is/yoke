@@ -139,6 +139,18 @@ describe("agents panel", () => {
     click((await menuOf(name)).find((b) => b.textContent === label)!);
   }
 
+  it("keeps read-aloud off an open agent's row and its ⋯ menu, and gives the Concierge no menu", async () => {
+    const { setVoicePreview, voices } = await import("../voices");
+    setVoicePreview(() => {});
+    // app has a voice and a speed an earlier version saved for it.
+    voices.choices = { voices: { system: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.25 } } };
+    voices.list = [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+    expect((await menuOf("app")).map((i) => i.textContent)).toContain("Instructions");
+    const el = await panel();
+    expect(row(el, "app").textContent).not.toMatch(/Read aloud|Voice|Speed/);
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
+  });
+
   it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
     const el = await panel();
     const concierge = row(el, "Concierge");
@@ -666,6 +678,29 @@ describe("remote agents", () => {
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it under Remote.
     expect(agentsPanel(ph as never).querySelector(".remote-group")).toBeNull();
+  });
+
+  it("puts a monitor icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
+    const chat = await import("../chat");
+    const saved = vi.spyOn(chat, "savedThread");
+    const { agentsPanel } = await import("./agentsPanel");
+    const logs = (heading: string) => {
+      const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
+      return [...head.querySelectorAll("button")].map((b) => b.title);
+    };
+    const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
+    expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    saved.mockReturnValue([{ ...line, activity: "hired" }]);
+    expect(logs("Remote")).toEqual([]);
+    saved.mockReturnValue([line]);
+    expect(logs("Remote")).toEqual(["Agent-to-agent chat log: Pool House iMac"]);
+    const { toolbar } = await import("./toolbar");
+    expect(toolbar().querySelector('[title^="Agent-to-agent"]')).toBeNull();
+    // It opens that Mac's own log.
+    click(agentsPanel(p as never).querySelector(".remote-group .panel-head button"));
+    expect(app.select).toHaveBeenCalledWith("ph");
+    const { agentChatLogOpen } = await import("./agentChatLogPanel");
+    expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
   });
 
   it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
