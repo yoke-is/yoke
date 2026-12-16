@@ -76,9 +76,11 @@ const mockChats = [
 // Add agent's Claude and Codex tiles: `?hire=signedout`, `?hire=missing` or `?hire=error`; otherwise
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
-const hiredCooks: { name: string; backend: string; swarm: string }[] = params.has("agentnames")
+const hiredCooks: { name: string; backend: string; swarm: string; model?: string; effort?: string }[] = params.has("agentnames")
   ? [{ name: "Atlas", backend: "claude" }, { name: "Cedar", backend: "codex" }, { name: "Finch", backend: "claude" }]
       .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
+// Add agent's model choice per project and runtime, as agent-models.json keeps it.
+const mockModels = new Map<string, { model?: string; effort?: string }>();
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
@@ -349,7 +351,7 @@ const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
   agents: [
     { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: DROdio },
-    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude", owner: DROdio },
+    { name: "app", role: "eng", state: "busy", active: "424d9c61", active_seconds: 250, queued: 2, backend: "claude", model: "opus", effort: "high", owner: DROdio },
     { name: "mock", role: "eng", state: "busy", active: "a0ec9e61", active_seconds: 1900, backend: "codex", owner: DROdio },
     // Owners of every length, and one named from the Mac's account (nobody signed in).
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
@@ -803,7 +805,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
-  if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320) });
   switch (cmd) {
@@ -1002,7 +1004,7 @@ mockIPC(async (cmd, args) => {
       }
       const joined = hiredCooks.filter((c) => c.swarm === swarmOf(p)).map((c) => {
         registerMockAgent(a.id, c.name, c.backend);
-        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio };
+        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, model: c.model, effort: c.effort, owner: DROdio };
       });
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
@@ -1694,6 +1696,13 @@ mockIPC(async (cmd, args) => {
       save([...load(), p]);
       return p;
     }
+    // The core's lists (agent_models.rs) and the project's last choice for the runtime.
+    case "agent_models":
+      return {
+        models: a.backend === "codex" ? ["sol", "luna", "astra"] : ["fable", "opus", "sonnet"],
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        saved: mockModels.get(JSON.stringify([a.id, a.backend])) ?? {},
+      };
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
@@ -1716,7 +1725,11 @@ mockIPC(async (cmd, args) => {
         ...load().flatMap((p) => [p.chief ?? "", p.name, slugAlias(p.name)])];
       if (occupied.some((name) => name.toLowerCase() === a.name.toLowerCase()))
         return { state: "problem", message: `${a.name} is already used or reserved here: choose another name.`, commands: [], setup: null };
-      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm, model: a.model, effort: a.effort });
+      // Like the core: the runtime's defaults forget the project's choice.
+      const modelKey = JSON.stringify([a.id, a.backend]);
+      if (a.model || a.effort) mockModels.set(modelKey, { ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
+      else mockModels.delete(modelKey);
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }

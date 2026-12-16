@@ -114,6 +114,11 @@ pub struct AgentState {
     /// Tickets waiting behind the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// The model and reasoning effort kitchen started it with; none for the runtime's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
@@ -3092,6 +3097,20 @@ HOME={root} exec /bin/sh -s
                 .collect::<Vec<_>>(),
             [false, true, false]
         );
+        // The model and effort kitchen started each agent with; null is the runtime's own.
+        let st = r#"{"agents":[{"active":null,"name":"a","role":"eng","state":"idle","model":"opus","effort":"high"},
+                     {"active":null,"name":"b","role":"eng","state":"idle","model":null,"effort":null}],"kitchen_id":"09d9"}"#;
+        let s = parse_status(st).unwrap();
+        assert_eq!(
+            s.agents
+                .iter()
+                .map(|a| (a.model.as_deref(), a.effort.as_deref()))
+                .collect::<Vec<_>>(),
+            [(Some("opus"), Some("high")), (None, None)]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["agents"][0]["model"], "opus");
+        assert!(json["agents"][1].get("model").is_none());
     }
 
     #[test]
