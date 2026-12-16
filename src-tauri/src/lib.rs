@@ -263,6 +263,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_models",
     "agent_move_paused",
     "agent_last_move",
+    "agent_move_plan",
     "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
@@ -5219,6 +5220,12 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     .await
 }
 
+/// The limit banner's list of which agents a move would take, how, and which stay.
+#[tauri::command]
+async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
+    blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
+}
+
 /// Move back: undo the latest move, if it is still the one the window showed.
 #[tauri::command]
 async fn agent_move_back(
@@ -6209,6 +6216,7 @@ pub fn run() {
             agent_models,
             agent_move_paused,
             agent_last_move,
+            agent_move_plan,
             agent_move_back,
             agent_instructions,
             agent_instructions_set,

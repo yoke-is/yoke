@@ -19,6 +19,8 @@ export interface UsageLimitBanner extends LimitBanner {
   room?: string;
   plan?: string;
   action?: string;
+  /** The account whose agents the plan would move, when it names somewhere to move them. */
+  moveFrom?: string;
 }
 
 /** Use at which the banner turns blue, yellow and red. */
@@ -85,12 +87,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   if (target) {
     const move = timing ? `${timing}move` : "Move";
     const plan = `${move} eligible ${agent} to ${target.label} ${condition}.`;
-    return { ...banner, room, plan };
+    return { ...banner, room, plan, moveFrom: a.id };
   }
   if (unread) {
     const attempt = timing ? `${timing}try` : "Try";
     const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
-    return { ...banner, plan };
+    return { ...banner, plan, moveFrom: a.id };
   }
   const claudeCount = signedIn.filter((account) => account.provider === "claude").length;
   const allNear = claudeCount > 1 && near.filter(({ a }) => a.provider === "claude").length === claudeCount;
@@ -100,6 +102,42 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     plan: `Keep ${agent} on their current accounts.`,
     action: "Add another Claude account.",
   };
+}
+
+/** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
+export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "codex" | "not_yours" | "unsaved" | "not_running";
+
+export interface PlannedAgent {
+  project: string;
+  cook: string;
+  account: string;
+  how: PlanHow;
+}
+
+const STAYS: Partial<Record<PlanHow, string>> = {
+  concierge: "the Concierge",
+  codex: "Codex",
+  not_yours: "someone else’s",
+  unsaved: "an account Yoke hasn’t saved",
+  not_running: "not running",
+};
+
+/** The banner's lines about the agents on `account`: which switch in place, which a new agent
+ * replaces, which wait for the person, and which stay and why. `name` labels an agent. */
+export function planLines(plan: PlannedAgent[], account: string, name: (p: PlannedAgent) => string = (p) => p.cook): string[] {
+  const here = plan.filter((p) => p.account === account);
+  const of = (how: PlanHow) => here.filter((p) => p.how === how).map(name).join(", ");
+  const lines: string[] = [];
+  const inPlace = of("in_place");
+  if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
+  const replaced = of("replaced");
+  if (replaced) lines.push(`A new agent takes over their tickets: ${replaced}.`);
+  const held = of("held");
+  if (held) lines.push(`Wait for you after a Move back or a failed move: ${held}.`);
+  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role.
+  const stays = here.filter((p) => STAYS[p.how]).map((p) => (p.how === "concierge" ? "the Concierge" : `${name(p)} (${STAYS[p.how]})`)).join(", ");
+  if (stays) lines.push(`Stay: ${stays}.`);
+  return lines;
 }
 
 /** What a screen reader is told: the banner without its countdown, which changes every minute and
