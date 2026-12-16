@@ -8,7 +8,7 @@ import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
-import { beadIdsIn, pillDot, type Column } from "../boardLogic";
+import { beadIdsIn, NEEDS_YOU_COLOR, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
@@ -479,11 +479,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
   }
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
-  const work = filed.length ? workLine(filed, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to)) : null;
+  const marks = chat.beadMarks.get(t.to);
+  // Waiting on its person, as each task's (or epic's) own mark says.
+  const waits = new Set(filed.filter((id) => marks?.get(id)?.color === NEEDS_YOU_COLOR));
+  const work = filed.length ? workLine(filed, chat.beadStatus.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), waits) : null;
   if (work) {
     const column = WORK_COLUMN[work.state];
-    const needs = work.words.endsWith("needs you");
-    const mark = { epic: false, color: pillDot(column, needs), words: work.words };
+    const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
     f.append(h("div", { class: `working note work-state ws-${work.state}`, title: work.why }, markIcon(mark, column), work.words));
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.

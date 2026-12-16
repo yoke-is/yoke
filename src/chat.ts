@@ -6,7 +6,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
-import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
+import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, statusColumn, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -46,6 +46,9 @@ export const chat = {
   beadClaims: new Map<string, Map<string, string>>(),
   /** Each project's beads' Responsible owners (bd assignee), for an ask's work state. */
   beadOwners: new Map<string, Map<string, string>>(),
+  /** Each project's beads' status as the Board shows it (an epic's from its tasks), for an ask's
+   *  work state; `beadColumns` keeps each bead's own, which an agent's mark reads. */
+  beadStatus: new Map<string, Map<string, Column>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
@@ -142,7 +145,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
-    for (const m of [chat.beadClaims, chat.beadOwners, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
+    for (const m of [chat.beadClaims, chat.beadOwners, chat.beadStatus, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
     if (had) render();
   } finally {
     loadingBeads.delete(projectId);
@@ -169,6 +172,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldClaims = chat.beadClaims.get(projectId);
   const owners = new Map(beads.flatMap((b) => (b.assignee ? [[b.id, b.assignee] as const] : [])));
   const oldOwners = chat.beadOwners.get(projectId);
+  const status = new Map(beads.map((b) => [b.id, statusColumn(b, beads, byId)]));
+  const oldStatus = chat.beadStatus.get(projectId);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
@@ -187,6 +192,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     oldOwners?.size === owners.size &&
     [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
+    oldStatus?.size === status.size &&
+    [...status].every(([id, c]) => oldStatus.get(id) === c) &&
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
     oldSizes?.size === sizes.size &&
@@ -200,6 +207,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
   chat.beadOwners.set(projectId, owners);
+  chat.beadStatus.set(projectId, status);
   chat.beadNeedsYou.set(projectId, needs);
   chat.beadPriority.set(projectId, priority);
   chat.beadSizes.set(projectId, sizes);
