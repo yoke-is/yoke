@@ -99,6 +99,21 @@ export function webAddress(typed: string): string | null {
   }
 }
 
+/** How long a removed item's file is kept, so Undo can bring it back (the core's KEEP_REMOVED_MS). */
+export const KEEP_REMOVED_MS = 24 * 60 * 60 * 1000;
+
+/** An item taken out of the Library, and when. */
+export interface Removal {
+  item: LibraryItem;
+  at: number;
+}
+
+/** The removals Undo can still bring back, oldest first: each within the day its file is kept.
+ *  Undo brings back the last, then the one before it. */
+export function undoable(removals: readonly Removal[], now: number): Removal[] {
+  return removals.filter((r) => now - r.at < KEEP_REMOVED_MS);
+}
+
 /** mm:ss for a recording's length. */
 export function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

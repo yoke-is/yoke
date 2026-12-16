@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
+import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -21,8 +21,8 @@ interface Shelf {
   /** Adds still being saved, by what they are called. */
   saving: string[];
   error?: string;
-  /** The item removed last, for Undo. */
-  removed?: LibraryItem;
+  /** What was removed, oldest first; Undo brings back the last. */
+  removed: Removal[];
   /** The title of the item whose reference was copied last. */
   copied?: string;
   reads: Reads;
@@ -59,7 +59,7 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], reads: { started: 0, applied: 0, failed: false } };
+    s = { items: "loading", adder: null, saving: [], removed: [], reads: { started: 0, applied: 0, failed: false } };
     shelves.set(id, s);
   }
   return s;
@@ -131,7 +131,7 @@ async function remove(p: Project, item: LibraryItem) {
     if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
     contents.delete(item.id);
     previews.delete(item.id);
-    s.removed = item;
+    s.removed = [...undoable(s.removed, Date.now()), { item, at: Date.now() }];
     s.error = undefined;
     s.copied = undefined;
   } catch (e) {
@@ -142,11 +142,12 @@ async function remove(p: Project, item: LibraryItem) {
 
 async function undoRemove(p: Project) {
   const s = shelf(p.id);
-  const item = s.removed;
-  if (!item) return;
+  s.removed = undoable(s.removed, Date.now());
+  const item = s.removed.at(-1)?.item;
+  if (!item) return render();
   try {
     await call("library_restore", { id: p.id, item: item.id });
-    s.removed = undefined;
+    s.removed = s.removed.filter((r) => r.item !== item);
     await load(p);
   } catch (e) {
     s.error = `Couldn't bring ${item.title} back: ${(e as UiError).message}`;
@@ -504,10 +505,11 @@ export function libraryView(p: Project): HTMLElement {
   else if (!all.length) body = h("p", { class: "lib-note" }, "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here.");
   else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
+  const last = undoable(s.removed, Date.now()).at(-1)?.item;
   const status = [
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
-    s.removed ? h("p", { class: "lib-status", role: "status" }, `Removed ${s.removed.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
+    last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
