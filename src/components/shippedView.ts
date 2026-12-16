@@ -115,7 +115,10 @@ function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   // A redraw replaces the panel; these keys hand focus to the same control in the new one, and a
   // control that can't take it then (Go to, while checking) hands it to the X (dom.ts keepingFocus).
   const keys: [string, string][] = [[".side-panel-close", "close"], [".shipped-go", "go"], [".side-panel-resize", "resize"]];
-  for (const [control, key] of keys) focusKeyed(el.querySelector<HTMLElement>(control)!, `shipped-panel:${key}`, "shipped-panel:close");
+  for (const [control, key] of keys) {
+    const c = el.querySelector<HTMLElement>(control);
+    if (c) focusKeyed(c, `shipped-panel:${key}`, "shipped-panel:close");
+  }
   return el;
 }
 
