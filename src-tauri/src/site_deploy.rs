@@ -726,6 +726,80 @@ pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
         .then_some(pack)
 }
 
+/// A preview the relay has for the signed-in account (`GET /api/deploys`): its id, its address when
+/// the relay recorded one, and its billing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hosted {
+    pub id: String,
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub pack: Pack,
+}
+
+/// Every preview the relay has for the signed-in account; None when it can't say (signed out,
+/// offline, a relay without the list, or an answer it doesn't recognize). Capped at 3 s like
+/// `pack_at`, which the Deploy tab also waits for.
+pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        previews: Vec<Hosted>,
+    }
+    let url = crate::ai::endpoint_for(base, "/api/deploys").ok()?;
+    let token = token().ok()?;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .redirects(0)
+        .build()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+        .ok()?;
+    let answer: Answer =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 256 * 1024)).ok()?;
+    Some(answer.previews)
+}
+
+/// `project`'s previews that are up on the relay but not live in this Mac's log: the relay
+/// published and charged a deploy, and Yoke stopped before writing its line. They keep renewing
+/// until taken down. The log isn't told apart by account, so after switching accounts a preview
+/// this Mac logged as live under the other one hides the same id here.
+pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted> {
+    hosted
+        .into_iter()
+        .filter(|h| {
+            valid_id(&h.id)
+                && project_of(&h.id) == project
+                && h.pack.is_up()
+                && live(store, &h.id).is_none()
+        })
+        .collect()
+}
+
+/// `unlisted`, with the list `read` from the relay, while no deploy or takedown of `project` holds
+/// `write`, and none starts until it's done: a deploy in flight can be up on the relay before its
+/// line is logged, and Take down would remove what is being deployed. Empty while one runs.
+pub fn unlisted_while_quiet(
+    store: &Store,
+    project: &str,
+    write: &std::sync::Mutex<()>,
+    read: impl FnOnce() -> Option<Vec<Hosted>>,
+) -> Vec<Hosted> {
+    // A deploy that panicked leaves the lock poisoned but nothing in flight.
+    let _quiet = match write.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
+}
+
+/// Why a takedown pressed on a preview listed as missing from this Mac is refused: a deploy since
+/// then has logged it, and this would take down what was just deployed.
+pub fn refuse_unlisted_take_down(store: &Store, id: &str, unlisted: bool) -> Option<String> {
+    (unlisted && live(store, id).is_some())
+        .then(|| "This preview is on this Mac's list now. Refresh to see it.".into())
+}
+
 /// Take project `id`'s preview down.
 pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
@@ -1962,6 +2036,63 @@ pub(crate) mod tests {
             !can_roll_back(&store, "p1"),
             "only uploads since the takedown count"
         );
+    }
+
+    #[test]
+    fn finds_a_preview_the_relay_published_before_this_mac_logged_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log(&store, "p1", "deploy", &deployed("https://own"), 1);
+        // p1.a's and p1.c's first deploys went through on the relay; Yoke quit before logging them.
+        let answer = r#"{"previews":[
+            {"id":"p1","url":"https://own","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.a","url":"https://docs","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.c","url":null,"state":"paused","paid_until":null,"price_credits":5},
+            {"id":"p1.d","url":"https://gone","state":"down","paid_until":null,"price_credits":5},
+            {"id":"p10.a","url":"https://other","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.a.b","url":"https://odd","state":"live","paid_until":9,"price_credits":5}
+        ]}"#;
+        let (base, seen) = relay(vec![("200 OK", answer)]);
+        let hosted = hosted_at(&base, &token()).unwrap();
+        assert_eq!(seen.lock().unwrap()[0].0, "GET /api/deploys HTTP/1.1");
+        let found = unlisted(&store, "p1", hosted.clone());
+        assert_eq!(
+            found.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ["p1.a", "p1.c"]
+        );
+        assert_eq!(found[0].url.as_deref(), Some("https://docs"));
+        assert_eq!(found[1].pack.state, "paused");
+        // Adding the product again under its old name logs it, and it is listed as usual.
+        log(&store, "p1.a", "deploy", &deployed("https://docs"), 2);
+        assert_eq!(
+            unlisted(&store, "p1", hosted)
+                .iter()
+                .map(|h| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["p1.c"]
+        );
+        // A Take down pressed on the stale row of p1.a would remove the deploy just logged.
+        assert!(refuse_unlisted_take_down(&store, "p1.a", true).is_some());
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.a", false), None);
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.c", true), None);
+
+        // While p1's deploy is in flight, its preview may be up before the line is written.
+        let write = std::sync::Mutex::new(());
+        let busy = write.lock().unwrap();
+        let read = || Some(vec![found[1].clone()]);
+        assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), []);
+        drop(busy);
+        assert_eq!(
+            unlisted_while_quiet(&store, "p1", &write, || Some(vec![found[1].clone()])),
+            [found[1].clone()]
+        );
+
+        let (base, _) = relay(vec![
+            ("404 Not Found", r#"{"error":"not_found"}"#),
+            ("200 OK", r#"{"previews":"odd"}"#),
+        ]);
+        assert_eq!(hosted_at(&base, &token()), None, "a relay without the list");
+        assert_eq!(hosted_at(&base, &token()), None);
     }
 
     #[test]

@@ -374,12 +374,12 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
+      expect([...menus[0].querySelectorAll("button[data-app]")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
+      menus[0].querySelector<HTMLButtonElement>('button[data-app="grok"]')!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
+      menus[1].querySelector<HTMLButtonElement>('button[data-app="codex"]')!.click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([

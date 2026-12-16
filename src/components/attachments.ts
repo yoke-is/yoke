@@ -8,16 +8,17 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment } from "../attachLogic";
-import { blobToBase64 } from "../base64";
+import { adding, withAttachments, type Attachment, type DraftAttachment } from "../attachLogic";
+import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { isGuestIn } from "../role";
+import { fitRoomImage, ROOM_IMAGE_LIMIT } from "../roomImage";
 
-const files = new Map<string, Attachment[]>();
+const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
 interface Note {
   kind: "error" | "denied";
@@ -29,10 +30,12 @@ const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 const attached = (id: string) => files.get(id) ?? [];
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took.
- *  In a joined project the words alone: the host's app lists the pictures, as its agents read them. */
+ *  In a joined project a picture with a path on this Mac isn't listed: the host's app lists it once
+ *  it is in the host's Library, as its agents read it. */
 export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);
-  return { message: isGuestIn(id) ? text : withAttachments(text, sent), sent, note: notes.get(id) };
+  const listed = isGuestIn(id) ? sent.filter((f) => f.path === undefined) : sent;
+  return { message: withAttachments(text, listed), sent, note: notes.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -40,7 +43,7 @@ const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewe
 
 export interface Outgoing {
   message: string;
-  sent: Attachment[];
+  sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
 }
@@ -60,10 +63,20 @@ export function dropAttachments(keep: Set<string>) {
 }
 
 /** Attach `path` to the project's next message; throws when it can't be. */
-async function attach(p: Project, path: string) {
+async function attach(p: Project, path: string, name?: string) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  files.set(p.id, adding(attached(p.id), a));
+  keepAttachment(p, name ? { ...a, name } : a);
+}
+
+function keepAttachment(p: Project, attachment: DraftAttachment) {
+  files.set(p.id, adding(attached(p.id), attachment));
   notes.delete(p.id);
+  render();
+}
+
+function attachError(p: Project, error: unknown) {
+  const detail = (error as Partial<UiError> | null)?.message;
+  notes.set(p.id, { kind: "error", text: detail ? `Couldn't attach that: ${detail}` : "Couldn't attach that file." });
   render();
 }
 
@@ -71,9 +84,43 @@ async function add(p: Project, path: string) {
   try {
     await attach(p, path);
   } catch (e) {
-    notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${(e as UiError).message}` });
-    render();
+    attachError(p, e);
   }
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+/** A host gives their agents a readable path. An invited member sends the image in the room. */
+export async function attachPngFiles(p: Project, picked: File[]) {
+  const guest = isGuestIn(p.id);
+  const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
+  let failed: { error: unknown } | undefined;
+  for (const file of picked) {
+    if (!stillInProject()) return;
+    try {
+      // Match the native PNG save limit before copying bytes out of the browser.
+      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
+      if (!stillInProject()) return;
+      const png = toBase64(bytes);
+      const name = file.name || "Screenshot.png";
+      if (guest) {
+        const image = await fitRoomImage(PNG_URL + png);
+        if (!stillInProject()) return;
+        const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
+        if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
+        keepAttachment(p, { name, thumb: image, image });
+      } else {
+        const path = await call<string>("drawing_save", { png });
+        if (!stillInProject()) return;
+        await attach(p, path, name);
+      }
+    } catch (e) {
+      failed = { error: e };
+    }
+  }
+  if (failed && stillInProject()) attachError(p, failed.error);
 }
 
 export async function attachFile(p: Project) {
@@ -304,8 +351,8 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: /\.pdf$/i.test(f.path), path: f.path, remove });
-    return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
+    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);
 }

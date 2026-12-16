@@ -149,6 +149,23 @@ describe("join page", () => {
     expect(els.invitation.textContent).toBe("You're invited to collaborate on");
   });
 
+  it.each(["", "&relay=https://relay-staging.yoke.is"])("hands compact links to older apps (override: %s)", async (override) => {
+    const origin = "https://yoke.is";
+    const relay = override ? "https://relay-staging.yoke.is" : origin;
+    const app = "https://app.yoke.is";
+    const path = `/join/caf%C3%A9-tools/editor/${ROOM}`;
+    expect((await SELF.fetch(`${origin}${path}`)).status).toBe(200);
+    const frag = `k=KEY&i=INV${override}`;
+    const { w, els, replaced } = fakeWindow(`${origin}${path}#${frag}`);
+    joinPage(w, relay, app);
+    const handoff = `k=KEY&i=INV&relay=${relay}&r=collaborator&n=caf%C3%A9%20tools`;
+    expect(replaced).toEqual([path]);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${handoff}`);
+    expect(els.open.href).toBe(`${app}/join/${ROOM}#${handoff}`);
+    expect(els.name.textContent).toBe("café tools");
+    expect(els.invitation.textContent).toBe("You're invited to collaborate on");
+  });
+
   it("reads the fragment once, clears it, and hands it to the app", () => {
     const { w, els, replaced } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV`);
     joinPage(w);
