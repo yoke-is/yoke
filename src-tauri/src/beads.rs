@@ -6,6 +6,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::said::{self, Said};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dep {
@@ -133,7 +134,7 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -251,11 +252,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
     check_bead_id(id)?;
-    let bead = parse_list(&bd(b, project, &["show", id, "--json"])?)?
+    let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-    let comments = parse_comments(&bd(b, project, &["comments", id, "--json"])?)?;
+    let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
 
@@ -289,7 +290,7 @@ pub struct SavedMemory {
 
 /// The project's saved memories, highest priority first, then by key.
 pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
-    parse_memories(&bd(b, project, &["memories", "--json"])?)
+    parse_memories(&bd_read(b, project, &["memories", "--json"])?)
 }
 
 /// Save memory `key` (new or replacing its text) from Yoke's Memory view, as `host`. A memory
@@ -573,18 +574,32 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// How long a read of bd may run. A busy Mac (load in the hundreds, beads syncing) can take
+/// well over [`CALL_TIMEOUT`] to list or show; a read changes nothing, so it is left to finish
+/// while the window keeps showing what it last read.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(180);
+
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, CALL_TIMEOUT)
+}
+
+/// `bd` for a read: see [`READ_TIMEOUT`].
+fn bd_read(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, READ_TIMEOUT)
+}
+
+fn bd_within(
+    b: &KitchenBridge,
+    project: &Project,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String> {
     if project.folder.is_empty() {
         return Err(BridgeError::Invalid("project has no folder yet".into()));
     }
     let mut argv = vec!["bd".to_string()];
     argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(
-        &project.kitchen.host,
-        Some(&project.folder),
-        &argv,
-        CALL_TIMEOUT,
-    )?;
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?;
     if !out.success() {
         let msg = if out.stderr.trim().is_empty() {
             out.stdout.trim()
@@ -689,6 +704,50 @@ fn is_label(l: &str) -> bool {
         && !l.starts_with('-')
         && l.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[cfg(test)]
+mod slow_bd_tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use std::fs;
+    use std::time::Instant;
+
+    /// A bd that takes 45 s to answer each read, as it does on a Mac under load.
+    const SLOW_BD: &str = r#"#!/bin/sh
+case "$1" in list|show) sleep 45 ;; esac
+case "$1" in
+  list|show) printf '[{"id":"b-1","title":"Slow","status":"open","issue_type":"task"}]' ;;
+  comments) printf '[]' ;;
+esac
+"#;
+
+    #[test]
+    fn a_read_that_takes_45_seconds_is_waited_for_not_killed() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let bd = rig.dir.path().join("bd/bd");
+        fs::create_dir_all(bd.parent().unwrap()).unwrap();
+        fs::write(&bd, SLOW_BD).unwrap();
+        fs::set_permissions(&bd, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge
+            .set_tool("bd", Some(bd.to_str().unwrap()))
+            .unwrap();
+        let p = rig.project("local", "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        // The list and the card's detail read at once, as the board does.
+        let (listed, shown) = std::thread::scope(|s| {
+            let listed = s.spawn(|| list(&rig.bridge, &p));
+            let shown = s.spawn(|| show(&rig.bridge, &p, "b-1"));
+            (listed.join().unwrap(), shown.join().unwrap())
+        });
+        assert!(started.elapsed() >= Duration::from_secs(45));
+        assert_eq!(listed.unwrap()[0].title, "Slow");
+        assert_eq!(shown.unwrap().bead.id, "b-1");
+        assert!(READ_TIMEOUT > Duration::from_secs(45) && READ_TIMEOUT > CALL_TIMEOUT);
+    }
 }
 
 #[cfg(test)]
