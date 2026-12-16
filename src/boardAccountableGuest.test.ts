@@ -9,7 +9,7 @@ vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => app);
 
 const room = { id: "room", name: "Project", folder: "", kitchen: { host: "local", name: "project" } };
-const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
+const task: Record<string, unknown> = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
 afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 async function setup(access: string, sent: () => unknown) {
@@ -66,4 +66,15 @@ it("before the host has sent it, a guest's board shows no Accountable row rather
   const { el } = await setup("owner", () => null);
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
   expect(el.querySelector(".drawer .accountable-label")).toBeNull();
+});
+
+it("a default that would come from the chat message a task was filed from is left to the host's Mac", async () => {
+  task.description = "Filed from msg-01ABC.";
+  try {
+    const { acc } = await setup("collaborator", () => fromHost({}));
+    await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
+    expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
+  } finally {
+    delete (task as { description?: string }).description;
+  }
 });
