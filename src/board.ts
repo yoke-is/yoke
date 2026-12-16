@@ -1359,6 +1359,17 @@ class Board {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
     let body: Node[];
+    // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
+    // Its comments aren't known, so neither is what depends on them; each poll reads it again.
+    const failed = data && "kind" in data ? data : null;
+    const listed = !this.room && (data === null || (failed && isUnreachable(failed))) ? this.beads?.find((x) => x.id === id) : undefined;
+    let fromList: HTMLElement | null = null;
+    if (listed) {
+      fromList = failed
+        ? h("p", { class: "muted task-from-list", role: "status", title: failed.message }, `Couldn't read this task's comments (${refreshReason(failed, this.project.kitchen.host)}). Trying again.`)
+        : h("p", { class: "muted task-from-list", role: "status" }, "Reading this task's comments…");
+      data = { bead: listed, comments: [] };
+    }
     if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
     else if ("kind" in data) body = [h("p", { class: "error" }, data.message)];
     else {
@@ -1392,7 +1403,7 @@ class Board {
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         )),
-        this.unblockSection(known, byId, data.comments),
+        fromList ? null : this.unblockSection(known, byId, data.comments),
         b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
@@ -1404,9 +1415,9 @@ class Board {
           pill.title = `${child.title}\n${pill.title}`;
           return pill;
         }) : null,
-        this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
+        this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
         )),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1421,7 +1432,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const held = !this.room && data && !("kind" in data);
+    const held = !this.room && !fromList && data && !("kind" in data);
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
