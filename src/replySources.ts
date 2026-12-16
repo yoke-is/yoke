@@ -1,5 +1,6 @@
 // Match the folded thread's display anchors back to durable source events.
-import { authorName, turns, type ChatEvent, type ReplyPart } from "./thread";
+import { authorName, stripMarkers, turns, type ChatEvent, type ReplyPart } from "./thread";
+import { parseMarkdown } from "./markdown";
 import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
 type Row = ReplyReference & { anchor: string };
@@ -52,6 +53,15 @@ function rows(events: ChatEvent[]): Row[] {
 export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
   const row = rows(events).find((item) => item.anchor === anchor);
   return row ? { id: row.id, source: row.source, from: row.from, text: compactQuote(quoteText(row.text)) } : null;
+}
+
+/** The picture a quote of one image points at, numbered as its message shows them; null when the
+ *  quote isn't of an image, or the message or its image isn't in `events`. */
+export function sourceImage(events: ChatEvent[], ref: ReplyReference): { src: string; alt: string } | null {
+  if (ref.image === undefined) return null;
+  const row = rows(events).find((item) => item.id === ref.id && item.source === ref.source);
+  const image = row ? parseMarkdown(stripMarkers(row.text)).filter((b) => b.kind === "image")[ref.image - 1] : undefined;
+  return image?.kind === "image" ? { src: image.src, alt: image.alt } : null;
 }
 
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {
