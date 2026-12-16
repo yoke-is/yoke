@@ -4275,7 +4275,7 @@ esac
             sh_quote(folder.to_str().unwrap()),
             sh_quote(bd.to_str().unwrap())
         );
-        let out = std::process::Command::new("/bin/sh")
+        let out = git_fixture_command("/bin/sh")
             .arg("-c")
             .arg(&script)
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
@@ -4295,8 +4295,29 @@ esac
             .collect()
     }
 
+    fn git_fixture_command(program: &str) -> std::process::Command {
+        static CHECKOUT_VARIABLES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = CHECKOUT_VARIABLES.get_or_init(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--local-env-vars"])
+                .output()
+                .expect("run git to list checkout variables");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut command = std::process::Command::new(program);
+        for name in names {
+            command.env_remove(name);
+        }
+        command
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = git_fixture_command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
