@@ -95,6 +95,25 @@ describe("agents panel", () => {
     }
   });
 
+  it("makes a closed row's held line the live-screen button, so it opens in one click", async () => {
+    rows.allOpen = false;
+    try {
+      const held = row(await panel(), "ops").querySelector<HTMLButtonElement>("button.peek")!;
+      expect([held.querySelector(".now")?.textContent, held.getAttribute("aria-label"), held.closest(".agent")?.querySelector(".caret")?.getAttribute("aria-expanded")]).toEqual(["Blocked: login", "Live view of ops: Blocked: login", "false"]);
+      click(held);
+      const { liveCook, closeLive } = await import("./liveView");
+      expect(liveCook()).toEqual({ project: "p", cook: "ops" });
+      closeLive();
+      // A guest has no live view: the held line stays words.
+      app.state.role = "guest";
+      const guest = row(await panel(), "ops");
+      expect([guest.querySelector(".now")?.textContent, guest.querySelector(".peek")]).toEqual(["Blocked: login", null]);
+    } finally {
+      rows.allOpen = true;
+      app.state.role = "host";
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;

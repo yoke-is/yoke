@@ -23,8 +23,9 @@ function whenNear(el: Element, show: () => void) {
 /** Controls to show on a message's image (its `index`th, from 1), or null for none. */
 export type ImageTools = (image: { src: string; alt: string; index: number; img: HTMLImageElement }) => HTMLElement | null;
 
-/** Embedded raster images never fetch a remote URL or depend on the sender's filesystem. */
-export function messageImage(src: string, alt: string, tools?: ImageTools, index = 1): HTMLElement {
+/** Embedded raster images never fetch a remote URL or depend on the sender's filesystem.
+ *  `missing` is told when the picture can't be shown. */
+export function messageImage(src: string, alt: string, tools?: ImageTools, index = 1, missing?: () => void): HTMLElement {
   const ref = imageRef(src);
   const ready = ref ? loadedImage(src) : src;
   const lazy = ready === undefined;
@@ -38,10 +39,10 @@ export function messageImage(src: string, alt: string, tools?: ImageTools, index
     whenNear(button, () => {
       imageData(src).then(
         (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
-        () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; },
+        () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; missing?.(); },
       );
     });
-  }
+  } else if (missing) img.addEventListener("error", missing, { once: true });
   button.addEventListener("click", () => {
     if (shown === null) return;
     if (document.querySelector(".image-scrim")) return;

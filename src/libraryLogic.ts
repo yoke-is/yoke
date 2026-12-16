@@ -117,3 +117,11 @@ export function libraryRights(role: string, access: string | null | undefined): 
   if (role === "host") return { add: true, remove: true };
   return { add: access === "owner" || access === "collaborator", remove: false };
 }
+
+/** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
+ *  the one before when it was last; null when it was the only one (or isn't shown). */
+export function focusAfterRemove(shown: string[], removed: string): string | null {
+  const at = shown.indexOf(removed);
+  if (at < 0) return null;
+  return shown[at + 1] ?? shown[at - 1] ?? null;
+}
