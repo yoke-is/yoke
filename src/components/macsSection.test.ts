@@ -56,6 +56,13 @@ it("reads again every few seconds until Settings closes, and drops the old rows 
   answer = () => [card({ host: "imac.local", reach: "unreachable", problem: "timed out" })];
   await vi.advanceTimersByTimeAsync(10_000);
   expect(s.element.querySelector(".macs .error")!.textContent).toBe("Can't reach imac.local");
+  // The same list as before a failure comes back after one.
+  answer = () => { throw new Error("offline"); };
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(s.element.querySelector(".macs [role=status]")!.textContent).toBe("Couldn't check the other Macs");
+  answer = () => [card({ host: "imac.local", reach: "unreachable", problem: "timed out" })];
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(s.element.querySelector(".macs .error")!.textContent).toBe("Can't reach imac.local");
   s.stop();
   const calls = (call as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
   await vi.advanceTimersByTimeAsync(30_000);
