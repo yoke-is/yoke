@@ -1587,21 +1587,22 @@ impl HostRoom {
             }),
         }
         if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
-            self.keep_accountable(&old, &name);
+            self.keep_accountable(id, &old, &name);
         }
     }
 
-    /// A member called `old` is called `new` now. Who is Accountable is kept by name, so what the
-    /// host chose them for is kept under the new one.
-    fn keep_accountable(&self, old: &str, new: &str) {
+    /// The member `id` was called `old` and is called `new` now. Who is Accountable is kept by
+    /// name, so what the host chose them for is kept under the new one.
+    fn keep_accountable(&self, id: &str, old: &str, new: &str) {
         let dir = &self.store_dir;
         let kept = crate::store::Store::new(dir.clone())
             .load_config()
             .map_err(crate::bridge::BridgeError::from)
             .and_then(|c| {
                 let host = crate::chat::display_name(&c.user_name);
-                let people = crate::accountable::people(&host, &self.room.members);
-                crate::accountable::renamed(dir, &self.room.project, old, new, &people)
+                let rest = self.room.members.iter().filter(|m| m.id != id);
+                let others = crate::accountable::people(&host, &rest.cloned().collect::<Vec<_>>());
+                crate::accountable::renamed(dir, &self.room.project, old, new, &others)
             });
         if let Err(e) = kept {
             eprintln!("yoke: keeping a renamed member Accountable: {e}");
@@ -3684,58 +3685,93 @@ pub(crate) mod tests {
         assert!(!serde_json::to_string(&old).unwrap().contains("photo"));
     }
 
-    #[test]
-    fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {
-        let d = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::new(d.path().to_path_buf());
+    /// A host's room in `dir`, hosted by "Pat", where Sam (m1) is Accountable for demo-1 and the
+    /// host for demo-2.
+    fn with_picks(dir: &Path) -> HostRoom {
+        let store = crate::store::Store::new(dir.to_path_buf());
         let config = crate::store::Config {
             user_name: "Pat".into(),
             ..Default::default()
         };
         store.save_config(&config).unwrap();
-        let mut h = admitted(d.path(), &FakeSous::default());
-        let picks = || crate::accountable::list(d.path(), "P").unwrap();
-        let pick = |h: &HostRoom, bead: &str, name: &str| {
-            let people = crate::accountable::people("Pat", &h.room.members);
-            crate::accountable::set(d.path(), "P", bead, name, "Pat", &people).unwrap();
-        };
-        let called = |h: &mut HostRoom, name: &str| {
-            let mut m = h.room.members[0].clone();
-            m.name = name.into();
-            h.merge(vec![m]);
-        };
-        let held = |of: [(&str, &str); 2]| of.map(|(b, n)| (b.into(), n.into())).into();
-        pick(&h, "demo-1", "Sam");
-        pick(&h, "demo-2", "Pat");
+        let h = admitted(dir, &FakeSous::default());
+        let people = crate::accountable::people("Pat", &h.room.members);
+        for (bead, name) in [("demo-1", "Sam"), ("demo-2", "Pat")] {
+            crate::accountable::set(dir, "P", bead, name, "Pat", &people).unwrap();
+        }
+        h
+    }
 
-        called(&mut h, "Samantha");
-        assert_eq!(picks(), held([("demo-1", "Samantha"), ("demo-2", "Pat")]));
+    /// The relay lists `id` as `name` at `role` now; who is Accountable for demo-1 and demo-2
+    /// after it, and how many changes the log holds.
+    fn called(h: &mut HostRoom, id: &str, name: &str, role: RoomRole) -> (String, String, usize) {
+        let mut m = h.member(id).unwrap().clone();
+        (m.name, m.role) = (name.into(), role);
+        h.merge(vec![m]);
+        let picks = crate::accountable::list(&h.store_dir, "P").unwrap();
+        let log = std::fs::read_to_string(h.store_dir.join(crate::accountable::LOG)).unwrap();
+        let of = |bead: &str| picks[bead].clone();
+        (of("demo-1"), of("demo-2"), log.lines().count())
+    }
+
+    fn picks(one: &str, two: &str, changes: usize) -> (String, String, usize) {
+        (one.into(), two.into(), changes)
+    }
+
+    const COLLABORATOR: RoomRole = RoomRole::Collaborator;
+
+    #[test]
+    fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        assert_eq!(
+            called(&mut h, "m1", "Samantha", COLLABORATOR),
+            picks("Samantha", "Pat", 3)
+        );
         let log = std::fs::read_to_string(d.path().join(crate::accountable::LOG)).unwrap();
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!(
             (&last["by"], &last["before"], &last["after"]),
             (&"Samantha".into(), &"Sam".into(), &"Samantha".into())
         );
+        // New capitals are the same name.
+        assert_eq!(
+            called(&mut h, "m1", "SAMANTHA", COLLABORATOR),
+            picks("Samantha", "Pat", 3)
+        );
+        // A new name and more power at once: they wait for Admit again, and keep what was theirs.
+        assert_eq!(
+            called(&mut h, "m1", "Sam", RoomRole::Owner),
+            picks("Sam", "Pat", 4)
+        );
+        assert!(!h.room.members[0].admitted);
+        // Made a Viewer they can't be Accountable for now, and it waits for them.
+        assert_eq!(
+            called(&mut h, "m1", "Sammy", RoomRole::Viewer),
+            picks("Sammy", "Pat", 5)
+        );
+    }
 
-        // Two people go by the old name: it may be the other's, so it stays.
+    #[test]
+    fn a_new_name_never_moves_what_someone_is_accountable_for_to_or_from_anyone_else() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
         h.room.members.push(Member {
             id: "m2".into(),
-            name: "samantha".into(),
+            name: "Ann".into(),
             admitted: true,
             ..Default::default()
         });
-        called(&mut h, "Sam");
-        assert_eq!(picks(), held([("demo-1", "Samantha"), ("demo-2", "Pat")]));
-        // The host's own picks never leave with a member who shared their name.
-        called(&mut h, "pat");
-        called(&mut h, "Sam");
-        assert_eq!(picks(), held([("demo-1", "Samantha"), ("demo-2", "Pat")]));
-        // A Viewer can't be Accountable, so nothing moves to one.
-        h.room.members[1].role = RoomRole::Viewer;
-        let mut viewer = h.room.members[1].clone();
-        viewer.name = "Ann".into();
-        h.merge(vec![viewer]);
-        assert_eq!(picks(), held([("demo-1", "Samantha"), ("demo-2", "Pat")]));
+        let unmoved = picks("Sam", "Pat", 2);
+        // Under the host's name, or another member's, theirs couldn't be told from those; back
+        // under their own it is theirs again.
+        for taken in ["pat", "Ann"] {
+            assert_eq!(called(&mut h, "m1", taken, COLLABORATOR), unmoved);
+            assert_eq!(called(&mut h, "m1", "Sam", COLLABORATOR), unmoved);
+        }
+        // Nor do they take what is another's by sharing their name for a while.
+        assert_eq!(called(&mut h, "m2", "SAM", COLLABORATOR), unmoved);
+        assert_eq!(called(&mut h, "m2", "Ann", COLLABORATOR), unmoved);
     }
 
     #[test]

@@ -27,7 +27,8 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana", "mac-user"]);
   await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "M"]));
   // Signed in, an agent added under this Mac's account is that account's, said plainly.
-  expect(people[2].querySelector("h2")!.textContent).toBe("Mmac-user (account on this Mac)");
+  expect(people[2].querySelector("h2 .member-avatar")!.getAttribute("aria-hidden")).toBe("true");
+  expect([...people[2].querySelector("h2")!.childNodes].slice(1).map((n) => n.textContent).join("")).toBe("mac-user (account on this Mac)");
   expect(people[2].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke on it.");
   expect(people[2].textContent).not.toContain("Not in any of your projects' rooms");
   expect(people[0].textContent).toContain("Away");
