@@ -58,6 +58,7 @@ describe("route", () => {
     expect(route("@codex-1:\n", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", body: ":" });
     expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
     expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
+    expect(route("@codex-1's review", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // Only mentioned along the way: the Concierge gets it.
     expect(route("ask @codex-1 to fix it", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // A Concierge's handle still wins.
