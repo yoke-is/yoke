@@ -70,7 +70,6 @@ function remoteRow(r: Project): HTMLElement {
           r.name,
           [
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
-            withContext(menuItem("Add to Projects list", () => void setRemoteAgent(r, false), "List it with your projects"), controlContext(`List ${r.name} under Projects again`)),
             forget && !asking
               ? withContext(menuItem("Forget", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps it`), controlContext(`Remove ${r.name}`))
               : null,
