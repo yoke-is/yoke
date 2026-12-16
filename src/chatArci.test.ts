@@ -4,7 +4,8 @@ import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p", kitchen: { host: "local" } }], role: "host" } }));
 vi.mock("./app", () => app);
 const tellArci = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("./arciTell", () => ({ tellArci, noteTaskNews: () => {} }));
+const noteTaskNews = vi.hoisted(() => vi.fn());
+vi.mock("./arciTell", () => ({ tellArci, noteTaskNews }));
 
 const { chat, noteBeads } = await import("./chat");
 
@@ -14,6 +15,8 @@ it("each new task list is compared with the last one, so the Accountable person 
   const first = [task];
   noteBeads("p", first);
   expect(tellArci).not.toHaveBeenCalled();
+  // The first list after a launch still clears Inbox news that stopped holding meanwhile.
+  expect(noteTaskNews).toHaveBeenCalledWith("p", first);
   const second = [{ ...task, status: "closed" }];
   noteBeads("p", second);
   expect(tellArci).toHaveBeenCalledWith("p", first, second, expect.any(Function));
