@@ -839,7 +839,7 @@ class Board {
 
   /** In a room an added canvas is shared live: a guest's always, the host's when this project has a room open. */
   private async liveCanvas(bead: string, canvas: string): Promise<LivePanel | null> {
-    if (this.room) return (await import("./canvas/live")).guestPanel(this.call, bead, canvas);
+    if (this.room) return (await import("./canvas/live")).guestPanel(this.project.id, this.call, bead, canvas);
     const room = await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null);
     return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead, canvas) : null;
   }
@@ -862,7 +862,7 @@ class Board {
     if (ids === undefined) {
       this.hostCanvases.set(bead, "asking");
       void import("./canvas/live")
-        .then((m) => m.guestCanvases(this.call, bead))
+        .then((m) => m.guestCanvases(this.project.id, this.call, bead))
         .catch(() => null)
         .then((got) => {
           if (this.stopped || this.hostCanvases.get(bead) !== "asking") return;

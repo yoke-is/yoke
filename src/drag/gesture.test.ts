@@ -66,18 +66,28 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
 
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
   const { collect } = await import("./gesture");
-  const row = (id: string, name: string, folder: string) => {
+  const main = document.createElement("main");
+  main.dataset.askProject = "p";
+  document.body.append(main);
+  vi.spyOn(main, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 40 } as DOMRect);
+  const row = (id: string, name: string, folder: string, parent: HTMLElement) => {
     const el = withContext(document.createElement("div"), { kind: "project", id, name, host: "local", kitchen: name, folder, selected: id === "p" });
-    document.body.append(el);
+    parent.append(el);
     vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 40 } as DOMRect);
   };
-  row("p", "Demo", "");
-  row("own", "Harbor", "/Users/me/harbor");
+  row("p", "Demo", "", main);
+  row("own", "Harbor", "/Users/me/harbor", document.body);
   const drawn = () => collect({ left: 10, top: 10, right: 90, bottom: 30 }).map((c) => (c as { name: string }).name);
   expect(drawn()).toEqual(["Demo", "Harbor"]);
   app.state.joined = { room: "p" };
-  expect(drawn()).toEqual(["Demo"]);
-  app.state.joined = null;
+  try {
+    expect(drawn()).toEqual(["Demo"]);
+    app.state.mode = { kind: "settings" };
+    expect(drawn()).toEqual([]);
+  } finally {
+    app.state.mode = { kind: "view" };
+    app.state.joined = null;
+  }
 });
 
 it("Esc cancels a box drag at any point, from the press on: the box goes and nothing is asked or clicked", async () => {

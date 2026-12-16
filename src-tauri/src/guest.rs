@@ -1989,16 +1989,16 @@ impl Guest {
     }
 
     /// Canvas parts from the host since the last call.
-    pub fn take_canvas(&self) -> CanvasTake {
-        self.with("", |r| r.take_canvas()).unwrap_or_default()
+    pub fn take_canvas(&self, room: &str) -> CanvasTake {
+        self.with(room, |r| r.take_canvas()).unwrap_or_default()
     }
 
-    pub fn send_canvas(&self, parts: &[Part]) -> Result<(), String> {
-        self.with("", |r| r.queue_canvas(parts))?
+    pub fn send_canvas(&self, room: &str, parts: &[Part]) -> Result<(), String> {
+        self.with(room, |r| r.queue_canvas(parts))?
     }
 
-    pub fn send_cursor(&self, c: &Cursor) -> Result<(), String> {
-        self.with("", |r| r.queue_cursor(c))?
+    pub fn send_cursor(&self, room: &str, c: &Cursor) -> Result<(), String> {
+        self.with(room, |r| r.queue_cursor(c))?
     }
 
     /// Queue `text` for the host: to its agent `cook` when given, else to the Concierge.
@@ -2070,20 +2070,21 @@ impl Guest {
     }
 
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
-    pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
-        self.wait_for(ask, wait).map_err(|e| e.into_text(NO_ANSWER))
+    pub fn ask_host(&self, room: &str, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
+        self.wait_for(room, ask, wait)
+            .map_err(|e| e.into_text(NO_ANSWER))
     }
 
-    fn wait_for(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
+    fn wait_for(&self, room: &str, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
         let id = self
-            .with("", |r| r.ask(ask))
+            .with(room, |r| r.ask(ask))
             .and_then(|r| r)
             .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
             // Once sent, a failed read (the room left mid-wait) doesn't say the host didn't do it.
             if let Some(a) = self
-                .with("", |r| r.answer(&id))
+                .with(room, |r| r.answer(&id))
                 .map_err(|_| AskFailed::NoAnswer)?
             {
                 return a.map_err(AskFailed::Said);
@@ -2091,11 +2092,11 @@ impl Guest {
             // Stop ends the wait; the host may still have done it, as when it doesn't answer. An
             // answer already here is read first, above.
             if self.halted.load(Ordering::SeqCst) {
-                let _ = self.with("", |r| r.forget_ask(&id));
+                let _ = self.with(room, |r| r.forget_ask(&id));
                 return Err(AskFailed::NoAnswer);
             }
             if Instant::now() >= until {
-                let _ = self.with("", |r| r.forget_ask(&id));
+                let _ = self.with(room, |r| r.forget_ask(&id));
                 return Err(AskFailed::NoAnswer);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -2104,8 +2105,13 @@ impl Guest {
 
     /// A single-use invite link for `role`, made by the host's app for this Owner, naming the
     /// project `name` for the join page.
-    pub fn invite(&self, role: crate::room::RoomRole, name: &str) -> Result<String, String> {
-        match self.ask_host(OwnerAsk::Invite { role }, ASK_WAIT)? {
+    pub fn invite(
+        &self,
+        room: &str,
+        role: crate::room::RoomRole,
+        name: &str,
+    ) -> Result<String, String> {
+        match self.ask_host(room, OwnerAsk::Invite { role }, ASK_WAIT)? {
             Answer::Link(l) => Ok(crate::room::invite_link_named(l, name)),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -2113,18 +2119,24 @@ impl Guest {
 
     /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
     /// their role and every steer rule, and records them as its author. The steer as recorded.
-    pub fn steer(&self, cook: &str, text: &str) -> Result<Event, String> {
-        self.steer_within(cook, text, ASK_WAIT)
+    pub fn steer(&self, room: &str, cook: &str, text: &str) -> Result<Event, String> {
+        self.steer_within(room, cook, text, ASK_WAIT)
     }
 
-    fn steer_within(&self, cook: &str, text: &str, wait: Duration) -> Result<Event, String> {
+    fn steer_within(
+        &self,
+        room: &str,
+        cook: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<Event, String> {
         let ask = OwnerAsk::Steer {
             cook: cook.into(),
             text: text.into(),
         };
         // An unanswered steer may still have been typed: a resend could type it twice.
         let answer = self
-            .wait_for(ask, wait)
+            .wait_for(room, ask, wait)
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
@@ -2142,6 +2154,7 @@ impl Guest {
     /// it could take away a change made since.
     pub fn set_accountable(
         &self,
+        room: &str,
         bead: &str,
         name: &str,
         expect: Option<&str>,
@@ -2157,14 +2170,14 @@ impl Guest {
             version,
         };
         let undo = version.is_some();
-        let answer = match self.ask_host(ask(expect, version), ASK_WAIT) {
+        let answer = match self.ask_host(room, ask(expect, version), ASK_WAIT) {
             Err(e) => match old_host_retry(&e, expect.is_some() || undo, undo) {
                 OldHost::No => return Err(e),
                 OldHost::Undo => return Err(ACCOUNTABLE_UNDO_OLD_HOST.into()),
                 OldHost::AskPlain if self.halted.load(Ordering::SeqCst) => {
                     return Err(ACCOUNTABLE_STOPPED.into())
                 }
-                OldHost::AskPlain => self.ask_host(ask(None, None), ASK_WAIT)?,
+                OldHost::AskPlain => self.ask_host(room, ask(None, None), ASK_WAIT)?,
             },
             Ok(a) => a,
         };
@@ -2176,7 +2189,7 @@ impl Guest {
                 version,
             } if done == bead => {
                 // Shown at once, not put back by the snapshot from before the change.
-                let _ = self.with("", |r| r.note_accountable(bead, after.as_deref()));
+                let _ = self.with(room, |r| r.note_accountable(bead, after.as_deref()));
                 Ok(Some(crate::accountable::Changed {
                     before,
                     after,
@@ -2185,7 +2198,7 @@ impl Guest {
             }
             Answer::Accountable(chosen) => {
                 let after = chosen.get(bead).map(String::as_str);
-                let _ = self.with("", |r| r.note_accountable(bead, after));
+                let _ = self.with(room, |r| r.note_accountable(bead, after));
                 Ok(None)
             }
             _ => Err(OTHER_ANSWER.into()),
@@ -2193,14 +2206,14 @@ impl Guest {
     }
 
     /// The room's members as the host knows them, after this Owner's `ask` (list, admit, remove).
-    pub fn members(&self, ask: OwnerAsk) -> Result<Vec<crate::room::Member>, String> {
+    pub fn members(&self, room: &str, ask: OwnerAsk) -> Result<Vec<crate::room::Member>, String> {
         if !matches!(
             ask,
             OwnerAsk::Members | OwnerAsk::Admit { .. } | OwnerAsk::Remove { .. }
         ) {
             return Err("not a members ask".into());
         }
-        match self.ask_host(ask, ASK_WAIT)? {
+        match self.ask_host(room, ask, ASK_WAIT)? {
             Answer::Members(m) => Ok(m),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -2209,14 +2222,19 @@ impl Guest {
     /// The host's secret links after this Owner's `ask` (list, make one, revoke one), each
     /// naming the project `name` for the join page. Each url carries the room key: show it,
     /// never log it.
-    pub fn links(&self, ask: OwnerAsk, name: &str) -> Result<Vec<crate::room::LinkView>, String> {
+    pub fn links(
+        &self,
+        room: &str,
+        ask: OwnerAsk,
+        name: &str,
+    ) -> Result<Vec<crate::room::LinkView>, String> {
         if !matches!(
             ask,
             OwnerAsk::Links | OwnerAsk::Link { .. } | OwnerAsk::RevokeLink { .. }
         ) {
             return Err("not a links ask".into());
         }
-        match self.ask_host(ask, ASK_WAIT)? {
+        match self.ask_host(room, ask, ASK_WAIT)? {
             Answer::Links(ls) => Ok(ls.into_iter().map(|l| l.named(name)).collect()),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -4419,9 +4437,17 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (guest, rooms, threads) = launch();
         rooms.create(&own.id).unwrap();
         online(&rooms);
-        let link = rooms
-            .invite(&own.id, None, None, RoomRole::Owner, Some(project))
-            .unwrap();
+        let link = if me == "Hana" {
+            rooms
+                .link(&own.id, RoomRole::Owner)
+                .unwrap()
+                .named(project)
+                .url
+        } else {
+            rooms
+                .invite(&own.id, None, None, RoomRole::Owner, Some(project))
+                .unwrap()
+        };
         tell("link", &link);
         let room = guest.join(&hear("link"), me).unwrap().room;
         let is = |g: &Guest| (g.mode(), g.mode_in(&own.id), g.mode_in(&room));
@@ -5427,10 +5453,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // Nothing listens here, so no host ever answers.
         room.j.relay = "http://127.0.0.1:9".into();
         let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
         g.connect(room);
         std::thread::scope(|s| {
             let started = Instant::now();
-            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None, None));
+            let change = s.spawn(|| g.set_accountable(&id, "demo-1", "Kim", None, None));
             wait_for("the change to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
             });
@@ -5440,7 +5467,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             assert!(started.elapsed() < ASK_WAIT);
         });
         assert_eq!(
-            g.set_accountable("demo-1", "Kim", None, None),
+            g.set_accountable(&id, "demo-1", "Kim", None, None),
             Err(super::ACCOUNTABLE_STOPPED.to_string())
         );
     }
@@ -5454,16 +5481,17 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // Nothing listens here, so no host ever answers.
         room.j.relay = "http://127.0.0.1:9".into();
         let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
         g.connect(room);
         let wait = Duration::from_millis(150);
         assert_eq!(
-            g.steer_within("eng1", "use v2", wait),
+            g.steer_within(&id, "eng1", "use v2", wait),
             Err(super::STEER_UNANSWERED.to_string())
         );
         assert!(!super::STEER_UNANSWERED.contains("try again"));
         // A room left while the steer waits can't say the host didn't type it either.
         std::thread::scope(|s| {
-            let steer = s.spawn(|| g.steer_within("eng1", "use v2", Duration::from_secs(30)));
+            let steer = s.spawn(|| g.steer_within(&id, "eng1", "use v2", Duration::from_secs(30)));
             // Leave only once the steer is sent: leaving first is a plain "not joined" refusal.
             wait_for("the steer to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
@@ -5477,7 +5505,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         });
         // Any other ask still says to try again.
         assert_eq!(
-            g.ask_host(OwnerAsk::Members, wait).err().as_deref(),
+            g.ask_host(&id, OwnerAsk::Members, wait).err().as_deref(),
             Some(super::NO_ANSWER)
         );
         crate::stop::Halt::halt(&g);

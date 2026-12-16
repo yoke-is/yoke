@@ -184,6 +184,10 @@ function draw(top: HTMLElement[]) {
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
   else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
+  if (p && guest && state.mode.kind === "view") {
+    main.dataset.askProject = p.id;
+    if (panel) panel.dataset.askProject = p.id;
+  }
   const taskPanel = panel?.classList.contains("task-panel");
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
