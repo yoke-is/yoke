@@ -617,19 +617,17 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The sidebar, counting what’s new in a project’s chat and between its agents',
+    alt: 'The Agents panel, counting what’s new between a project’s agents',
     query: 'agentactivity',
     steps: [
-      { text: 'The count beside a project is what’s new in its chat.', at: 'nav.side .proj .unread-badge' },
-      { text: 'Agent conversations opens what a project’s agents said to each other.', at: 'nav.side .agent-talk .add' },
+      { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
+      { text: 'Its count is what’s new between them since you last looked.', at: 'aside.panel > .panel-head .agent-log-button .unread-badge' },
     ],
     run: async ({ page }) => {
-      // Not in Chat: a project's chat is read while it's on screen.
-      await view(page, 'board');
+      await view(page, 'chat');
       await unread(page);
-      await page.locator('nav.side .proj .unread-badge').first().waitFor();
-      await page.locator('nav.side .agent-talk .unread-badge').first().waitFor();
-      return { selector: 'nav.side .side-group', pad: 165 };
+      await page.locator('aside.panel > .panel-head .agent-log-button .unread-badge').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'message-actions': {

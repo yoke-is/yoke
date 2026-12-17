@@ -26,7 +26,8 @@ import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
-import { agentChatLogButton } from "./agentChatLogPanel";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
@@ -81,7 +82,7 @@ export function agentsPanel(p: Project): HTMLElement {
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = isGuestIn(p.id) ? null : agentChatLogButton(p);
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
   return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
 }
 
