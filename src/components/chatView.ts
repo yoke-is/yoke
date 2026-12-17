@@ -35,6 +35,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
+import { personPill } from "./personPill";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
@@ -156,7 +157,7 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
 mentionHandlesFrom((p) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by. */
-function personPill(m: PersonMention, written: string): HTMLElement {
+function personMentionPill(m: PersonMention, written: string): HTMLElement {
   return h("span", { class: "mention person-mention", title: m.label }, memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null), written);
 }
 
@@ -482,7 +483,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       direction(),
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
-      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e))), lead)),
+      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
       reviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
@@ -653,7 +654,7 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     id,
     title: `Message from ${author}`,
     text: stripMarkers(read()),
-  }), "secret-link-button message-secret-link");
+  }), "secret-link-button message-secret-link", "styled");
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
@@ -696,7 +697,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       if (i % 2) {
         const written = handles[Number(part)];
         const person = roster.filter(isPersonMention).find((k) => k.handle.toLowerCase() === written.slice(1).toLowerCase());
-        return [person ? personPill(person, written) : h("span", { class: "mention" }, written)];
+        return [person ? personMentionPill(person, written) : h("span", { class: "mention" }, written)];
       }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));
@@ -719,7 +720,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), ...sentTools),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author, `${p.id}:${t.id}`), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -996,7 +997,7 @@ function startHere(p: Project): HTMLElement | null {
     h(
       "div",
       { class: "actions" },
-      withContext(focusKeyed(button("Add agent", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add an agent to ${p.name}`, p)),
+      withContext(focusKeyed(button("Add agents", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add agents to ${p.name}`, p)),
       // Until the room relay answers, an invite could only fail.
       state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
     ),
