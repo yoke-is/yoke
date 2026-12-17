@@ -17,7 +17,8 @@ CLERK_ISSUER = "https://accepted-rattler-8017.clerk.accounts.dev"
 # Public OAuth client used by the staging desktop app.
 CLERK_CLIENT_ID = "22n3rvhAoM1m41nt"
 
-# Production is deployed by hand with --env production and its public CLERK_CLIENT_ID.
+# Production is deployed by hand with --env production. Its client is the live instance's public
+# "Yoke desktop" OAuth client, which has https://app.yoke.is/oauth/callback as a redirect URI.
 [env.production]
 name = "yoke-web"
 workers_dev = false
@@ -26,4 +27,4 @@ routes = [{ pattern = "app.yoke.is", custom_domain = true }]
 [env.production.vars]
 RELAY_ORIGIN = "https://yoke.is"
 CLERK_ISSUER = "https://clerk.yoke.is"
-CLERK_CLIENT_ID = ""
+CLERK_CLIENT_ID = "HAdHgrr967Mf769G"

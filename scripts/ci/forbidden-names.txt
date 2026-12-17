@@ -1,0 +1,4 @@
+# Names that must never appear in this public repo: its files (src/fictionalNames.test.ts)
+# and any commit a pull request brings (scripts/ci/forbidden-names.sh). One per line, written
+# in pieces separated by spaces so this file never matches itself.
+zi ght
