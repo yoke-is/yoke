@@ -12,7 +12,8 @@ setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.ro
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { addOrJoin, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest");
+const { addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest");
+const { resetClosedBanners } = await import("./components/bannerClose");
 const { encodeReply } = await import("./replyLogic");
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
@@ -34,6 +35,54 @@ describe("guest banner", () => {
     expect(guestBanner()?.textContent).toContain("Host offline");
     app.state.joined = view({ admitted: true, host_online: true });
     expect(guestBanner()).toBeNull();
+  });
+  it("closes with its x until it says something else", () => {
+    app.state.joined = view({ admitted: true, host_online: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false, connected: false });
+    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    stored.delete("yoke.dismissed-banners");
+  });
+
+  it("shows a closed notice again when the host goes offline again after coming back", () => {
+    // All clear first: what the test above closed in this window is forgotten.
+    app.state.joined = view({ admitted: true, host_online: true });
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: true });
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false });
+    expect(guestBanner()?.textContent).toContain("Host offline");
+    app.state.joined = view({ admitted: true, connected: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    app.state.joined = view({ admitted: true, host_online: true });
+    guestBanner();
+    app.state.joined = view({ admitted: true, connected: false });
+    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    stored.delete("yoke.dismissed-banners");
+  });
+});
+
+describe("the browser's Yoke for Mac banner", () => {
+  it("closes until its message changes, across a reload", () => {
+    stored.clear(); resetClosedBanners();
+    try {
+      const banner = browserMacBanner()!;
+      const text = banner.textContent!;
+      banner.querySelector<HTMLButtonElement>('[aria-label="Close Yoke for Mac banner"]')!.click();
+      expect(browserMacBanner()).toBeNull();
+      // A reload forgets the window's memory; local storage still says it was closed.
+      resetClosedBanners();
+      expect(browserMacBanner(), "still closed after a reload").toBeNull();
+      // Closed at an earlier wording, it shows again for the new one.
+      stored.set("yoke.dismissed-banners", JSON.stringify({ "web-mac": "An older message." }));
+      expect(browserMacBanner()?.textContent).toBe(text);
+    } finally {
+      stored.clear(); resetClosedBanners();
+    }
   });
 });
 

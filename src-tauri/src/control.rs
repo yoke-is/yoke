@@ -1191,7 +1191,17 @@ impl Host for AppHost {
             .map_err(|e| e.to_string())
     }
     fn send(&self, project: &str, text: &str) -> Result<(), String> {
-        self.tell(&self.project(project)?, text)
+        self.threads
+            .send_intake_with(
+                &self.bridge,
+                project,
+                &self.project(project)?,
+                text,
+                None,
+                &self.bridge.host_author(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
         let p = self.project(project)?;

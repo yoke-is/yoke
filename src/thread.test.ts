@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -78,6 +78,14 @@ describe("route", () => {
     expect(to("@nobody hi", yoke, all)).toBe("Y");
     expect(to("mail me@AP.com", yoke, all)).toBe("Y");
   });
+  it("ends a handle where the letters change script, as Chinese, Japanese and Korean write it", () => {
+    expect(to("@AP帮我看看", yoke, all)).toBe("I");
+    expect(to("@AP에게 물어봐", yoke, all)).toBe("I");
+    expect(to("@APさん、お願いします", yoke, all)).toBe("I");
+    expect(leadingMention("@李雷，你好")?.[1]).toBe("李雷");
+    expect(to("@AP-у посмотри", yoke, all)).toBe("I");
+    expect(to("ask @AP.これ", yoke, all)).toBe("I");
+  });
 });
 
 describe("routes", () => {
@@ -94,6 +102,11 @@ describe("routes", () => {
     ]);
   });
 
+  it("finds a cook named just before other-script text", () => {
+    const text = "@dragonさん、お願い";
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([{ kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text }]);
+  });
+
   it("finds two cooks inside a message and skips unknown handles", () => {
     const text = "Could @nobody ask @hatch and @dragon?";
     expect(routes(text, yoke, all, undefined, cooks)).toEqual([
@@ -108,6 +121,26 @@ describe("routes", () => {
       { kind: "kitchen", project: "I", label: "AP" },
       { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
     ]);
+  });
+
+  it("sends @all and @all-agents to this project's Concierge and each of its agents, once each", () => {
+    const every = [
+      { kind: "kitchen", project: "Y", label: "AD" },
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: "" },
+    ];
+    for (const text of ["@all-agents pull main", "@all pull main", "@AD, @all and @dragon, pull main"]) {
+      expect(routes(text, yoke, all, undefined, cooks), text).toEqual(every.map((t) => (t.kind === "cook" ? { ...t, body: text } : t)));
+    }
+    // Mention order holds: an agent named first keeps its place, and the group adds the rest.
+    expect(routes("@dragon and @all", yoke, all, undefined, cooks).map((t) => ("label" in t ? t.label : t.kind))).toEqual(["Dragon", "AD"]);
+    expect(routes("@AP and @all-agents", yoke, all, undefined, cooks).map((t) => ("label" in t ? t.label : t.kind))).toEqual(["AP", "AD", "Dragon"]);
+    // @all-people reaches no agent: the message goes to the Concierge.
+    expect(routes("@all-people lunch", yoke, all, undefined, cooks)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    // A person who answers to all keeps it: @all then reaches no agent, though @all-agents still does.
+    expect(routes("@all hi", yoke, all, undefined, cooks, ["all-agents"])).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("@all-agents hi", yoke, all, undefined, cooks, ["all-agents"]).map((t) => t.kind)).toEqual(["kitchen", "cook"]);
+    // An agent named all keeps its name.
+    expect(routes("@all hi", yoke, all, undefined, () => [{ name: "all", label: "All" }])).toEqual([{ kind: "cook", project: "Y", cook: "all", label: "All", body: "@all hi" }]);
   });
 
   it("falls back to the project's Concierge when there is no known mention", () => {
@@ -178,6 +211,23 @@ describe("mention autocomplete", () => {
       { text: "@AP", mention: true },
       { text: " is @nobody free?", mention: false },
     ]);
+  });
+  it("reads handles in any script, accents and vowel signs included", () => {
+    const people = [{ handle: "李雷", project: "Y", label: "李雷" }, { handle: "Łukasz", project: "Y", label: "Łukasz Nowak" }, { handle: "प्रिया", project: "Y", label: "प्रिया" }];
+    expect(mentionAt("hi @Łu", 6)).toEqual({ start: 3, query: "Łu" });
+    expect(mentionAt("@प्रि", 5)).toEqual({ start: 0, query: "प्रि" });
+    expect(splitMentions("@李雷 and @łukasz, ask @प्रिया.", people).filter((r) => r.mention).map((r) => r.text)).toEqual(["@李雷", "@łukasz", "@प्रिया"]);
+    expect(splitMentions("mail ł@ukasz.pl", people).some((r) => r.mention)).toBe(false);
+    expect(splitMentions("@李雷你好 and @Łukaszさん", people).filter((r) => r.mention).map((r) => r.text)).toEqual(["@Łukasz"]);
+    expect(splitMentions("спроси @Łukasz-а, ok", people)).toEqual([{ text: "спроси ", mention: false }, { text: "@Łukasz", mention: true }, { text: "-а, ok", mention: false }]);
+  });
+  it("matches a handle typed with or without its accents", () => {
+    const people = [{ handle: "Zoe", project: "Y", label: "Zoë" }, { handle: "Łukasz", project: "Y", label: "Łukasz" }];
+    const marked = (text: string) => splitMentions(text, people).filter((r) => r.mention).map((r) => r.text);
+    expect(marked("@Zoë, @Zoe\u0308 and @Lukasz")).toEqual(["@Zoë", "@Zoe\u0308", "@Lukasz"]);
+    expect(completions("Zoë", people).map((m) => m.label)).toEqual(["Zoë"]);
+    expect(completions("lu", people).map((m) => m.label)).toEqual(["Łukasz"]);
+    expect(completions("ΟΔΥΣ", [{ handle: "Οδυσσευς", project: "Y", label: "Οδυσσευς" }]).map((m) => m.label)).toEqual(["Οδυσσευς"]);
   });
 });
 

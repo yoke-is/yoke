@@ -4,7 +4,7 @@ import { beginAccountsRead } from "../accounts";
 import { agents } from "../agents";
 import { keepingFocus } from "../dom";
 
-const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; name?: string; kitchen: { host: string; name: string } }[] }));
+const state = vi.hoisted(() => ({ role: "host" as string, loaded: false, status: new Map<string, unknown>(), projects: [] as { id: string; name?: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
 const setMode = vi.hoisted(() => vi.fn());
 const focusSettingsSection = vi.hoisted(() => vi.fn());
@@ -13,6 +13,7 @@ vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMo
 vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
 const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner");
+const { resetClosedBanners } = await import("./bannerClose");
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
@@ -200,7 +201,7 @@ describe("limitBar", () => {
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith("agent_move_paused");
     setLimitAccounts([main]);
-    expect(limitBar(NOW * 1000)!.querySelector("button")).toBeNull();
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-move")).toBeNull();
     state.status.clear();
   });
 
@@ -512,5 +513,145 @@ describe("the failure line", () => {
     state.status.clear();
     await refreshLimits();
     expect(limitBar(Date.now())).toBeNull();
+  });
+});
+
+describe("closing the limit banners", () => {
+  const usageClose = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>('[aria-label="Close usage warning"]');
+  const forget = () => { localStorage.removeItem("yoke.dismissed-banners"); resetClosedBanners(); };
+
+  it("closes the usage warning, even at its limit, until its level or accounts change, across a reload", () => {
+    state.role = "host";
+    forget();
+    try {
+      setLimitAccounts([reading(100)]);
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      expect(limitBar(NOW * 1000)).toBeNull();
+      expect(live().textContent).toBe("");
+      // A reload forgets the window's memory; the closed banner stays closed from local storage.
+      resetClosedBanners();
+      setLimitAccounts([reading(97)]);
+      expect(limitBar(NOW * 1000), "same level, same account").toBeNull();
+      setLimitAccounts([reading(92)]);
+      expect(chip(limitBar(NOW * 1000)!), "a new level shows again").not.toBeNull();
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      setLimitAccounts([reading(92), { ...work, ...reading(91), id: "w", label: "Work", dir: "/acc/w" }]);
+      expect(chip(limitBar(NOW * 1000)!), "another account near its limit shows again").not.toBeNull();
+    } finally {
+      forget();
+    }
+  });
+
+  it("closes the problems line until a problem changes, across a reload", async () => {
+    state.role = "host";
+    state.status.clear();
+    forget();
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    let failures = [{ at: NOW - 60, detail, project: "p1", cook: "eng" }];
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [], failures });
+    const problems = () => [...(limitBar(NOW * 1000)?.querySelectorAll(".limit-problem") ?? [])].map((p) => p.textContent);
+    try {
+      await refreshLimits();
+      expect(problems()).toEqual([`An agent in Yoke: ${detail}`]);
+      limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>('[aria-label="Close these problems"]')!.click();
+      expect(problems()).toEqual([]);
+      // A reload forgets the window's memory; local storage still says the line was closed.
+      resetClosedBanners();
+      await refreshLimits();
+      expect(problems(), "still closed after a reload").toEqual([]);
+      failures = [...failures, { at: NOW - 30, detail: "The new agent is ready but Yoke couldn't confirm that the old one stopped.", project: "p1", cook: "qa" }];
+      await refreshLimits();
+      expect(problems(), "a new problem shows the line again").toHaveLength(2);
+    } finally {
+      forget();
+      call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+      await refreshLimits();
+    }
+  });
+
+  it("closes the paused-agents warning down to its Move button, which is offered nowhere else", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      bar.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      const closed = limitBar(NOW * 1000)!;
+      expect(closed.textContent).not.toContain("hit its limit");
+      expect(closed.textContent).toContain("Agents paused on a limit.");
+      expect(closed.querySelector(".limit-move")!.textContent).toBe("Move paused agents");
+      expect(closed.querySelector('[aria-label="Close paused-agents warning"]')).toBeNull();
+    } finally {
+      state.status.clear();
+      forget();
+    }
+  });
+
+  it("shows a closed usage warning again after its window resets and fills again", () => {
+    state.role = "host";
+    forget();
+    try {
+      setLimitAccounts([reading(100)]);
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      expect(limitBar(NOW * 1000)).toBeNull();
+      const next = reading(100);
+      next.meter.windows[0].resets_at = NOW + 3600 + 5 * 3600;
+      setLimitAccounts([next]);
+      expect(chip(limitBar(NOW * 1000)!), "the next window at its limit").not.toBeNull();
+    } finally {
+      forget();
+    }
+  });
+
+  it("shows a closed paused warning again when agents pause again after all were seen running", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main]);
+    const paused = { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] };
+    const text = () => limitBar(NOW * 1000)?.textContent ?? "";
+    state.projects = [{ id: "p1", kitchen: { host: "local", name: "k" } }];
+    state.loaded = true;
+    state.status.set("p1", paused);
+    try {
+      limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      // A reload reads statuses again: until its agents are read the warning stays closed.
+      for (const reading of ["preparing", "loading", { kind: "unreachable", message: "can't reach box" }]) {
+        state.status.set("p1", reading);
+        expect(text(), JSON.stringify(reading)).not.toContain("Agents paused");
+      }
+      state.status.set("p1", paused);
+      expect(text(), "still the same pause").not.toContain("hit its limit");
+      state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "idle", active: null }] });
+      limitBar(NOW * 1000);
+      state.status.set("p1", paused);
+      expect(text(), "a new pause").toContain("hit its limit");
+    } finally {
+      state.status.clear();
+      state.projects = [];
+      state.loaded = false;
+      forget();
+    }
+  });
+
+  it("closes a paused warning with no Move button entirely", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      expect(bar.querySelector(".limit-move")).toBeNull();
+      bar.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      // The usage chip for the same full account is its own banner, with its own close control.
+      const rest = limitBar(NOW * 1000)!;
+      expect(rest.textContent).not.toContain("Agents paused");
+      expect(usageClose(rest)).not.toBeNull();
+    } finally {
+      state.status.clear();
+      forget();
+    }
   });
 });

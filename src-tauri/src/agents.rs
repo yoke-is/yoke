@@ -637,7 +637,7 @@ fn hire_in(
         accounts::trust_folder(b.store(), folder);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });

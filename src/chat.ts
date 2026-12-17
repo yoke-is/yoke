@@ -21,7 +21,8 @@ import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
-import { HOST, authoredMentions, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { ALL_AGENTS } from "./groupMentionLogic";
+import { HOST, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -287,6 +288,13 @@ export async function loadThreads(projects: Project[]) {
   render(SOON);
 }
 
+let agentGroups: (p: Project) => readonly string[] = () => ALL_AGENTS;
+/** How to find the group handles that reach every agent in a project, leaving out one a person
+ *  answers to: the chat, which knows the project's people, says when it loads. */
+export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
+  agentGroups = f;
+}
+
 /** Who `text` goes to from `p`'s thread. In a project this Mac joined that is one of its agents or
  *  its Concierge: this Mac's other projects and Plow chats aren't in it. */
 const routeIn = (p: Project, text: string) =>
@@ -312,15 +320,16 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
+  const groups = agentGroups(p);
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
-    const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase()))) {
+    const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
+    if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
   const select = () => {
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks);
+    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"
       ? [routeIn(p, text)]
@@ -500,7 +509,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
 
 /** A ticket to the project's own Concierge, whatever the text @-mentions. */
 export function tellConcierge(p: Project, text: string): Promise<boolean> {
-  return sendTo(p, p.id, text);
+  return sendTo(p, p.id, text, undefined, "sous");
 }
 
 const cancelling = new Set<string>();
@@ -598,8 +607,12 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
+  const kitchens = new Set(recipients.filter(r => r.kind === "kitchen").map(r => r.project));
+  const targets = recipients.filter(r =>
+    r.kind !== "cook" || !kitchens.has(r.project) || agents.frontDesks[r.project] !== r.cook,
+  );
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
-  for (const recipient of recipients) {
+  for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
       await deliver(p, recipient.project, message, { context, cook, groupId, sketches });
@@ -613,7 +626,7 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
     render();
   }
   // A partially delivered draft has been sent. Restoring it would invite duplicate tickets.
-  return failures.length < recipients.length;
+  return failures.length < targets.length;
 }
 
 async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[] }) {

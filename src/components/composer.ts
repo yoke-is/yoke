@@ -11,7 +11,7 @@ import { h } from "../dom";
 import { codeRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -28,6 +28,7 @@ import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
 import { isPersonMention } from "../peopleMentionLogic";
+import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
@@ -66,8 +67,10 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   });
   // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
   const people = current ? personChoices(current, query) : [];
+  // A guest's message goes to one agent, so a guest is offered only the group of people.
+  const groups = current ? groupChoices(current, query, !guest) : [];
   // Guests reach the room's own agents and tasks.
-  if (guest) return [...cooks, ...people, ...tasks];
+  if (guest) return [...cooks, ...people, ...groups, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -75,16 +78,24 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...cooks, ...people, ...bots, ...tasks];
+  return [...kitchens, ...cooks, ...people, ...groups, ...bots, ...tasks];
+}
+
+/** @all, @all-people and @all-agents, as far as they reach someone from this composer. */
+function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
+  const known = knownMentions(p);
+  const people = known.some((m) => isPersonMention(m) && !m.person.self);
+  return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
+    .map((m) => ({ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
 /** The project's other people whose handle starts with `query`, each once, by the handle the
  *  chat shows as theirs. */
 function personChoices(p: Project, query: string): Choice[] {
-  const q = query.toLowerCase();
+  const q = mentionKey(query);
   const seen = new Set<string>();
   return knownMentions(p).filter(isPersonMention).flatMap((m) => {
-    if (m.person.self || !m.handle.toLowerCase().startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+    if (m.person.self || !mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
     return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
   });

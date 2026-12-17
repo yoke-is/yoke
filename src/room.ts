@@ -722,6 +722,11 @@ export function admittedMembers(p: Project): Member[] {
   return r?.members.filter((m) => m.admitted) ?? [];
 }
 
+/** Whether project `id` has a room this Mac has read: it is shared with someone. */
+export function isShared(id: string): boolean {
+  return !!rooms.get(id);
+}
+
 /** The room's people as the host's app last read them; null while unread or with no room. */
 export function roomMembers(p: Project): Member[] | null {
   const r = rooms.get(p.id);

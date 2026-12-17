@@ -14,6 +14,8 @@ import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
+import { dmLists, dmName, openDm, refreshDms } from "../dm";
+import { unreadDms, type DmInboxItem } from "../dmLogic";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -115,7 +117,39 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length;
+}
+
+/** Conversations with messages this person hasn't read, in every project on this Mac. */
+function directMessages(): DmInboxItem[] {
+  return unreadDms(dmLists, state.projects, dmName);
+}
+
+function openConversation(i: DmInboxItem) {
+  setMode({ kind: "view" });
+  select(i.project);
+  openDm(i.project, i.with);
+}
+
+function dmSection(items: DmInboxItem[], now: number): HTMLElement {
+  const title = "Direct messages";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
+    items.length
+      ? h("ul", { class: "inbox-items" }, ...items.map((i) => {
+          const row = button([
+            h("span", { class: "inbox-project" }, i.projectName),
+            h("span", { class: "inbox-who" }, i.who),
+            h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
+            h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
+          ], () => openConversation(i), "inbox-item");
+          row.setAttribute("title", `Open your conversation with ${i.who}`);
+          return h("li", {}, row);
+        }))
+      : h("p", { class: "muted" }, "No unread direct messages."),
+  );
 }
 
 /** The project on screen in Chat has been seen up to its newest message. */
@@ -253,11 +287,13 @@ export function inboxView(): HTMLElement {
   const now = Date.now();
   const inbox = currentInbox(now);
   const news = taskNews();
-  const unread = inbox.mentions.length + inbox.replies.length + news.length;
+  const dms = directMessages();
+  const unread = inbox.mentions.length + inbox.replies.length + news.length + dms.length;
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
     seenTaskNews(news);
+    for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     render();
   }, "link");
   markRead.disabled = !unread;
@@ -266,6 +302,7 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, markRead),
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
+    dmSection(dms, now),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),
     tasksSection(news, now),
