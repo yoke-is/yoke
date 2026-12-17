@@ -371,9 +371,10 @@ pub struct FieldChange {
 
 /// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
 /// `bd where`, as the project's folder may point bd at another one, asked once per host and
-/// folder; the lines are read with `grep` there, on the project's own Mac, in the C locale so
-/// its message for a missing file reads the same everywhere. A tracker with no such file has
-/// no changes yet.
+/// folder and again when the file isn't where it was; the lines are read with `grep` there, on
+/// the project's own Mac, in the C locale so its message for a missing file reads the same
+/// everywhere. A tracker whose folder `bd where` just gave has no such file until bd records
+/// a change.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
     static DIRS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
@@ -381,21 +382,34 @@ pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<V
     check_bead_id(id)?;
     let key = (project.kitchen.host.clone(), project.folder.clone());
     let dirs = DIRS.get_or_init(Default::default);
-    let known = dirs
+    let resolve = || -> Result<String> {
+        let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+        dirs.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), dir.clone());
+        Ok(dir)
+    };
+    let cached = dirs
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
         .cloned();
-    let dir = match known {
-        Some(dir) => dir,
-        None => {
-            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
-            dirs.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, dir.clone());
-            dir
+    if let Some(dir) = cached {
+        if let Some(changes) = read_field_changes(b, project, id, &dir)? {
+            return Ok(changes);
         }
-    };
+        // The tracker moved since it was asked where it is.
+    }
+    Ok(read_field_changes(b, project, id, &resolve()?)?.unwrap_or_default())
+}
+
+/// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
+fn read_field_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    dir: &str,
+) -> Result<Option<Vec<FieldChange>>> {
     let argv = [
         "/usr/bin/env".to_string(),
         "LC_ALL=C".into(),
@@ -413,10 +427,10 @@ pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<V
         READ_TIMEOUT,
     )?;
     match out.code {
-        Some(0) => Ok(parse_field_changes(&out.stdout, id)),
-        // No line names it, or bd hasn't written the file yet.
-        Some(1) => Ok(Vec::new()),
-        Some(2) if out.stderr.contains("No such file") => Ok(Vec::new()),
+        Some(0) => Ok(Some(parse_field_changes(&out.stdout, id))),
+        // No line names it.
+        Some(1) => Ok(Some(Vec::new())),
+        Some(2) if out.stderr.contains("No such file") => Ok(None),
         _ => Err(BridgeError::Failed(format!(
             "reading the tracker's changes: {}",
             first_line(out.stderr.trim())
@@ -1800,5 +1814,67 @@ mod tests {
         assert_eq!(tracker_dir(out).unwrap(), "/x/.beads");
         assert!(tracker_dir("{\"path\": \"relative/.beads\"}").is_err());
         assert!(tracker_dir("no tracker here").is_err());
+    }
+
+    #[test]
+    fn field_changes_ask_bd_where_once_and_again_once_the_tracker_moves() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let line = |by: &str| {
+            format!("{{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"{by}\",\"issue_id\":\"t-1\",\"extra\":{{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}}}\n")
+        };
+        std::fs::write(old.join("interactions.jsonl"), line("ana")).unwrap();
+        // A stand-in bd: each `bd where` is counted, and names the folder in `points`.
+        let (calls, points) = (tmp.path().join("calls"), tmp.path().join("points"));
+        std::fs::write(&points, old.to_str().unwrap()).unwrap();
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
+                calls.display(),
+                points.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
+        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
+        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
+        assert_eq!(asked(), 1, "the folder is asked for once");
+        // The tracker moves: the old file is gone, so bd is asked again, once.
+        std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
+        std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
+        std::fs::write(&points, new.to_str().unwrap()).unwrap();
+        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ben"]);
+        assert_eq!(asked(), 2);
+        // A tracker with no file yet has no changes, and isn't an error.
+        std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
+        assert!(field_changes(&b, &p, "t-1").unwrap().is_empty());
     }
 }
