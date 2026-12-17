@@ -207,6 +207,9 @@ function offerApp(target) {
 }
 
 let signIn = null;
+/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
+ *  a fresh session token when asked, since each one lasts only about a minute. */
+let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
@@ -241,12 +244,64 @@ function signInHref(key) {
       // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
-      channel.postMessage({ done: { links, note: status.textContent } });
-      channel.close();
+      channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
+      refresher?.close();
+      refresher = channel;
+    });
+    channel.addEventListener('message', event => {
+      if (event.data?.gone === true && refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
+}
+
+/** A session token's claims, read without checking them (the relay does), or null. */
+function claims(token) {
+  try {
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
+ *  is taken as it is: the relay's answer says whether it still holds. */
+function lastsAnother(token, seconds) {
+  const exp = claims(token)?.exp;
+  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
+}
+
+/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
+function freshSession(wait = 5000) {
+  const channel = refresher;
+  if (!channel) return Promise.resolve(null);
+  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+  return new Promise(resolve => {
+    const finish = token => {
+      clearTimeout(timer);
+      channel.removeEventListener('message', heard);
+      resolve(token);
+    };
+    const heard = event => {
+      if (event.data?.gone === true) finish(null);
+      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
+    };
+    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
+    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
+    const timer = setTimeout(() => {
+      if (refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
+      finish(null);
+    }, wait);
+    channel.addEventListener('message', heard);
+    channel.postMessage({ ask });
+  });
 }
 
 function offerSignIn(key, required) {
@@ -311,6 +366,12 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
+    if (!lastsAnother(session, 30)) {
+      // Only the account that signed in here posts: another one signed in since in that tab doesn't.
+      const fresh = await freshSession();
+      const account = claims(session)?.sub;
+      if (fresh && typeof account === 'string' && claims(fresh)?.sub === account) session = fresh;
+    }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     const response = await fetch(main.dataset.item + '/reply', {

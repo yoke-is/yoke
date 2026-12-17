@@ -420,8 +420,9 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
- *  one a person answers to is theirs. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
+ *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
+ *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
@@ -444,7 +445,61 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
       targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
     }
   }
-  return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+  if (targets.length) return targets;
+  const local = cooksFor?.(here) ?? [];
+  const named = addressedCook(text, local) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
+  return named
+    ? [{ kind: "cook", project: here.id, cook: named.name, label: named.label, body: text }]
+    : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+}
+
+const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
+// Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
+const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
+
+/**
+ * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
+ * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
+ * A name in passing ("ask otter about it", "otter's PR") addresses no one. Code and quoted lines
+ * don't count, as with @-mentions.
+ */
+export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
+  const prose = mentionSource(text).replace(/\0+/g, " ");
+  for (const cook of cooks) {
+    for (const said of new Set([cook.name, cook.label])) {
+      if (!said || /\s/.test(said)) continue;
+      const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
+      const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
+      if (opens.test(prose) || closes.test(prose)) return cook;
+    }
+  }
+  return undefined;
+}
+
+/** How long an agent's question keeps catching the next message: past it, the person has likely moved on. */
+export const ANSWER_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
+ * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
+ * newest thing in the thread and answers a message `viewer` sent it.
+ */
+export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
+  if (reply) {
+    const quoted = thread.find((t) => t.id === reply.id);
+    if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
+  }
+  let last: Turn | undefined;
+  let lastSeen = -Infinity;
+  for (const t of thread) {
+    const seen = t.replies.reduce((at, r) => Math.max(at, r.at), t.at);
+    if (seen >= lastSeen) [last, lastSeen] = [t, seen];
+  }
+  if (!last?.cook || last.to !== here || !isMine(last, viewer)) return undefined;
+  const final = [...last.replies].reverse().find((r) => r.isFinal && !r.note);
+  if (!final || now - final.at > ANSWER_WINDOW_MS) return undefined;
+  return /\?[\s*_)"'”’]*$/.test(stripMarkers(final.text)) ? last.cook : undefined;
 }
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */

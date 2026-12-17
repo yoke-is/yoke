@@ -334,6 +334,10 @@ pub struct Joined {
     /// The host removed this guest, or the guest left the host's organization.
     #[serde(default)]
     removed: bool,
+    /// The relay said the host removed this guest (4003; it is also `removed`), as against a
+    /// 4001 "unauthorized", which a sign-in to another account also gets.
+    #[serde(default)]
+    revoked: bool,
     /// The host deleted the room (it is also `removed`).
     #[serde(default)]
     deleted: bool,
@@ -373,6 +377,8 @@ pub struct GuestView {
     /// Owner, Collaborator or Viewer: a Viewer can't type or act.
     pub access: crate::room::RoomRole,
     pub removed: bool,
+    /// The relay said the host removed this guest, not only that it no longer lets them in.
+    pub revoked: bool,
     /// The host deleted the room: it is gone for everyone.
     pub deleted: bool,
     /// The guest is no longer in the host's organization.
@@ -620,6 +626,7 @@ impl GuestRoom {
             last_seq: 0,
             admitted: false,
             removed: false,
+            revoked: false,
             deleted: false,
             left_org: false,
             access: Default::default(),
@@ -1001,6 +1008,12 @@ impl GuestRoom {
         self.j.removed = true;
         self.other_account = false;
         self.persist();
+    }
+
+    /// The relay closed with the host's removal of this guest.
+    pub fn revoked(&mut self) {
+        self.j.revoked = true;
+        self.removed();
     }
 
     /// The relay says the signed-in person isn't in the room (4001 "unauthorized"). Signed in
@@ -1662,6 +1675,7 @@ impl GuestRoom {
             admitted: self.let_in().is_ok(),
             access: self.j.access,
             removed: self.j.removed,
+            revoked: self.j.revoked,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
             other_account: self.other_account,
@@ -1957,7 +1971,7 @@ fn session(
                             lock().left_org();
                             changed();
                         } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4003) {
-                            lock().removed();
+                            lock().revoked();
                             changed();
                         } else if c.as_ref().is_some_and(|c| {
                             u16::from(c.code) == 4001 && &*c.reason == "unauthorized"
@@ -5461,6 +5475,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
+        // A sign-in to another account gets the same close: not the host's word.
+        assert!(!g.j.revoked);
     }
 
     /// A Clerk-shaped session token for `user`: only its payload's `sub` is read.
@@ -5727,7 +5743,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         });
         assert!(l.accept().is_err(), "the guest reconnected");
         let v = room.lock().unwrap().view(Instant::now());
-        assert!(v.removed && !v.left_org && !v.deleted);
+        assert!(v.removed && v.revoked && !v.left_org && !v.deleted);
     }
 
     #[test]

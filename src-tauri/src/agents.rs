@@ -341,14 +341,22 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
-    hire_in(
+    let hire = hire_in(
         b,
         project,
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
-    )
+    )?;
+    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
+    if hire == Hire::Hired {
+        if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
+            eprintln!("yoke: couldn't clear {name}'s earlier autonomy: {e}");
+        }
+    }
+    Ok(hire)
 }
 
 /// How a cook starts besides its name, folder and account: the model and effort Add agent

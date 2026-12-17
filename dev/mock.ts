@@ -42,8 +42,7 @@
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
-//   hands               the Hands list has items
-//   handsfail           saving that the Hands list was shown today fails once, to show the retry
+//   hands               the Inbox lists two things only you can do
 //   held                with members: an admitted member's message to @AD waits for the host's Approve
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
@@ -104,6 +103,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
+//   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
+//                       host stopped sharing: the guest's Yoke leaves on its own
 //   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
@@ -595,6 +596,11 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+// ?revoked (or revoked=deleted): the relay said the host removed the guest (mode=guest or joined),
+// or the host stopped sharing. The guest's Yoke leaves on its own, so a guest-only window that
+// reloads starts fresh. (?removed alone stays on screen, as a removal the relay didn't confirm.)
+const removedBy = params.get("revoked");
+const LEFT_REMOVED = "mock.leftRemoved";
 /** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
 const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
@@ -615,7 +621,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed"), left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1309,6 +1315,7 @@ mockIPC(async (cmd, args) => {
           document.documentElement.dataset.appModePaused = "";
         });
       }
+      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", room: null };
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
@@ -1326,6 +1333,7 @@ mockIPC(async (cmd, args) => {
     }
     case "guest_leave":
       joined = false;
+      if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
@@ -2326,15 +2334,6 @@ mockIPC(async (cmd, args) => {
       const next = hands();
       const item = next.items.find(i => i.id === a.id);
       if (item) item.done = Boolean(a.done);
-      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
-      return next;
-    }
-    case "hands_seen": {
-      if (params.has("handsfail") && !sessionStorage.getItem("yoke-mock-hands-failed")) {
-        sessionStorage.setItem("yoke-mock-hands-failed", "1");
-        throw { kind: "failed", message: "disk full" };
-      }
-      const next = hands(); next.last_shown = String(a.day);
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;
     }

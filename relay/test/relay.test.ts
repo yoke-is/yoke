@@ -818,7 +818,7 @@ describe("invites", () => {
     // The room's socket doesn't let them in on their old sign-in.
     const c = await connect(r.room);
     c.send({ type: "auth", token: tok });
-    expect(await c.closed).toBe(4001);
+    expect(await c.closed).toBe(4003);
     // A new invite lets them wait for Admit, marked as returning.
     expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
@@ -1161,7 +1161,7 @@ describe("membership", () => {
     await held;
     expect((await call(`/api/rooms/${r.room}/members/${g.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     release();
-    expect(await c.closed).toBe(4001);
+    expect(await c.closed).toBe(4003);
     await elsewhere;
   });
 
@@ -2110,7 +2110,7 @@ describe("sockets", () => {
     await host.quiet();
     const again = await connect(room);
     again.send({ type: "auth", token: g.token });
-    expect(await again.closed).toBe(4001);
+    expect(await again.closed).toBe(4003);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
   });
 });
@@ -2654,8 +2654,9 @@ describe("project invitations with an organization owner", () => {
     const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
     expect((await list.json() as Msg).members).toMatchObject([{ id: outsider, photo: "https://img.clerk.com/new" }]);
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
+    // Away when it happened: told it was removed when it comes back, not only that it isn't let in.
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
-    expect(await removed.closed).toBe(4001);
+    expect(await removed.closed).toBe(4003);
   });
   it("tells the host when someone redeems again under a new name, and they stay admitted", async () => {
     const r = await project(), own = newOrg(), id = seat(own, "Ada"), jwt = await token(id);

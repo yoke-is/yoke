@@ -326,4 +326,36 @@ describe("@ a cook", () => {
     text.dispatchEvent(new Event("input"));
     expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual(rows);
   });
+
+  it("sends to a cook spoken to by plain name, or answered after its question, and not one named in passing", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    for (const text of ["Builder, fix the flaky test", "codex-1 can you rerun CI", "Is CI green yet, builder?"]) {
+      await m.sendMessage(p as never, text);
+      expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text, cook: "codex-1" });
+    }
+    await m.sendMessage(p as never, "ask Builder how it's going");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask Builder how it's going" });
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    await m.sendMessage(p as never, "main");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "main", cook: "codex-1" });
+    // A question asked long ago no longer catches the next message.
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 3_600_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 3_500_000, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+      { type: "sent", id: "q2", at: now - 2, text: "status?", to: "p", label: "AD", author: { name: "", role: "host" } },
+      { type: "reply", id: "q2", at: now - 1, file: "q2.md", seq: null, is_final: true, text: "All green." },
+    ]);
+    await m.sendMessage(p as never, "release it");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "release it" });
+    // A chosen Reply to the cook's message reaches the cook, whatever came after it.
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Builder", text: "Which branch should I use?" });
+    await m.sendMessage(p as never, "main, please", context);
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
+  });
 });

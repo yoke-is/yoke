@@ -14,7 +14,15 @@ vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
-vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
+vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>(), beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined) }));
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[] }));
+vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+  const s = document.createElement("section");
+  s.setAttribute("aria-label", "Only you can do");
+  return s;
+} }));
+const needs = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
 const handles = vi.hoisted(() => ({ own: [] as string[] }));
 const showAnswerInChat = vi.hoisted(() => vi.fn());
@@ -41,6 +49,9 @@ beforeEach(() => {
   room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
   handles.own = [];
+  hands.count = 0;
+  hands.tasks = [];
+  needs.ids = [];
   chat.threads = new Map([["p", events]]);
   app.state.mode = { kind: "inbox" };
   app.select.mockReset();
@@ -297,6 +308,42 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
   expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
   expect(mentionCount("p")).toBe(1);
+});
+
+it("lists the tasks that need you and what only you can do, counts both, and opens a task's card on its Board", async () => {
+  needs.ids = ["t-1", "t-2"];
+  hands.count = 2;
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const el = inboxView();
+  const order = [...el.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
+  expect(order.slice(0, 3)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you"]);
+  const rows = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")];
+  // A task whose title isn't loaded yet shows its id.
+  expect(rows.map((b) => [b.textContent, b.title])).toEqual([["YokeNeeds youApprove the release", "Open in Yoke's Board"], ["YokeNeeds yout-2", "Open in Yoke's Board"]]);
+  // The question waiting on an answer, two tasks and two things only the person can do.
+  expect(inboxBadge()).toBe(5);
+  rows[0].click();
+  expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], board.landOn.mock.lastCall, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", ["t-1", false], "board"]);
+  // Mark all read leaves them: each needs the person to act, not to look.
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(inboxBadge()).toBe(5);
+});
+
+it("says so when no task waits on you", async () => {
+  const { inboxView } = await import("./inboxView");
+  expect(inboxView().querySelector("section[aria-label='Tasks that need you']")!.textContent).toBe("Tasks that need youNo task is waiting on you.");
+});
+
+it("counts a task once when a Hands item already stands for it, listing it there with its steps", async () => {
+  needs.ids = ["t-1", "t-2"];
+  // One unhandled Hands item, made from task t-1.
+  hands.count = 1;
+  hands.tasks = ["t-1"];
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")].map((b) => b.textContent);
+  expect(rows).toEqual(["YokeNeeds yout-2"]);
+  // The question waiting on an answer, the Hands item and t-2: as many as the Board's two tasks plus the question.
+  expect(inboxBadge()).toBe(3);
 });
 
 it("a blocked task leaves Tasks once its card's Approve records the approval", async () => {

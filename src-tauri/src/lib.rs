@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
@@ -226,6 +227,9 @@ const HOST_ONLY: &[&str] = &[
     "add_project",
     "agent_answer",
     "agent_attach_command",
+    "agent_autonomy",
+    "agent_autonomy_set",
+    "agent_autonomy_undo",
     "agent_brief",
     "agent_hire",
     "agent_instructions",
@@ -1353,6 +1357,9 @@ async fn remove_project(
         }
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
+        if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
         }
         if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
@@ -2907,7 +2914,7 @@ async fn accountable_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let choices = accountable::choices(&host, &members);
         Ok(accountable_answer(accountable::set(
             b.store().dir(),
@@ -3107,7 +3114,7 @@ async fn arci_list_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let people = accountable::people(&host, &members);
         arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
         Ok(host)
@@ -5662,6 +5669,10 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
+        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
+            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
+        }
         Ok(())
     })
     .await
@@ -5831,6 +5842,95 @@ async fn agent_instructions(
 ) -> R<instructions::AgentInstructions> {
     blocking(&b, move |b| {
         Ok(instructions::get(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
+/// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
+/// an agent's owner sets how freely it takes others' requests.
+fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
+    let owners = owners::load(b.store())?;
+    let Some(owner) = owners.projects.get(id).and_then(|p| p.get(cook)) else {
+        return Ok(());
+    };
+    let me = owners::current(b);
+    let mine = me
+        .as_ref()
+        .is_some_and(|me| match (&owner.who.user_id, &me.user_id) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => owner.who.name == me.name,
+            _ => false,
+        });
+    if mine {
+        Ok(())
+    } else {
+        Err(bridge::BridgeError::Refused(format!(
+            "Only {}, whose agent {cook} is, can change its autonomy.",
+            owner.who.name
+        )))
+    }
+}
+
+/// An agent's own autonomy: its level, what it follows without one, and whose requests go
+/// ahead without the owner's Approve.
+#[tauri::command]
+async fn agent_autonomy(b: State<'_, Bridge>, id: String, cook: String) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        Ok(agent_autonomy::view(
+            dir,
+            &risk::for_settings(dir).0,
+            &id,
+            &cook,
+        )?)
+    })
+    .await
+}
+
+/// Save an agent's autonomy, if it has had `expect` changes. YOLO takes `responsible`: the
+/// owner ticked that they stay responsible for what it runs.
+#[tauri::command]
+async fn agent_autonomy_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    setting: agent_autonomy::Setting,
+    responsible: bool,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::set(
+            dir,
+            &defs,
+            &id,
+            &cook,
+            setting,
+            &by,
+            responsible,
+            expect,
+        )?)
+    })
+    .await
+}
+
+/// Undo an agent's last autonomy change, if it has had `expect` changes.
+#[tauri::command]
+async fn agent_autonomy_undo(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::undo(dir, &defs, &id, &cook, &by, expect)?)
     })
     .await
 }
@@ -6788,6 +6888,9 @@ pub fn run() {
             agent_move_back,
             agent_instructions,
             agent_instructions_set,
+            agent_autonomy,
+            agent_autonomy_set,
+            agent_autonomy_undo,
             agent_instructions_reset,
             set_default_instructions,
             instruction_scan_status,
@@ -7476,6 +7579,24 @@ mod tests {
         }
         groups.retain(|g| !g.is_empty());
         groups
+    }
+
+    #[test]
+    fn who_may_be_picked_is_read_from_the_saved_room_before_it_connects() {
+        // The live view has no members until the room connects; `Rooms::members` falls back to
+        // the saved room, so a pick of a member isn't refused or dropped meanwhile.
+        let live_only = [
+            "view(&id).map(|v| v.members)",
+            "view(id).map(|v| v.members)",
+        ];
+        let src = include_str!("lib.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
+        for pattern in live_only {
+            assert!(
+                !body.contains(pattern),
+                "use rooms.members(..) instead of .{pattern}"
+            );
+        }
     }
 
     #[test]
