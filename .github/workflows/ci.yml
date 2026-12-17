@@ -51,6 +51,17 @@ jobs:
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+      # A pushed branch is public, and old commits can come back through one (an old main merged
+      # in), so every commit the pull request brings is checked, not only its final files.
+      - name: No forbidden name in this pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags --filter=blob:none origin "$BASE" "$HEAD_SHA"
+          bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
       - id: classify
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.

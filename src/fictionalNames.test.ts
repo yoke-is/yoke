@@ -1,12 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// Names that must never appear in this public repo, not even as test data. Each is written in
-// pieces so this file doesn't match itself. Use fictional names (Hooli, example.com) instead.
-const FORBIDDEN = [["zi", "ght"]].map((parts) => parts.join(""));
-
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+// Names that must never appear in this public repo, not even as test data. The list is shared with
+// scripts/ci/forbidden-names.sh, which checks each commit a pull request brings, and holds each
+// name in pieces so it never matches itself. Use fictional names (Hooli, example.com) instead.
+const FORBIDDEN = readFileSync(`${ROOT}scripts/ci/forbidden-names.txt`, "utf8")
+  .split("\n")
+  .filter((l) => l.trim() && !l.startsWith("#"))
+  .map((l) => l.replace(/\s+/g, "").toLowerCase());
 
 function git(args: string[]): string[] {
   try {
@@ -26,6 +31,11 @@ function mentions(word: string): string[] {
 }
 
 describe("public test data", () => {
+  it("reads the shared list", () => {
+    expect(FORBIDDEN.length).toBeGreaterThan(0);
+    expect(FORBIDDEN.every((w) => w.length > 3)).toBe(true);
+  });
+
   it.each(FORBIDDEN)("never names %s", (word) => {
     expect(mentions(word)).toEqual([]);
   });
