@@ -183,7 +183,8 @@ fn launch_line(
     };
     // No terminal, so the MCP messages pass through untouched; no prompt, since nobody can
     // answer one on the client's stdio; and a Mac that sleeps or drops off ends the server
-    // instead of leaving it hung, as with Yoke's own calls.
+    // instead of leaving it hung, as with Yoke's own calls. ssh keeps an option's first value, so
+    // a personal config that accepts new or changed host keys can't apply here either.
     let mut ssh = vec![
         "ssh",
         "-T",
@@ -193,10 +194,12 @@ fn launch_line(
         "ConnectTimeout=8",
         "-o",
         "ServerAliveInterval=15",
+        "-o",
+        "StrictHostKeyChecking=yes",
     ];
     let key = alias.map(|a| format!("HostKeyAlias={a}"));
     if let Some(key) = &key {
-        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+        ssh.extend(["-o", key]);
     }
     // A host is never read as an ssh option, whatever it starts with.
     ssh.extend(["--", address, &helper]);
@@ -263,7 +266,7 @@ mod tests {
         let line = launch_line(Some(("me@imac", None)), INSTALLED_HELPER, "p1", "Dragon").unwrap();
         let outer = words(&line);
         assert_eq!(
-            outer[..10],
+            outer[..12],
             [
                 "ssh",
                 "-T",
@@ -273,21 +276,23 @@ mod tests {
                 "ConnectTimeout=8",
                 "-o",
                 "ServerAliveInterval=15",
+                "-o",
+                "StrictHostKeyChecking=yes",
                 "--",
                 "me@imac"
             ]
         );
-        assert_eq!(outer.len(), 11, "the remote command is one ssh argument");
+        assert_eq!(outer.len(), 13, "the remote command is one ssh argument");
         // The remote shell reads it back into the helper's argv, so its HOME holds the inbox.
         assert_eq!(
-            words(&outer[10]),
+            words(&outer[12]),
             [INSTALLED_HELPER, "--project", "p1", "--name", "Dragon"]
         );
         // An address that looks like an option stays the host.
         let odd =
             words(&launch_line(Some(("-oProxyCommand=x", None)), "/a b/h", "p", "D").unwrap());
-        assert_eq!(odd[8..10], ["--", "-oProxyCommand=x"]);
-        assert_eq!(words(&odd[10])[0], "/a b/h");
+        assert_eq!(odd[10..12], ["--", "-oProxyCommand=x"]);
+        assert_eq!(words(&odd[12])[0], "/a b/h");
     }
 
     #[test]
@@ -319,12 +324,16 @@ mod tests {
         let rig = Rig::new();
         let project = rig.project("box", "site", "/work/site");
         let outer = words(&launch(&rig.bridge, &project, "Dragon", "/here/h", false).unwrap());
-        assert_eq!(outer[8..10], ["--", "box"]);
+        // Its known key is checked all the same, whatever the person's ssh config says.
+        assert_eq!(
+            outer[8..12],
+            ["-o", "StrictHostKeyChecking=yes", "--", "box"]
+        );
         assert!(
             !outer.iter().any(|w| w.contains("HostKeyAlias")),
             "{outer:?}"
         );
-        assert_eq!(words(&outer[10])[0], INSTALLED_HELPER);
+        assert_eq!(words(&outer[12])[0], INSTALLED_HELPER);
     }
 
     #[test]

@@ -28,7 +28,7 @@ try {
     texts[host] = await page.locator('#shot').innerText();
     await page.locator('#shot').screenshot({ path: `${out}/session-setup-${host}.png` });
   }
-  assert.match(texts.imac, /ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -- imac /);
+  assert.match(texts.imac, /ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- imac /);
   assert.match(texts.imac, /reaches the project on imac through Yoke’s SSH connection/);
   assert.doesNotMatch(texts.here, /ssh/);
   console.log(JSON.stringify(texts, null, 1));

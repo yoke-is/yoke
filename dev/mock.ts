@@ -1685,7 +1685,7 @@ mockIPC(async (cmd, args) => {
       const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
       const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
       const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
-      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -- ${q(host)} ${q(helper)}`;
+      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
     }
     case "session_members":
     case "session_connect":
