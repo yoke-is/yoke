@@ -52,7 +52,7 @@ SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg", "**/assets/kinds/*.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]

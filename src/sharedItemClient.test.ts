@@ -9,6 +9,12 @@ vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
 vi.mock("../relay/src/sign-in", () => ({
   signInPage: () => new Response("", { headers: { "content-security-policy": "script-src 'nonce-fixture'" } }),
 }));
+// The page bundles each agent kind's mark; the Worker reads them as text, Vite here as addresses.
+vi.mock("./assets/kinds/claudecode.svg", () => ({ default: '<svg style="flex:none" data-mark="claude"><title>Claude Code</title><path d="M0 0h1"/></svg>' }));
+vi.mock("./assets/kinds/codex.svg", () => ({ default: '<svg data-mark="codex"></svg>' }));
+vi.mock("./assets/kinds/gemini.svg", () => ({ default: '<svg data-mark="gemini"></svg>' }));
+vi.mock("./assets/kinds/antigravity.svg", () => ({ default: '<svg data-mark="antigravity"></svg>' }));
+vi.mock("./assets/kinds/grok.svg", () => ({ default: '<svg data-mark="grok"></svg>' }));
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 const SHARE = "fedcba9876543210fedcba9876543210";
@@ -774,4 +780,106 @@ it("a reader who isn't a member tells the sign-in tab they can't reply here", as
   await vi.waitFor(() => expect(handoff).toHaveLength(1));
   expect(handoff[0].reply).toBe(false);
   tab.close();
+});
+
+it("draws the item's @-mentions as the app does: an agent with the mark of what runs it, a person with their photo", async () => {
+  const shared = {
+    ...item,
+    kind: "message",
+    id: "turn-1",
+    text: "@Dragon, pair with @mary on this. @Kite too; @Sam has no photo. mark@Mary.example and @Maryland stay words.",
+    mentions: [
+      { name: "Dragon", agent: "claude" },
+      { name: "Kite", agent: "" },
+      { name: "Mary", photo: "https://img.clerk.com/mary?width=192&height=192&fit=crop" },
+      { name: "Sam-Lee" },
+      { name: "Eve", photo: "https://evil.example/eve" },
+    ],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  const article = document.querySelector("article")!;
+  expect(article.textContent).toBe(shared.text);
+  const pills = [...article.querySelectorAll<HTMLElement>(".mention")];
+  expect(pills.map((p) => [p.className, p.textContent])).toEqual([
+    ["mention agent-pill", "@Dragon"],
+    ["mention person-mention", "@mary"],
+    ["mention agent-pill", "@Kite"],
+  ]);
+  const [dragon, mary, kite] = pills;
+  // The mark the app draws, without its own title or style; the pill says what runs the agent.
+  expect(dragon.querySelector(".kind svg")!.getAttribute("data-mark")).toBe("claude");
+  expect(dragon.querySelector("svg title")).toBeNull();
+  expect(dragon.querySelector("svg")!.hasAttribute("style")).toBe(false);
+  expect(dragon.title).toBe("Agent on Claude Code");
+  expect(kite.querySelector(".kind")).toBeNull();
+  expect(mary.querySelector<HTMLImageElement>(".member-avatar img")!.src).toBe("https://img.clerk.com/mary?width=192&height=192&fit=crop");
+  expect(mary.title).toBe("Mary");
+});
+
+it("shows a person without a photo, or with one from anywhere but Clerk's image host, by their initials", async () => {
+  const shared = {
+    ...item,
+    text: "Ask @Sam-Lee or @Eve.",
+    mentions: [{ name: "Sam-Lee" }, { name: "Eve", photo: "https://evil.example/eve" }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelectorAll(".person-mention")).toHaveLength(2));
+  expect([...document.querySelectorAll(".member-avatar")].map((a) => a.textContent)).toEqual(["SL", "E"]);
+  expect(document.querySelector("article img")).toBeNull();
+});
+
+it("loads pictures only from Clerk's image host", async () => {
+  const { sharedItemPage } = await vi.importActual<{ sharedItemPage: (room: string, id: string, webApp: string) => Response }>("../relay/src/sharedItemPage");
+  const policy = sharedItemPage(ROOM, SHARE, WEB).headers.get("content-security-policy")!;
+  expect(policy).toContain("img-src https://img.clerk.com;");
+  expect(policy).toContain("default-src 'none'");
+});
+
+it("a mention that matches only by case folding still draws its pill, and an odd kind can't break the page", async () => {
+  const shared = {
+    ...item,
+    // "ſ" matches "s" only by case folding, which lowercasing doesn't pair; the Kelvin sign lowercases to "k".
+    text: "Ask @ſam and @\u212Aite, then @Odd.",
+    mentions: [{ name: "Sam" }, { name: "Kite", agent: "codex" }, { name: "Odd", agent: '"] x' }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  // The words read as written; only the avatar's initials are added.
+  const words = document.querySelector("article")!.cloneNode(true) as HTMLElement;
+  for (const face of words.querySelectorAll(".member-avatar")) face.remove();
+  expect(words.textContent).toBe(shared.text);
+  expect([...document.querySelectorAll<HTMLElement>(".mention")].map((p) => [p.className, p.textContent])).toEqual([
+    ["mention person-mention", "S@ſam"],
+    ["mention agent-pill", "@\u212Aite"],
+    ["mention agent-pill", "@Odd"],
+  ]);
+  expect(document.querySelectorAll(".agent-pill .kind")).toHaveLength(1);
+});
+
+it("draws task references and @-mentions together, each as its own pill", async () => {
+  const shared = {
+    ...item,
+    id: "yoke-7k2.5",
+    status: "in_progress",
+    text: "@Dragon, finish yoke-7k2.4 with @Mary. yoke-7k2.4@Mary stays words, and so does @Mary-yoke-7k2.4.",
+    refs: [{ id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 1 }],
+    mentions: [{ name: "Dragon", agent: "claude" }, { name: "Mary" }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  const article = document.querySelector("article")!;
+  const drawn = [...article.querySelectorAll<HTMLElement>(".mention, a.pill")].map((p) => [p.className, p.textContent]);
+  expect(drawn).toEqual([
+    ["mention agent-pill", "@Dragon"],
+    ["pill bead-pill", "task-7k2.4P1"],
+    ["mention person-mention", "M@Mary"],
+    ["pill bead-pill", "task-7k2.4P1"],
+  ]);
+  expect(article.textContent).toContain("@Mary stays words");
+  expect(article.textContent).toContain("@Mary-yoke-7k2.4.");
 });

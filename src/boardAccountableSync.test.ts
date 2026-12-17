@@ -17,7 +17,7 @@ async function setup(answer: (args: Record<string, unknown>) => unknown, picks: 
     if (cmd === "beads_list") return [{ ...task }];
     if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return picks();
     if (cmd === "accountable_set") return answer(args!);
     return null;

@@ -189,7 +189,6 @@ pub struct RoomView {
     pub movable: bool,
     /// The host is no longer in the room's organization: the room stays offline until Yoke starts again.
     pub cut_off: bool,
-    pub hold: bool,
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
@@ -822,7 +821,6 @@ impl Rooms {
             online: online.load(Ordering::Relaxed),
             movable: movable(&h.room, &self.relay),
             cut_off: h.is_cut_off(),
-            hold: h.room.hold,
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             held: h.room.held.clone(),
@@ -1599,7 +1597,7 @@ mod tests {
             id: "m1".into(),
             title: "A message".into(),
             text: "Only this message".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let link = Shares::new(d.path().into())
@@ -1749,7 +1747,7 @@ mod tests {
             id: task.id.clone(),
             title: "One task".into(),
             text: "First task sample.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let mut message = Snapshot {
@@ -1757,7 +1755,7 @@ mod tests {
             id: reply.id.clone(),
             title: "One reply".into(),
             text: "Members-only reply sample.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -1974,7 +1972,7 @@ mod tests {
             id: task.id.clone(),
             title: "One shared task".into(),
             text: "Anyone with this link can read this staging task.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let reply_snapshot = Snapshot {
@@ -1982,7 +1980,7 @@ mod tests {
             id: reply.id.clone(),
             title: "One members-only reply".into(),
             text: "Only admitted project members can read this staging reply.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let public = shares
