@@ -82,6 +82,7 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
@@ -455,6 +456,8 @@ let mockStop: {
 const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
+/** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
+const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
@@ -922,6 +925,16 @@ if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
 }
 
+// `?mentioned` (with `?people&relay=up&signedin`): Priya, admitted to the first room, @-mentions the
+// signed-in host, Ana, twice; the rail shows a blue mark for each until Ana opens it.
+if (params.has("mentioned") && !thread(seed[0].id).some((e) => e.id === "01MENTION1")) {
+  const at = Date.now() - 5 * 60_000;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record(seed[0].id, { type: "sent", id: "01MENTION1", at, text: "@Ana can you check the pricing copy before Friday?", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION0", at: at + 30_000, text: "The onboarding screens look good to me.", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION2", at: at + 60_000, text: "@Ana the launch date moved, see the new plan.", to: seed[0].id, label: "AD", author: priya });
+}
+
 // `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
 // "asked in chat".
 if (params.has("asked") && !thread(seed[0].id).some((e) => e.id === "01ASKED")) {
@@ -1313,6 +1326,12 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
       return find(a.id);
     }
+    case "front_desks":
+      return Object.fromEntries(mockFrontDesks);
+    case "set_front_desk":
+      if (typeof a.cook === "string") mockFrontDesks.set(a.id, a.cook);
+      else mockFrontDesks.delete(a.id);
+      return null;
     case "set_chief": {
       save(load().map((p) => (p.id === a.id ? { ...p, chief: a.chief.trim() || undefined } : p)));
       return find(a.id);
@@ -1461,9 +1480,12 @@ mockIPC(async (cmd, args) => {
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
-      const cook = a.cook as string | undefined;
+      const named = a.cook as string | undefined;
+      const configured = mockFrontDesks.get(a.to);
+      const desk = !a.steer && (!named || named === configured) ? configured : undefined;
+      const cook = named === "sous" ? undefined : named ?? desk;
       const listing = remoteSample(a.to) ? remoteStatus : status;
-      if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !peopleAgents.some((x) => params.has("people") && x.name === cook) && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
@@ -1480,7 +1502,7 @@ mockIPC(async (cmd, args) => {
       const guest = guestIn(a.id);
       if (guest && cutOff) throw CUT_OFF;
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: desk ? (to?.chief || "Concierge") : cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);

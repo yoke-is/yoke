@@ -509,7 +509,7 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
 
 /** A ticket to the project's own Concierge, whatever the text @-mentions. */
 export function tellConcierge(p: Project, text: string): Promise<boolean> {
-  return sendTo(p, p.id, text);
+  return sendTo(p, p.id, text, undefined, "sous");
 }
 
 const cancelling = new Set<string>();
@@ -607,8 +607,12 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
+  const kitchens = new Set(recipients.filter(r => r.kind === "kitchen").map(r => r.project));
+  const targets = recipients.filter(r =>
+    r.kind !== "cook" || !kitchens.has(r.project) || agents.frontDesks[r.project] !== r.cook,
+  );
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
-  for (const recipient of recipients) {
+  for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
       await deliver(p, recipient.project, message, { context, cook, groupId, sketches });
@@ -622,7 +626,7 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
     render();
   }
   // A partially delivered draft has been sent. Restoring it would invite duplicate tickets.
-  return failures.length < recipients.length;
+  return failures.length < targets.length;
 }
 
 async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[] }) {

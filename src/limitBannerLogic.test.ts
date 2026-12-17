@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -197,6 +197,7 @@ describe("pauseBanner", () => {
     expect(b).toEqual({
       level: "danger",
       text: "Agents paused: “Main” hit its limit. 1 agent on it is paused until someone resumes it. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
+      key: JSON.stringify(["paused", ["claude-default"]]),
     });
   });
 
@@ -357,5 +358,27 @@ describe("pauseBanner with agents Yoke holds", () => {
     expect(b.moveTo).toBe("Work");
     // The same name in another project isn't held.
     expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
+  });
+});
+
+describe("pausedStillClosed", () => {
+  const at = (...ids: string[]) => JSON.stringify(["paused", ids]);
+  it("stays closed while every paused account was paused when it was closed, and opens for a new one", () => {
+    expect(pausedStillClosed(at("a", "b"), at("a", "b"))).toBe(true);
+    expect(pausedStillClosed(at("a", "b"), at("a")), "statuses still loading after a reload").toBe(true);
+    expect(pausedStillClosed(at("a"), at("a", "c")), "another account paused since").toBe(false);
+    expect(pausedStillClosed(undefined, at("a"))).toBe(false);
+    expect(pausedStillClosed("not json", at("a"))).toBe(false);
+  });
+});
+
+describe("the usage warning's key", () => {
+  it("changes when the window resets, and with the calendar month for monthly spend", () => {
+    const at = (resets: number) => acct("claude-default", "Main", null, { meter: { windows: [{ name: "5h", used_percent: 100, resets_at: resets }], plan: null, as_of: NOW, source: "kitchen" } });
+    expect(limitBanner([at(NOW + HOUR)], NOW)!.key).not.toBe(limitBanner([at(NOW + 6 * HOUR)], NOW)!.key);
+    const spend = acct("claude-default", "Main", null, { spend: { used_percent: 100, as_of: NOW } });
+    const jan = Date.UTC(2027, 0, 10) / 1000;
+    expect(limitBanner([spend], jan)!.key).toBe(limitBanner([spend], jan + 7 * 86_400)!.key);
+    expect(limitBanner([spend], jan)!.key).not.toBe(limitBanner([spend], jan + 31 * 86_400)!.key);
   });
 });
