@@ -981,6 +981,13 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** Closes a socket whose person isn't in the room: one the host removed is told so again (as a
+   *  socket open at the removal was), so their Yoke can tell that from a sign-in to another account. */
+  private refuse(ws: WebSocket, member: string): void {
+    if (this.isRemoved(member)) shut(ws, 4003, "revoked");
+    else shut(ws, 4001, "unauthorized");
+  }
+
   /** Whether the host removed `member` and hasn't admitted them since. */
   private isRemoved(member: string): boolean {
     return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length > 0;
@@ -1124,7 +1131,8 @@ export class Room extends DurableObject<RoomEnv> {
       const owner = token?.user === this.meta("owner");
       const row = () =>
         this.sql.exec<{ admitted: number; role: RoomRole }>("SELECT admitted, role FROM members WHERE id = ?", token!.user).toArray()[0];
-      if (!token || (!owner && !row())) return shut(ws, 4001, "unauthorized");
+      if (!token) return shut(ws, 4001, "unauthorized");
+      if (!owner && !row()) return this.refuse(ws, token.user);
       // Checked here too, not only by refusing invites: a control room is its creator's alone.
       if (!owner && this.meta("kind") === "control") return shut(ws, 4001, "unauthorized");
       if (owner && msg.device !== undefined && msg.device !== "host" && msg.device !== "remote") {
@@ -1139,7 +1147,7 @@ export class Room extends DurableObject<RoomEnv> {
       if ((ws.deserializeAttachment() as Attachment).closed) return;
       // Read again: a revoke or an admit may have landed while Clerk was being asked.
       const member = owner ? undefined : row();
-      if (!owner && !member) return shut(ws, 4001, "unauthorized");
+      if (!owner && !member) return this.refuse(ws, token.user);
       const since = Number(msg.since);
       Object.assign(att, {
         member: token.user,

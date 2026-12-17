@@ -1261,6 +1261,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "jobs_set",
     "jobs_start_over",
     "jobs_status",
+    "project_accountable",
+    "project_accountable_set",
     "room_accountable",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
@@ -1280,6 +1282,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accounts_list",
     "agent_aliases",
     "agent_attach_command",
+    "agent_autonomy",
+    "agent_autonomy_set",
+    "agent_autonomy_undo",
     "agent_brief",
     "agent_instructions",
     "agent_instructions_reset",

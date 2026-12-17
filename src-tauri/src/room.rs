@@ -260,7 +260,9 @@ pub struct Room {
     /// offered "Forget saved room" instead of a room that can never reconnect.
     pub org: String,
     pub key: String,
-    /// An item link can use the room's access checks without starting project sync.
+    /// An item link can use the room's access checks without starting project sync. The app
+    /// never connects to such a room (`Rooms::connect_saved` skips it), so nothing sent to it as
+    /// a room frame is read until project sharing turns this off.
     #[serde(default)]
     pub item_shares_only: bool,
     #[serde(default)]
@@ -3254,12 +3256,14 @@ impl HostRoom {
                 let chosen: BTreeMap<_, _> = picks.clone().map(|(b, e)| (b, e.name())).collect();
                 let chosen_ids: BTreeMap<_, _> =
                     picks.filter_map(|(b, e)| Some((b, e.id()?))).collect();
+                let project = crate::accountable::project_accountable(all, host, &choices);
                 let mut a = serde_json::json!({
                     "host": host,
                     "people": people,
                     "choices": choices,
                     "chosen": chosen,
                     "chosen_ids": chosen_ids,
+                    "project": project,
                 });
                 let defaults = events.map_or_else(BTreeMap::new, |events| {
                     let beads: Vec<crate::beads::Bead> = Vec::deserialize(value)
@@ -3612,7 +3616,7 @@ impl Sous for AppSous<'_> {
             .ok()
     }
     fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
-        let chosen = crate::accountable::list(self.bridge.store().dir(), &self.project)
+        let chosen = crate::accountable::saved(self.bridge.store().dir(), &self.project)
             .map_err(|e| eprintln!("yoke: room Accountable picks: {e}"))
             .ok()?;
         Some((self.host_name(), chosen))
@@ -4049,7 +4053,7 @@ pub(crate) mod tests {
             let dir = self.accountable.borrow().clone()?;
             Some((
                 self.host_name(),
-                crate::accountable::list(&dir, "P").unwrap(),
+                crate::accountable::saved(&dir, "P").unwrap(),
             ))
         }
         fn host_name(&self) -> String {
