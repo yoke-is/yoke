@@ -4,6 +4,7 @@ import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
@@ -335,8 +336,10 @@ export function authoredMentions(text: string): string[] {
   return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
 }
 
-/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
+/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
+ *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
+ *  one a person answers to is theirs. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
   const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
   const first = known.get(lead);
@@ -347,14 +350,17 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   const targets: Target[] = [];
   const seen = new Set<string>();
+  // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
+  const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
   for (const handle of authoredMentions(text)) {
     const recipient = known.get(handle);
-    if (!recipient) continue;
-    const { project, cook, label } = recipient;
-    const key = JSON.stringify([project, cook]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+    const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
+    for (const { project, cook, label } of reached) {
+      const key = JSON.stringify([project, cook]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+    }
   }
   return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
 }
