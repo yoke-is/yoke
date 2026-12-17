@@ -1758,11 +1758,14 @@ class Board {
     await this.reread();
   }
 
-  /** The tasks as bd has them now, read past the poll's cache; null when the read failed. */
+  /** The tasks as bd has them now, read past the poll's cache (this window's unsaved edits left out);
+   *  null when the board is stopped or the read failed. The board is redrawn from bd as well. */
   private async fresh(): Promise<Map<string, Bead> | null> {
+    if (this.stopped) return null;
     try {
       const { beads } = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: "" }), null);
-      return new Map(beads!.map((b) => [b.id, this.withPending(b)]));
+      void this.reread();
+      return new Map(beads!.map((b) => [b.id, b]));
     } catch {
       return null;
     }

@@ -236,6 +236,30 @@ describe("dragging an epic card between lanes", () => {
     expect(writes.filter((w) => w.status === "in_progress")).toEqual([]);
   });
 
+  it("leaves things as they are when the board can't be read for an Undo", async () => {
+    const started = board([epic, kid("yoke-e1.1")]);
+    await vi.waitFor(() => expect(laneOf(started.el)).toBe("backlog"));
+    drag(started.el, "in_progress");
+    await vi.waitFor(() => expect(started.el.querySelector(".board-toast button")).not.toBeNull());
+    started.ctl.failList = true;
+    started.el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(toast(started.el)).toContain("Couldn't read the board, so epic-e1 was left as it is."));
+    expect(started.writes.filter((w) => w.kind === "status")).toEqual([{ bead: "yoke-e1", kind: "status", status: "in_progress" }]);
+    stopBoard();
+    document.body.replaceChildren();
+
+    const stopped = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
+    await vi.waitFor(() => expect(laneOf(stopped.el)).toBe("in_progress"));
+    drag(stopped.el, "backlog");
+    await vi.waitFor(() => expect(stopped.el.querySelector(".board-prompt")).not.toBeNull());
+    await press(stopped.el, "Stop work");
+    await vi.waitFor(() => expect(stopped.el.querySelector(".board-toast button")).not.toBeNull());
+    stopped.ctl.failList = true;
+    stopped.el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(toast(stopped.el)).toContain("Couldn't read the board, so nothing on epic-e1 was restarted."));
+    expect(stopped.writes.filter((w) => w.status === "in_progress")).toEqual([]);
+  });
+
   it("closes the question on Escape, stopping nothing", async () => {
     const { el, writes } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
