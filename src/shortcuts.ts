@@ -37,7 +37,7 @@ function show(view: View): boolean {
 function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
-  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus();
   return true;
 }
 

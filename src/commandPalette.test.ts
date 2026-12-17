@@ -20,6 +20,7 @@ vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.pr
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
 import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
+import { textBox } from "./voice/textBox";
 installCommandPalette();
 const local = { id: "local", name: "Yoke", folder: "/yoke", kitchen: { host: "local", name: "yoke" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/remote", chief: "AP", kitchen: { host: "imac", name: "pool" } };
@@ -101,7 +102,7 @@ it("limits guests to shared destinations and never stacks over another modal", a
   closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
 });
 it("focuses the actual message composer and restores a launcher replaced by a redraw", () => {
-  const wrap = document.createElement("div"); wrap.className = "composer-wrap"; const editor = document.createElement("textarea"); wrap.append(editor); document.body.append(wrap);
+  const wrap = document.createElement("div"); wrap.className = "composer-wrap"; const editor = textBox({ label: "Message", className: "vc-text" }); wrap.append(editor); document.body.append(wrap);
   openCommandPalette(); search("focus message"); key("Enter"); expect(document.activeElement).toBe(editor);
   const launch = document.createElement("button"); launch.className = "command-launch"; document.body.append(launch); launch.focus(); openCommandPalette();
   const replacement = launch.cloneNode(true) as HTMLElement; launch.replaceWith(replacement); closeCommandPalette(); expect(document.activeElement).toBe(replacement);

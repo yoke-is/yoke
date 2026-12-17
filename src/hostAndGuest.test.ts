@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
 import type { ChatEvent } from "./thread";
+import type { TextBox } from "./voice/textBox";
 
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
@@ -108,7 +109,7 @@ async function openLink(link: string) {
 /** Types in the message box and presses Send. */
 async function say(words: string) {
   const before = sent().length;
-  const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
   box.value = words;
   box.dispatchEvent(new Event("input", { bubbles: true }));
   root().querySelector<HTMLButtonElement>(".composer-wrap .vc-send")!.click();
@@ -350,7 +351,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
 
   it("still writes, steers, attaches and answers prompts in its own project", async () => {
     await open("Harbor");
-    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
     expect(box.disabled).toBe(false);
     expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -362,7 +363,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
   it("counts words left in its own message box while the shared project is open", async () => {
     const { hasComposerDrafts } = await import("./components/composer");
     await open("Harbor");
-    const box = () => root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    const box = () => root().querySelector<TextBox>(".composer-wrap .vc-text")!;
     box().value = "half a thought";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     await open("Rocket");

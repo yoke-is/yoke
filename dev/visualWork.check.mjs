@@ -83,7 +83,7 @@ try{
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
- await page.locator('.composer-wrap textarea').fill('re: yoke-7k2.6 Please use this sketch.');
+ await page.locator('.composer-wrap .vc-text').fill('re: yoke-7k2.6 Please use this sketch.');
  await page.locator('.composer-wrap .vc-send').click();
  const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));

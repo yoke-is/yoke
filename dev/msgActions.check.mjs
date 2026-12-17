@@ -16,7 +16,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-  const box = page.locator('.composer-wrap textarea');
+  const box = page.locator('.composer-wrap .vc-text');
   await box.fill('Ship the onboarding copy today.');
   await box.press('Enter');
   await page.locator('main.chat .msg.me').last().waitFor();

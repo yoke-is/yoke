@@ -26,9 +26,9 @@ try {
 
   // Add to chat: the reference goes in the draft, and the sent message shows it as a pill.
   await card.getByRole('button', { name: 'Add Launch checklist to the chat' }).click();
-  const box = page.locator('.vc-box textarea');
+  const box = page.locator('.vc-box .vc-text');
   await box.waitFor();
-  assert.equal(await box.inputValue(), `lib-${id} `);
+  assert.equal(await box.evaluate((el) => el.value), `lib-${id} `);
   await box.press('End');
   await box.type('please review this');
   await box.press('Enter');

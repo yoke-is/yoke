@@ -69,13 +69,13 @@ try {
   chosen = await page.evaluate(() => window.getSelection().toString());
   await icon.click();
   await icon.waitFor({ state: "detached" });
-  const composer = page.locator(".composer-wrap textarea");
-  await page.waitForFunction(() => document.querySelector(".composer-wrap textarea")?.value);
-  const value = await composer.inputValue();
+  const composer = page.locator(".composer-wrap .vc-text");
+  await page.waitForFunction(() => document.querySelector(".composer-wrap .vc-text")?.value);
+  const value = await composer.evaluate((el) => el.value);
   assert.equal(value, chosen.trim().split(/\r?\n/).map((l) => (l.trim() ? `> ${l.trimEnd()}` : ">")).join("\n") + "\n\n");
   assert.equal(await composer.evaluate((t) => [t.selectionStart, document.activeElement === t]).then(String), `${value.length},true`);
   await page.keyboard.type("Yes, ship it.");
-  assert.equal(await composer.inputValue(), value + "Yes, ship it.");
+  assert.equal(await composer.evaluate((el) => el.value), value + "Yes, ship it.");
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? "after"}-composer.png` });
   assert.deepEqual(errors, []);
   console.log("quote reply check passed:", out);

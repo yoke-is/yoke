@@ -32,7 +32,7 @@ try {
     await page.locator('.app-bar').screenshot({ path: `${out}/bar-${access}-${tag}.png` });
     if (check) assert.equal(await bar.textContent(), `The project owner's AD · you're Sam, ${role[access]}`);
     if (access === 'collaborator') {
-      const box = page.locator('.composer-wrap textarea');
+      const box = page.locator('.composer-wrap .vc-text');
       await box.click();
       await box.fill('@mock check the build');
       await page.keyboard.press('Escape');
