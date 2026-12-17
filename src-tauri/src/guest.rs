@@ -1605,7 +1605,7 @@ impl GuestRoom {
         };
     }
 
-    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`.
     pub fn accountable(&self) -> Option<serde_json::Value> {
         self.j
             .beads
@@ -6310,6 +6310,40 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         )
         .unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
+    }
+
+    #[test]
+    fn a_default_from_a_cited_message_comes_from_the_hosts_thread() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([
+            {"id": "demo-1", "title": "t", "status": "open", "created_by": "fern"},
+            {"id": "demo-2", "title": "t", "status": "open", "created_by": "fern",
+             "description": "Asked in msg-01SAMASK."},
+        ]);
+        *sous.events.borrow_mut() = vec![serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "01SAMASK", "at": 1, "text": "Make it blue", "to": "P",
+            "label": "AP", "author": {"id": "m1", "name": "Sam", "role": "guest"},
+        }))
+        .unwrap()];
+        *sous.accountable.borrow_mut() = Some(picks);
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+            .filter(|f| f.kind == "beads")
+            .collect();
+        g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+        // Only the task whose default turned on a message carries the host's answer.
+        assert_eq!(
+            g.accountable().unwrap()["defaults"],
+            serde_json::json!({"demo-2": {"name": "Sam", "from": "message"}})
+        );
     }
 
     #[test]
