@@ -38,20 +38,29 @@ export function personMentions(project: string, people: readonly Person[], taken
     else if (p.self) unique[same] = { ...unique[same], self: true };
   }
   const full = unique.map((p) => fullHandle(p.name));
-  // The first word as written, so "O'Brien" is "@O-Brien" and not "@O"; a one-letter one is no handle.
-  const first = unique.map((p) => {
-    const word = fullHandle(p.name.trim().split(/\s+/)[0]);
+  // The first name up to its first mark ("Jean-Luc" is @Jean). One that leaves a single letter
+  // ("O'Brien", "J.R.") gives none: the whole name is the handle then.
+  const first = full.map((f) => {
+    const word = f.split("-")[0];
     return word.length > 1 ? word : "";
+  });
+  // Whole names first, so a first name never takes someone else's whole name.
+  const claim = (handle: string) => {
+    const key = handle.toLowerCase();
+    if (!handle || used.has(key)) return false;
+    used.add(key);
+    return true;
+  };
+  const whole = full.map(claim);
+  const short = unique.map((_, i) => {
+    const shared = !first[i] || first.some((f, j) => j !== i && f.toLowerCase() === first[i].toLowerCase());
+    return !shared && claim(first[i]);
   });
   const out: PersonMention[] = [];
   unique.forEach((person, i) => {
-    const shared = !first[i] || first.some((f, j) => j !== i && f.toLowerCase() === first[i].toLowerCase());
-    for (const handle of shared ? [full[i]] : [first[i], full[i]]) {
-      const key = handle.toLowerCase();
-      if (!handle || used.has(key)) continue;
-      used.add(key);
-      out.push({ handle, project, label: person.name.trim(), person });
-    }
+    const label = person.name.trim();
+    if (short[i]) out.push({ handle: first[i], project, label, person });
+    if (whole[i]) out.push({ handle: full[i], project, label, person });
   });
   return out;
 }

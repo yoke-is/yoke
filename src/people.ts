@@ -29,6 +29,7 @@ function ownName(): string {
         // Asked again after a while: a failed read isn't the answer.
         setTimeout(() => {
           hostName = null;
+          render();
         }, HOST_RETRY_MS);
         hostName = "";
       })
