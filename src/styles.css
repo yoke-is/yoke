@@ -601,7 +601,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; box-shadow: inset 0 0 0 1px #cfccc4; }
 /* The main call to action: amber with ink text (about 11:1 contrast). */
 .btn.primary { background: var(--amber); color: var(--ink); box-shadow: none; }
-.btn.primary:hover:not(:disabled) { background: var(--amber-strong); }
+.btn.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--amber-strong); }
 .btn.primary:disabled { opacity: 0.55; }
 .banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
 
@@ -1065,8 +1065,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-withdraw:hover { color: var(--ink); }
 .share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .share-send { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
-.share-send[aria-disabled="true"], .share-send[aria-disabled="true"]:hover { background: var(--amber); opacity: 0.55; cursor: default; }
-.share-send.sent, .share-send.sent:hover { background: var(--ok-text); color: var(--white); }
+.share-send[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.btn.primary.share-send.sent, .btn.primary.share-send.sent:hover { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }
