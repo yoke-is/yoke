@@ -293,7 +293,7 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
-  const unread = inbox.mentions.length + inbox.replies.length + news.length + dms.length;
+  const unread = inboxUnread(inbox) + news.length + dms.length;
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
