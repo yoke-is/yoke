@@ -238,15 +238,46 @@ it("says plainly when the owners have too many requests or this network asked to
   await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Too many requests to join from this network. Try again later."));
 });
 
+const again = () => [...document.querySelectorAll<HTMLAnchorElement>("a")].filter((a) => a.textContent === "Sign in again");
+
 it("sends the request after a fresh sign-in when the page's session had expired", async () => {
-  await signedInNonMember("none", json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }), json({ status: "requested" }, 201));
+  const expired = json({ error: "unauthorized" }, 401);
+  await signedInNonMember("none", expired, expired, notMember, json({ status: "none" }), json({ status: "requested" }, 201));
   pressPost();
   button("Request to join")!.click();
-  await vi.waitFor(() => expect(link("Sign in again")).toBeDefined());
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
   expect(dialog().querySelector("p")!.textContent).toBe("Your sign-in here expired. Sign in again in the new tab, and the request goes then.");
-  signIn(link("Sign in again")!);
+  // The open prompt makes the page behind it inert, so the link is in the prompt, and only once.
+  expect(again()[0].closest("dialog")).toBe(dialog());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(2));
+  await vi.waitFor(() => expect(button("Request to join")!.disabled).toBe(false));
+  expect(again()).toHaveLength(1);
+  signIn(again()[0]);
   await vi.waitFor(() => expect(status()).toBe("Requested: the owners will see it in Yoke."));
   const posts = calls.filter((c) => c.method === "POST");
-  expect(posts.map((c) => c.token)).toEqual(["member-session", "member-session"]);
-  expect(link("Sign in again")).toBeUndefined();
+  expect(posts.map((c) => c.token)).toEqual(["member-session", "member-session", "member-session"]);
+  expect(again()).toHaveLength(0);
+});
+
+it("sends nothing after a later sign-in once the reader said Not now", async () => {
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const through = again()[0];
+  button("Not now")!.click();
+  expect(again()).toHaveLength(0);
+  signIn(through);
+  await vi.waitFor(() => expect(calls.filter((c) => c.url === JOIN && c.method === "GET")).toHaveLength(2));
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
+
+it("tells a reader who is waiting to be let in so, when their request finds them already listed", async () => {
+  await signedInNonMember("none", json({ error: "already_member" }, 409));
+  const prompt = pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Waiting for the owner to let you in."));
+  expect(button("Request to join")).toBeUndefined();
+  expect(status()).toBe("Waiting for the owner to let you in.");
 });

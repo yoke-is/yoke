@@ -98,13 +98,13 @@ function standingNote() {
  *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
 async function offerRequest(token, button) {
   asker.token = token;
-  asker.standing = null;
   try {
     const response = await fetch(joinPath(), {
       cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       headers: { authorization: 'Bearer ' + token },
     });
     const { status: standing } = response.ok ? await response.json() : {};
+    // What was known stays until a read says otherwise.
     if (['none', 'requested', 'waiting'].includes(standing)) asker.standing = standing;
   } catch { /* unknown: Request to join stays on offer, and the relay keeps one request per account */ }
   if (asker.token !== token) return;
@@ -147,11 +147,25 @@ async function requestToJoin() {
   }
   if (response.status === 401) {
     asker.retry = true;
-    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    // One link, where the reader can reach it: in the prompt while it is open, which makes the
+    // page behind it inert.
+    for (const old of document.querySelectorAll('a[data-again]')) old.remove();
+    const again = document.createElement('a');
+    again.href = signInHref(currentKey);
+    again.target = '_blank';
+    again.rel = 'noopener noreferrer';
+    again.textContent = 'Sign in again';
     again.dataset.signIn = '';
+    again.dataset.again = '';
+    if (join.open) join.querySelector('.choices').prepend(again);
+    else actions.append(again);
     return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
   }
-  if (error === 'already_member') return 'This account is already in the project. Open this item in Yoke.';
+  // A member who isn't admitted yet is waiting for the owner, not in the project.
+  if (error === 'already_member') {
+    asker.standing = 'waiting';
+    return WAITING;
+  }
   if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
   if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
   if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
@@ -304,7 +318,12 @@ function askToJoin(key, signedIn) {
   close.type = 'button';
   close.className = 'quiet';
   close.textContent = 'Not now';
-  close.addEventListener('click', () => join.close());
+  close.addEventListener('click', () => {
+    // Not now takes back a request that was waiting on a fresh sign-in.
+    asker.retry = false;
+    for (const again of document.querySelectorAll('a[data-again]')) again.remove();
+    join.close();
+  });
   choices.append(close);
   join.replaceChildren(heading, why, choices);
   join.showModal();
