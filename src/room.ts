@@ -711,6 +711,14 @@ export function waitingCards(p: Project): HTMLElement[] {
   );
 }
 
+/** The people the host admitted to the project's room, as last read; none when it has no room. */
+export function admittedMembers(p: Project): Member[] {
+  if (isGuestIn(p.id)) return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.members.filter((m) => m.admitted) ?? [];
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
  *  when it has no room or no one has been admitted yet. */
 export function memberAvatars(p: Project): HTMLElement | null {
