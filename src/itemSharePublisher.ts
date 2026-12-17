@@ -54,19 +54,18 @@ export const itemSharePublisher = {
     // Signing in first takes too long for the click to still count, so that path opens without copying.
     const clip = signedInPerson() ? copyWhenMade() : null;
 
-    async function load(retry: boolean) {
+    // The click's own attempt may sign in again once; the attempt after that comes too late for the
+    // click's clipboard write, which has ended by then.
+    async function load(fromClick: boolean) {
       let opened = false;
       try {
-        opened = await show(retry);
+        opened = await show(fromClick);
       } finally {
         if (!opened) clip?.give(null);
       }
     }
 
-    async function show(retry: boolean): Promise<boolean> {
-      // `retry` is true on the click's own attempt, which may still sign in again. The attempt after that
-      // sign-in comes too late for the click's clipboard write, which has ended by then.
-      const fromClick = retry;
+    async function show(fromClick: boolean): Promise<boolean> {
       const account = signedInPerson()?.user_id;
       if (!account || !openingIsCurrent()) return false;
       const sameAccount = () => signedInPerson()?.user_id === account;
@@ -88,7 +87,7 @@ export const itemSharePublisher = {
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;
-        if (retry && signInAgain(e, "share this item", () => void load(false), true)) return false;
+        if (fromClick && signInAgain(e, "share this item", () => void load(false), true)) return false;
         showNotice("Couldn't read this item's shared link. Try again.");
         return false;
       }
