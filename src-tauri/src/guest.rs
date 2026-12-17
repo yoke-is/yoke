@@ -998,6 +998,7 @@ impl GuestRoom {
 
     pub fn removed(&mut self) {
         self.j.removed = true;
+        self.other_account = false;
         self.persist();
     }
 
@@ -1943,8 +1944,9 @@ fn session(
                     Message::Close(c) => {
                         // 4003: the host removed us; 4001 "unauthorized": the signed-in account
                         // isn't in the room (removed, or another account than joined); 4004: we
-                        // left the host's organization; 4005: the host deleted the room. (4001 "auth timeout" is a slow connection, 4002 an expired token
-                        // and 4013 Clerk unreachable: try again.)
+                        // left the host's organization; 4005: the host deleted the room. (4001
+                        // "auth timeout" is a slow connection, 4002 an expired token and 4013
+                        // Clerk unreachable: try again.)
                         if c.as_ref()
                             .is_some_and(|c| u16::from(c.code) == crate::relay::CLOSE_DELETED)
                         {
@@ -1959,7 +1961,11 @@ fn session(
                         } else if c.as_ref().is_some_and(|c| {
                             u16::from(c.code) == 4001 && &*c.reason == "unauthorized"
                         }) {
-                            lock().unauthorized(token_user(&token).as_deref());
+                            let user = unverified_token_user(&token);
+                            if user.is_none() {
+                                eprintln!("yoke: joined room: refused, and the sign-in names no account: taken as removed");
+                            }
+                            lock().unauthorized(user.as_deref());
                             changed();
                         }
                         return greeted;
@@ -2010,9 +2016,10 @@ fn session(
     }
 }
 
-/// Whose sign-in a Clerk session token is: its `sub`, the user id the relay checks. Read
-/// without checking the signature, only to tell this Mac's own accounts apart.
-fn token_user(token: &str) -> Option<String> {
+/// Whose sign-in a Clerk session token says it is: its `sub`, the user id the relay checks.
+/// The signature is not checked, so this only tells this Mac's own accounts apart; never trust
+/// it for anything else.
+fn unverified_token_user(token: &str) -> Option<String> {
     use base64::Engine;
     let payload = token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -5517,15 +5524,24 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(g.view(Instant::now()).other_account);
         g.hello(true, None, None);
         assert!(!g.view(Instant::now()).other_account);
+        // A real removal after it is only that.
+        g.unauthorized(Some("user_live"));
+        g.removed();
+        let v = g.view(Instant::now());
+        assert!(v.removed && !v.other_account);
     }
 
     #[test]
-    fn token_user_reads_a_session_tokens_sub_and_nothing_else() {
+    fn unverified_token_user_reads_a_session_tokens_sub_and_nothing_else() {
         let t = token_for("user_2abc")().unwrap();
-        assert_eq!(token_user(&t).as_deref(), Some("user_2abc"));
-        assert_eq!(token_user("guest-1"), None);
-        assert_eq!(token_user("a.!!!.c"), None);
-        assert_eq!(token_user("a.e30.c"), None, "an empty payload names no one");
+        assert_eq!(unverified_token_user(&t).as_deref(), Some("user_2abc"));
+        assert_eq!(unverified_token_user("guest-1"), None);
+        assert_eq!(unverified_token_user("a.!!!.c"), None);
+        assert_eq!(
+            unverified_token_user("a.e30.c"),
+            None,
+            "an empty payload names no one"
+        );
     }
 
     #[test]
