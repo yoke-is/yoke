@@ -3122,12 +3122,14 @@ impl HostRoom {
                 let chosen: BTreeMap<_, _> = picks.clone().map(|(b, e)| (b, e.name())).collect();
                 let chosen_ids: BTreeMap<_, _> =
                     picks.filter_map(|(b, e)| Some((b, e.id()?))).collect();
+                let project = crate::accountable::project_accountable(all, host, &choices);
                 let mut a = serde_json::json!({
                     "host": host,
                     "people": people,
                     "choices": choices,
                     "chosen": chosen,
                     "chosen_ids": chosen_ids,
+                    "project": project,
                 });
                 let defaults = events.map_or_else(BTreeMap::new, |events| {
                     let beads: Vec<crate::beads::Bead> = Vec::deserialize(value)

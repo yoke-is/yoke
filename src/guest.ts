@@ -22,6 +22,7 @@ import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
@@ -477,6 +478,7 @@ export function guestFacts(p?: Project): HTMLElement {
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(p ? projectAccountableGuest(p) : []),
     h("dt", {}, "Jobs"),
     h("dd", {}, button(owner ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
     h("dt", {}, "Project"),

@@ -491,6 +491,9 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** The mock project's own Accountable person, as `accountable.rs` keeps it. */
+let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
+let projectAccountableVersion = 0;
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
@@ -1721,6 +1724,16 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "project_accountable":
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion };
+    case "project_accountable_set": {
+      const { name, member, version } = args as { name: string; member: string | null; version: number };
+      if (version !== projectAccountableVersion) throw { kind: "invalid", message: "Someone changed who is Accountable since" };
+      const before = projectAccountable;
+      projectAccountable = member ? { name, id: member, chosen: true } : { name: "Me", chosen: false };
+      projectAccountableVersion += 1;
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion, before };
+    }
     case "room_task_changes":
       return [
         { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
@@ -1730,6 +1743,7 @@ mockIPC(async (cmd, args) => {
     case "room_accountable":
       return guestIn(a.id) ? {
         host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }],
+        project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
       } : null;
