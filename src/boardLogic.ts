@@ -157,7 +157,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
  *  amber: a task waiting on another task or a hold is waiting, not something a person must do.
  *  Amber is --warn-mark, the agent marks' shade, so the dot is 3:1 on the Board's surfaces. */
 export const STATUS_COLOR: Record<Column, string> = {
-  backlog: "var(--idle, #a8a69f)",
+  backlog: "var(--idle, #807e77)",
   blocked: "var(--warn-mark, #b05e00)",
   in_progress: "var(--ok, #2a8f52)",
   done: "var(--ink, #15140f)",

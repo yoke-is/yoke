@@ -28,7 +28,7 @@ describe("a task card", () => {
 
   it("has no colour fill; its bead pill's dot shows the status", async () => {
     const statuses: [Partial<Bead>, string, string][] = [
-      [{}, "var(--idle, #a8a69f)", "Backlog"],
+      [{}, "var(--idle, #807e77)", "Backlog"],
       // Blocked on something other than its person is a wait: amber.
       [{ labels: ["blocked"] }, "var(--warn-mark, #b05e00)", "Blocked"],
       [{ status: "in_progress", assignee: "eng1" }, "var(--ok, #2a8f52)", "In progress"],
