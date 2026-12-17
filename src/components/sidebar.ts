@@ -1,5 +1,5 @@
 import { commandPaletteButton } from "../commandPalette";
-import logoUrl from "../assets/yoke-logo.svg";
+import logoUrl from "../assets/yoke-logo-row.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
