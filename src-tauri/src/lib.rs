@@ -4689,11 +4689,16 @@ async fn session_launch(
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let p = b.store().get_project(&project)?;
-        let helper = std::env::current_exe()?
-            .with_file_name("yoke-session")
-            .into_os_string()
-            .into_string()
-            .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))?;
+        // Only a project here runs the helper beside this executable.
+        let helper = if p.kitchen.host == store::LOCAL {
+            std::env::current_exe()?
+                .with_file_name("yoke-session")
+                .into_os_string()
+                .into_string()
+                .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))?
+        } else {
+            String::new()
+        };
         Ok(session_members::launch(
             b,
             &p,

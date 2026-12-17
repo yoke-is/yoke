@@ -103,8 +103,8 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
   command.textContent = "Finding the setup command…";
   // A failed call is the helper's path here, or the connection to the project's Mac; any other
   // refusal (Stop, a name) says why in the core's own words.
-  void call<string>("session_launch", { project: p.id, name }).then(show, (e: UiError) => {
-    command.textContent = e.kind !== "failed"
+  void call<string>("session_launch", { project: p.id, name }).then(show, (e: Partial<UiError> | undefined) => {
+    command.textContent = e?.kind && e.kind !== "failed" && e.message
       ? e.message
       : local
         ? "Couldn't find Yoke’s session helper path."

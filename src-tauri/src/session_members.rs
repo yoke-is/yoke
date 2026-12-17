@@ -144,7 +144,7 @@ pub fn launch(
     }
     if stopped {
         return Err(BridgeError::Invalid(format!(
-            "Everything is stopped. Resume to make the setup command, which checks the connection to {host}."
+            "Everything is stopped. Resume, then open the setup command again: it checks the connection to {host}."
         )));
     }
     let (address, key_alias) = b.ssh_route(host)?;

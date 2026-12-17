@@ -9,7 +9,7 @@ let stopped = false;
 const call = vi.fn(async (cmd: string, args: { name?: string; project?: string } = {}) => {
   if (cmd === "session_launch") {
     if (unreachable) throw { kind: "failed", message: "checking the connection to studio: timed out" };
-    if (stopped) throw { kind: "invalid", message: "Everything is stopped. Resume to make the setup command, which checks the connection to studio." };
+    if (stopped) throw { kind: "invalid", message: "Everything is stopped. Resume, then open the setup command again: it checks the connection to studio." };
     const launch = `'/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session' --project '${args.project}' --name '${args.name}'`;
     return args.project === "p" ? launch : `ssh -T -o BatchMode=yes -- studio.local '${launch.replaceAll("'", "'\\''")}'`;
   }
@@ -118,10 +118,15 @@ describe("connected sessions", () => {
   it("says why when the command is refused for another reason, such as Stop", async () => {
     stopped = true;
     const { sessionSetup } = await load();
+    // Whatever a rejection holds, the panel leaves its waiting line.
+    call.mockRejectedValueOnce("not an error object");
+    const odd = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
+    await settle();
+    expect(odd.textContent).toContain("Yoke couldn’t reach studio");
     const setup = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
     await settle();
     expect(setup.querySelector("code")).toBeNull();
-    expect(setup.textContent).toContain("Everything is stopped. Resume to make the setup command");
+    expect(setup.textContent).toContain("Everything is stopped. Resume, then open the setup command again");
     expect(setup.textContent).not.toContain("couldn’t reach");
   });
 
