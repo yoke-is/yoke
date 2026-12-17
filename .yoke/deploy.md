@@ -25,11 +25,11 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
    gh release view "v$V" -R yoke-is/yoke --json assets -q '.assets[].name'
    ```
    The draft must list `Yoke.dmg`, `Yoke_X.Y.Z_aarch64.dmg`, `latest.json`, `Yoke_X.Y.Z_aarch64.app.tar.gz` and its `.sig`, and the uploaded `latest.json` must name version X.Y.Z and that archive. Publishing can't be undone, so a person approves it first; then `gh release edit "v$V" -R yoke-is/yoke --draft=false`. `…/releases/latest/download/latest.json` then serves the new version.
-   Then free the work that waited on the release. Close its tracker task: every task with a `bd dep` on it becomes ready. A wait written only in words (a comment saying it waits for the release) frees nothing, so list the open tasks that name the version or wait on a release anywhere in their text or comments, and unblock or re-check each one. From the tracker's folder:
+   Then free the work that waited on the release. Close its tracker task (`bd search "v$V"` finds it, titled like "Release vX.Y.Z"): every task with a `bd dep` on it becomes ready. A wait written only in words (a comment saying it waits for the release) frees nothing, so list the open tasks that name the version or wait on a release anywhere in their text or comments. Each is a candidate: read its wait and unblock it only if this release met it. The list can miss a wait worded another way, so an empty list isn't proof. From the tracker's folder:
    ```sh
    bd export | jq -r --arg v "$V" 'select(.status=="open" or .status=="blocked" or .status=="in_progress")
      | select([.title, .description, .notes, (.comments // [])[].text] | map(. // "") | join(" ")
-       | test("v?" + ($v | gsub("[.]"; "[.]")) + "|(wait|waits|waiting|until|after) (for |on )?(the )?(next |Mac |desktop |app )*release"; "i"))
+       | test("(^|[^0-9.])v?" + ($v | gsub("[.]"; "[.]")) + "($|[^0-9]|[.][^0-9])|(wait|waits|waiting|until|after) (for |on )?(the )?(next |Mac |desktop |app )*release"; "i"))
      | "\(.id) [\(.status)] \(.title)"'
    ```
 4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). Whether CI or the local build is the path in use: **unknown** from the repo alone. `AGENTS.md` says releases are cut locally.
