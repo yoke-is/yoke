@@ -1145,7 +1145,7 @@ impl Rooms {
     /// Revoke the old room's secret link `id`: nobody joins through it there any more. Logged
     /// in `room-links.jsonl` like a revoke of the project's own links.
     pub fn revoke_old_link(&self, project: &str, id: &str) -> Result<(), String> {
-        use room::{Links as _, Members as _};
+        use room::Links as _;
         let api = self.old_room(project)?;
         let link = old_links_in(api.invites()?)
             .into_iter()
