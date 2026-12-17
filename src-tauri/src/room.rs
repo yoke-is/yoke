@@ -2886,7 +2886,8 @@ pub struct AppSous<'a> {
     pub project: String,
     /// The first word of each active ticket, kept while the ticket is active.
     pub tickets: std::sync::Mutex<TicketWords>,
-    /// The tasks the beads snapshot just read, for the agents snapshot that follows it.
+    /// The tasks the beads snapshot just read, for the agents snapshot that follows it in
+    /// `gather`; none when that read failed, and `agents` then reads them itself.
     pub read: std::sync::Mutex<Option<Vec<crate::beads::Bead>>>,
 }
 
@@ -2937,6 +2938,7 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         let v = serde_json::to_value(&list).map_err(|e| e.to_string());
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
@@ -3014,10 +3016,10 @@ impl Sous for AppSous<'_> {
         let signed_in = crate::auth::person().ok().flatten();
         let host = shared_host(signed_in, &self.bridge.host_author().name);
         let jobs = self.jobs();
+        let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Whether each job's rules hold, worked out here so members see the host's view of them.
         let status = jobs.as_ref().and_then(|_| {
             let agents = st.agents.clone();
-            let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
             crate::rule_check::read_with(self.bridge, &p, read, || {
                 crate::rule_check::roles_of(self.bridge, &p, agents)
             })

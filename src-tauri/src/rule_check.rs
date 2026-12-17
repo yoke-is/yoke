@@ -611,6 +611,20 @@ mod tests {
             assert_eq!(status["to_review"], 1, "{v}");
             assert_eq!(status["rules"][0]["breaks"][0]["bead"], "p-1");
             assert_eq!(v["jobs"]["jobs"]["marketing"]["on"], true);
+
+            // A later read of the tasks that fails leaves none behind: the rules are judged
+            // against the tasks as they are now (none open), not the earlier ones.
+            sous.beads().unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let p2 = rig.bridge.store().get_project(&p.id).unwrap();
+            std::fs::remove_dir_all(&p2.folder).unwrap();
+            assert!(
+                sous.beads().is_err(),
+                "the tasks can't be read without the folder"
+            );
+            std::fs::create_dir_all(&p2.folder).unwrap();
+            let v = sous.agents(&Default::default()).unwrap();
+            assert_eq!(v["job_status"]["marketing"]["to_review"], 0, "{v}");
         }
 
         fn updates(rig: &Rig) -> usize {
