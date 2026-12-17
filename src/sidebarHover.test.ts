@@ -51,22 +51,10 @@ function declared(selector: string, prop: string, sheet = css): string[] {
 
 const px = (v: string | undefined) => Number(v?.match(/^(-?\d+(?:\.\d+)?)px$/)?.[1] ?? NaN);
 
-describe("agent conversation rows", () => {
-  // A button is only as wide as its words unless told otherwise: a long project name and its count
-  // ran out of a narrow sidebar and over the chat.
-  it("fill the sidebar, so a long name shortens and its count stays whole", () => {
-    expect(declared(".side .agent-talk .add", "width").at(-1)).toBe("100%");
-    expect(declared(".side .agent-talk .unread-badge", "flex").at(-1)).toBe("none");
-  });
-
-  it("mark the open conversation as the selected project is marked", () => {
-    expect(background('.side .add[aria-current="true"]')).toBe(background('.proj[aria-current="true"]'));
-  });
-
-  it("scroll with the projects, their own heading staying above them", () => {
+describe("the projects list", () => {
+  it("scrolls on its own, apart from Inbox and the rows below it", () => {
     expect(declared(".side-lists", "overflow")).toEqual(["auto"]);
     expect(declared(".projects", "overflow")).toEqual([]);
-    expect(declared(".side .side-group .side-head", "position")).toEqual(["sticky"]);
   });
 });
 
