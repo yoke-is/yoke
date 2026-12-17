@@ -697,6 +697,7 @@ fn rehire(
     let name = free_name(&m.cook, &h.names()?);
     let before: BTreeSet<_> = before.iter().map(|t| t.id.as_str()).collect();
     let stays = |why: String| {
+        let why = without_names(&why, &[(&name, "the new agent"), (&m.cook, "the agent")]);
         failed(&format!(
             "the agent {} \"{}\": the new agent couldn't start ({why})",
             stays(m),
@@ -785,6 +786,25 @@ fn rehire(
         })?;
     }
     Ok(name)
+}
+
+/// `text` with each whole-word kitchen name in `names` replaced by its plain words, so a reason
+/// quoted from the kitchen doesn't show the banner a name the person never gave.
+fn without_names(text: &str, names: &[(&str, &str)]) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(word) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
+        let token = &rest[..end];
+        let plain = names.iter().find(|(n, _)| *n == token).map(|(_, p)| *p);
+        out.push_str(plain.unwrap_or(token));
+        rest = &rest[token.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// What the banner says about a handover that has started but not finished.
@@ -2529,6 +2549,20 @@ mod tests {
             "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
         }"#;
         let texts = [
+            err(rehire(
+                &hands(Ok(Some(
+                    "eng-moved is already used or reserved here: choose another name.".into(),
+                ))),
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &hands(Err("kitchen: eng could not be cloned".into())),
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
             move_back(&moved(Some(guest), false), &eng_to_work())
                 .unwrap_err()
                 .to_string(),
@@ -2585,6 +2619,17 @@ mod tests {
         }
         let detail = handover_detail(&["t1".into()]);
         assert!(detail.contains("t1") && !names_a_cook(&detail), "{detail}");
+    }
+
+    #[test]
+    fn kitchen_names_in_a_quoted_reason_become_plain_words_only_as_whole_words() {
+        let names = [("app-moved", "the new agent"), ("app", "the agent")];
+        assert_eq!(
+            without_names("app-moved is taken; app's application at app- end", &names),
+            "the new agent is taken; the agent's application at app- end"
+        );
+        assert_eq!(without_names("", &names), "");
+        assert_eq!(without_names("-- -", &names), "-- -");
     }
 
     #[test]
