@@ -185,7 +185,7 @@ export class GuestRoom {
     }
     let applied = false;
     // Merge each frame with the stored row so another tab's queued text is never replaced.
-    if (!await this.save(record => {
+    const saved = await this.save(record => {
       // Not readable yet. The relay replays from last_seq after the key comes.
       if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return;
       const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
@@ -201,9 +201,11 @@ export class GuestRoom {
       if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
       if (typeof f.seq === 'number') record.last_seq = f.seq;
       applied = true;
-    }) || !applied) return;
+    });
+    // Another tab may have stored this ack already.
+    if (saved && f.type === 'ack') this.settle();
+    if (!saved || !applied) return;
     this.hearHost(); this.env.changed();
-    if (f.type === 'ack') this.settle();
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. */
