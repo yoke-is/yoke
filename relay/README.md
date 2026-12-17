@@ -199,9 +199,9 @@ no item. The host answers by inviting them, so a share link never works as an in
 | Route | Who | Result |
 |---|---|---|
 | `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team) | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
-| `GET /api/rooms/<room>/shares/<id>/join` | the same | `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
-| `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was made |
-| `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`. Any status to any other, so a dismissal or an invite can be undone |
+| `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
+| `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
+| `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
 
 For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
 and run this relay on loopback with its `relay.env`. Omit the staging custom-domain

@@ -3329,6 +3329,49 @@ describe("asking to join a project from a shared item", () => {
     expect((await ask(r, teammate)).status).toBe(201);
   });
 
+  it("reads where someone stands without asking Clerk", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const before = clerk.calls;
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "none" });
+    expect(clerk.calls).toBe(before);
+  });
+
+  it("reopening a request counts against the cap like a new ask", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "dismissed")).status).toBe(204);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 0; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, ?, 'open', ?)", `user_fill${i}`, share, Date.now());
+    });
+    const refused = await mark(r, sam.member, "open");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "requests_full" });
+    expect((await mark(r, "user_fill0", "open")).status).toBe(204);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+  });
+
+  it("refreshes the asker's name on a second ask, marks someone the host removed, and refuses a bad answer", async () => {
+    const r = await project();
+    const own = newOrg(), id = seat(own, "Sam"), jwt = await token(id);
+    expect((await ask(r, jwt)).status).toBe(201);
+    clerk.orgs.get(own)!.get(id)!.first = "Samuel";
+    expect((await ask(r, jwt)).status).toBe(200);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, name: "Samuel Lovelace", returning: false })]);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      state.storage.sql.exec("INSERT INTO removed (id) VALUES (?)", id);
+    });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, returning: true })]);
+    const garbled = await SELF.fetch(`${BASE}/api/rooms/${r.room}/join-requests/${id}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" }, body: "{not json",
+    });
+    expect(garbled.status).toBe(400);
+    expect((await mark(r, id, "")).status).toBe(400);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, status: "open" })]);
+  });
+
   it("limits asks per address before the room is reached", async () => {
     const r = await project();
     const sam = await stranger();

@@ -459,13 +459,15 @@ export class Room extends DurableObject<RoomEnv> {
     const method = request.method;
     if (method !== "GET" && method !== "POST") return error("method_not_allowed", 405);
     if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
-    let caller: { user: string; person: Person } | Response;
+    let caller: { user: string; person: Person | null } | Response;
     if (this.meta("guest_scope") === "project") {
       const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
       if (!token) return error("unauthorized", 401);
       try {
-        const person = await profile(this.env, token.user, token.issuer);
-        caller = person ? { user: token.user, person } : error("not_member", 403);
+        // Reading where they stand needs only who they are: Clerk is asked only to record an ask.
+        const person = method === "GET" ? null : await profile(this.env, token.user, token.issuer);
+        if (method === "POST" && !person) return error("not_member", 403);
+        caller = { user: token.user, person };
       } catch (e) {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
@@ -480,7 +482,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (member) return method === "GET" ? json({ status: member.admitted === 1 ? "member" : "waiting" }) : error("already_member", 409);
     const asked = this.sql.exec("SELECT 1 FROM join_requests WHERE id = ?", user).toArray().length > 0;
     // A dismissed request reads as still asked, so the visitor isn't told the host said no.
-    if (method === "GET") return json({ status: asked ? "requested" : "none" });
+    if (method === "GET" || !person) return json({ status: asked ? "requested" : "none" });
     if (!asked) {
       const open = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM join_requests WHERE status = 'open'").one().n;
       if (open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
@@ -615,6 +617,13 @@ export class Room extends DurableObject<RoomEnv> {
       if (readBody instanceof Response) return readBody;
       const status = readBody.body?.status;
       if (!JOIN_STATUSES.includes(status as JoinStatus)) return error("bad_status", 400);
+      // Reopening one counts against the cap like a new ask.
+      if (status === "open") {
+        const { open, was } = this.sql.exec<{ open: number; was: string | null }>(
+          "SELECT (SELECT count(*) FROM join_requests WHERE status = 'open') AS open, (SELECT status FROM join_requests WHERE id = ?) AS was", m[1],
+        ).one();
+        if (was !== null && was !== "open" && open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
+      }
       const n = this.sql.exec("UPDATE join_requests SET status = ? WHERE id = ?", status as string, m[1]).rowsWritten;
       return n ? new Response(null, { status: 204 }) : error("no_request", 404);
     }
