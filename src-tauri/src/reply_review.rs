@@ -544,7 +544,9 @@ pub(crate) fn allows(
     if source.starts_with("task/") {
         let retried = if let Some(review) = read_review(&path)? {
             let expired = review.expired();
-            // A first review still within its time is waiting for the reviewer, not lost.
+            // A first review still within its time is waiting for the reviewer, not lost. The retry
+            // keeps the short wait: after it the task goes on the list, and a late verdict still
+            // reaches it (hands.rs collects late answers).
             let first_pending = review.can_retry() && !review.older_than(TASK_RETRY_MS);
             let retry = review.can_retry() && !first_pending;
             match poll_verdict(bridge, project, &hash, &path, review) {
