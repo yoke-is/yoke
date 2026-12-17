@@ -192,6 +192,39 @@ it("keeps Escape blocked when the composer is rebuilt in Speak, until a person p
   playback.setSpeakMode(false, rebuilt);
 });
 
+it("says Speak is paused after Escape or Stop, across a rebuild, until a person picks Speak", async () => {
+  const held = "Speak paused. Select Speak to resume.";
+  const shown = () => document.querySelector(".speak-refusal")?.textContent ?? "";
+  const mod = await load(), playback = await import("../speech/playback");
+  const before = {}, rebuilt = {};
+  playback.setSpeakMode(true, before);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  expect(shown()).not.toContain(held);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  expect(shown()).toContain(held);
+  statusChanged(); await flush();
+  expect(shown()).toContain(held);
+  playback.setSpeakMode(false, before);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(shown()).toContain(held);
+  playback.speakPicked(); await flush();
+  expect(shown()).not.toContain(held);
+
+  (await import("../stopSignal")).stopped(); await flush();
+  expect(shown()).toContain(held);
+  // Closed, it stays closed when the composer is rebuilt; the hold itself stays on.
+  [...document.querySelectorAll<HTMLButtonElement>(".speak-refusal button")].find(b => /dismiss|close/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!.click(); await flush();
+  expect(shown()).not.toContain(held);
+  playback.setSpeakMode(false, rebuilt);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(shown()).not.toContain(held);
+  mod.readNewReply("p:held", Date.now() + 3, "p:held#0", () => body("Held reply.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["First reply."]);
+  playback.speakPicked(); await flush();
+  expect(shown()).not.toContain(held);
+  playback.setSpeakMode(false, rebuilt);
+});
+
 it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");
