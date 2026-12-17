@@ -718,6 +718,13 @@ describe("messages that wait on the person's answer", () => {
     // It closes only the question it names, and only when written before the question is reread.
     expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask), post("o3", 3, done("o1"))], HOST, new Set())).toBe(1);
     expect(waitingOnYou([post("o0", 0, done("o1")), post("o1", 1, ask)], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([post("o1", 1, `${ask}\n<!-- yoke:resolved msg-o1 -->`)], HOST, new Set())).toBe(1);
+    // One message can settle several; a quiet one can too; a marker quoted in code or prose can't.
+    const both = `<!-- yoke:quiet -->\n<!-- yoke:resolved msg-o1 -->\n<!-- yoke:resolved msg-o2 -->`;
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask), post("o3", 3, both)], HOST, new Set())).toBe(0);
+    for (const quoted of ["`<!-- yoke:resolved msg-o1 -->`", "```\n<!-- yoke:resolved msg-o1 -->\n```", "Add <!-- yoke:resolved msg-o1 --> to close it."]) {
+      expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, quoted)], HOST, new Set())).toBe(1);
+    }
     // An answer's agent marks its own question; another agent's marker doesn't answer for it.
     expect(waitingOnYou([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))], HOST, new Set())).toBe(0);
     const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };

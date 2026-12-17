@@ -529,8 +529,10 @@ export const isQuiet = (text: string) => { const markers = leadingMarkers(text).
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
-const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
-  .split(/\r?\n/).some(line => line.trim() === marker);
+/** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
+const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+  .split(/\r?\n/).map(line => line.trim());
+const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
 /** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
 function leadingMarkers(text: string): { markers: string[]; rest: string } {
@@ -640,8 +642,13 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const asked = "text" in e && needsAnswer(e.text);
-    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker} ${e.id}`))) asks.push(e);
-    if (asker !== undefined && "text" in e) for (const m of e.text.matchAll(RESOLVED)) resolved.add(`${asker} ${m[1]}`);
+    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${e.id}`))) asks.push(e);
+    if (asker !== undefined && "text" in e) {
+      for (const line of markerLines(e.text)) {
+        const id = RESOLVED.exec(line)?.[1];
+        if (id) resolved.add(`${asker}\0${id}`);
+      }
+    }
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
@@ -668,7 +675,7 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
 }
 
 /** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
-const RESOLVED = /<!-- yoke:resolved msg-(\S+) -->/g;
+const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
 
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
