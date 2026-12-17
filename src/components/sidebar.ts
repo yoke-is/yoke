@@ -23,8 +23,10 @@ import { setSideCollapsed, sideCollapsed } from "./panes";
 
 type Navigate = (go: () => void) => void;
 
-/** The sidebar, or with `rail` only its icons, each with its count; the labels stay for screen readers. */
-export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void, rail = sideCollapsed()): HTMLElement {
+/** The sidebar, or folded to only its icons, each with its count; the labels stay for screen readers.
+ *  A `drawer` (a narrow guest window's) never folds. */
+export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void, drawer = false): HTMLElement {
+  const rail = !drawer && sideCollapsed();
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -80,7 +82,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), sideToggle(rail)),
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), drawer ? null : sideToggle(rail)),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -111,12 +113,13 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  const toggle = iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+    // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
+    if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
   }, "side-toggle");
-  toggle.setAttribute("aria-expanded", String(!rail));
-  return toggle;
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */

@@ -26,14 +26,26 @@ try {
 
   await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
   await page.locator('nav.side.collapsed').waitFor();
-  assert.equal(await width(), 56, 'folded to the rail');
+  const rail = await page.evaluate(() => parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side-w'), 10));
+  assert.equal(await width(), rail, 'folded to the rail');
+  assert.ok(rail < 80, `the rail is narrow (${rail}px)`);
   assert.equal(await page.locator('.pane-handle.for-side').count(), 0, 'no resize handle while folded');
   const inbox = page.locator('nav.side > button', { hasText: 'Inbox' });
   assert.equal(await inbox.getAttribute('title'), 'Inbox');
   const count = await inbox.locator('.inbox-badge').textContent();
   assert.match(count, /^[1-9][0-9]*$/, 'the bell carries the Inbox count');
   assert.equal(await page.locator('nav.side .proj .mono').count(), await page.locator('nav.side .proj').count());
+  // Each folded row keeps its words as its tooltip.
+  for (const name of ['People', 'Library', 'Search', 'Hands']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
   await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
+  // The account menu opens whole beside the rail.
+  await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();
+  const menu = page.locator('.account-menu');
+  await menu.waitFor();
+  const box = await menu.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 1280 && box.y >= 0, 'the account menu is on screen');
+  await page.screenshot({ path: join(output, `sidebar-collapsed-account${tag}.png`) });
+  await page.keyboard.press('Escape');
 
   await page.reload();
   await ready();
@@ -41,7 +53,7 @@ try {
   await page.getByRole('button', { name: 'Open the sidebar' }).click();
   await page.locator('nav.side:not(.collapsed)').waitFor();
   assert.equal(await width(), open, 'opening restores the width');
-  console.log(`PASS sidebar folds to ${56}px with the Inbox bell${count ? ` (${count})` : ''}, stays folded across a reload, and opens to ${open}px.`);
+  console.log(`PASS sidebar folds to ${rail}px with the Inbox bell${count ? ` (${count})` : ''}, stays folded across a reload, and opens to ${open}px.`);
 } finally {
   await browser.close();
 }

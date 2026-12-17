@@ -33,6 +33,7 @@ beforeEach(() => {
   inbox.counts = {};
   inbox.mentions = {};
   app.render.mockReset();
+  app.state.mode = { kind: "view" };
 });
 
 const toggle = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".side-toggle")!;
@@ -40,12 +41,12 @@ const sideWidth = () => document.documentElement.style.getPropertyValue("--side-
 
 it("folds the sidebar to its icons and opens it again, keeping the choice for this window", () => {
   const open = sidebar();
-  expect([open.classList.contains("collapsed"), toggle(open).getAttribute("aria-label"), toggle(open).getAttribute("aria-expanded")]).toEqual([false, "Collapse the sidebar", "true"]);
+  expect([open.classList.contains("collapsed"), toggle(open).getAttribute("aria-label")]).toEqual([false, "Collapse the sidebar"]);
   expect(sideWidth()).toBe("232px");
   toggle(open).click();
   expect(app.render).toHaveBeenCalledTimes(1);
   const folded = sidebar();
-  expect([folded.classList.contains("collapsed"), toggle(folded).getAttribute("aria-label"), toggle(folded).getAttribute("aria-expanded")]).toEqual([true, "Open the sidebar", "false"]);
+  expect([folded.classList.contains("collapsed"), toggle(folded).getAttribute("aria-label")]).toEqual([true, "Open the sidebar"]);
   expect(sideWidth()).toBe(`${panes.RAIL}px`);
   // A new window session reads it back; opening it again restores the width the person chose.
   panes.loadPanes();
@@ -63,10 +64,23 @@ it("folds the sidebar to its icons and opens it again, keeping the choice for th
   expect(panes.sideCollapsed()).toBe(false);
 });
 
+it("never folds a narrow guest window's drawer, and ends a rename in progress when folding", () => {
+  panes.setSideCollapsed(true);
+  const drawer = sidebar(undefined, undefined, true);
+  expect([drawer.classList.contains("collapsed"), drawer.querySelector(".side-toggle")]).toEqual([false, null]);
+  panes.setSideCollapsed(false);
+  app.state.mode = { kind: "rename", id: "p" } as never;
+  toggle(sidebar()).click();
+  expect([app.state.mode, panes.sideCollapsed()]).toEqual([{ kind: "view" }, true]);
+});
+
 it("shows the Inbox as a bell with its count when folded, and keeps each row's name for screen readers", () => {
   inbox.badge = 4;
   inbox.unread = 1;
-  const row = (rail: boolean) => sidebar(undefined, undefined, rail).querySelector<HTMLElement>("nav.side > button")!;
+  const row = (rail: boolean) => {
+    panes.setSideCollapsed(rail);
+    return sidebar().querySelector<HTMLElement>("nav.side > button")!;
+  };
   const svg = (node: typeof Bell) => icon(node).outerHTML;
   const folded = row(true);
   expect(folded.querySelector("svg")!.outerHTML).toBe(svg(Bell));
@@ -81,7 +95,8 @@ it("shows the Inbox as a bell with its count when folded, and keeps each row's n
 it("marks a folded project that has something new or mentions you, with the counts in its tooltip", () => {
   inbox.counts = { "p:chat": 3 };
   inbox.mentions = { q: 2 };
-  const rows = [...sidebar(undefined, undefined, true).querySelectorAll<HTMLElement>("ul.projects .proj")];
+  panes.setSideCollapsed(true);
+  const rows = [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
   expect(rows.map((r) => r.querySelector(".rail-dot")?.className)).toEqual(["rail-dot", "rail-dot mentioned"]);
   expect(rows.map((r) => r.title)).toEqual(["Yoke. 3 new", "Site. 2 mentioning you"]);
 });

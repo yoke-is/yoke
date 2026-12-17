@@ -224,7 +224,7 @@ function draw(top: HTMLElement[]) {
     // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
-  }, dismissGuestProjects, false) : sidebar();
+  }, dismissGuestProjects, true) : sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = side ? null : panel;
