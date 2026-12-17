@@ -527,6 +527,12 @@ fn sync_tasks_at(
                 .get(&remembered)
                 .filter(|s| seen.as_ref() == Some(&s.seen))
                 .cloned();
+            // Reading the review record also keeps it from aging out of `reply-reviews`; one
+            // that is gone sends the task through a full read again.
+            let kept = match kept {
+                Some(kept) if crate::reply_review::settled(bridge, &kept.hash)? => Some(kept),
+                _ => None,
+            };
             if let Some(kept) = kept {
                 if kept.urgent {
                     warnings.push((
@@ -903,12 +909,31 @@ mod task_intake_tests {
         assert!(swept.problem.is_none());
         assert!(swept.items.len() == 1 && swept.items[0].active);
 
-        list("2026-12-16T00:00:00Z", 2);
+        let reviews = rig.bridge.store().dir().join("reply-reviews");
+        let records: Vec<_> = fs::read_dir(&reviews)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        let kept: Vec<_> = records.iter().map(|r| fs::read(r).unwrap()).collect();
+        for record in &records {
+            fs::remove_file(record).unwrap();
+        }
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
-        assert_eq!(reads(), 3, "a new comment is read");
-        list("2026-12-17T00:00:00Z", 2);
+        assert_eq!(
+            reads(),
+            3,
+            "a task whose review record is gone is read again"
+        );
+        for (record, bytes) in records.iter().zip(&kept) {
+            fs::write(record, bytes).unwrap();
+        }
+
+        list("2026-12-16T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
-        assert_eq!(reads(), 4, "a changed task is read");
+        assert_eq!(reads(), 4, "a new comment is read");
+        list("2026-12-17T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
+        assert_eq!(reads(), 5, "a changed task is read");
     }
 
     #[test]

@@ -166,7 +166,7 @@ it("ignores a failure from a read that a newer change has superseded", async () 
 });
 it("says how long a task closed on the Board takes to leave the list, only when a task is on it", async () => {
   const hands = await import("./hands");
-  const delay = "A task you close or take needs-you off on the Board leaves this list within about 2 minutes.";
+  const delay = "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.";
   let items = [{ ...item }];
   app.call.mockImplementation(async () => ({ items: structuredClone(items), last_shown: hands.localDay() }));
   await hands.refreshHands(true); hands.openHands();
