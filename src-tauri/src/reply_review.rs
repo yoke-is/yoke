@@ -647,7 +647,7 @@ pub(crate) fn allows(
     })
 }
 
-fn without_attention_markers(text: &str) -> String {
+pub(crate) fn without_attention_markers(text: &str) -> String {
     let mut rest = text;
     let mut kept = String::new();
     loop {

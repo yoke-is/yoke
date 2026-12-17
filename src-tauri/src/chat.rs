@@ -182,6 +182,9 @@ pub enum Event {
         seq: Option<u32>,
         is_final: bool,
         text: String,
+        /// Set only when a recorded helper dispatch supplied this answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     /// A message the project's Concierge posted unasked: an outbox file's text.
     Posted {
@@ -1281,6 +1284,7 @@ impl Threads {
         let _active = self
             .agent_enter(thread, message)
             .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+        let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
         let Some((to, text, at, role, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
@@ -1826,6 +1830,9 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        if self.poll_helper(bridge, &project, thread, id)? {
+            return Ok(());
+        }
         let raw = bridge.poll_replies(&project, id)?;
         if raw.is_empty() {
             return Ok(());
@@ -1896,8 +1903,17 @@ impl Threads {
             return failed.map_or(Ok(()), Err);
         }
         let fresh = {
+            let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            if route.is_some() {
+                if front_desk::ended(&events, id) {
+                    return Ok(());
+                }
+                if front_desk::has_helper_slot(bridge, id)? {
+                    replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
+                }
+            }
             let fresh = agent::replies(&events, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
             if let Some((sender, owner)) = sent {
@@ -2096,6 +2112,7 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
             seq: r.seq,
             is_final: r.is_final,
             text: r.text,
+            from: None,
         })
         .collect()
 }
