@@ -69,8 +69,32 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
   });
 }
 
+/**
+ * What the sign-in tab offers from the item tab's answer: its Mac and browser links, in the item
+ * tab's order, each only with the shape the item page itself builds. Its source runs in the page, so
+ * it uses nothing outside itself.
+ */
+export function itemDestinations(done: unknown, webApp: string): { label: string; href: string }[] {
+  const target = /^room=[0-9a-f]{32}&kind=(message|task|epic)&id=[A-Za-z0-9_.%-]{1,400}$/;
+  const links = done && typeof done === "object" && Array.isArray((done as { links?: unknown }).links)
+    ? (done as { links: unknown[] }).links.slice(0, 4)
+    : [];
+  const shown: { label: string; href: string }[] = [];
+  for (const link of links) {
+    if (!link || typeof link !== "object") continue;
+    const { label, href } = link as { label?: unknown; href?: unknown };
+    if (typeof href !== "string" || shown.some((s) => s.label === label)) continue;
+    let query: string;
+    if (label === "Open in Yoke for Mac" && href.startsWith("yoke://shared-item?")) query = href.slice(19);
+    else if (label === "Open in browser" && webApp && href.startsWith(webApp + "/#")) query = href.slice(webApp.length + 2);
+    else continue;
+    if (target.test(query)) shown.push({ label: label as string, href });
+  }
+  return shown;
+}
+
 /** Sign-in runs in a tab opened without an opener. Only its session token crosses to the item tab. */
-export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string }, channel: string, complete: boolean): Response {
+export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string }, channel: string, complete: boolean, webApp = ""): Response {
   if (!ID.test(channel)) return new Response(null, { status: 404 });
   const origin = env.DEPLOY_LOGIN_ORIGIN;
   if (!origin) return new Response("Sign-in is unavailable.", { status: 503, headers: { "cache-control": "no-store" } });
@@ -85,18 +109,42 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
   if (!policy || !token) return login;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const publishable = env.CLERK_PUBLISHABLE_KEY!;
-  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p></main>';
+  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
   const scripts = `<script nonce="${token}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
-<script type="module" nonce="${token}">window.addEventListener('load', async () => {
+<script type="module" nonce="${token}">const destinations = ${itemDestinations.toString()};
+const webApp = ${JSON.stringify(webApp).replace(/</g, "\\u003c")};
+window.addEventListener('load', async () => {
   const status = document.querySelector('[role="status"]');
   try {
     await window.Clerk.load();
     const token = await window.Clerk.session?.getToken();
     if (!token) throw new Error();
     const channel = new BroadcastChannel('yoke-item-share:${channel}');
+    let answered = false;
+    let late;
+    channel.addEventListener('message', (event) => {
+      const done = event.data?.done;
+      if (!done || typeof done !== 'object' || answered) return;
+      answered = true;
+      clearTimeout(late);
+      channel.close();
+      document.querySelector('h1').textContent = 'Signed in';
+      const nav = document.querySelector('nav');
+      for (const link of destinations(done, webApp)) {
+        const a = document.createElement('a');
+        a.href = link.href;
+        a.rel = 'noopener noreferrer';
+        a.textContent = link.label;
+        nav.append(a);
+      }
+      const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
+      status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
+    });
     channel.postMessage({ token });
-    channel.close();
-    status.textContent = 'Signed in. Return to the shared item tab.';
+    status.textContent = 'Signed in. Opening the shared item…';
+    late = setTimeout(() => {
+      if (!answered) status.textContent = 'Signed in. Return to the shared item tab, or open the link again if you closed it.';
+    }, 15000);
   } catch {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }

@@ -84,16 +84,22 @@ function signInHref(key) {
       byte => byte.toString(16).padStart(2, '0')).join('');
     const channel = new BroadcastChannel('yoke-item-share:' + id);
     signIn = { id, channel };
+    let taken = false;
     channel.addEventListener('message', async event => {
       const token = event.data?.token;
-      if (typeof token !== 'string' || !token) return;
-      channel.close();
+      if (taken || typeof token !== 'string' || !token) return;
+      taken = true;
       signIn = null;
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
       if (join.open) join.close();
       status.textContent = 'Opening shared item…';
       try { await readItem(key, token); }
       catch { showUnavailable(); }
+      // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
+      const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
+        .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
+      channel.postMessage({ done: { links, note: status.textContent } });
+      channel.close();
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
