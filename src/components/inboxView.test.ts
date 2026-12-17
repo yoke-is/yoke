@@ -246,6 +246,35 @@ it("lists a blocked task that is also labelled needs-you once, as blocked news",
   const { inboxView, inboxBadge } = await import("./inboxView");
   expect(sections(inboxView())["Tasks that need you"]).toEqual(["YokeBlockedApprove the release. You're Accountable for it.just now", "YokeNeeds yout-2"]);
   expect(inboxBadge()).toBe(3);
+  // Approved on its card, it is no longer news, but its label still says it needs you: listed once,
+  // as that, and counted once.
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")!.click();
+  card.openInboxCard.mock.calls[0][0].approved();
+  expect(sections(inboxView())["Tasks that need you"]).toEqual(["YokeNeeds youApprove the release", "YokeNeeds yout-2"]);
+  expect(inboxBadge()).toBe(3);
+});
+
+it("Mark all read clears done task news too, though it isn't listed", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }, { change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView } = await import("./inboxView");
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(readTaskNews()).toEqual([]);
+});
+
+it("doesn't say nothing needs you while mentions of you can't be found yet", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true;
+  vi.resetModules();
+  // The host's name hasn't come back yet.
+  let answer = (_name: string) => {};
+  app.call.mockImplementationOnce(() => new Promise<string>((resolve) => (answer = resolve)));
+  const { inboxView } = await import("./inboxView");
+  const el = inboxView();
+  expect([el.querySelector(".inbox-empty"), el.querySelector(".inbox-note")?.textContent]).toEqual([null, "Mentions of you show once Yoke knows your name."]);
+  answer("DROdio");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now."));
 });
 
 it("marks each row chat, epic or task with a named icon", async () => {
@@ -254,10 +283,10 @@ it("marks each row chat, epic or task with a named icon", async () => {
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const { inboxView } = await import("./inboxView");
   const el = inboxView();
-  const kinds = (label: string) => [...el.querySelectorAll(`section[aria-label='${label}'] li > :first-child .inbox-kind, section[aria-label='${label}'] li > .inbox-kind`)].map((k) => [k.getAttribute("aria-label"), k.getAttribute("title"), k.querySelector("svg") !== null]);
-  expect(kinds("Needs your answer")).toEqual([["Chat", "Chat", true]]);
-  expect(kinds("Tasks that need you")).toEqual([["Task", "Task", true], ["Epic", "Epic", true]]);
-  expect(kinds("Requests to your agents")).toEqual([["Chat", "Chat", true]]);
+  const kinds = (label: string) => [...el.querySelectorAll(`section[aria-label='${label}'] li > :first-child .inbox-kind, section[aria-label='${label}'] li > .inbox-kind`)].map((k) => [k.getAttribute("role"), k.getAttribute("aria-label"), k.querySelector("svg") !== null]);
+  expect(kinds("Needs your answer")).toEqual([["img", "Chat", true]]);
+  expect(kinds("Tasks that need you")).toEqual([["img", "Task", true], ["img", "Epic", true]]);
+  expect(kinds("Requests to your agents")).toEqual([["img", "Chat", true]]);
 });
 
 it("hides every empty section and says once that nothing needs you", async () => {
@@ -268,6 +297,8 @@ it("hides every empty section and says once that nothing needs you", async () =>
   const labels = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
   expect(labels).toEqual(["Only you can do"]);
   hands.hide = true;
+  // Once the host's name is read, so that mentions of them can be looked for.
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
   const el = inboxView();
   expect(el.querySelectorAll("section")).toHaveLength(0);
   expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");

@@ -10,12 +10,14 @@ export type InboxKind = "chat" | "epic" | "task";
 const SHAPE = { chat: MessageSquare, epic: Layers, task: SquareCheck } as const;
 const NAME: Record<InboxKind, string> = { chat: "Chat", epic: "Epic", task: "Task" };
 
-/** A bead's kind, as its project's Board read it: a task until it is known to be an epic. */
+/** A bead's kind, as its project's Board read it. Every bead the Inbox lists today is a task (task
+ *  news, the needs-you list and Hands each leave epics out), so one not read yet is a task. */
 export function beadKind(project: string, id: string): "epic" | "task" {
   return chat.beadMarks.get(project)?.get(id)?.epic ? "epic" : "task";
 }
 
-/** The kind's icon, named for screen readers and in its tooltip. */
+/** The kind's icon, named for screen readers. */
 export function inboxKindIcon(kind: InboxKind): HTMLElement {
-  return h("span", { class: `inbox-kind inbox-kind-${kind}`, role: "img", "aria-label": NAME[kind], title: NAME[kind] }, icon(SHAPE[kind], 14));
+  // No tooltip of its own: hovering it shows its row's.
+  return h("span", { class: `inbox-kind inbox-kind-${kind}`, role: "img", "aria-label": NAME[kind] }, icon(SHAPE[kind], 14));
 }

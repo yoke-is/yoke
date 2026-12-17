@@ -318,11 +318,16 @@ export function hasAgentTalk(project: string): boolean {
   return has;
 }
 
-/** Task news in the host's own projects on this Mac that waits on them: a blocked task. A done
- *  one needs nothing from them, so the Inbox neither lists nor counts it. */
-function taskNews(): TaskNews[] {
+/** Task news in the host's own projects on this Mac, blocked or done. */
+function newsHere(): TaskNews[] {
   const here = new Set(ownProjects().filter((p) => !isRemoteAgent(p)).map((p) => p.id));
-  return readTaskNews().filter((n) => n.to === "blocked" && here.has(n.project));
+  return readTaskNews().filter((n) => here.has(n.project));
+}
+
+/** The task news that waits on the host: a blocked task. A done one needs nothing from them, so
+ *  the Inbox neither lists nor counts it. */
+function taskNews(): TaskNews[] {
+  return newsHere().filter((n) => n.to === "blocked");
 }
 
 /** Open the task's card on its project's Board; it has been seen. */
@@ -399,7 +404,8 @@ export function inboxView(): HTMLElement {
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
-    seenTaskNews(news);
+    // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
+    seenTaskNews(newsHere());
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     render();
   }, "link");
@@ -413,12 +419,14 @@ export function inboxView(): HTMLElement {
     dmSection(dms, now),
     section("Mentions", inbox.mentions, now),
     section("New in your threads", inbox.replies, now),
-  ].filter((s) => s !== null);
+  ].filter((s): s is HTMLElement => s !== null);
+  // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
+  const empty = nameKnown() ? h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.") : null;
   return h(
     "main",
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, markRead),
-    ...(sections.length ? sections : [h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.")]),
+    ...(sections.length ? sections : [empty]),
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
   );

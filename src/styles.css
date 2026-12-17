@@ -1172,7 +1172,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
 .inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
-@media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-request-text { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 3; max-width: none; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
 .side .unread-badge, .agent-log-button .unread-badge { display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }
