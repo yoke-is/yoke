@@ -759,6 +759,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .limit-reading, .limit-plan { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .limit-plan { gap: 2px 20px; margin-top: 4px; }
+.limit-agents { margin: 4px 0 0; padding: 0; list-style: none; }
 .limit-settings { flex: none; padding: 6px 12px; color: inherit; background: color-mix(in srgb, var(--white) 65%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
 .limit-settings:hover { background: var(--white); }
 .stop-bar .stop-resume { padding: 4px 12px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: var(--ink, #15140F); font-weight: 600; }

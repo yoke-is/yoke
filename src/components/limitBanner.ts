@@ -5,7 +5,7 @@ import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { button, focusKeyed, h } from "../dom";
-import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type UsageLimitBanner } from "../limitBannerLogic";
+import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 import { iconButton } from "./icons";
@@ -23,6 +23,8 @@ let failures: HandoffFailure[] = [];
 let switchAt: number | null = null;
 let switchRevision = 0;
 let expanded = false;
+/** Which agents a move would take and how, read only while the usage banner names a destination. */
+let movePlan: PlannedAgent[] = [];
 
 /** Use a saved Settings change immediately, even if an older poll is still running. */
 export function setLimitSwitchAt(percent: number): void {
@@ -60,6 +62,9 @@ export async function refreshLimits(): Promise<void> {
   }
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
   const nowSec = Math.floor(Date.now() / 1000);
+  // A failed read keeps the last plan, as the move log does.
+  if (limitBanner(accounts, nowSec, switchAt)?.moveFrom) movePlan = await call<PlannedAgent[]>("agent_move_plan").catch(() => movePlan);
+  else movePlan = [];
   if (!pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt) && !movedLine(lastMove, nowSec)) problem = null;
   render(SOON);
 }
@@ -120,6 +125,7 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
     focusSettingsSection("Accounts");
   }, "btn limit-settings"), "limit-settings", "limit-chip");
   const reading = [b.reset, b.room].filter(Boolean).join(" · ");
+  const agents = b.moveFrom ? planLines(movePlan, b.moveFrom, agentName) : [];
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
       h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
@@ -127,11 +133,18 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
         h("span", {}, h("strong", {}, "What Yoke will do"), ` · ${b.plan}`),
         h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action ?? "Nothing."}`),
       ) : null,
+      agents.length ? h("ul", { class: "limit-agents", "aria-label": "Agents on this account" }, ...agents.map((line) => h("li", {}, line))) : null,
     ),
     settings,
   );
   details.hidden = !expanded;
   return [chip, details];
+}
+
+/** An agent by name, with its project's when the plan spans more than one project. */
+function agentName(p: PlannedAgent): string {
+  if (new Set(movePlan.map((x) => x.project)).size < 2) return p.cook;
+  return `${p.cook} in ${state.projects.find((x) => x.id === p.project)?.name ?? "another project"}`;
 }
 
 let moving = false;

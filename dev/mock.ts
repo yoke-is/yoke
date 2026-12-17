@@ -1099,6 +1099,22 @@ mockIPC(async (cmd, args) => {
     held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
     switch_at: switchAt(),
   };
+  // As limit_move::classify reads the sample swarm: everything but its own Claude agents stays.
+  if (cmd === "agent_move_plan") {
+    const project = load()[0]?.id ?? "01SEEDLOCAL";
+    return status.agents.map((x) => {
+      const backend = x.backend ?? "claude";
+      const limitPaused = params.has("limitpause") && !limitMoved && x.role !== "sous";
+      const how = x.role === "sous" ? "concierge"
+        : backend !== "claude" ? "codex"
+        : x.owner !== DROdio ? "not_yours"
+        : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
+        : movedBack ? "held"
+        : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
+        : "replaced";
+      return { project, cook: x.name, account: x.account ?? `${backend}-default`, how };
+    });
+  }
   if (cmd === "agent_move_back") {
     // Back on the full account, so they pause on its limit again; the move is no longer offered.
     limitMoved = false;
