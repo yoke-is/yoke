@@ -5,36 +5,47 @@ import { button, focusAgain, h } from "../dom";
 import { closeX } from "./closeX";
 import "./confirmDialog.css";
 
-let asking: HTMLDialogElement | null = null;
-
-export function confirmDialog(o: { title: string; detail: string; yes: string; from: HTMLElement; act: () => void }) {
+/** `look` names the dialog's classes (`look`, `look-card`, `look-yes`…), so a question styled
+ *  its own way, with its own `art` above the title, can ask alongside a plain one.
+ *  Returns what answers no from outside, or nothing when that kind of question is already up;
+ *  once the question is answered, it does nothing. */
+export function confirmDialog(o: { title: string; detail?: string; yes: string; from: HTMLElement | null; act: () => void; look?: string; art?: string }): (() => void) | undefined {
+  const look = o.look ?? "confirm-dialog";
   // A dialog something else took off the page no longer counts as asking.
-  if (asking?.isConnected) return;
-  const dialog = h("dialog", { class: "confirm-dialog", "aria-labelledby": "confirm-dialog-title" });
-  if (o.detail) dialog.setAttribute("aria-describedby", "confirm-dialog-detail");
-  asking = dialog;
+  if (document.querySelector(`dialog.${look}`)) return;
+  const dialog = h("dialog", { class: look, "aria-labelledby": `${look}-title` });
+  if (o.detail) dialog.setAttribute("aria-describedby", `${look}-detail`);
   let finished = false;
   const finish = (go: boolean) => {
     if (finished) return;
     finished = true;
     if (dialog.open) dialog.close();
     dialog.remove();
-    asking = null;
-    focusAgain(o.from);
+    if (o.from) focusAgain(o.from);
     if (go) o.act();
   };
-  const cancel = button("Cancel", () => finish(false), "confirm-dialog-cancel");
-  const yes = button(o.yes, () => finish(true), "confirm-dialog-yes danger");
+  const cancel = button("Cancel", () => finish(false), `${look}-cancel`);
+  const yes = button(o.yes, () => finish(true), `${look}-yes danger`);
   dialog.append(
     h(
       "section",
-      { class: "confirm-dialog-card" },
+      { class: `${look}-card` },
       closeX(() => finish(false)),
-      h("h2", { id: "confirm-dialog-title" }, o.title),
-      o.detail ? h("p", { id: "confirm-dialog-detail" }, o.detail) : null,
-      h("div", { class: "confirm-dialog-actions" }, cancel, yes),
+      o.art ? h("img", { src: o.art, alt: "", "aria-hidden": "true", draggable: "false" }) : null,
+      h("h2", { id: `${look}-title` }, o.title),
+      o.detail ? h("p", { id: `${look}-detail` }, o.detail) : null,
+      h("div", { class: `${look}-actions` }, cancel, yes),
     ),
   );
+  // Tab and Shift-Tab go round the dialog's buttons instead of leaving it.
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    const controls = [...dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const edge = event.shiftKey ? controls[0] : controls.at(-1);
+    if (document.activeElement !== edge) return;
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+  });
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     finish(false);
@@ -55,4 +66,5 @@ export function confirmDialog(o: { title: string; detail: string; yes: string; f
   document.body.append(dialog);
   dialog.showModal();
   cancel.focus();
+  return () => finish(false);
 }
