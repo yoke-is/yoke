@@ -65,6 +65,12 @@ describe("card conversation", () => {
     expect(quote.length).toBeLessThanOrEqual(6000);
     expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
     expect(long).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    // "**Dana:** " is 10 units, so the cut at 5981 falls inside a pair and backs off one unit;
+    // "**Dan:** " is 9, so the cut falls between pairs and keeps the full cap.
+    expect(quote.length).toBe(5999);
+    const odd = movedMessage("T", [{ key: "k", at: 1, who: "Dan", text: "😀".repeat(7000), reply: false }]);
+    expect(odd).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(odd.slice(odd.indexOf("\n\n") + 2).length).toBe(6000);
   });
 
   it("lists only that card's messages, with their final replies", () => {
