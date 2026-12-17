@@ -4,7 +4,7 @@ import { itemDestinations } from "../src/sharedItemPage";
 const room = "0123456789abcdef0123456789abcdef";
 const target = `room=${room}&kind=task&id=yoke-0cajl.13`;
 const web = "https://app.yoke.is";
-const mac = { label: "Open in Yoke for Mac", href: `yoke://shared-item?${target}` };
+const mac = { label: "Open in app", href: `yoke://shared-item?${target}` };
 const browser = { label: "Open in browser", href: `${web}/#${target}` };
 
 describe("itemDestinations", () => {
@@ -15,18 +15,18 @@ describe("itemDestinations", () => {
 
   it("drops links that aren't the item page's own", () => {
     const refused = [
-      { label: "Open in Yoke for Mac", href: "javascript:alert(1)" },
+      { label: "Open in app", href: "javascript:alert(1)" },
       { label: "Open in browser", href: `https://evil.example/#${target}` },
       { label: "Open in browser", href: `${web}.evil.example/#${target}` },
-      { label: "Open in Yoke for Mac", href: browser.href },
+      { label: "Open in app", href: browser.href },
       { label: "Open in browser", href: mac.href },
       { label: "Sign up", href: mac.href },
-      { label: "Open in Yoke for Mac", href: `yoke://shared-item?room=${room}&kind=task&id=x"><script>` },
-      { label: "Open in Yoke for Mac", href: `yoke://shared-item?${target}&next=https://evil.example` },
-      { label: "Open in Yoke for Mac", href: `yoke://shared-item?room=nothex&kind=task&id=x` },
-      { label: "Open in Yoke for Mac", href: 7 },
+      { label: "Open in app", href: `yoke://shared-item?room=${room}&kind=task&id=x"><script>` },
+      { label: "Open in app", href: `yoke://shared-item?${target}&next=https://evil.example` },
+      { label: "Open in app", href: `yoke://shared-item?room=nothex&kind=task&id=x` },
+      { label: "Open in app", href: 7 },
       null,
-      "Open in Yoke for Mac",
+      "Open in app",
     ];
     for (const link of refused) expect(itemDestinations({ links: [link] }, web), JSON.stringify(link)).toEqual([]);
   });

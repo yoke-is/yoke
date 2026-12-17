@@ -7,9 +7,13 @@ const STYLE = `
 *{box-sizing:border-box}
 body{margin:0;padding:clamp(1rem,5vw,3rem)}
 main{max-width:46rem;margin:clamp(1rem,7vh,5rem) auto;padding:clamp(1.25rem,5vw,3rem);border:1px solid #e1ded6;border-radius:1rem;background:#fff}
-h1{margin:0 0 .85rem;font-size:clamp(1.5rem,5vw,2.35rem);line-height:1.18;overflow-wrap:anywhere}
+header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.5rem 1rem;margin:0 0 .85rem}
+h1{flex:1 1 16rem;margin:0;font-size:clamp(1.5rem,5vw,2.35rem);line-height:1.18;overflow-wrap:anywhere}
 article{white-space:pre-wrap;overflow-wrap:anywhere}
-nav{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
+nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.5rem;margin-left:auto}
+nav a{margin:0}
+nav .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
+nav .primary:hover{background:#f0a400}
 nav:empty{display:none}
 p{margin:.75rem 0}
 p:empty{display:none}
@@ -57,8 +61,8 @@ function html(title: string, body: string, scripts: string, token: string): stri
 export function sharedItemPage(room: string, id: string, webApp: string): Response {
   if (!ID.test(room) || !ID.test(id)) return new Response(null, { status: 404 });
   const token = nonce();
-  const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><h1>Shared item</h1>
-<p role="status">Opening shared item…</p><article hidden></article><nav aria-label="Open in Yoke"></nav>
+  const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><h1>Shared item</h1><nav aria-label="Open in Yoke"></nav></header>
+<p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog>`;
   return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
@@ -85,7 +89,7 @@ export function itemDestinations(done: unknown, webApp: string): { label: string
     const { label, href } = link as { label?: unknown; href?: unknown };
     if (typeof href !== "string" || shown.some((s) => s.label === label)) continue;
     let query: string;
-    if (label === "Open in Yoke for Mac" && href.startsWith("yoke://shared-item?")) query = href.slice(19);
+    if (label === "Open in app" && href.startsWith("yoke://shared-item?")) query = href.slice(19);
     else if (label === "Open in browser" && webApp && href.startsWith(webApp + "/#")) query = href.slice(webApp.length + 2);
     else continue;
     if (target.test(query)) shown.push({ label: label as string, href });

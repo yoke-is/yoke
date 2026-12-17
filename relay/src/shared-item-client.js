@@ -67,11 +67,27 @@ async function readItem(key, token) {
   else offerReply(key, !!token);
   const target = itemTarget(item);
   if (!target) return;
-  if (member === true) {
-    if (main.dataset.webApp) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
-    linkTo('yoke://shared-item?' + target, 'Open in Yoke for Mac', false);
-  } else if (!token) offerSignIn(key, false);
-  else status.textContent = 'Sign in with a project member account to open this item in Yoke.';
+  // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
+  // whoever is signed in on this page, or no one, it goes straight there.
+  offerApp(target);
+  if (!main.dataset.webApp) return;
+  if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
+  else if (!token) offerSignIn(key, false);
+  else status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+}
+
+function offerApp(target) {
+  const link = linkTo('yoke://shared-item?' + target, 'Open in app', false);
+  link.className = 'primary';
+  link.title = 'Open this item in Yoke for Mac';
+  const opening = 'Opening in Yoke for Mac… If it doesn\'t open, get Yoke for Mac at yoke.is.';
+  // The app taking focus is the only sign it opened; the note goes then.
+  const opened = () => { if (status.textContent === opening) status.textContent = ''; };
+  link.addEventListener('click', () => {
+    status.textContent = opening;
+    window.removeEventListener('blur', opened);
+    window.addEventListener('blur', opened, { once: true });
+  });
 }
 
 let signIn = null;
@@ -107,7 +123,7 @@ function signInHref(key) {
 }
 
 function offerSignIn(key, required) {
-  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in project');
+  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in browser');
   link.dataset.signIn = '';
   if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
   else link.addEventListener('click', () => {
@@ -138,7 +154,7 @@ function offerReply(key, signedIn) {
     post.type = 'button';
     post.textContent = 'Post';
     reply.append(box, post);
-    actions.before(reply);
+    content.after(reply);
   }
   reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
 }
