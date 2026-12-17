@@ -57,6 +57,7 @@ pub(crate) fn note(
             activity: None,
             observed: None,
             resend_of: None,
+            thread: None,
         },
     )?;
     Ok(())

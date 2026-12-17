@@ -7,12 +7,18 @@ use std::collections::BTreeSet;
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
 const MAX_IN_FLIGHT: usize = 8;
+/// How many earlier thread posts a thread post carries, and their most bytes.
+const THREAD_HISTORY_POSTS: usize = 20;
+const THREAD_HISTORY_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     from: String,
     text: String,
+    /// A post to the project's agent thread rather than a one-shot request.
+    #[serde(default)]
+    thread: bool,
 }
 
 fn chief(project: &Project) -> &str {
@@ -134,15 +140,12 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
             ))
         }
     };
-    let connected =
-        |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
-    let peer = |name: &str, project: &str, session: bool| AgentPeer {
-        name: name.into(),
-        project: project.into(),
+    let from = AgentPeer {
+        name: request.from.clone(),
+        project: source.id.clone(),
         mac: None,
         session,
     };
-    let from = peer(&request.from, &source.id, session);
     let text = request.text.trim();
     let rest = text
         .strip_prefix('@')
@@ -155,6 +158,58 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
     {
         return Err(invalid("say something after @agent"));
     }
+    route_to(bridge, source, from, handle)
+}
+
+/// The routes of a thread post: one for each participant it names in the @mentions it starts
+/// with, each named once.
+fn thread_routes(
+    bridge: &KitchenBridge,
+    source: &Project,
+    request: &Request,
+) -> Result<Vec<Route>> {
+    let first = route(bridge, source, request)?;
+    let mut rest = handle_and_body(&request.text.trim()[1..]).1;
+    let mut routes = vec![first];
+    while let Some(next) = rest
+        .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
+        .strip_prefix('@')
+    {
+        let (handle, body) = handle_and_body(next);
+        if handle.is_empty() {
+            break;
+        }
+        let route = route_to(bridge, source, routes[0].from.clone(), handle)?;
+        if !routes.iter().any(|r| r.to == route.to) {
+            routes.push(route);
+        }
+        rest = body;
+    }
+    if rest
+        .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
+        .is_empty()
+    {
+        return Err(invalid("say something after @agent"));
+    }
+    Ok(routes)
+}
+
+/// Where `handle` sends a message from `from`: a project's Concierge, or an agent or connected
+/// session of `source`.
+fn route_to(
+    bridge: &KitchenBridge,
+    source: &Project,
+    from: AgentPeer,
+    handle: &str,
+) -> Result<Route> {
+    let connected =
+        |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
+    let peer = |name: &str, project: &str, session: bool| AgentPeer {
+        name: name.into(),
+        project: project.into(),
+        mac: None,
+        session,
+    };
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     let mut matches = project_matches(&projects, handle);
     let target = matches.next();
@@ -294,11 +349,18 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
-                let route = route(bridge, source, &request)?;
-                if route.to.project == source.id && route.to.name == request.from {
+                let routes = if request.thread {
+                    thread_routes(bridge, source, &request)?
+                } else {
+                    vec![route(bridge, source, &request)?]
+                };
+                if routes
+                    .iter()
+                    .any(|route| route.to.project == source.id && route.to.name == request.from)
+                {
                     return Err(invalid("an agent cannot message itself."));
                 }
-                Ok((request, route))
+                Ok((request, routes))
             });
         let routed = match parsed {
             Ok(value) => value,
@@ -330,7 +392,42 @@ impl Threads {
                 return Ok(true);
             }
         };
-        self.dispatch_agent(bridge, source, post, routed, None, deliver, transport)
+        let (request, routes) = routed;
+        if !request.thread {
+            let route = routes.into_iter().next().expect("a request has one route");
+            return self.dispatch_agent(
+                bridge,
+                source,
+                post,
+                (request, route),
+                None,
+                None,
+                deliver,
+                transport,
+            );
+        }
+        // Every participant's copy shares the post's id, so the thread shows it once.
+        let post_id = crate::store::new_id();
+        for route in routes {
+            let request = Request {
+                from: request.from.clone(),
+                text: request.text.clone(),
+                thread: true,
+            };
+            if !self.dispatch_agent(
+                bridge,
+                source,
+                post,
+                (request, route),
+                None,
+                Some(&post_id),
+                deliver,
+                transport,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -341,15 +438,16 @@ impl Threads {
         post: &Outgoing,
         routed: (Request, Route),
         resend_of: Option<String>,
+        thread: Option<&str>,
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
     ) -> Result<bool> {
         let (request, route) = routed;
         let events = self.load(&source.id)?;
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
-        let open = open_messages(&events, now_ms());
-        let in_flight = events.iter().filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, .. } if open.iter().any(|(pending, _)| pending == id))).count();
-        if in_flight >= MAX_IN_FLIGHT {
+        let in_flight = one_shot_in_flight(&events);
+        // A thread post isn't a request waiting on its own answer, so it doesn't count toward the cap.
+        if thread.is_none() && in_flight >= MAX_IN_FLIGHT {
             if resend_of.is_some() {
                 return Err(invalid("wait for an answer before sending another request"));
             }
@@ -379,6 +477,7 @@ impl Threads {
             to: route.to,
             text: request.text,
             resend_of: resend_of.clone(),
+            history: thread.map(|post| thread_history(&events, post)),
         };
         let event = Event::AgentChat {
             id: message.id.clone(),
@@ -393,6 +492,7 @@ impl Threads {
             activity: None,
             observed: None,
             resend_of: resend_of.clone(),
+            thread: thread.map(str::to_string),
         };
         {
             let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -410,8 +510,7 @@ impl Threads {
                     return Err(invalid("this request is no longer open"));
                 }
             }
-            let fresh_open = open_messages(&fresh, now_ms());
-            if fresh.iter().filter(|e|matches!(e,Event::AgentChat {id,reply_to:None,..} if fresh_open.iter().any(|(pending,_)|pending==id))).count() >= MAX_IN_FLIGHT {
+            if thread.is_none() && one_shot_in_flight(&fresh) >= MAX_IN_FLIGHT {
                 return Err(invalid("wait for an answer before sending another request"));
             }
             self.append(&source.id, &[event])?;
@@ -483,6 +582,7 @@ impl Threads {
         let request = Request {
             from: from.name.clone(),
             text: text.clone(),
+            thread: false,
         };
         let route = route(bridge, source, &request)?;
         if &route.to != to {
@@ -503,6 +603,7 @@ impl Threads {
             &post,
             (request, route),
             Some(id.clone()),
+            None,
             deliver,
             &crate::agent_transport::Ssh::in_threads(bridge, self),
         )? {
@@ -652,7 +753,7 @@ impl Threads {
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
             text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
-            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None,
+            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
         }])?;
         Ok(())
     }
@@ -678,6 +779,74 @@ impl Threads {
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
         self.agent_note(thread, &format!("agent-uncertain-{id}.md"), "Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.")
     }
+}
+
+/// How many one-shot agent requests still wait for an answer. Thread posts don't count.
+fn one_shot_in_flight(events: &[Event]) -> usize {
+    let open = open_messages(events, now_ms());
+    events
+        .iter()
+        .filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, thread: None, .. } if open.iter().any(|(pending, _)| pending == id)))
+        .count()
+}
+
+/// The agent thread before post `post`, as its recipients read it: each post once, and the
+/// final answers to it, oldest first. At most the last `THREAD_HISTORY_POSTS` lines and
+/// `THREAD_HISTORY_BYTES`, the newest kept.
+fn thread_history(events: &[Event], post: &str) -> String {
+    let mut posts: HashMap<&str, &str> = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut lines = Vec::new();
+    for event in events {
+        let Event::AgentChat {
+            id,
+            from,
+            text,
+            reply_to,
+            is_final,
+            thread,
+            file,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        match (thread.as_deref(), reply_to.as_deref()) {
+            (Some(group), None) if group != post => {
+                posts.insert(id, group);
+                if seen.insert(group) {
+                    lines.push(format!("{}: {}", from.name, text.trim()));
+                }
+            }
+            // An agent's answer comes from its reply file; Yoke's own notes about it have none.
+            (None, Some(asked)) if *is_final && file.is_some() && posts.contains_key(asked) => {
+                lines.push(format!("{}: {}", from.name, text.trim()));
+            }
+            _ => {}
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut bytes = 0;
+    for line in lines.into_iter().rev().take(THREAD_HISTORY_POSTS) {
+        let room = THREAD_HISTORY_BYTES.saturating_sub(bytes);
+        if room == 0 {
+            break;
+        }
+        let line = if line.len() + 1 > room {
+            // Room for the ellipsis (3 bytes) and the line break.
+            let mut end = room.saturating_sub(4);
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}…", &line[..end])
+        } else {
+            line
+        };
+        bytes += line.len() + 1;
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join("\n")
 }
 
 pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<Vec<Event>> {
@@ -719,6 +888,7 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
                 activity: None,
                 observed: None,
                 resend_of: None,
+                thread: None,
             })
             .collect(),
     )
@@ -1063,6 +1233,7 @@ mod tests {
                 &Request {
                     from: "AD".into(),
                     text: text.into(),
+                    thread: false,
                 },
             )
         };
@@ -1122,7 +1293,8 @@ mod tests {
                     &source,
                     &Request {
                         from: "Dragon".into(),
-                        text: text.clone()
+                        text: text.clone(),
+                        thread: false,
                     }
                 )
                 .is_ok(),
@@ -1190,6 +1362,192 @@ mod tests {
     }
 
     /// The id of the thread's latest agent message.
+    fn thread_post(
+        rig: &crate::bridge::tests::Rig,
+        source: &Project,
+        file: &str,
+        from: &str,
+        text: &str,
+    ) {
+        let dir = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(file),
+            format!(
+                "{MARKER}\n{}",
+                serde_json::json!({"from":from,"text":text,"thread":true})
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The thread copies of `post`'s text, as (id, recipient, thread id).
+    fn thread_copies(t: &Threads, thread: &str, text: &str) -> Vec<(String, String, String)> {
+        t.load(thread)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::AgentChat {
+                    id,
+                    to,
+                    text: said,
+                    thread: Some(post),
+                    reply_to: None,
+                    ..
+                } if said == text => Some((id, to.name, post)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_thread_post_reaches_each_agent_it_mentions_with_the_thread_so_far() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        thread_post(
+            &rig,
+            &source,
+            "kickoff.md",
+            "AD",
+            "@AP @eng1, @AP plan the release",
+        );
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let first = tickets(&rig);
+        assert_eq!(
+            first.len(),
+            2,
+            "one ticket for each participant named once: {first:?}"
+        );
+        for ticket in &first {
+            let body = ticket.last().unwrap();
+            assert!(
+                body.contains("Agent-to-agent thread post from agent AD"),
+                "{body}"
+            );
+            assert!(
+                body.contains("This is the first post in the thread."),
+                "{body}"
+            );
+        }
+        let copies = thread_copies(&t, &source.id, "@AP @eng1, @AP plan the release");
+        let mut to: Vec<_> = copies.iter().map(|(_, to, _)| to.as_str()).collect();
+        to.sort();
+        assert_eq!(to, ["AP", "eng1"]);
+        assert_eq!(copies[0].2, copies[1].2, "both copies are one post");
+
+        // AP answers; the next post carries the first post once, and AP's answer.
+        let ap = &copies.iter().find(|(_, to, _)| to == "AP").unwrap().0;
+        answer(&rig, &format!("{ap}.md"), "Ship Friday.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        thread_post(&rig, &source, "next.md", "AD", "@eng1 can you make Friday?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let all = tickets(&rig);
+        assert_eq!(all.len(), 3);
+        let body = all.last().unwrap().last().unwrap();
+        assert!(
+            body.contains("The thread so far, oldest first:\nAD: @AP @eng1, @AP plan the release\nAP: Ship Friday."),
+            "{body}"
+        );
+        assert!(
+            body.contains("AP: Ship Friday.\nAnswer in the reply file below"),
+            "a post isn't its own history: {body}"
+        );
+    }
+
+    #[test]
+    fn thread_posts_dont_count_toward_the_cap_on_unanswered_requests() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        for n in 0..MAX_IN_FLIGHT {
+            request(&rig, &source, &format!("ask-{n}.md"), "AD", "@AP hello");
+        }
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets(&rig).len(), MAX_IN_FLIGHT);
+        thread_post(&rig, &source, "talk.md", "AD", "@AP still there?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(
+            tickets(&rig).len(),
+            MAX_IN_FLIGHT + 1,
+            "the thread post goes out"
+        );
+        // ...and an open thread post doesn't hold a one-shot request back either.
+        request(&rig, &source, "ninth.md", "AD", "@AP one more");
+        let refused = t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(refused
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Posted { text, .. } if text.contains("eight unanswered"))));
+        assert_eq!(tickets(&rig).len(), MAX_IN_FLIGHT + 1);
+    }
+
+    #[test]
+    fn a_thread_post_that_mentions_its_sender_or_says_nothing_is_refused() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        for (file, text, why) in [
+            ("self.md", "@AP @AD hello", "cannot message itself"),
+            ("empty.md", "@AP @AD", "say something after @agent"),
+        ] {
+            thread_post(&rig, &source, file, "AD", text);
+            let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Posted { text, .. } if text.contains(why))),
+                "{text}: {events:?}"
+            );
+        }
+        assert!(tickets(&rig).is_empty());
+    }
+
+    #[test]
+    fn thread_history_keeps_the_newest_posts_within_its_limits() {
+        let peer = |name: &str| AgentPeer {
+            name: name.into(),
+            project: "p".into(),
+            mac: None,
+            session: false,
+        };
+        let post = |n: usize, text: String| Event::AgentChat {
+            id: format!("e{n}"),
+            at: n as u64,
+            from: peer("AD"),
+            to: peer("AP"),
+            text,
+            file: Some(format!("f{n}.md")),
+            reply_to: None,
+            is_final: false,
+            request_hash: None,
+            activity: None,
+            observed: None,
+            resend_of: None,
+            thread: Some(format!("post{n}")),
+        };
+        let events: Vec<_> = (0..30).map(|n| post(n, format!("line {n}"))).collect();
+        let history = thread_history(&events, "post29");
+        let lines: Vec<_> = history.lines().collect();
+        assert_eq!(lines.len(), THREAD_HISTORY_POSTS);
+        assert_eq!(
+            (lines[0], *lines.last().unwrap()),
+            ("AD: line 9", "AD: line 28")
+        );
+
+        let big = vec![
+            post(0, "a".repeat(10_000)),
+            post(1, "é".repeat(10_000)),
+            post(2, "new".into()),
+        ];
+        let history = thread_history(&big, "other");
+        assert!(history.len() <= THREAD_HISTORY_BYTES, "{}", history.len());
+        assert!(history.ends_with("AD: new"), "the newest is kept whole");
+        assert!(!history.contains("aaaa"), "the oldest gives way");
+    }
+
     fn last_message(t: &Threads, thread: &str) -> String {
         let events = t.load(thread).unwrap();
         let id = events.iter().rev().find_map(|e| match e {

@@ -18,6 +18,10 @@ pub struct Message {
     /// The earlier request a host deliberately sent again, if this is a resend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resend_of: Option<String>,
+    /// For a post to the project's agent thread, the thread's recent posts, oldest first, as
+    /// its recipient reads them. Local context: it is not part of the wire record.
+    #[serde(skip)]
+    pub history: Option<String>,
 }
 
 impl Message {
@@ -35,6 +39,18 @@ impl Message {
             Some(original) => format!("{context} The host deliberately resent msg-{original} as a new request. The first attempt may already have arrived; keep the request IDs distinct when reporting."),
             None => context,
         }
+    }
+
+    /// What goes with a post to the agent thread: its origin, the thread so far and how to
+    /// answer, or `None` for a one-shot request.
+    pub(crate) fn thread_context(&self) -> Option<String> {
+        let history = self.history.as_deref()?;
+        let earlier = if history.trim().is_empty() {
+            "This is the first post in the thread.".to_string()
+        } else {
+            format!("The thread so far, oldest first:\n{history}")
+        };
+        Some(format!("{} {earlier}\nAnswer in the reply file below, even if only briefly: your answer goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
 }
 
@@ -58,6 +74,7 @@ impl TryFrom<Event> for Message {
                 to,
                 text,
                 resend_of,
+                history: None,
             }),
             _ => Err("expected an agent_chat record"),
         }
@@ -107,7 +124,7 @@ impl Transport for Ssh<'_> {
             return crate::session_inbox::leave_request(self.bridge, target, message)
                 .map(|()| None);
         }
-        let context = message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat.");
+        let context = message.thread_context().unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
         let author = Author {
             name: message.from.name.clone(),
             role: Role::Agent,
