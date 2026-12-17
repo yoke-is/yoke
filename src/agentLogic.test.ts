@@ -184,8 +184,8 @@ describe("statusLight", () => {
     const css = readFileSync(new URL("./agents.css", import.meta.url), "utf8");
     const fill = (re: RegExp) => css.match(re)?.[1];
     for (const tone of ["ok", "idle", "blocked", "problem"] as const) {
-      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
-      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--\\w+\\))`));
+      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--[\\w-]+\\))`));
+      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--[\\w-]+\\))`));
       expect([tone, square]).toEqual([tone, mark]);
       expect(mark).toBeTruthy();
     }
