@@ -22,7 +22,7 @@ import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { peopleMentions } from "../people";
-import type { PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
@@ -153,7 +153,7 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
 }
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name.
-mentionHandlesFrom((p) => knownMentions(p).filter((m) => (m as PersonMention).person?.self).map((m) => m.handle));
+mentionHandlesFrom((p) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by. */
 function personPill(m: PersonMention, written: string): HTMLElement {
@@ -695,7 +695,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       if (!part) return [];
       if (i % 2) {
         const written = handles[Number(part)];
-        const person = roster.find((k): k is PersonMention => "person" in k && k.handle.toLowerCase() === written.slice(1).toLowerCase());
+        const person = roster.filter(isPersonMention).find((k) => k.handle.toLowerCase() === written.slice(1).toLowerCase());
         return [person ? personPill(person, written) : h("span", { class: "mention" }, written)];
       }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));

@@ -27,7 +27,7 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
-import type { PersonMention } from "../peopleMentionLogic";
+import { isPersonMention } from "../peopleMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
@@ -81,8 +81,8 @@ function choicesFor(query: string, leading: boolean): Choice[] {
 function personChoices(p: Project, query: string): Choice[] {
   const q = query.toLowerCase();
   const seen = new Set<string>();
-  return knownMentions(p).flatMap((m) => {
-    if (!("person" in m) || (m as PersonMention).person.self || !m.handle.toLowerCase().startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+  return knownMentions(p).filter(isPersonMention).flatMap((m) => {
+    if (m.person.self || !m.handle.toLowerCase().startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
     return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
   });

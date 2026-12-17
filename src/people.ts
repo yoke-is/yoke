@@ -12,6 +12,7 @@ import { signedInPerson } from "./signin";
 /** How often a guest's window asks the host's app again who is in the room. */
 const GUEST_READ_MS = 60_000;
 
+const HOST_RETRY_MS = 30_000;
 let hostName: string | null = null;
 let askingHost = false;
 const guestPeople = new Map<string, { names: string[]; at: number }>();
@@ -25,6 +26,10 @@ function ownName(): string {
         hostName = typeof n === "string" ? n : "";
         render();
       }, () => {
+        // Asked again after a while: a failed read isn't the answer.
+        setTimeout(() => {
+          hostName = null;
+        }, HOST_RETRY_MS);
         hostName = "";
       })
       .finally(() => {

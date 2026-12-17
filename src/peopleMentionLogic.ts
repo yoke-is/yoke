@@ -2,6 +2,8 @@
 // A person answers to their first name ("@Mark") while no one else in the project shares it, and
 // always to their whole name joined with hyphens ("@Mark-Smith"). A name an agent, a Concierge or
 // a project already answers to stays theirs: mentioning it still reaches that agent.
+// Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
+// stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
 import { authoredMentions, type Mentionable } from "./thread";
 
@@ -15,6 +17,8 @@ export interface Person {
 export interface PersonMention extends Mentionable {
   person: Person;
 }
+
+export const isPersonMention = (m: Mentionable): m is PersonMention => "person" in m;
 
 /** A handle's characters are those a mention can hold (see `MENTION` in thread.ts): accents go. */
 function fullHandle(name: string): string {
@@ -34,10 +38,14 @@ export function personMentions(project: string, people: readonly Person[], taken
     else if (p.self) unique[same] = { ...unique[same], self: true };
   }
   const full = unique.map((p) => fullHandle(p.name));
-  const first = full.map((f) => f.split("-")[0]);
+  // The first word as written, so "O'Brien" is "@O-Brien" and not "@O"; a one-letter one is no handle.
+  const first = unique.map((p) => {
+    const word = fullHandle(p.name.trim().split(/\s+/)[0]);
+    return word.length > 1 ? word : "";
+  });
   const out: PersonMention[] = [];
   unique.forEach((person, i) => {
-    const shared = first.some((f, j) => j !== i && f.toLowerCase() === first[i].toLowerCase());
+    const shared = !first[i] || first.some((f, j) => j !== i && f.toLowerCase() === first[i].toLowerCase());
     for (const handle of shared ? [full[i]] : [first[i], full[i]]) {
       const key = handle.toLowerCase();
       if (!handle || used.has(key)) continue;

@@ -34,6 +34,19 @@ describe("personMentions", () => {
   });
 });
 
+describe("personMentions with punctuated names", () => {
+  it("takes the first word as written, and no one-letter handle", () => {
+    expect(handles([{ name: "Sean O'Brien" }, { name: "O'Brien" }, { name: "J. Smith" }, { name: "J.R. Ewing" }])).toEqual([
+      ["Sean", "Sean O'Brien"],
+      ["Sean-O-Brien", "Sean O'Brien"],
+      ["O-Brien", "O'Brien"],
+      ["J-Smith", "J. Smith"],
+      ["J-R", "J.R. Ewing"],
+      ["J-R-Ewing", "J.R. Ewing"],
+    ]);
+  });
+});
+
 describe("mentionsAny", () => {
   it("finds a handle written outside code, in any case", () => {
     expect(mentionsAny("Can @mark look?", ["Mark", "Mark-Smith"])).toBe(true);
