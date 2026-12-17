@@ -1182,7 +1182,7 @@ export const SCENES = {
     alt: 'Share, for a project on Yoke’s test server, with Move to the live server',
     query: 'signedin=1&relay=up&testserver',
     steps: [
-      { text: 'A project shared on the test server says so in Share.', at: '.room-note' },
+      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move to the live server"))' },
       { text: 'Move it to the live server. Everyone you let in keeps their access, with no new link.', at: '.room-note button:text-is("Move to the live server")' },
     ],
     run: async ({ page }) => {
