@@ -521,13 +521,24 @@ impl Threads {
                 }
             };
             if events.is_none() {
-                events = Some(self.load(thread)?);
+                match self.load(thread) {
+                    Ok(loaded) => events = Some(loaded),
+                    Err(e) => {
+                        failed.get_or_insert(e.into());
+                        continue;
+                    }
+                }
             }
             let recorded: HashSet<(&str, &str)> = events
                 .iter()
                 .flatten()
                 .filter_map(|event| match event {
-                    Event::Reply { id, file, .. } => Some((id.as_str(), file.as_str())),
+                    Event::Reply { id, file, .. }
+                    | Event::AgentChat {
+                        reply_to: Some(id),
+                        file: Some(file),
+                        ..
+                    } => Some((id.as_str(), file.as_str())),
                     _ => None,
                 })
                 .collect();
