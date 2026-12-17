@@ -225,6 +225,32 @@ it("says Speak is paused after Escape or Stop, across a rebuild, until a person 
   playback.setSpeakMode(false, rebuilt);
 });
 
+it("says Speak is paused once, not again on a rebuild, and never as a person picks Speak", async () => {
+  const held = "Speak paused. Select Speak to resume.";
+  const said: string[] = [];
+  const mod = await load(), playback = await import("../speech/playback");
+  const live = () => document.querySelector('.visually-hidden[role="status"]');
+  // Each write to the live region: a repeated announcement gains a trailing space, so it counts.
+  let last = "";
+  const watcher = new MutationObserver(() => { const t = live()?.textContent ?? ""; if (t && t !== last) said.push(t.trim()); last = t; });
+  watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+  const before = {}, rebuilt = {};
+  playback.setSpeakMode(true, before);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  playback.setSpeakMode(false, before);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(said.filter(t => t === held)).toHaveLength(1);
+  // A person picks Speak: the composer turns Speak off and on, then reports the pick, in one click.
+  playback.setSpeakMode(false, rebuilt);
+  playback.setSpeakMode(true, rebuilt);
+  playback.speakPicked(); await flush();
+  expect(said.filter(t => t === held)).toHaveLength(1);
+  expect(document.querySelector(".speak-refusal")?.textContent ?? "").not.toContain(held);
+  watcher.disconnect();
+  playback.setSpeakMode(false, rebuilt);
+});
+
 it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");

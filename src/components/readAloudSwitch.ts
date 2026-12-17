@@ -40,7 +40,9 @@ onSpeakMode(active => {
   if (!active) say(null);
   queue.length = 0;
   if (active) { blockedByAi = false; since = Date.now(); watch(); }
-  if (active && blockedByStop) showHeld();
+  // A rebuilt composer draws the notice again, after the click that may be a person picking
+  // Speak (which turns Speak on first, then lifts the hold) has run.
+  if (active) queueMicrotask(() => { if (speakMode && blockedByStop && (!drawn || !isGuestIn(drawn.project))) showHeld(false); });
 });
 // Stop or Escape holds until a person selects Speak; the composer turning Speak off and on
 // again when it is rebuilt doesn't lift it.
@@ -58,13 +60,14 @@ function hold() {
   blockedByStop = true;
   heldDismissed = false;
   clearQueued();
-  showHeld();
+  showHeld(true);
 }
 
-function showHeld() {
+/** Draws the notice; `spoken` the first time, when the hold begins. */
+function showHeld(spoken: boolean) {
   if (notice?.held || heldDismissed) return;
   notice = { fromStatus: false, held: true };
-  announce(HELD_NOTICE);
+  if (spoken) announce(HELD_NOTICE);
   setReplyAudioNotice({ text: HELD_NOTICE, dismiss: () => { heldDismissed = true; say(null); } });
 }
 
