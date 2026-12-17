@@ -82,6 +82,7 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
@@ -920,6 +921,16 @@ if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01ARCI", at, text: "Who has the voice composer?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
+}
+
+// `?mentioned` (with `?people&relay=up&signedin`): Priya, admitted to the first room, @-mentions the
+// signed-in host, Ana, twice; the rail shows a blue mark for each until Ana opens it.
+if (params.has("mentioned") && !thread(seed[0].id).some((e) => e.id === "01MENTION1")) {
+  const at = Date.now() - 5 * 60_000;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record(seed[0].id, { type: "sent", id: "01MENTION1", at, text: "@Ana can you check the pricing copy before Friday?", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION0", at: at + 30_000, text: "The onboarding screens look good to me.", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION2", at: at + 60_000, text: "@Ana the launch date moved, see the new plan.", to: seed[0].id, label: "AD", author: priya });
 }
 
 // `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
