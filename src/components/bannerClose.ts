@@ -39,12 +39,13 @@ export function closeBanner(slot: string, message: string): void {
 
 /** `slot` was seen clear: the next time it has something to say, it shows again. */
 export function forgetBanner(slot: string): void {
-  if (!closed.delete(slot) && !(slot in saved())) return;
+  closed.delete(slot);
+  const { [slot]: was, ...rest } = saved();
+  if (was === undefined) return;
   try {
-    const { [slot]: _, ...rest } = saved();
     localStorage.setItem(STORE, JSON.stringify(rest));
   } catch {
-    /* forgotten in this window */
+    /* forgotten in this window only: after a reload it stays closed until seen clear again */
   }
 }
 

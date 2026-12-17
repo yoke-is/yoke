@@ -319,3 +319,14 @@ describe("pausedStillClosed", () => {
     expect(pausedStillClosed("not json", at("a"))).toBe(false);
   });
 });
+
+describe("the usage warning's key", () => {
+  it("changes when the window resets, and with the calendar month for monthly spend", () => {
+    const at = (resets: number) => acct("claude-default", "Main", null, { meter: { windows: [{ name: "5h", used_percent: 100, resets_at: resets }], plan: null, as_of: NOW, source: "kitchen" } });
+    expect(limitBanner([at(NOW + HOUR)], NOW)!.key).not.toBe(limitBanner([at(NOW + 6 * HOUR)], NOW)!.key);
+    const spend = acct("claude-default", "Main", null, { spend: { used_percent: 100, as_of: NOW } });
+    const jan = Date.UTC(2027, 0, 10) / 1000;
+    expect(limitBanner([spend], jan)!.key).toBe(limitBanner([spend], jan + 7 * 86_400)!.key);
+    expect(limitBanner([spend], jan)!.key).not.toBe(limitBanner([spend], jan + 31 * 86_400)!.key);
+  });
+});

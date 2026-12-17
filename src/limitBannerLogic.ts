@@ -71,8 +71,10 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // Only show one countdown when it belongs to the whole reading. Monthly spend has no known reset.
   const reset = !mixed && Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
   // The chip keeps the highest severity even when the actionable hand-off advice is for Claude.
-  // The reset ends the episode: the same reading after it is a new warning, shown again.
-  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), top.w.resets_at]);
+  // The reset ends the episode: the same reading after it is a new warning, shown again. Monthly
+  // spend has no known reset, so the calendar month stands in for it.
+  const episode = Number.isFinite(top.w.resets_at) ? top.w.resets_at : new Date(nowSec * 1000).toISOString().slice(0, 7);
+  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode]);
   const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
