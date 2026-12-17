@@ -56,6 +56,9 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 /** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
 export const DM_BACKLOG_MAX = 500;
+/** The schema upgrade() brings a room to. Raise it with every change there, so each room upgrades once
+ *  instead of on every wake from hibernation. */
+const SCHEMA = "1";
 /** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
 function backlogClass(type: string): number {
   return type === "yjs" ? 1 : type === DM ? 2 : 0;
@@ -183,6 +186,8 @@ function sealedItem(value: unknown): value is string {
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
   private seq: number;
+  /** The room's tables are known to exist: only destroy() removes them. */
+  private made = false;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -196,7 +201,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
-    if (!this.exists()) return;
+    if (!this.exists() || this.meta("schema") === SCHEMA) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const added: [string, string, string][] = [
       ["invites", "role", `TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}'`],
@@ -230,6 +235,7 @@ export class Room extends DurableObject<RoomEnv> {
       // Rooms whose counts began before direct messages had a class of their own.
       this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
     }
+    this.setMeta("schema", SCHEMA);
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
@@ -254,7 +260,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
   private exists(): boolean {
-    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length > 0;
+    // Asked of the table itself, which reads no row: sqlite_master is scanned whole, and meta() asks
+    // this on every call.
+    if (this.made) return true;
+    try {
+      this.sql.exec("SELECT 1 FROM meta LIMIT 0");
+      return (this.made = true);
+    } catch {
+      return false;
+    }
   }
 
   private meta(k: string): string | undefined {
@@ -286,6 +300,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${EPOCHS_TABLE};
     `);
     this.initBacklog();
+    this.setMeta("schema", SCHEMA);
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -755,6 +770,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    this.made = false;
     this.seq = 0;
     return new Response(null, { status: 204 });
   }
