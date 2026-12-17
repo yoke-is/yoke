@@ -137,7 +137,7 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   const parts: (HTMLElement | null)[] = [];
   crumbs.forEach((c, i) => {
     const last = i === crumbs.length - 1;
-    const b = withContext(button(c.label, c.go, "breadcrumb-back"), controlContext(c.says));
+    const b = withContext(button(c.label, c.go, i ? "breadcrumb-back" : "breadcrumb-back crumb-lead"), controlContext(c.says));
     b.title = c.label;
     if (i) parts.push(sep());
     if (!last) parts.push(b);

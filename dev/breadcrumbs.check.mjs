@@ -94,6 +94,54 @@ try {
       await page.screenshot({ path: join(output, `${role}-${name}.png`) });
       results.push({ role, screen: name, expected, seen });
     }
+    if (role === 'host') {
+      // Clicking crumbs for real: what the bar shows after each press.
+      const read = () => page.evaluate((r) => new Function(`return (${r})()`)(), readBar.toString());
+      const press = async (from, label, expected) => {
+        await page.evaluate(async (from) => {
+          const app = await import('/src/app.ts');
+          app.setMode({ kind: 'view' });
+          app.setView(from.view ?? 'chat');
+          if (from.mode) app.setMode(from.mode);
+        }, from);
+        await page.locator('.page-breadcrumb button', { hasText: label }).first().click();
+        await page.waitForFunction(({ expected, r }) => new Function(`return (${r})()`)() === expected,
+          { expected, r: readBar.toString() }, { timeout: 5000 }).catch(() => {});
+        results.push({ role, screen: `click ${label} from ${JSON.stringify(from)}`, expected, seen: await read() });
+      };
+      await press({ mode: { kind: 'people' } }, projectName, `${projectName}, Build pressed`);
+      await press({ mode: { kind: 'people', person: 'you' } }, projectName, `${projectName}, Build pressed`);
+      await press({ mode: { kind: 'people', person: 'you' } }, 'People', `${projectName} › People`);
+      await press({ view: 'library' }, projectName, `${projectName}, Build pressed`);
+      await press({ view: 'deploy' }, projectName, `${projectName}, Build pressed`);
+      await press({ view: 'shipped' }, 'Shipped', `${projectName} › Shipped, Shipped pressed`);
+      await press({ mode: { kind: 'settings' } }, 'Yoke', `${projectName}, Build pressed`);
+
+      // The narrowest window, a long project name and a long person: the section keeps its word,
+      // and Here/Away and Stop stay inside the window.
+      await page.setViewportSize({ width: 760, height: 600 });
+      for (const [screen, go] of [['narrow deploy', { view: 'deploy' }], ['narrow person', { mode: { kind: 'people', person: 'you' } }]]) {
+        const fit = await page.evaluate(async (go) => {
+          const app = await import('/src/app.ts');
+          app.selectedProject().name = 'A project name long enough to fill the bar on its own';
+          app.setMode({ kind: 'view' });
+          app.setView(go.view ?? 'chat');
+          if (go.mode) app.setMode(go.mode);
+          await new Promise((r) => setTimeout(r, 300));
+          const bar = document.querySelector('header.app-bar');
+          // The layout under test is CSS alone, so a long person's name is written straight in.
+          if (go.mode?.person) bar.querySelector('[aria-current="page"]').textContent = 'Maximiliana Featherstonehaugh-Abernathy of the Very Long Surname';
+          const stop = bar.querySelector('.stop-act').getBoundingClientRect();
+          const crumbs = [...bar.querySelectorAll('.page-breadcrumb button')];
+          // Only the project's name may be cut: the section always, and the page you are on when it's short.
+          const cut = crumbs.slice(1).filter((b) => b.textContent.length <= 24 && b.scrollWidth > b.clientWidth).map((b) => b.textContent);
+          const lead = crumbs[0].getBoundingClientRect().width;
+          return { stopIn: stop.right <= innerWidth && stop.width > 0, overflow: bar.scrollWidth > bar.clientWidth, cut, leadShows: lead >= 30 };
+        }, go);
+        await page.screenshot({ path: join(output, `host-${screen.replace(' ', '-')}.png`), clip: { x: 0, y: 0, width: 760, height: 60 } });
+        results.push({ role, screen, expected: 'fits', seen: fit.stopIn && !fit.overflow && fit.cut.length === 0 && fit.leadShows ? 'fits' : JSON.stringify(fit) });
+      }
+    }
     await page.close();
   }
 } finally {

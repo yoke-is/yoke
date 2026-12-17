@@ -174,10 +174,12 @@ input, select { font: inherit; color: inherit; }
 /* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
-.app-bar .page-breadcrumb > *, .app-bar .page-breadcrumb .breadcrumb-back { min-width: 0; }
-/* Only the project's name shortens in a narrow bar; the section and the page you are on keep their words. */
-.app-bar .page-breadcrumb > :not(:first-child) { flex: none; }
-.app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: none; }
+/* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
+   are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
+   Here/Away and Stop always show. */
+.app-bar .page-breadcrumb > * { flex: none; }
+.app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
+.app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
 .app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
