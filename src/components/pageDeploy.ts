@@ -42,9 +42,10 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       close.textContent = deployed ? "Close without sharing" : "Close";
     }
     const shareFailed = "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again.";
+    const withRetry = (text: string) => deployed ? `${text} ${shareFailed}` : text;
     async function load() {
       if (cancelled) return;
-      if (!connectionsRunning()) { status.textContent = connectionPauseReason("reading preview settings"); return; }
+      if (!connectionsRunning()) { status.textContent = withRetry(connectionPauseReason("reading preview settings")); return; }
       busy = reading = true; controls();
       try {
         const value = await readSite(project.id);
@@ -58,7 +59,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
           h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members, and anyone who used a link from Shipped, can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
           h("p", {}, packLine(value.pack, !!value.live).text));
         status.textContent = !value.local ? "Deploy this project from its host Mac." : deployed ? shareFailed : "";
-      } catch { status.textContent = "Couldn't read preview settings. Refresh to try again."; }
+      } catch { status.textContent = withRetry("Couldn't read preview settings. Refresh to try again."); }
       finally { busy = reading = false; if (!cancelled) controls(); }
     }
     async function act() {

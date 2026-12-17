@@ -94,6 +94,23 @@ it("says closing after a failed share drops the retry, and reopening deploys aga
   button("Close without sharing").click(); await second;
 });
 
+it("keeps the dropped-retry warning when a Refresh after a failed share can't read settings", async () => {
+  let reads = 0;
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") { if (reads++) throw new Error("offline"); return site; }
+    if (cmd === "site_deploy") return { ok: true, url };
+    throw new Error("disk unavailable");
+  });
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  button("Refresh").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't read preview settings"));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry");
+  button("Close without sharing").click(); await done;
+});
+
 it.each(["public", "permissioned"])("redeploys existing %s access through the current room before sharing", async access => {
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, live: url, access } : cmd === "site_deploy" ? { ok: true, url } : event);
   const done = deployPage(project, page);
