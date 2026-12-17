@@ -156,7 +156,7 @@ export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id)
 }
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name.
-const ownHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+export const ownHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by. */

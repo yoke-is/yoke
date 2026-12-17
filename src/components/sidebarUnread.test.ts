@@ -7,9 +7,10 @@ const app = vi.hoisted(() => ({
   selectedProject: () => undefined,
 }));
 vi.mock("../app", () => app);
-const inbox = vi.hoisted(() => ({ talk: new Set<string>(), counts: {} as Record<string, number> }));
+const inbox = vi.hoisted(() => ({ talk: new Set<string>(), counts: {} as Record<string, number>, mentions: {} as Record<string, number> }));
 vi.mock("./inboxView", () => ({
   inboxBadge: () => 0,
+  mentionCount: (p: string) => inbox.mentions[p] ?? 0,
   hasAgentTalk: (p: string) => inbox.talk.has(p),
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
 }));
@@ -22,6 +23,7 @@ beforeEach(() => {
   app.state.role = "host";
   inbox.talk = new Set();
   inbox.counts = {};
+  inbox.mentions = {};
   app.select.mockReset();
 });
 
@@ -49,3 +51,16 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
   expect(order()[0]).toBe("head");
   expect(order()).not.toContain("Inbox");
 });
+
+it("turns a project's row blue while messages there @-mention you unopened, with how many", () => {
+  inbox.mentions = { q: 2 };
+  inbox.counts = { "q:chat": 3 };
+  const rows = [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
+  expect(rows.map((r) => r.classList.contains("mentioned"))).toEqual([false, true]);
+  const badge = rows[1].querySelector(".mention-badge")!;
+  expect([badge.textContent, badge.getAttribute("aria-label")]).toEqual(["@2", "2 messages mention you, not opened yet"]);
+  expect(rows[1].querySelector(".unread-badge")!.textContent).toBe("3");
+  inbox.mentions = { p: 1 };
+  expect(sidebar().querySelector("ul.projects .proj.mentioned .mention-badge")!.textContent).toBe("@");
+});
+
