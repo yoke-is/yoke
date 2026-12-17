@@ -1,0 +1,85 @@
+// python3 scripts/check-ui.py -- node dev/dm.check.mjs OUT_DIR
+// Direct messages: the Inbox lists unread ones and opening one reads it; the person card's
+// Message opens the conversation, which warns before the first send that it can't be recalled;
+// a sent message says Delivered, or Not delivered yet with Send again.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const output = process.argv[2];
+assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
+await mkdir(output, { recursive: true });
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+
+const mockUrl = new URL(process.env.YOKE_MOCK_URL);
+mockUrl.search = 'signedin=1&silent=1&update=none&relay=up&people&dms';
+
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route('**/*', (route) => (new URL(route.request().url()).origin === mockUrl.origin ? route.continue() : route.abort()));
+  await page.goto(mockUrl.href);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => {
+    const { setMode } = await import('/src/app.ts');
+    setMode({ kind: 'inbox' });
+  });
+
+  // The Inbox lists Priya's two unread messages as one conversation, and the sidebar counts it.
+  const section = page.locator('section[aria-label="Direct messages"]');
+  const row = section.locator('.inbox-item');
+  await row.first().waitFor({ timeout: 15_000 });
+  assert.equal(await row.count(), 1);
+  assert.match(await row.innerText(), /Priya Nair/);
+  assert.match(await row.innerText(), /2 new/);
+  await page.screenshot({ path: join(output, `dm-inbox${tag}.png`) });
+
+  // Opening it shows the conversation beside the chat, which reads it: the Inbox empties.
+  await row.click();
+  const panel = page.locator('aside.dm-panel');
+  await panel.waitFor();
+  assert.equal(await panel.locator('h3').innerText(), 'Priya Nair');
+  assert.equal(await panel.locator('.dm-line').count(), 2);
+  assert.ok(await panel.locator('.dm-notice').isVisible(), 'warns before the first send');
+  assert.match(await panel.locator('.dm-notice').innerText(), /can't be recalled/);
+  await page.waitForFunction(async () => {
+    const { inboxBadge } = await import('/src/components/inboxView.ts');
+    return inboxBadge() === 0;
+  }, null, { timeout: 15_000 });
+
+  // A sent message is Delivered once the other Mac has it, and the warning goes.
+  await panel.locator('textarea').fill('Looking now.');
+  await panel.locator('.dm-send').click();
+  // Exact text: "Not delivered yet" also contains "delivered".
+  const first = panel.locator('.dm-line.mine', { hasText: 'Looking now.' }).locator('.dm-status');
+  await first.getByText(/^Delivered$/).waitFor({ timeout: 15_000 });
+  assert.ok(await panel.locator('.dm-notice').isHidden(), 'no warning after the first send');
+
+  // One the other Mac never confirmed offers Send again.
+  await panel.locator('textarea').fill('OFFLINE test');
+  await panel.locator('textarea').press('Enter');
+  const pending = panel.locator('.dm-line.mine', { hasText: 'OFFLINE test' }).locator('.dm-status');
+  await pending.waitFor();
+  assert.match(await pending.innerText(), /Not delivered yet/);
+  assert.ok(await pending.locator('button', { hasText: 'Send again' }).isVisible());
+  assert.equal(await first.innerText(), 'Delivered');
+  await page.screenshot({ path: join(output, `dm-conversation${tag}.png`) });
+
+  // The person card on Priya's chat line offers Message, which opens the same conversation.
+  await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  await page.locator('.person-pill', { hasText: 'Priya Nair' }).first().click();
+  const card = page.locator('.person-card');
+  await card.locator('.person-message').click();
+  await panel.waitFor();
+  assert.equal(await panel.locator('.dm-line').count(), 4);
+  await page.screenshot({ path: join(output, `dm-from-card${tag}.png`) });
+
+  assert.deepEqual(errors, []);
+  console.log('dm check passed');
+} finally {
+  await browser.close();
+}

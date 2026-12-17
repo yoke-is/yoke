@@ -31,6 +31,8 @@ import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
+import { dmPanel } from "./components/dmPanel";
+import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
@@ -194,7 +196,7 @@ function draw(top: HTMLElement[]) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? dmPanel(p) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
@@ -314,6 +316,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startDmPolling();
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") startHosting(loaded);
