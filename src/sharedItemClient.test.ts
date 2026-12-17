@@ -512,3 +512,24 @@ it("loads pictures only from Clerk's image host", async () => {
   expect(policy).toContain("img-src https://img.clerk.com;");
   expect(policy).toContain("default-src 'none'");
 });
+
+it("a mention that matches only by case folding still draws its pill, and an odd kind can't break the page", async () => {
+  snapshot = {
+    ...item,
+    // "ſ" folds to "s" and the Kelvin sign to "k", which lowercasing alone doesn't pair.
+    text: "Ask @ſam and @\u212Aite, then @Odd.",
+    mentions: [{ name: "Sam" }, { name: "Kite", agent: "codex" }, { name: "Odd", agent: '"] x' }],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  // The words read as written; only the avatar's initials are added.
+  const words = document.querySelector("article")!.cloneNode(true) as HTMLElement;
+  for (const face of words.querySelectorAll(".member-avatar")) face.remove();
+  expect(words.textContent).toBe(snapshot.text);
+  expect([...document.querySelectorAll<HTMLElement>(".mention")].map((p) => [p.className, p.textContent])).toEqual([
+    ["mention person-mention", "S@ſam"],
+    ["mention agent-pill", "@\u212Aite"],
+    ["mention agent-pill", "@Odd"],
+  ]);
+  expect(document.querySelectorAll(".agent-pill .kind")).toHaveLength(1);
+});

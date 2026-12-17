@@ -48,7 +48,7 @@ pub struct Snapshot {
     pub title: String,
     pub text: String,
     /// The names the project answers to, from the window. Only those `text` mentions are sealed
-    /// into the link; the link keeps the table so a refresh draws later mentions too.
+    /// into the link; the link keeps the table, so a refresh draws a later mention of a name on it.
     #[serde(skip)]
     pub who: Vec<Mention>,
 }

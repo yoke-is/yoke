@@ -102,7 +102,7 @@ function showText(text, mentions) {
   content.replaceChildren();
   const known = new Map();
   for (const m of Array.isArray(mentions) ? mentions.slice(0, 200) : []) {
-    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(m.name)) continue;
+    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{M}\p{N}_-]{1,64}$/u.test(m.name)) continue;
     known.set(m.name.toLowerCase(), m);
   }
   if (!known.size) {
@@ -115,7 +115,11 @@ function showText(text, mentions) {
   const mention = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@(${names.join('|')})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, 'giu');
   let start = 0;
   for (const match of text.matchAll(mention)) {
-    content.append(text.slice(start, match.index), pill(match[0], known.get(match[1].toLowerCase())));
+    // The pattern matches by case folding, which can pair letters lowercasing doesn't ("ſ" and "s").
+    const m = known.get(match[1].toLowerCase()) ??
+      [...known.values()].find(k => new RegExp(`^(?:${k.name})$`, 'iu').test(match[1]));
+    if (!m) continue;
+    content.append(text.slice(start, match.index), pill(match[0], m));
     start = match.index + match[0].length;
   }
   content.append(text.slice(start));
@@ -125,7 +129,8 @@ function pill(written, m) {
   const span = document.createElement('span');
   if (typeof m.agent === 'string') {
     span.className = 'mention agent-pill';
-    const mark = m.agent && document.querySelector('#kinds')?.content.querySelector(`[data-kind="${m.agent}"]`);
+    const marks = document.querySelector('#kinds')?.content.querySelectorAll('[data-kind]') ?? [];
+    const mark = m.agent && [...marks].find(k => k.dataset.kind === m.agent);
     span.title = mark ? 'Agent on ' + mark.dataset.label : 'Agent';
     if (mark) span.append(mark.cloneNode(true));
   } else {

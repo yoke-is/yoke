@@ -61,7 +61,7 @@ const KINDS: [string, string, string][] = [
   ["grok", "Grok", grok],
 ];
 const kindMarks = KINDS.map(([key, label, svg]) =>
-  `<span class="kind" data-kind="${key}" data-label="${label}">${svg.replace(/<title>[^<]*<\/title>/, "").replace(/ style="[^"]*"/, "")}</span>`).join("");
+  `<span class="kind" data-kind="${key}" data-label="${label}">${svg.replace(/<title>[^<]*<\/title>/, "").replace(/ style="[^"]*"/g, "")}</span>`).join("");
 
 function nonce(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));

@@ -21,8 +21,20 @@ pub struct Mention {
     pub photo: Option<String>,
 }
 
+/// A character a name can hold, as the page reads one: a letter, a mark (a vowel sign in
+/// Devanagari), a digit, `_` or `-`.
 fn name_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '-'
+    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    word_char(c)
+        || c == '-'
+        || MARK
+            .get_or_init(|| regex::Regex::new(r"^\p{M}$").unwrap())
+            .is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// What carries a word on either side of a mention, as on the page.
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// The window's table, as the Mac keeps it: names a mention can hold, agents of a kind the page
@@ -70,7 +82,7 @@ fn mentions(text: &str, name: &str) -> bool {
         }
         if at > 0 && {
             let before = chars[at - 1];
-            name_char(before) || matches!(before, '@' | '/' | '.')
+            word_char(before) || matches!(before, '@' | '/' | '.' | '-')
         } {
             continue;
         }
@@ -84,11 +96,8 @@ fn mentions(text: &str, name: &str) -> bool {
             continue;
         }
         let next = chars.get(end).copied();
-        let goes_on = next.is_some_and(|n| name_char(n) || n == '/')
-            || (next == Some('.')
-                && chars
-                    .get(end + 1)
-                    .is_some_and(|&n| name_char(n) && n != '-'));
+        let goes_on = next.is_some_and(|n| word_char(n) || matches!(n, '-' | '/'))
+            || (next == Some('.') && chars.get(end + 1).is_some_and(|&n| word_char(n)));
         if !goes_on {
             return true;
         }
@@ -144,6 +153,7 @@ mod tests {
         assert!(!mentions("@Marked", "Mark"));
         assert!(!mentions("@Mark-Smith", "Mark"));
         assert!(mentions("@Mark-Smith", "Mark-Smith"));
+        assert!(mentions("नमस्ते @प्रिया!", "प्रिया"));
     }
 
     #[test]
@@ -155,6 +165,7 @@ mod tests {
             person("Mary", Some("https://img.clerk.com/mary")),
             person("Eve", Some("https://evil.example/eve")),
             person("Has space", None),
+            person("प्रिया", None),
             person("", None),
             person(&"x".repeat(65), None),
             // An agent carries no photo.
@@ -177,6 +188,7 @@ mod tests {
                     Some("https://img.clerk.com/mary?width=192&height=192&fit=crop")
                 ),
                 person("Eve", None),
+                person("प्रिया", None),
                 agent("Kite", "codex"),
             ]
         );
