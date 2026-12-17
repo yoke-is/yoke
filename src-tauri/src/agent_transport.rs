@@ -41,16 +41,16 @@ impl Message {
         }
     }
 
-    /// What goes with a post to the agent thread: its origin, the thread so far and how to
-    /// answer, or `None` for a one-shot request.
-    pub(crate) fn thread_context(&self) -> Option<String> {
+    /// What goes with a post to the agent thread: its origin, the thread so far and `answer` (how
+    /// to answer it), or `None` for a one-shot request.
+    pub(crate) fn thread_context(&self, answer: &str) -> Option<String> {
         let history = self.history.as_deref()?;
         let earlier = if history.trim().is_empty() {
             "This is the first post in the thread.".to_string()
         } else {
             format!("The thread so far, oldest first:\n{history}")
         };
-        Some(format!("{} {earlier}\nAnswer in the reply file below, even if only briefly: your answer goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
+        Some(format!("{} {earlier}\n{answer} Answer even if only briefly: your answer goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
 }
 
@@ -124,7 +124,7 @@ impl Transport for Ssh<'_> {
             return crate::session_inbox::leave_request(self.bridge, target, message)
                 .map(|()| None);
         }
-        let context = message.thread_context().unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
+        let context = message.thread_context("Answer in the reply file below.").unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
         let author = Author {
             name: message.from.name.clone(),
             role: Role::Agent,
