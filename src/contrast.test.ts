@@ -124,14 +124,18 @@ describe("text contrast", () => {
     expect(given.filter((value) => contrast(value, "var(--white)") < 4.5)).toEqual([]);
   });
 
-  // An agent's status mark is an 8px dot or an icon, so it needs 3:1 (WCAG 1.4.11) on every row
-  // surface it sits on, the selected row's included.
+  // An agent's status mark is an icon or an 8px dot, so WCAG 1.4.11 asks 3:1 of it on every
+  // surface it sits on (the agent row, its hover and selection, the app bar, a chat bubble).
   for (const status of ["green", "red"]) {
-    it(`the ${status} agent mark is at least 3:1 on every row surface`, () => {
-      const mark = prop(square(`.agent.mark-${status} .kind, .live-name.mark-${status} .kind, .app-bar .concierge-mark.mark-${status} .kind`), "color");
-      expect(mark).toBeTruthy();
-      for (const surface of ["--white", "--side", "--side-hover", "--side-sel"]) {
-        expect(contrast(mark!, `var(${surface})`), surface).toBeGreaterThanOrEqual(3);
+    it(`the ${status} agent mark is at least 3:1 on the surfaces it sits on`, () => {
+      const mark = new RegExp(`\\.agent\\.mark-${status} \\.kind[^{]*\\{\\s*color:\\s*([^;]+);`).exec(css)?.[1].trim();
+      expect(mark, `the .agent.mark-${status} .kind rule in agents.css`).toBeTruthy();
+      const pill = new RegExp(`\\.msg \\.agent-pill\\.mark-${status}\\s*\\{\\s*--agent-status:\\s*([^;]+);`).exec(
+        readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8"),
+      )?.[1].trim();
+      expect(pill, `the chat pill's ${status} mark in agentReference.css`).toBe(mark);
+      for (const surface of ["var(--white)", "var(--side)", "var(--side-hover)", "var(--side-sel)", BUBBLE]) {
+        expect(contrast(mark!, surface), surface).toBeGreaterThanOrEqual(3);
       }
     });
   }
