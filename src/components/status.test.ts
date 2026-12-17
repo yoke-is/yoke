@@ -2,7 +2,8 @@
 import { expect, it, vi } from "vitest";
 
 vi.mock("../app", () => ({ refreshProject: vi.fn(), render: vi.fn(), state: { status: new Map() } }));
-const { unreachableBanner } = await import("./status");
+const { unreachableBanner, unreachableProblem } = await import("./status");
+const { state } = (await import("../app")) as unknown as { state: { status: Map<string, unknown> } };
 const { resetClosedBanners } = await import("./bannerClose");
 
 const p = { id: "p", name: "Box", folder: "/w", kitchen: { host: "box", name: "chef" } } as Parameters<typeof unreachableBanner>[0];
@@ -27,5 +28,22 @@ it("closes with its x until the error changes, while local storage can't be writ
   } finally {
     setItem.mockRestore();
     resetClosedBanners();
+  }
+});
+
+it("shows a closed notice again when the host is reached and then lost again", () => {
+  const e = { kind: "unreachable" as const, message: "can't reach box: timed out" };
+  try {
+    unreachableBanner(p, e)!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    state.status.set("p", "loading");
+    unreachableProblem(p);
+    expect(unreachableBanner(p, e), "not seen reachable yet").toBeNull();
+    state.status.set("p", { kitchen_id: "k", agents: [] });
+    unreachableProblem(p);
+    expect(unreachableBanner(p, e), "lost again after it was reached").not.toBeNull();
+  } finally {
+    state.status.clear();
+    resetClosedBanners();
+    localStorage.removeItem("yoke.dismissed-banners");
   }
 });

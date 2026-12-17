@@ -43,6 +43,26 @@ describe("guest banner", () => {
     expect(guestBanner()?.textContent).toContain("Can't reach the project");
     stored.delete("yoke.dismissed-banners");
   });
+
+  it("shows a closed notice again when the host goes offline again after coming back", () => {
+    // All clear first: what the test above closed in this window is forgotten.
+    app.state.joined = view({ admitted: true, host_online: true });
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: true });
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false });
+    expect(guestBanner()?.textContent).toContain("Host offline");
+    app.state.joined = view({ admitted: true, connected: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    app.state.joined = view({ admitted: true, host_online: true });
+    guestBanner();
+    app.state.joined = view({ admitted: true, connected: false });
+    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    stored.delete("yoke.dismissed-banners");
+  });
 });
 
 describe("welcome", () => {

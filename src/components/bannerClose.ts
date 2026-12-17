@@ -37,6 +37,17 @@ export function closeBanner(slot: string, message: string): void {
   }
 }
 
+/** `slot` was seen clear: the next time it has something to say, it shows again. */
+export function forgetBanner(slot: string): void {
+  if (!closed.delete(slot) && !(slot in saved())) return;
+  try {
+    const { [slot]: _, ...rest } = saved();
+    localStorage.setItem(STORE, JSON.stringify(rest));
+  } catch {
+    /* forgotten in this window */
+  }
+}
+
 /** The x that closes `slot` while it shows `message`. */
 export function closeControl(slot: string, message: string, label: string): HTMLButtonElement {
   return iconButton(X, label, () => {

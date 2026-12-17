@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { beginAccountsRead } from "../accounts";
 import { keepingFocus } from "../dom";
 
-const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; kitchen: { host: string; name: string } }[] }));
+const state = vi.hoisted(() => ({ role: "host" as string, loaded: false, status: new Map<string, unknown>(), projects: [] as { id: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
 const setMode = vi.hoisted(() => vi.fn());
 const focusSettingsSection = vi.hoisted(() => vi.fn());
@@ -518,6 +518,52 @@ describe("closing the limit banners", () => {
       expect(closed.querySelector('[aria-label="Close paused-agents warning"]')).toBeNull();
     } finally {
       state.status.clear();
+      forget();
+    }
+  });
+
+  it("shows a closed usage warning again after its window resets and fills again", () => {
+    state.role = "host";
+    forget();
+    try {
+      setLimitAccounts([reading(100)]);
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      expect(limitBar(NOW * 1000)).toBeNull();
+      const next = reading(100);
+      next.meter.windows[0].resets_at = NOW + 3600 + 5 * 3600;
+      setLimitAccounts([next]);
+      expect(chip(limitBar(NOW * 1000)!), "the next window at its limit").not.toBeNull();
+    } finally {
+      forget();
+    }
+  });
+
+  it("shows a closed paused warning again when agents pause again after all were seen running", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main]);
+    const paused = { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] };
+    const text = () => limitBar(NOW * 1000)?.textContent ?? "";
+    state.projects = [{ id: "p1", kitchen: { host: "local", name: "k" } }];
+    state.loaded = true;
+    state.status.set("p1", paused);
+    try {
+      limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      // A reload reads statuses again: until its agents are read the warning stays closed.
+      for (const reading of ["preparing", "loading", { kind: "unreachable", message: "can't reach box" }]) {
+        state.status.set("p1", reading);
+        expect(text(), JSON.stringify(reading)).not.toContain("Agents paused");
+      }
+      state.status.set("p1", paused);
+      expect(text(), "still the same pause").not.toContain("hit its limit");
+      state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "idle", active: null }] });
+      limitBar(NOW * 1000);
+      state.status.set("p1", paused);
+      expect(text(), "a new pause").toContain("hit its limit");
+    } finally {
+      state.status.clear();
+      state.projects = [];
+      state.loaded = false;
       forget();
     }
   });
