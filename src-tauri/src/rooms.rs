@@ -1599,6 +1599,8 @@ mod tests {
             id: "m1".into(),
             title: "A message".into(),
             text: "Only this message".into(),
+
+            more: Default::default(),
         };
         let link = Shares::new(d.path().into())
             .create(
@@ -1747,12 +1749,16 @@ mod tests {
             id: task.id.clone(),
             title: "One task".into(),
             text: "First task sample.".into(),
+
+            more: Default::default(),
         };
         let mut message = Snapshot {
             kind: reply.kind,
             id: reply.id.clone(),
             title: "One reply".into(),
             text: "Members-only reply sample.".into(),
+
+            more: Default::default(),
         };
         let public = shares
             .create(
@@ -1968,12 +1974,16 @@ mod tests {
             id: task.id.clone(),
             title: "One shared task".into(),
             text: "Anyone with this link can read this staging task.".into(),
+
+            more: Default::default(),
         };
         let reply_snapshot = Snapshot {
             kind: reply.kind,
             id: reply.id.clone(),
             title: "One members-only reply".into(),
             text: "Only admitted project members can read this staging reply.".into(),
+
+            more: Default::default(),
         };
         let public = shares
             .create(
