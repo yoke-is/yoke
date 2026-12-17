@@ -42,7 +42,8 @@ export function blogSettingsSection(call: Call): HTMLElement {
   async function draw() {
     let blogs: Blog[] = [];
     try {
-      blogs = await call<Blog[]>("blog_list");
+      const read = await call<Blog[] | null>("blog_list");
+      blogs = Array.isArray(read) ? read : [];
     } catch (e) {
       status.textContent = msg(e);
     }
