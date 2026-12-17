@@ -1,11 +1,32 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
-import { createVoiceComposer } from "./composer";
+import { createVoiceComposer as makeComposer } from "./composer";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
+import { setRepliesMuted } from "../speech/playback";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// A composer runs a ticker until it is destroyed. One a test leaves running fires after the test
+// environment is gone and renders into a missing document, which fails the whole run, so every
+// composer made here is destroyed after its test.
+const alive = new Set<ReturnType<typeof makeComposer>>();
+const createVoiceComposer: typeof makeComposer = (...args) => {
+  const vc = makeComposer(...args);
+  const destroy = vc.destroy.bind(vc);
+  vc.destroy = () => {
+    alive.delete(vc);
+    destroy();
+  };
+  alive.add(vc);
+  return vc;
+};
+afterEach(() => {
+  for (const vc of [...alive]) vc.destroy();
+  // The reply-audio mute is shared by every composer; each test starts unmuted.
+  setRepliesMuted(false);
+});
 
 /** The event shape of yoke-07q: about seven seconds of unbroken speech, so the VAD closes no
  *  segment, then a pause. Interim decodes arrive every ~0.9 s while the speaker talks. */
@@ -650,5 +671,17 @@ describe("reply audio mute", () => {
   it("Speak's tooltip says replies read aloud use credits, muted too", async () => {
     const { vc } = await mount("speak");
     expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title).toBe(SPEAK_TIP);
+  });
+});
+
+describe("cleanup between tests", () => {
+  let left: ReturnType<typeof makeComposer> | undefined;
+  it("leaves a composer running", async () => {
+    left = (await mount("speak")).vc;
+    expect(left.el.isConnected).toBe(true);
+  });
+  it("finds the composer the last test left destroyed, so its ticker can't outlive the file", () => {
+    expect(alive.size).toBe(0);
+    expect(left!.el.isConnected).toBe(false);
   });
 });
