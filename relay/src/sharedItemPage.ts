@@ -130,12 +130,25 @@ window.addEventListener('load', async () => {
     const channel = new BroadcastChannel('yoke-item-share:${channel}');
     let answered = false;
     let late;
-    channel.addEventListener('message', (event) => {
+    channel.addEventListener('message', async (event) => {
+      // Kept open after the hand-off, this tab gives the item tab a fresh session token each time it
+      // asks, so a reply written minutes later still posts. Clerk renews the session here.
+      const ask = event.data?.ask;
+      if (answered && typeof ask === 'string' && ask.length <= 64) {
+        try {
+          const fresh = await window.Clerk.session?.getToken();
+          if (fresh) channel.postMessage({ ask, fresh });
+        } catch {}
+        return;
+      }
       const done = event.data?.done;
       if (!done || typeof done !== 'object' || answered) return;
       answered = true;
       clearTimeout(late);
-      channel.close();
+      window.addEventListener('pagehide', () => {
+        channel.postMessage({ gone: true });
+        channel.close();
+      }, { once: true });
       document.querySelector('h1').textContent = 'Signed in';
       const nav = document.querySelector('nav');
       for (const link of destinations(done, webApp)) {

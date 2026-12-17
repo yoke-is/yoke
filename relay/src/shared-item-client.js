@@ -207,6 +207,9 @@ function offerApp(target) {
 }
 
 let signIn = null;
+/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
+ *  a fresh session token when asked, since each one lasts only about a minute. */
+let refresher = null;
 /** The signed-in member's session, which posts their replies; none for anyone else. */
 let session = null;
 /** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
@@ -242,11 +245,50 @@ function signInHref(key) {
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
       channel.postMessage({ done: { links, note: status.textContent } });
-      channel.close();
+      refresher?.close();
+      refresher = channel;
+    });
+    channel.addEventListener('message', event => {
+      if (event.data?.gone === true && refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
+}
+
+/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
+ *  is taken as it is: the relay's answer says whether it still holds. */
+function lastsAnother(token, seconds) {
+  try {
+    const { exp } = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
+  } catch {
+    return true;
+  }
+}
+
+/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
+function freshSession(wait = 5000) {
+  const channel = refresher;
+  if (!channel) return Promise.resolve(null);
+  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+  return new Promise(resolve => {
+    const finish = token => {
+      clearTimeout(timer);
+      channel.removeEventListener('message', heard);
+      resolve(token);
+    };
+    const heard = event => {
+      if (event.data?.gone === true) finish(null);
+      else if (event.data?.ask === ask && typeof event.data.fresh === 'string' && event.data.fresh) finish(event.data.fresh);
+    };
+    const timer = setTimeout(() => finish(null), wait);
+    channel.addEventListener('message', heard);
+    channel.postMessage({ ask });
+  });
 }
 
 function offerSignIn(key, required) {
@@ -311,6 +353,7 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
+    if (!lastsAnother(session, 30)) session = (await freshSession()) ?? session;
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     const response = await fetch(main.dataset.item + '/reply', {
