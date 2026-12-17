@@ -79,6 +79,27 @@ try {
   await page.screenshot({ path: join(output, `dm-from-card${tag}.png`) });
 
   assert.deepEqual(errors, []);
+
+  // A window that only joined someone's project has no Inbox: its sidebar has Direct messages,
+  // counting the unread conversation, and opens it.
+  const guestUrl = new URL(mockUrl);
+  guestUrl.search = 'signedin=1&silent=1&update=none&relay=up&mode=guest&dms';
+  const guest = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, colorScheme: 'light' });
+  guest.on('pageerror', (error) => errors.push(error.message));
+  await guest.route('**/*', (route) => (new URL(route.request().url()).origin === mockUrl.origin ? route.continue() : route.abort()));
+  await guest.goto(guestUrl.href);
+  await guest.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const dmRow = guest.locator('nav.side button', { hasText: 'Direct messages' });
+  await dmRow.waitFor({ timeout: 15_000 });
+  assert.equal(await dmRow.locator('.inbox-badge').innerText(), '1');
+  await guest.screenshot({ path: join(output, `dm-guest-row${tag}.png`) });
+  await dmRow.click();
+  const guestPanel = guest.locator('aside.dm-panel');
+  await guestPanel.waitFor();
+  assert.equal(await guestPanel.locator('h3').innerText(), 'DROdio');
+  await dmRow.locator('.inbox-badge').waitFor({ state: 'detached', timeout: 15_000 });
+  await guest.screenshot({ path: join(output, `dm-guest-open${tag}.png`) });
+  assert.deepEqual(errors, []);
   console.log('dm check passed');
 } finally {
   await browser.close();

@@ -5,8 +5,10 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Inbox, Library, Plus, Users } from "lucide";
+import { Inbox, Library, MessageCircle, Plus, Users } from "lucide";
 import { inboxBadge, unreadCount } from "./inboxView";
+import { dmLists, openDm } from "../dm";
+import { guestDmPick } from "../dmLogic";
 import { handsButton } from "./hands";
 import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
@@ -74,6 +76,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     img(logoUrl, "lockup", "Yoke"),
     // What waits on you comes first, above the projects.
     inboxRow(navigate),
+    guestDmRow(navigate),
     h(
       "div",
       { class: "side-head" },
@@ -125,6 +128,21 @@ function inboxRow(navigate: Navigate): HTMLElement | null {
   const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
+}
+
+/** For a window that only joined someone's project, which has no Inbox: its direct messages,
+ *  with how many conversations wait unread. It opens the newest unread one, or the newest. */
+function guestDmRow(navigate: Navigate): HTMLElement | null {
+  if (state.role !== "guest") return null;
+  const pick = guestDmPick(dmLists);
+  if (!pick) return null;
+  const n = pick.unread;
+  const row = button([icon(MessageCircle), "Direct messages", n ? h("span", { class: "inbox-badge", "aria-label": `${n} unread` }, String(n)) : null], () => navigate(() => {
+    setMode({ kind: "view" });
+    select(pick.project);
+    openDm(pick.project, pick.with);
+  }), "add");
+  return withContext(row, controlContext("Open your direct messages with people in this project"));
 }
 
 /** Opens who's who: each person in the host's projects, what they can do, and their agents. */

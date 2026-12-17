@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deliveryOf, firstSend, mayWrite, readUpTo, unreadDms, type DmList, type DmMessage } from "./dmLogic";
+import { deliveryOf, firstSend, guestDmPick, mayWrite, readUpTo, unreadDms, type DmList, type DmMessage } from "./dmLogic";
 
 const msg = (from: string, when: number, delivered = false): DmMessage => ({ id: `dm-${from}-${when}`, from, to: from === "me" ? "ann" : "me", text: `from ${from} at ${when}`, at: when, delivered, when });
 
@@ -39,5 +39,20 @@ describe("direct messages", () => {
     ]);
     const items = unreadDms(lists, [{ id: "p1", name: "One" }, { id: "p2", name: "Two" }, { id: "p3", name: "Three" }], (p, m) => `${m}@${p}`);
     expect(items.map((i) => [i.projectName, i.who, i.unread])).toEqual([["Two", "cy@p2", 1], ["One", "ann@p1", 2]]);
+  });
+
+  it("opens the newest unread conversation for a window with no Inbox, else the newest", () => {
+    expect(guestDmPick(new Map())).toBeNull();
+    const lists = new Map<string, DmList>([["p", { me: "me", conversations: [
+      { with: "new", last: msg("me", 9, true), unread: 0 },
+      { with: "old-unread", last: msg("old-unread", 3), unread: 1 },
+      { with: "newer-unread", last: msg("newer-unread", 5), unread: 2 },
+    ] }]]);
+    expect(guestDmPick(lists)).toEqual({ project: "p", with: "newer-unread", unread: 2 });
+    const read = new Map<string, DmList>([["p", { me: "me", conversations: [
+      { with: "a", last: msg("a", 3), unread: 0 },
+      { with: "b", last: msg("b", 7), unread: 0 },
+    ] }]]);
+    expect(guestDmPick(read)).toEqual({ project: "p", with: "b", unread: 0 });
   });
 });

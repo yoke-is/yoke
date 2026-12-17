@@ -5,7 +5,7 @@ import { chat } from "./chat";
 import { sameList, type DmList, type DmThread } from "./dmLogic";
 import type { Project } from "./logic";
 import { isGuestIn } from "./role";
-import { isShared, roomMembers } from "./room";
+import { roomMembers } from "./room";
 
 const POLL_MS = 5000;
 
@@ -40,10 +40,15 @@ export function closeDm(): void {
   render();
 }
 
-/** Projects whose people can write to each other: one shared from here, or one this Mac joined. */
+/** Every project: one never shared answers with an error, and so lists nothing. Not only the ones
+ *  whose room this window has read, which may not be any yet after launch. */
 function dmProjects(): Project[] {
-  return state.projects.filter((p) => isGuestIn(p.id) || isShared(p.id));
+  return state.projects;
 }
+
+/** What dm_conversations says for a project with no one to write to (lib.rs, dm.rs): its list goes.
+ *  Any other failure may pass, so the last list stays. */
+const NOBODY = ["This project isn't shared with anyone.", "Wait for the host to let you in first."];
 
 async function readList(id: string): Promise<void> {
   try {
@@ -51,9 +56,8 @@ async function readList(id: string): Promise<void> {
     if (sameList(dmLists.get(id), list)) return;
     dmLists.set(id, list);
     render();
-  } catch {
-    // Not shared after all, or not let in yet: nothing to list.
-    if (dmLists.delete(id)) render();
+  } catch (e) {
+    if (NOBODY.includes((e as { message?: string }).message ?? "") && dmLists.delete(id)) render();
   }
 }
 
@@ -83,9 +87,18 @@ export async function refreshDms(): Promise<void> {
   await readThread();
 }
 
+let polling = false;
+
+/** Read every few seconds; a slow read is never stacked on. These are reads of this Mac's own
+ *  files, which Stop allows (stop.rs), so they go on while everything is stopped. */
 export function startDmPolling(): void {
-  void refreshDms();
-  setInterval(() => void refreshDms(), POLL_MS);
+  const tick = () => {
+    if (polling) return;
+    polling = true;
+    void refreshDms().finally(() => { polling = false; });
+  };
+  tick();
+  setInterval(tick, POLL_MS);
 }
 
 /** Send `text` to the open conversation's other person. Resolves with an error sentence, or null. */
@@ -113,16 +126,18 @@ export async function resendDm(message: string): Promise<string | null> {
   return null;
 }
 
-/** This person has seen the open conversation up to `at` (a message's `when`). */
-export async function markDmRead(at: number): Promise<void> {
-  if (!open) return;
+/** This person has seen the open conversation up to `at` (a message's `when`); false when that
+ *  couldn't be saved, so it is tried again. */
+export async function markDmRead(at: number): Promise<boolean> {
+  if (!open) return false;
   const { project, with: other } = open;
   try {
     await call("dm_read", { id: project, with: other, at });
   } catch {
-    return;
+    return false;
   }
   await readList(project);
+  return true;
 }
 
 /** Who a member id is in project `p`, as this Mac knows them. */

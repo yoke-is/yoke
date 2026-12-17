@@ -32,7 +32,8 @@
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
-//                       haven't read; a message you send with OFFLINE in it stays not delivered
+//                       haven't read; a message you send with OFFLINE in it stays not delivered.
+//                       With mode=guest, the host wrote Sam one instead
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
@@ -197,7 +198,11 @@ const peopleDemo = params.has("people");
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
-if (params.has("dms")) {
+if (params.has("dms") && params.get("mode") === "guest") {
+  // An invited person's window: the host wrote to Sam.
+  const t = Date.now() - 20 * 60_000;
+  mockDms.set("01SEEDLOCAL", new Map([["host-me", [{ id: "dm-h1", from: "host-me", to: "user_sam", text: "Thanks for joining. Ping me here if anything's unclear.", at: t, delivered: true, when: t }]]]));
+} else if (params.has("dms")) {
   const t = Date.now() - 20 * 60_000;
   mockDms.set("01SEEDLOCAL", new Map([["m0", [
     { id: "dm-1", from: "m0", to: "host-me", text: "Quick one before standup: can you look at the onboarding copy?", at: t, delivered: true, when: t },
@@ -585,7 +590,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));

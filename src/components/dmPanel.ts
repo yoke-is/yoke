@@ -19,7 +19,15 @@ interface Drawn {
   error: HTMLElement;
   /** What was marked read, so a redraw doesn't mark it again. */
   read: number;
+  /** A mark that is on its way. */
+  reading: boolean;
   sending: boolean;
+  /** How many messages were drawn: more scrolls to the newest. */
+  count: number;
+  /** The name drawn in the head, placeholder and labels. */
+  name: string;
+  /** The error shown came from reading the conversation, not from a send. */
+  readError: boolean;
 }
 
 let drawn: Drawn | null = null;
@@ -40,9 +48,19 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
     status ? h("div", { class: `dm-status muted${m.delivered ? "" : " pending"}` }, status, again ? " · " : null, again) : null);
 }
 
-function showError(d: Drawn, e: string | null) {
+function showError(d: Drawn, e: string | null, fromRead = false) {
   d.error.textContent = e ?? "";
   d.error.hidden = !e;
+  d.readError = !!e && fromRead;
+}
+
+function nameIt(d: Drawn, name: string) {
+  if (d.name === name) return;
+  d.name = name;
+  d.panel.querySelector(".side-panel-head h3")!.textContent = name;
+  d.panel.setAttribute("aria-label", `Conversation with ${name}`);
+  d.box.placeholder = `Message ${name}`;
+  d.box.setAttribute("aria-label", `Message to ${name}`);
 }
 
 function make(p: Project, other: string, name: string): Drawn {
@@ -51,7 +69,7 @@ function make(p: Project, other: string, name: string): Drawn {
   const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, sending: false };
+  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -87,21 +105,34 @@ export function dmPanel(p: Project): HTMLElement | null {
   const name = dmName(p.id, other);
   if (drawn?.key !== `${p.id}|${other}`) drawn = make(p, other, name);
   const d = drawn;
+  nameIt(d, name);
   const t = openThread();
   const me = t?.got?.me ?? null;
   const messages = t?.got?.messages ?? [];
   d.notice.hidden = !firstSend(messages, me);
-  if (t?.error && !t.got) showError(d, t.error);
+  // A failed read shows until a read works; a send's error stays until the next send.
+  if (t?.error && !t.got) showError(d, t.error, true);
+  else if (d.readError) showError(d, null);
   d.list.replaceChildren(...(messages.length
     ? messages.map((m) => line(m, me, name, d))
     : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
-  queueMicrotask(() => { d.list.parentElement!.scrollTop = d.list.parentElement!.scrollHeight; });
+  // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.
+  if (messages.length !== d.count) {
+    d.count = messages.length;
+    queueMicrotask(() => {
+      const body = d.list.parentElement;
+      if (body) body.scrollTop = body.scrollHeight;
+    });
+  }
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
-  const upTo = visible ? readUpTo(messages, me, d.read) : null;
+  const upTo = visible && !d.reading ? readUpTo(messages, me, d.read) : null;
   if (upTo !== null) {
-    d.read = upTo;
-    void markDmRead(upTo);
+    d.reading = true;
+    void markDmRead(upTo).then((ok) => {
+      d.reading = false;
+      if (ok) d.read = Math.max(d.read, upTo);
+    });
   }
   return d.panel;
 }
