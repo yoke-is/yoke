@@ -6,6 +6,7 @@
 //! relay authenticated, and the name is the host's own record of that member.
 //! The host checks membership and role before sending a message or carrying out a room action.
 
+use crate::arci_lists::Entry;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -507,7 +508,7 @@ pub trait Sous {
     }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
-    fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+    fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
         None
     }
     /// The host's name as Yoke stores it, which Accountable picks are matched by. On the host's
@@ -515,14 +516,17 @@ pub trait Sous {
     fn host_name(&self) -> String {
         String::new()
     }
-    /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
-    /// against `people`, if the task is still as `expect` says.
+    /// Make the member `id`, or with none whoever is called `name`, Accountable for `bead` as
+    /// `by` (no id and an empty name: back to the default), both checked against `choices`, if
+    /// the task is still as `expect` says.
+    #[allow(clippy::too_many_arguments)]
     fn set_accountable(
         &self,
         _bead: &str,
         _name: &str,
+        _id: Option<&str>,
         _by: &str,
-        _people: &[String],
+        _choices: &[Entry],
         _expect: crate::accountable::Expect,
     ) -> Result<crate::accountable::Changed, String> {
         Err("The host's Yoke can't change who is Accountable".into())
@@ -641,6 +645,13 @@ pub enum OwnerAsk {
         /// An Undo's: how many changes the task had after the change it undoes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<usize>,
+        /// The member id of who is picked, so two who share a name are told apart. A guest from
+        /// before ids sends none, and the host goes by `name`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<String>,
+        /// The member id of who the asker's window showed, with `expect`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_member: Option<String>,
     },
     /// Save `after` as the project's `job`, or with none, undo the job's last change, if the
     /// job has had `expect` changes. An Owner's, like every ask but Accountable.
@@ -682,6 +693,11 @@ pub enum Answer {
         /// How many changes the task has had: what an Undo of this change expects.
         #[serde(default)]
         version: usize,
+        /// The member ids of `before` and `after`, for one picked by id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_id: Option<String>,
     },
     /// The project's jobs after an Owner's change.
     Jobs(Box<crate::jobs::View>),
@@ -1398,35 +1414,48 @@ impl HostRoom {
                     name,
                     expect,
                     version,
+                    member: pick,
+                    expect_member,
                 } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
                     let host = sous.host_name();
-                    let people = crate::accountable::people(&host, &self.room.members);
+                    let choices = crate::accountable::choices(&host, &self.room.members);
                     let check = crate::accountable::Expect {
                         shown: expect.as_deref(),
+                        shown_id: expect_member.as_deref(),
                         version: *version,
                     };
-                    let done = sous.set_accountable(bead, name, by, &people, check);
+                    let done =
+                        sous.set_accountable(bead, name, pick.as_deref(), by, &choices, check);
                     // Sent again at the next round even if its hash matches the last one sent:
                     // the asker's window shows its own change until then, and a change back
                     // since must still reach it.
                     if done.is_ok() {
                         self.room.snapshots.remove("beads");
                     }
+                    let name = |e: &Option<Entry>| e.as_ref().map(|e| e.name().to_string());
+                    let id = |e: &Option<Entry>| e.as_ref().and_then(Entry::id).map(str::to_string);
                     let done = done.map(|c| match expect {
                         Some(_) => Answer::AccountableChange {
                             bead: bead.clone(),
-                            before: c.before,
-                            after: c.after,
+                            before: name(&c.before),
+                            after: name(&c.after),
                             version: c.version,
+                            before_id: id(&c.before),
+                            after_id: id(&c.after),
                         },
                         // An older guest reads only the picks, and only those for shared tasks go.
                         None => {
                             // Unreadable, only this task's: that guest takes the map as every pick.
-                            let mut chosen =
-                                sous.accountable().map(|(_, c)| c).unwrap_or_else(|| {
+                            let mut chosen: BTreeMap<String, String> = sous
+                                .accountable()
+                                .map(|(_, c)| c)
+                                .unwrap_or_else(|| {
                                     c.after.iter().map(|a| (bead.clone(), a.clone())).collect()
-                                });
+                                })
+                                .into_iter()
+                                .map(|(b, e)| (b, e.name().to_string()))
+                                .collect();
                             let shared = self.shared.as_ref();
                             chosen.retain(|b, _| shared.is_some_and(|s| s.contains(b)));
                             Answer::Accountable(chosen)
@@ -2420,8 +2449,8 @@ impl HostRoom {
         }
     }
 
-    /// The member `id` was called `old` and is called `new` now. Who is Accountable is kept by
-    /// name, so what the host chose them for is kept under the new one.
+    /// The member `id` was called `old` and is called `new` now: what the host chose them
+    /// Accountable for is kept under the new name.
     fn keep_accountable(&self, id: &str, old: &str, new: &str) {
         let dir = &self.store_dir;
         let kept = crate::store::Store::new(dir.clone())
@@ -2431,7 +2460,7 @@ impl HostRoom {
                 let host = crate::chat::display_name(&c.user_name);
                 let rest = self.room.members.iter().filter(|m| m.id != id);
                 let others = crate::accountable::people(&host, &rest.cloned().collect::<Vec<_>>());
-                crate::accountable::renamed(dir, &self.room.project, old, new, &others)
+                crate::accountable::renamed(dir, &self.room.project, id, old, new, &others)
             });
         if let Err(e) = kept {
             eprintln!("yoke: keeping a renamed member Accountable: {e}");
@@ -2756,7 +2785,7 @@ impl HostRoom {
         &mut self,
         kind: &str,
         value: &serde_json::Value,
-        accountable: Option<&(String, BTreeMap<String, String>)>,
+        accountable: Option<&(String, BTreeMap<String, Entry>)>,
         events: Option<&[Event]>,
     ) -> Option<Frame> {
         let fitted;
@@ -2768,8 +2797,20 @@ impl HostRoom {
             let ids = bead_ids(value);
             let extra = accountable.map(|(host, all)| {
                 let people = crate::accountable::people(host, &self.room.members);
-                let chosen: BTreeMap<_, _> = all.iter().filter(|(b, _)| ids.contains(*b)).collect();
-                let mut a = serde_json::json!({ "host": host, "people": people, "chosen": chosen });
+                let choices = crate::accountable::choices(host, &self.room.members);
+                let picks = all.iter().filter(|(b, _)| ids.contains(*b));
+                // Names for a guest from before ids; each pick's member id, and one choice per
+                // person, for one that tells people who share a name apart.
+                let chosen: BTreeMap<_, _> = picks.clone().map(|(b, e)| (b, e.name())).collect();
+                let chosen_ids: BTreeMap<_, _> =
+                    picks.filter_map(|(b, e)| Some((b, e.id()?))).collect();
+                let mut a = serde_json::json!({
+                    "host": host,
+                    "people": people,
+                    "choices": choices,
+                    "chosen": chosen,
+                    "chosen_ids": chosen_ids,
+                });
                 let defaults = events.map_or_else(BTreeMap::new, |events| {
                     let beads: Vec<crate::beads::Bead> = Vec::deserialize(value)
                         .map_err(|e| eprintln!("yoke: the room's Accountable defaults: {e}"))
@@ -2803,7 +2844,7 @@ impl HostRoom {
                 v["changes"] = changes;
             }
             if let Some(mut a) = extra {
-                for key in ["chosen", "defaults"] {
+                for key in ["chosen", "chosen_ids", "defaults"] {
                     if let Some(of) = a.get_mut(key).and_then(|v| v.as_object_mut()) {
                         of.retain(|b, _| kept.contains(b));
                     }
@@ -2874,7 +2915,7 @@ pub struct Gathered {
     events: Option<Vec<Event>>,
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
-    accountable: Option<(String, BTreeMap<String, String>)>,
+    accountable: Option<(String, BTreeMap<String, Entry>)>,
 }
 
 impl Gathered {
@@ -3120,7 +3161,7 @@ impl Sous for AppSous<'_> {
             .map_err(|e| eprintln!("yoke: whom the room's beads concern: {e}"))
             .ok()
     }
-    fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+    fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
         let chosen = crate::accountable::list(self.bridge.store().dir(), &self.project)
             .map_err(|e| eprintln!("yoke: room Accountable picks: {e}"))
             .ok()?;
@@ -3133,8 +3174,9 @@ impl Sous for AppSous<'_> {
         &self,
         bead: &str,
         name: &str,
+        id: Option<&str>,
         by: &str,
-        people: &[String],
+        choices: &[Entry],
         expect: crate::accountable::Expect,
     ) -> Result<crate::accountable::Changed, String> {
         crate::accountable::set(
@@ -3142,8 +3184,9 @@ impl Sous for AppSous<'_> {
             &self.project,
             bead,
             name,
+            id,
             by,
-            people,
+            choices,
             expect,
         )
         .map_err(|e| e.to_string())
@@ -3546,7 +3589,7 @@ pub(crate) mod tests {
             let dir = self.picks.borrow().clone()?;
             Some(Picks::read(&dir, "P", "Dan".into()).unwrap())
         }
-        fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+        fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
             let dir = self.accountable.borrow().clone()?;
             Some((
                 self.host_name(),
@@ -3560,12 +3603,13 @@ pub(crate) mod tests {
             &self,
             bead: &str,
             name: &str,
+            id: Option<&str>,
             by: &str,
-            people: &[String],
+            choices: &[Entry],
             expect: crate::accountable::Expect,
         ) -> Result<crate::accountable::Changed, String> {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
-            crate::accountable::set(&dir, "P", bead, name, by, people, expect)
+            crate::accountable::set(&dir, "P", bead, name, id, by, choices, expect)
                 .map_err(|e| e.to_string())
         }
         fn set_job(
@@ -5077,10 +5121,23 @@ pub(crate) mod tests {
         };
         store.save_config(&config).unwrap();
         let h = admitted(dir, &FakeSous::default());
-        let people = crate::accountable::people("Pat", &h.room.members);
+        // Kept by name, as picks from before member ids are.
+        let people: Vec<_> = (crate::accountable::people("Pat", &h.room.members).iter())
+            .map(|p| Entry::from(p.as_str()))
+            .collect();
         for (bead, name) in [("demo-1", "Sam"), ("demo-2", "Pat")] {
-            crate::accountable::set(dir, "P", bead, name, "Pat", &people, Default::default())
-                .unwrap();
+            let set = crate::accountable::set;
+            set(
+                dir,
+                "P",
+                bead,
+                name,
+                None,
+                "Pat",
+                &people,
+                Default::default(),
+            )
+            .unwrap();
         }
         h
     }
@@ -5093,7 +5150,7 @@ pub(crate) mod tests {
         h.merge(vec![m]);
         let picks = crate::accountable::list(&h.store_dir, "P").unwrap();
         let log = std::fs::read_to_string(h.store_dir.join(crate::accountable::LOG)).unwrap();
-        let of = |bead: &str| picks[bead].clone();
+        let of = |bead: &str| picks[bead].name().to_string();
         (of("demo-1"), of("demo-2"), log.lines().count())
     }
 

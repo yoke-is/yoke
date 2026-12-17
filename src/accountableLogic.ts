@@ -3,6 +3,8 @@
  *  then from whoever created it when that's a person, then from whoever wrote the chat message the
  *  task was filed from (agents cite it as msg-<id>), then the project's host. */
 
+import { arciName, resolveArci, type ArciEntry } from "./arciPeople";
+
 export interface Member {
   id?: string;
   name: string;
@@ -48,6 +50,57 @@ export function accountablePeople(host: string, members: readonly Member[]): str
   return out;
 }
 
+/** Who may be Accountable, one option each: the host by name, then each admitted Owner or
+ *  Collaborator by id, so two members who share a name are two options (`choices` in
+ *  src-tauri/src/accountable.rs). */
+export function accountableChoices(host: string, members: readonly Member[]): ArciEntry[] {
+  const out: ArciEntry[] = [];
+  if (host.trim()) out.push(host.trim());
+  for (const m of members) {
+    const name = m.name.trim();
+    if (!m.admitted || (m.role ?? "collaborator") === "viewer" || !name) continue;
+    const listed = out.some((e) => (m.id ? typeof e !== "string" && e.id === m.id : typeof e === "string" && nameKey(e) === nameKey(name)));
+    if (!listed) out.push(m.id ? { id: m.id, name } : name);
+  }
+  return out;
+}
+
+/** The option a saved pick shows as in the picker: the member it names by id, or whoever has
+ *  its name (the host first) when only one does; a name two share shows as that name. None
+ *  when it is no one who may be Accountable now, so the picker shows the default. */
+export function chosenOption(pick: ArciEntry | undefined, choices: readonly ArciEntry[], host: string, priorNames?: MemberNames): ArciEntry | undefined {
+  if (pick === undefined || !arciName(pick).trim()) return undefined;
+  const owner = choices.find((c) => typeof c === "string" && nameKey(c) === nameKey(host));
+  const one = resolveArci(pick, choices, priorNames, owner);
+  if (one !== undefined) return one;
+  return typeof pick === "string" && choices.some((c) => nameKey(arciName(c)) === nameKey(pick)) ? pick : undefined;
+}
+
+/** Who may be Accountable as the host's Mac sent them to a guest: one option each, or, from a
+ *  host from before ids, its list of names. */
+export function sentChoices(choices: unknown, people: readonly string[]): ArciEntry[] {
+  if (!Array.isArray(choices)) return [...people];
+  return choices.flatMap((c): ArciEntry[] => {
+    if (typeof c === "string") return [c];
+    const { id, name } = (c ?? {}) as { id?: unknown; name?: unknown };
+    return typeof id === "string" && id && typeof name === "string" ? [{ id, name }] : [];
+  });
+}
+
+/** The host's picks as its Mac sent them to a guest: by name, with the member's id where the
+ *  host sends one. */
+export function sentPicks(chosen: unknown, ids: unknown): Record<string, ArciEntry> {
+  const out: Record<string, ArciEntry> = {};
+  if (!chosen || typeof chosen !== "object" || Array.isArray(chosen)) return out;
+  const idOf = ids && typeof ids === "object" && !Array.isArray(ids) ? (ids as Record<string, unknown>) : {};
+  for (const [bead, name] of Object.entries(chosen)) {
+    if (typeof name !== "string") continue;
+    const id = idOf[bead];
+    out[bead] = typeof id === "string" && id ? { id, name } : name;
+  }
+  return out;
+}
+
 export type AccountableFrom = "chosen" | "epic" | "creator" | "message" | "host";
 
 interface Task {
@@ -67,11 +120,12 @@ function sourceMessages(t: Task): string[] {
   return [...(t.description ?? "").matchAll(/\bmsg-([0-9A-Za-z]+)/g)].map((m) => m[1]);
 }
 
-/** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id. */
+/** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id: a member by
+ *  id with their name, the host (and picks from before ids) by name. */
 export function accountableFor(
   b: Task,
   byId: ReadonlyMap<string, Task>,
-  chosen: Readonly<Record<string, string>>,
+  chosen: Readonly<Record<string, ArciEntry>>,
   people: readonly string[],
   host: string,
   messageAuthor: MessageAuthor = () => null,
@@ -94,10 +148,13 @@ export function accountableFor(
   const seen = new Set<string>();
   const of = (t: Task): AccountablePerson => {
     seen.add(t.id);
-    const pick = person(chosen[t.id]);
+    const entry = chosen[t.id];
+    // Without the room's members, a pick by id is matched by its name, as before ids.
+    const pick = entry === undefined ? undefined : typeof entry === "string" ? person(entry) : person(entry.name, identity ? entry.id : undefined);
     if (pick) return { ...pick, from: "chosen" };
     // A pick of a current name that can't say whom it means (two have it, now or before) still stands.
-    const shared = identity?.members.find((m) => m.admitted && m.role !== "viewer" && nameKey(chosen[t.id]) && nameKey(m.name) === nameKey(chosen[t.id]));
+    const named = typeof entry === "string" ? entry : "";
+    const shared = identity?.members.find((m) => m.admitted && m.role !== "viewer" && nameKey(named) && nameKey(m.name) === nameKey(named));
     if (shared) return { name: shared.name, from: "chosen" };
     const epic = t.parent ? byId.get(t.parent) : undefined;
     if (epic && !seen.has(epic.id)) {

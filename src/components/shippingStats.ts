@@ -3,6 +3,7 @@ import { messageAuthor } from "../chat";
 import { h } from "../dom";
 import { isGuestIn } from "../role";
 import { accountableFor, accountablePeople, type Member } from "../accountableLogic";
+import type { ArciEntry } from "../arciPeople";
 import { readBeadsAnswer, type Bead, type BeadsAnswer } from "../boardLogic";
 import type { Project } from "../logic";
 import { dayKey, level, shippedBy, weeksEnding, type PersonShipped } from "./shippingStatsLogic";
@@ -14,7 +15,7 @@ export interface ShippingData {
   beads: Bead[];
   host: string;
   members: Member[];
-  chosen: Record<string, string>;
+  chosen: Record<string, ArciEntry>;
 }
 type Loaded = { value?: ShippingData; error?: boolean; request: number };
 const projects = new Map<string, Loaded>();
@@ -26,7 +27,7 @@ async function load(p: Project, state: Loaded) {
       call<BeadsAnswer>("beads_list", { id: p.id, known: "" }),
       call<string>("host_name").catch(() => ""),
       call<{ members?: Member[] } | null>("room_view", { id: p.id }).catch(() => null),
-      call<Record<string, string> | null>("accountable_list", { id: p.id }).catch(() => null),
+      call<Record<string, ArciEntry> | null>("accountable_list", { id: p.id }).catch(() => null),
     ]);
     const beads = readBeadsAnswer(answer, null).beads ?? [];
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];

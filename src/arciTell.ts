@@ -2,6 +2,7 @@ import { call, render, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
+import type { ArciEntry } from "./arciPeople";
 import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange } from "./arciNotice";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
@@ -39,7 +40,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
   const [host, room, chosen, lists] = await Promise.all([
     call<string>("host_name").catch(() => ""),
     call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: projectId }).catch(() => null),
-    call<Record<string, string>>("accountable_list", { id: projectId }).catch(() => ({})),
+    call<Record<string, ArciEntry>>("accountable_list", { id: projectId }).catch(() => ({})),
     call<Record<string, ArciLists>>("arci_lists", { id: projectId }).catch(() => ({})),
   ]);
   const byId = new Map(after.map((b) => [b.id, b]));
