@@ -39,6 +39,10 @@ struct Review {
     submitting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry: Option<DispatchRetry>,
+    /// The pool reviewer a held reply's check was sent to; none means the Concierge. A send
+    /// that may have queued a ticket is retried with the same ID, so it goes to the same agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<String>,
 }
 
 impl Review {
@@ -340,6 +344,28 @@ pub(crate) fn reviewer_ready(agent: &AgentState) -> bool {
         && agent.paused.is_none()
 }
 
+/// An orphaned reply has no known author to exclude. Reviewers only answer review tickets, so
+/// any idle one may check it. The Concierge takes the check when no reviewer is free, because
+/// the reply stays hidden until a verdict arrives.
+fn idle_reviewer(bridge: &KitchenBridge, project: &Project) -> Option<String> {
+    available_reviewer(bridge, project, |_| false)
+        .unwrap_or_else(|error| {
+            crate::report::record(&format!(
+                "Reply review: couldn't list reviewers, so the Concierge gets this check: {error}"
+            ));
+            None
+        })
+        .map(|agent| agent.name)
+}
+
+/// Whether the agent is still on the roster. An unreadable roster counts as yes, so a send that
+/// may have queued a ticket isn't repeated to another agent.
+fn still_listed(bridge: &KitchenBridge, project: &Project, name: &str) -> bool {
+    bridge.status(project).map_or(true, |status| {
+        status.agents.iter().any(|agent| agent.name == name)
+    })
+}
+
 fn available_reviewer(
     bridge: &KitchenBridge,
     project: &Project,
@@ -463,6 +489,7 @@ pub(crate) fn check_in_background(
             swept: false,
             submitting: true,
             retry: prior.and_then(|record| record.retry),
+            reviewer: None,
         };
         // An interrupted send can have queued a ticket. Keep its ID for verdict polling.
         store::write_json(&path, &review)?;
@@ -523,6 +550,7 @@ pub(crate) fn allows(
             swept: false,
             submitting: false,
             retry: None,
+            reviewer: None,
         };
         // Persist the fresh ID and reserve the retry before crossing the dispatch boundary.
         store::write_json(&path, &review)?;
@@ -564,7 +592,7 @@ pub(crate) fn allows(
     }
     try_dispatch(bridge, project, || {
         let now = crate::chat::now_ms();
-        let (id, retry) = match store::read_json::<Review>(&path)? {
+        let (id, retry, sent_to) = match store::read_json::<Review>(&path)? {
             Some(review) if review.submitting => {
                 if now.saturating_sub(review.at) < UNCONFIRMED_RETRY_MS {
                     return Err(held());
@@ -578,7 +606,7 @@ pub(crate) fn allows(
                     retry.reported = report_held_reply(bridge, project, source, &hash);
                 }
                 // Reuse the ID so a late verdict for the original send is still usable.
-                (review.id, Some(retry))
+                (review.id, Some(retry), Some(review.reviewer))
             }
             Some(mut review) => {
                 let Some(mut retry) = review.retry else {
@@ -595,13 +623,19 @@ pub(crate) fn allows(
                 if retry.next_attempt > now {
                     return Err(retry_notice(retry, now));
                 }
-                (review.id, Some(retry))
+                // The last send failed outright, so no ticket is queued and any agent may take it.
+                (review.id, Some(retry), None)
             }
-            None => (store::new_id(), None),
+            None => (store::new_id(), None, None),
         };
         if !enabled(bridge) {
             return Ok(true);
         }
+        let reviewer = match sent_to {
+            Some(Some(name)) if still_listed(bridge, project, &name) => Some(name),
+            Some(None) => None,
+            _ => idle_reviewer(bridge, project),
+        };
         let mut review = Review {
             id,
             at: now,
@@ -612,20 +646,13 @@ pub(crate) fn allows(
             swept: false,
             submitting: true,
             retry,
+            reviewer: reviewer.clone(),
         };
         // Until receipt is confirmed, hold the reply and keep polling the same ID.
         store::write_json(&path, &review)?;
-        // An orphaned reply has no known author to exclude. Reviewers only answer review
-        // tickets, so any idle one may check it. The Concierge takes the check only when no
-        // reviewer is free, because the reply stays hidden until a verdict arrives.
-        let reviewer = available_reviewer(bridge, project, |_| false)
-            .ok()
-            .flatten();
         let body = prompt(source, text, &policy, &review.id, &hash, reviewer.is_some());
         let sent = match &reviewer {
-            Some(reviewer) => {
-                bridge.send_review_to(project, &reviewer.name, &review.id, &body, threads)
-            }
+            Some(reviewer) => bridge.send_review_to(project, reviewer, &review.id, &body, threads),
             None => bridge.send_background_review(project, &review.id, &body, threads),
         };
         match sent {
@@ -1414,6 +1441,56 @@ mod failure_tests {
     }
 
     #[test]
+    fn an_unconfirmed_orphan_check_is_resent_to_the_agent_that_may_already_have_it() {
+        for (first, resent, delivery) in [
+            (Some("busy"), "busy", "Write the JSON to the reply file"),
+            (None, "sous", "Return text only."),
+            (Some("gone"), "free", "Write the JSON to the reply file"),
+        ] {
+            let rig = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","queued":0},{"name":"busy","role":"reviewer","state":"busy","queued":1},{"name":"free","role":"reviewer","state":"idle","queued":0}]}"#,
+            );
+            rig.review_replies();
+            let project = rig.project("box", "chef", "/work/chef");
+            let threads = Threads::new(rig.bridge.store().dir());
+            let source = "~/.yoke/replies/msg-orphan.md";
+            let text = "Please finish signing in.";
+            let policy = policy(&rig.bridge).unwrap();
+            let hash = key(&project.id, source, text, &policy);
+            let first_id = store::new_id();
+            let unconfirmed = Review {
+                id: first_id.clone(),
+                at: crate::chat::now_ms().saturating_sub(UNCONFIRMED_RETRY_MS),
+                verdict: None,
+                sent: false,
+                retried: false,
+                project: project.id.clone(),
+                swept: false,
+                submitting: true,
+                retry: None,
+                reviewer: first.map(str::to_owned),
+            };
+            store::write_json(&review_path(&rig.bridge, &hash), &unconfirmed).unwrap();
+
+            assert!(allows(&rig.bridge, &threads, &project, source, text).is_err());
+            let tickets: Vec<_> = rig
+                .calls()
+                .into_iter()
+                .filter(|call| call[0] == "ticket")
+                .collect();
+            assert_eq!(tickets.len(), 1, "{first:?}");
+            assert_eq!(tickets[0][4], resent, "{first:?}");
+            assert!(tickets[0].join(" ").contains(delivery), "{first:?}");
+            let (_, review, _) = record(&rig, &project, source, text);
+            assert_eq!(review.id, first_id);
+            assert_eq!(
+                review.reviewer.as_deref(),
+                (resent != "sous").then_some(resent)
+            );
+        }
+    }
+
+    #[test]
     fn a_confirmed_dispatch_keeps_its_deadline_when_the_reviewer_host_goes_offline() {
         let rig = Rig::new();
         rig.review_replies();
@@ -1964,6 +2041,7 @@ mod failure_tests {
                 swept: false,
                 submitting: false,
                 retry: None,
+                reviewer: None,
             },
         )
         .unwrap();
@@ -2018,6 +2096,7 @@ mod failure_tests {
             swept: false,
             submitting: false,
             retry: None,
+            reviewer: None,
         };
         store::write_json(&path, &review).unwrap();
         aged(&path, 30);
@@ -2051,6 +2130,7 @@ mod failure_tests {
             swept: false,
             submitting: false,
             retry: None,
+            reviewer: None,
         };
         store::write_json(&path, &review).unwrap();
         aged(&path, 30);
@@ -2078,6 +2158,7 @@ mod failure_tests {
             swept: false,
             submitting: false,
             retry: None,
+            reviewer: None,
         };
         for n in 0..KEEP + 2 {
             let path = dir.join(format!("r{n:05}.json"));
@@ -2120,6 +2201,7 @@ mod hands_settlement_tests {
             swept: false,
             submitting: false,
             retry: None,
+            reviewer: None,
         };
         store::write_json(&path, &review).unwrap();
         assert!(!settled(&rig.bridge, "expired").unwrap());
@@ -2595,6 +2677,7 @@ mod objection_tests {
                 at: crate::chat::now_ms(),
                 submitting: false,
                 retry: None,
+                reviewer: None,
                 verdict: Some(Verdict {
                     review_id: "review".into(),
                     candidate_hash: hash,
