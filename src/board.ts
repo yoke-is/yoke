@@ -34,6 +34,7 @@ import {
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  laneSummary,
   summarizeEpic,
   blockedWhy,
   needsYou,
@@ -1204,8 +1205,9 @@ class Board {
     this.filter = model.filter;
     const now = Date.now();
     const working = model.columns.in_progress;
-    // Until the comment times arrive, an age is a guess: the filter waits for them.
-    if (!this.readingAges()) model.columns.in_progress = working.filter((b) => keptByStale(this.moved(b), now, this.staleFilter));
+    // Until the comment times arrive, an age is a guess: the filter waits for them. An epic is
+    // there for its tasks, not its own age, so the filter leaves it.
+    if (!this.readingAges()) model.columns.in_progress = working.filter((b) => isEpic(b) || keptByStale(this.moved(b), now, this.staleFilter));
     this.staleHidden = working.length - model.columns.in_progress.length;
     this.drawnStale = this.staleKey(known, now);
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
@@ -1230,17 +1232,17 @@ class Board {
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
             const all = model.columns[key];
-            const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
+            const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
-              h("h3", {}, title, h("span", {}, String(all.length))),
+              h("h3", {}, title, h("span", {}, count)),
               key === "backlog" ? this.claimable(all, byId) : null,
               h(
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
-                all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
+                hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
                 key === "in_progress" && this.staleHidden ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
                 all.length === 0 && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
@@ -1292,7 +1294,7 @@ class Board {
   /** In-progress cards and which of them the stale filter keeps now. */
   private staleKey(known: Bead[], now: number): string {
     if (this.staleFilter.key === "any" || this.readingAges()) return "";
-    return known.filter((b) => b.status === "in_progress").map((b) => `${b.id}:${keptByStale(this.moved(b), now, this.staleFilter) ? 1 : 0}`).join(",");
+    return known.filter((b) => b.status === "in_progress" && !isEpic(b)).map((b) => `${b.id}:${keptByStale(this.moved(b), now, this.staleFilter) ? 1 : 0}`).join(",");
   }
 
   /** Each "Last update" counts on in place; a task crossing the filter's line redraws the lanes. */
@@ -1649,6 +1651,7 @@ class Board {
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    if (isEpic(b)) return this.laneEpicCard(b, byId);
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
@@ -1670,13 +1673,41 @@ class Board {
         this.riskPill(b),
         ...this.assignee(b),
       ),
-      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       column === "in_progress" && !this.room ? this.age(b) : null,
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
+  }
+
+  /** An epic in the lane its tasks put it in. Its tasks move it, so it can't be dragged. */
+  private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    const s = summarizeEpic(b, this.beads ?? [], byId);
+    const column = statusColumn(b, this.beads ?? [], byId);
+    const el = h(
+      "article",
+      {
+        class: "card epic-card",
+        "data-bead": b.id,
+        "data-bead-id": b.id,
+        "data-status": column,
+        [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
+      },
+      h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
+      // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
+      columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
+      h("button", { type: "button", class: "t" }, b.title || b.id),
+      h("p", { class: "line" }, s.line),
+    );
+    el.addEventListener("click", () => this.open(b.id));
+    return el;
+  }
+
+  /** Why a card is held: red when its person must act, ink with an amber mark for a wait. */
+  private why(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    return h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId)));
   }
 
   private riskPill(b: Bead, inDetails = false): HTMLElement | null {

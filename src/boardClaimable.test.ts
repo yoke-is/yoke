@@ -27,8 +27,10 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
   const backlog = buildBoard(tasks, null).columns.backlog.map((b) => b.id);
   // Backlog still holds the claimed, held, very-high, retro and needs-access tasks...
   expect(backlog).toEqual(expect.arrayContaining(["free", "also-free", "claimed", "held", "very-high", "retro", "access"]));
-  // ...while needs-you, blocked and waiting tasks sit in Blocked, and the epic in neither.
+  // ...while needs-you, blocked and waiting tasks sit in Blocked. The epic, with no tasks, is
+  // in Backlog too, but it is never claimable.
   expect(backlog).not.toEqual(expect.arrayContaining(["needs-you"]));
+  expect(backlog).toContain("epic");
   expect(tasks.filter((b) => claimableNow(b, byId)).map((b) => b.id)).toEqual(["free", "also-free"]);
 });
 
@@ -56,7 +58,8 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
-  expect(lane.querySelector("h3 span")?.textContent).toBe("7");
+  // Seven tasks, and the epic with no tasks yet, which the claimable count leaves out.
+  expect(lane.querySelector("h3 span")?.textContent).toBe("7 tasks · 1 epic");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");

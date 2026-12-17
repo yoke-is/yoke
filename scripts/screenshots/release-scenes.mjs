@@ -352,7 +352,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'board');
-      await page.locator('main.board .card').first().click();
+      await page.locator('main.board .card:not(.epic-card)').first().click();
       // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
       await page.locator('.drawer .task-assignee .assignee-pick').waitFor();
       return { selector: '.drawer .task-assignee', pad: 120 };
