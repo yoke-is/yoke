@@ -356,10 +356,10 @@ pub(crate) fn show_checked(
 
 /// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it,
 /// with who made it, for the task's audit log. bd writes status, priority and assignee changes
-/// as `field_change` lines in its `interactions.jsonl`; label changes and claims only as audit
-/// events, which `bd history --events` reads (bd 1.3 and later). A label change has `field`
-/// `label` and the label taken off in `before`, the one put on in `after`; a claim has `field`
-/// `claim` and who claimed it in `after`.
+/// as `field_change` lines in its `interactions.jsonl` (`field_changes`); label changes and
+/// claims only as audit events, which `bd history --events` reads (bd 1.3 and later;
+/// `label_events`). A label change has `field` `label` and the label taken off in `before`, the
+/// one put on in `after`; a claim has `field` `claim` and who claimed it in `after`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldChange {
     pub at: String,
@@ -372,50 +372,47 @@ pub struct FieldChange {
     pub reason: Option<String>,
 }
 
-/// Each change bd recorded to `id`'s status, priority, assignee or labels, and each claim of
-/// it: the interactions file's lines, then the audit events.
+/// How long the tracker folder `bd where` gave is used before it is asked again: a task page
+/// reads its changes on every poll, and a tracker moves rarely.
+const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
+
+/// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
+/// `bd where`, as the project's folder may point bd at another one, asked again once it is
+/// `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the project's own Mac, in
+/// the C locale so its message for a missing file reads the same everywhere. A tracker with no
+/// such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
-    let mut changes = interaction_changes(b, project, id)?;
-    // A second read: when it fails, the log still shows what the first one found.
-    match label_and_claim_events(b, project, id) {
-        Ok(events) => changes.extend(events),
-        Err(e) => eprintln!("audit log: bd history {id} --events: {e}"),
-    }
-    Ok(changes)
+    field_changes_within(b, project, id, TRACKER_DIR_TTL)
 }
 
-/// Each change bd recorded to `id`'s status, priority and assignee, oldest first. The tracker's
-/// folder comes from `bd where`, as the project's folder may point bd at another one, asked once
-/// per host and folder and again when the file isn't where it was; the lines are read with
-/// `grep` there, on the project's own Mac, in the C locale so its message for a missing file
-/// reads the same everywhere. A tracker whose folder `bd where` just gave has no such file until
-/// bd records a change.
-fn interaction_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
-    static DIRS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
-    > = std::sync::OnceLock::new();
+fn field_changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ttl: Duration,
+) -> Result<Vec<FieldChange>> {
+    type Dirs = std::collections::HashMap<(String, String), (String, std::time::Instant)>;
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Dirs>> = std::sync::OnceLock::new();
     check_bead_id(id)?;
     let key = (project.kitchen.host.clone(), project.folder.clone());
     let dirs = DIRS.get_or_init(Default::default);
-    let resolve = || -> Result<String> {
-        let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
-        dirs.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), dir.clone());
-        Ok(dir)
-    };
     let cached = dirs
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .cloned();
-    if let Some(dir) = cached {
-        if let Some(changes) = read_field_changes(b, project, id, &dir)? {
-            return Ok(changes);
+        .filter(|(_, at)| at.elapsed() < ttl)
+        .map(|(dir, _)| dir.clone());
+    let dir = match cached {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (dir.clone(), std::time::Instant::now()));
+            dir
         }
-        // The tracker moved since it was asked where it is.
-    }
-    Ok(read_field_changes(b, project, id, &resolve()?)?.unwrap_or_default())
+    };
+    Ok(read_field_changes(b, project, id, &dir)?.unwrap_or_default())
 }
 
 /// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
@@ -453,36 +450,50 @@ fn read_field_changes(
     }
 }
 
+/// How long a bd that refused `--events` is taken at its word before it is asked again.
+const EVENTS_REFUSED_TTL: Duration = Duration::from_secs(10 * 60);
+
 /// Each label change and claim of `id` bd recorded as an audit event, oldest first. A bd too
 /// old to read them (before 1.3, which refuses `--events`) has none to show; that answer is
-/// kept per host and folder for 10 minutes, so polling an open task doesn't ask again each time
-/// and an upgraded bd is still noticed.
-fn label_and_claim_events(
+/// kept per host and folder for 10 minutes, so polling an open task doesn't start a bd that
+/// can't answer each time, and an upgraded bd is still noticed.
+pub fn label_events(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    label_events_within(b, project, id, EVENTS_REFUSED_TTL)
+}
+
+fn label_events_within(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
+    ask_again: Duration,
 ) -> Result<Vec<FieldChange>> {
-    const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
-    static TOO_OLD: std::sync::OnceLock<
+    static REFUSED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     > = std::sync::OnceLock::new();
+    check_bead_id(id)?;
     let key = (project.kitchen.host.clone(), project.folder.clone());
-    let too_old = TOO_OLD.get_or_init(Default::default);
-    if too_old
+    let refused = REFUSED.get_or_init(Default::default);
+    if refused
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .is_some_and(|at| at.elapsed() < ASK_AGAIN)
+        .is_some_and(|at| at.elapsed() < ask_again)
     {
         return Ok(Vec::new());
     }
     match bd_read(b, project, &["history", id, "--events", "--json"]) {
-        Ok(out) => Ok(parse_label_and_claim_events(&parse_array(
-            "bd history --events",
-            &out,
-        )?)),
+        Ok(out) => {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            Ok(parse_label_and_claim_events(&parse_array(
+                "bd history --events",
+                &out,
+            )?))
+        }
         Err(e) if refuses_events(&e) => {
-            too_old
+            refused
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, std::time::Instant::now());
@@ -1977,29 +1988,30 @@ mod tests {
     }
 
     #[test]
-    fn field_changes_add_the_label_changes_and_claims_a_newer_bd_reads_out() {
+    fn label_events_are_read_from_bd_and_an_old_bds_refusal_is_kept_a_while() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("interactions.jsonl"),
-            "{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"ana\",\"issue_id\":\"t-2\",\"extra\":{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            tmp.path().join("events.json"),
-            r#"[{"event_type":"claimed","actor":"ben","new_value":"{\"assignee\":\"ben\",\"status\":\"in_progress\"}","created_at":"2026-12-17T11:00:00Z"},
-{"event_type":"label_added","actor":"ben","comment":"Added label: needs-you","created_at":"2026-12-17T12:00:00Z"}]"#,
-        )
-        .unwrap();
-        // A stand-in bd 1.3: `history ID --events --json` prints the events, `where` the folder.
+        // A stand-in bd counts each call and answers with `answer`: events, a refusal or a failure.
+        let (calls, answer) = (tmp.path().join("calls"), tmp.path().join("answer"));
         let bd = tmp.path().join("bd");
-        let dir = tmp.path().display();
         std::fs::write(
             &bd,
-            format!("#!/bin/sh\ncase \"$1 $2 $3\" in\n  'history t-2 --events') cat '{dir}/events.json' ;;\n  where*) printf '{{\"path\": \"{dir}\"}}\\n' ;;\n  *) exit 9 ;;\nesac\n"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n. '{}'\n",
+                calls.display(),
+                answer.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer_with = |script: &str| std::fs::write(&answer, script).unwrap();
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
         let home = tempfile::tempdir().unwrap();
         let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
         b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
@@ -2016,30 +2028,36 @@ mod tests {
             remote_agent: None,
             improving: false,
         };
-        let got: Vec<(String, String, Option<String>)> = field_changes(&b, &p, "t-2")
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.by, c.field, c.after))
-            .collect();
-        let row = |by: &str, field: &str, after: &str| {
-            (by.to_string(), field.to_string(), Some(after.to_string()))
-        };
-        assert_eq!(
-            got,
-            [
-                row("ana", "priority", "1"),
-                row("ben", "claim", "ben"),
-                row("ben", "label", "needs-you"),
-            ]
+        let long = Duration::from_secs(600);
+        answer_with(
+            r#"echo '[{"event_type":"claimed","actor":"ben","new_value":"{\"assignee\":\"ben\",\"status\":\"in_progress\"}","created_at":"2026-12-17T11:00:00Z"}]'"#,
         );
-        // When the events can't be read, the log still has the interactions file's changes.
-        std::fs::remove_file(tmp.path().join("events.json")).unwrap();
-        let left: Vec<String> = field_changes(&b, &p, "t-2")
+        let got = label_events_within(&b, &p, "t-3", long).unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|c| (c.by.as_str(), c.field.as_str()))
+                .collect::<Vec<_>>(),
+            [("ben", "claim")]
+        );
+        assert_eq!(asked(), ["history t-3 --events --json"]);
+        // A failed read is the caller's to show, and is asked again next time.
+        answer_with("echo 'Error: database is locked' >&2; exit 1\n");
+        assert!(label_events_within(&b, &p, "t-3", long).is_err());
+        assert!(label_events_within(&b, &p, "t-3", long).is_err());
+        assert_eq!(asked().len(), 3);
+        // bd 1.2 refuses the flag: no events, and it isn't started again while that answer holds.
+        answer_with("echo 'Error: unknown flag: --events' >&2; exit 1\n");
+        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
+        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
+        assert_eq!(asked().len(), 4);
+        // Once that answer is older than the wait, an upgraded bd is asked, and answers.
+        answer_with("echo '[]'\n");
+        assert!(label_events_within(&b, &p, "t-3", Duration::ZERO)
             .unwrap()
-            .into_iter()
-            .map(|c| c.by)
-            .collect();
-        assert_eq!(left, ["ana"]);
+            .is_empty());
+        assert_eq!(asked().len(), 5);
+        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
+        assert_eq!(asked().len(), 6, "an answer forgets the refusal");
     }
 
     #[test]
@@ -2065,7 +2083,7 @@ mod tests {
     }
 
     #[test]
-    fn field_changes_ask_bd_where_once_and_again_once_the_tracker_moves() {
+    fn field_changes_ask_bd_where_once_until_it_is_stale() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
@@ -2075,15 +2093,14 @@ mod tests {
             format!("{{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"{by}\",\"issue_id\":\"t-1\",\"extra\":{{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}}}\n")
         };
         std::fs::write(old.join("interactions.jsonl"), line("ana")).unwrap();
-        // A stand-in bd: each `bd where` is counted, and names the folder in `points`; like
-        // bd 1.2, it has no `history --events`.
+        // A stand-in bd: each `bd where` is counted, and names the folder in `points`.
         let (calls, points) = (tmp.path().join("calls"), tmp.path().join("points"));
         std::fs::write(&points, old.to_str().unwrap()).unwrap();
         let bd = tmp.path().join("bd");
         std::fs::write(
             &bd,
             format!(
-                "#!/bin/sh\n[ \"$1\" = history ] && {{ echo 'Error: unknown flag: --events' >&2; exit 1; }}\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
+                "#!/bin/sh\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
                 calls.display(),
                 points.display()
             ),
@@ -2113,17 +2130,23 @@ mod tests {
                 .count()
         };
         let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
+        let hour = Duration::from_secs(3600);
+        let read = |ttl| by(field_changes_within(&b, &p, "t-1", ttl).unwrap());
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(read(hour), ["ana"]);
         assert_eq!(asked(), 1, "the folder is asked for once");
-        // The tracker moves: the old file is gone, so bd is asked again, once.
+        // The tracker moves. Until the folder is stale its old place reads as no changes, with
+        // no second `bd where`; once stale, bd is asked again.
         std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
         std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
         std::fs::write(&points, new.to_str().unwrap()).unwrap();
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ben"]);
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 1);
+        assert_eq!(read(Duration::ZERO), ["ben"]);
         assert_eq!(asked(), 2);
-        // A tracker with no file yet has no changes, and isn't an error.
+        // A tracker with no file yet has no changes, isn't an error, and asks bd nothing more.
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
-        assert!(field_changes(&b, &p, "t-1").unwrap().is_empty());
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 2);
     }
 }

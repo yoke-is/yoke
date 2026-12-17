@@ -136,13 +136,14 @@ describe("the task page's audit log", () => {
   const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
-  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => []) {
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => [], labels: () => Promise<unknown[]> = async () => []) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask, ...bead }];
       if (cmd === "bead_show") return { bead: { ...hostTask, ...bead }, comments };
       if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
       if (cmd === "accountable_history") return history();
       if (cmd === "bead_field_changes") return fields();
+      if (cmd === "bead_label_events") return labels();
       return null;
     });
     document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, room, undefined, undefined, { mentions: () => [], show }));
@@ -209,7 +210,7 @@ describe("the task page's audit log", () => {
 
   it("says so when bd's record of changes can't be read, and still shows the rest", async () => {
     await openTask([], async () => [made("Ana")], undefined, false, {}, async () => { throw { kind: "failed", message: "unreadable" }; });
-    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load changes to its status, priority, assignee and labels."));
+    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load changes to its status, priority and assignee."));
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Made Ana Accountable");
   });
 
@@ -221,6 +222,30 @@ describe("the task page's audit log", () => {
     expect(audit()).toBeNull();
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("bead_field_changes");
+    expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("bead_label_events");
+  });
+
+  it("shows each label change and claim bd recorded among the rest, and says so on its own when they can't be read", async () => {
+    const fields = [{ at: "2026-12-16T05:00:00Z", by: "otter", field: "status", before: "open", after: "in_progress" }];
+    const labels = [
+      { at: "2026-12-16T04:59:00Z", by: "otter", field: "claim", before: null, after: "otter" },
+      { at: "2026-12-16T05:10:00Z", by: "robin", field: "label", before: null, after: "needs-you" },
+    ];
+    const call = await openTask([], async () => [], undefined, false, {}, async () => fields, async () => labels);
+    await vi.waitFor(() => expect(title()).toBe("Audit log (3)"));
+    const rows = () => [...audit().querySelectorAll(".audit-list li")].map((r) => [r.querySelector(".who b")!.textContent, r.querySelector(".text")!.textContent]);
+    expect(rows()).toEqual([
+      ["otter", "Claimed by otter: In progress"],
+      ["otter", "Status set to In progress (was Backlog)"],
+      ["robin", "Label needs-you added"],
+    ]);
+    expect((call.mock.calls as unknown[][]).find(([cmd]) => cmd === "bead_label_events")?.[1]).toEqual({ id: "p1", bead: hostTask.id });
+    stopBoard();
+    document.body.replaceChildren();
+    await openTask([], async () => [], undefined, false, {}, async () => fields, async () => { throw { kind: "failed", message: "database is locked" }; });
+    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load its label changes and claims."));
+    expect(audit().textContent).not.toContain("Couldn't load changes to its status");
+    expect(rows()).toEqual([["otter", "Status set to In progress (was Backlog)"]]);
   });
 
   it("is left alone by a poll that finds nothing new", async () => {

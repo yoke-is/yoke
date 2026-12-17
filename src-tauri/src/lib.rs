@@ -141,6 +141,7 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_state",
     "autoscale_undo",
     "bead_field_changes",
+    "bead_label_events",
     "capacity_estimate",
     "deploy_inspect",
     "deploy_merged_count",
@@ -2788,6 +2789,20 @@ async fn bead_field_changes(
             &b.store().get_project(&id)?,
             &bead,
         )?)
+    })
+    .await
+}
+
+/// Each label change and claim bd recorded for `bead`, oldest first, for the task's audit log;
+/// none from a bd too old to read them.
+#[tauri::command]
+async fn bead_label_events(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<beads::FieldChange>> {
+    blocking(&b, move |b| {
+        Ok(beads::label_events(b, &b.store().get_project(&id)?, &bead)?)
     })
     .await
 }
@@ -6793,6 +6808,7 @@ pub fn run() {
             arci_list_set,
             accountable_history,
             bead_field_changes,
+            bead_label_events,
             host_name,
             canvas_load,
             canvas_stamp,

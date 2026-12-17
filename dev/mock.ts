@@ -1804,7 +1804,9 @@ mockIPC(async (cmd, args) => {
       return jobsView();
     }
     case "bead_field_changes":
-      return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
+      return fieldLog.filter((c) => c.bead === a.bead && c.field !== "label" && c.field !== "claim").map(({ bead: _, ...c }) => c);
+    case "bead_label_events":
+      return fieldLog.filter((c) => c.bead === a.bead && (c.field === "label" || c.field === "claim")).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
