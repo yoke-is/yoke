@@ -1054,6 +1054,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unblock_ask_is_posted_once_and_replaced_when_settled() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // The Board shows only the latest Unblock: a repeat adds nothing, a stale one misleads.
+        assert!(t.contains("read its latest Unblock first"));
+        assert!(t.contains("post a new one only when the ask has changed"));
+        assert!(t.contains("post the replacement at once"));
+    }
+
+    #[test]
+    fn a_batched_ask_letters_each_approval_so_one_reply_settles_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        assert!(t.contains("list each one as a lettered item"));
+        assert!(t.contains(r#"such as "A B C""#));
+        // Agent runtimes' safety checks refuse a blanket yes for these, which costs a second round.
+        assert!(t.contains("pushing to a repository outside this project"));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
