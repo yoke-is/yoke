@@ -292,6 +292,14 @@ describe("an invite link Yoke was opened with", () => {
       expect(document.querySelector(".toast")?.textContent).not.toContain("x".repeat(41));
     }
     expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
+    // An unreadable link on a hosting Mac keeps nothing, and drops the offer an earlier one made.
+    app.setMode.mockClear();
+    app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
+    app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+    await takeJoinLink();
+    expect(app.setMode).not.toHaveBeenCalled();
+    expect(addOrJoin(document.createElement("form"))[1].textContent).toContain("Leave Rocket to join another.");
   });
 
   it("on a hosting Mac, offers to leave the joined project and then fills in the invite that came", async () => {

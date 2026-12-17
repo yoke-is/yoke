@@ -98,7 +98,10 @@ export async function takeJoinLink() {
   }
   if (joined) {
     log("refused, this Yoke is already a guest");
-    if (!parsed) return toast(`You're still in ${joinedName()}. Leave it to join another project.`);
+    if (!parsed) {
+      otherLink = null;
+      return toast(`You're still in ${joinedName()}. Leave it to join another project.`);
+    }
     // Kept for after the Leave, so the person doesn't have to find the link again. The name is the
     // link's own display hint, so it is kept short.
     const hint = parsed.project ?? "";
@@ -312,12 +315,12 @@ export function addOrJoin(own: HTMLElement): HTMLElement[] {
   if (state.joined && otherLink) {
     const room = state.joined.room;
     // The same check as Leave in the project's own chat: coming back takes a new invite.
+    const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
       ? h("p", { class: "note" }, "Leave for good? You'd need a new invite to come back. ",
-        button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary"), " ",
-        button("Stay", () => ((leavingFor = false), render()), "link"))
-      : button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary");
-    for (const b of [leave, ...leave.querySelectorAll("button")]) if (b instanceof HTMLButtonElement) b.disabled = leavePending;
+        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
+        off(button("Stay", () => ((leavingFor = false), render()), "link")))
+      : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
     return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
   }
   if (state.joined) return [own, h("div", { class: "add-form" }, h("h2", {}, "Join with a link"), h("p", { class: "note" }, `You can be in one shared project at a time. Leave ${joinedName()} to join another.`))];
