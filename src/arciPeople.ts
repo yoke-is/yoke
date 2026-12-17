@@ -20,8 +20,12 @@ export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], pri
   if (!key) return undefined;
   const named = (name: string) => name.trim().toLowerCase() === key;
   if (host && named(arciName(host))) return host;
-  const matches = choices.filter((p) => named(arciName(p)) || (typeof p !== "string" && priorNames?.[p.id]?.some(named)));
-  return matches.length === 1 ? matches[0] : undefined;
+  // Whoever has the name now, as memberForIdentity and the host's notifier read it; an earlier
+  // name only while no one has it and one person had it.
+  const now = choices.filter((p) => named(arciName(p)));
+  if (now.length) return now.length === 1 ? now[0] : undefined;
+  const had = choices.filter((p) => typeof p !== "string" && priorNames?.[p.id]?.some(named));
+  return had.length === 1 ? had[0] : undefined;
 }
 
 /** What a picker shows for each entry: its name, and for a person whose name another choice

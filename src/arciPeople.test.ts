@@ -104,3 +104,19 @@ describe("arciLabeller", () => {
     expect(label("Sam")).toBe("Sam");
   });
 });
+
+it("a name means whoever has it now, as the host's notifier reads it, even when someone else had it before", () => {
+  const jo = { id: "j", name: "Jo" };
+  const former = { id: "k", name: "Kim" };
+  const members = [
+    { id: "j", name: "Jo", admitted: true },
+    { id: "k", name: "Kim", admitted: true },
+  ];
+  // Kim went by Jo before; Jo has the name now. An Informed entry saved as "Jo" is Jo.
+  const prior = { k: ["Jo"] };
+  expect(memberForIdentity(members, "Jo", undefined, prior)?.id).toBe("j");
+  expect(resolveArci("Jo", [jo, former], prior)).toBe(jo);
+  // A name nobody has now still means the one person who had it.
+  expect(resolveArci("Jo", [former], prior)).toBe(former);
+  expect(resolveArci("Jo", [former, { id: "l", name: "Lee" }], { k: ["Jo"], l: ["Jo"] })).toBeUndefined();
+});
