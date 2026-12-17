@@ -28,7 +28,8 @@ post() {
 decide() {
   local at head author created kw comments review missing
   at=${AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
-  read -r head author created < <(gh api "repos/$repo/pulls/$1" --jq '"\(.head.sha) \(.user.login) \(.created_at)"')
+  # Bash 3.2 (macOS) runs this function with the caller's IFS=$'\t', so name the separator here.
+  IFS=' ' read -r head author created < <(gh api "repos/$repo/pulls/$1" --jq '"\(.head.sha) \(.user.login) \(.created_at)"')
   kw=$(gh api --paginate "repos/$repo/commits/$head/statuses" \
     --jq ".[] | select(.context == \"knightwatch\" and .creator.login == \"$kw_login\" and .created_at <= \"$at\") | .state" | head -n1)
   if [ "$kw" = success ]; then printf '%s\tsuccess\tKnightWatch approved this head\n' "$head"; return; fi
@@ -38,7 +39,9 @@ decide() {
   review=$(jq --arg m "$marker" --arg kw "$kw_login" '[.[] | select(.user.login == $kw and (.body | contains($m)) and (.body | test("(?m)^> [^\\n]*(First review|Re-review)")))] | last' <<<"$comments")
   if [ "$review" = null ]; then
     # A failure whose review can't be read stays held; only a PR KnightWatch never reached times out.
-    if [ -z "$kw" ] && (( $(date -d "$at" +%s) - $(date -d "$created" +%s) >= wait_min * 60 )); then
+    # jq does the date arithmetic: `date -d` is GNU-only and macOS's BSD date lacks it.
+    if [ -z "$kw" ] && jq -en --arg at "$at" --arg created "$created" --argjson wait "$wait_min" \
+        '($at | fromdate) - ($created | fromdate) >= $wait * 60' >/dev/null; then
       printf '%s\tsuccess\tNo KnightWatch review after %s min\n' "$head" "$wait_min"
     else
       printf '%s\tpending\tWaiting for a KnightWatch review\n' "$head"

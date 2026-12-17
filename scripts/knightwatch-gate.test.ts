@@ -13,6 +13,11 @@ while [ $# -gt 0 ]; do [ "$1" = --jq ] && expr=$2; shift; done
 case $path in */pulls/*) f=pulls ;; */statuses) f=statuses ;; */comments) f=comments ;; *) echo "unexpected gh $path" >&2; exit 2 ;; esac
 jq -r "$expr" "$FIXTURES/$f.json"
 `;
+// date stub: refuses GNU's -d as macOS's BSD date does, so Linux CI catches a GNU-only call.
+const date = `#!/bin/bash
+for a; do [ "$a" = -d ] && { echo "date: illegal option -- d" >&2; exit 1; }; done
+exec /bin/date "$@"
+`;
 const marker = "<!-- knightwatch-reviewer:auto-post -->";
 const review = {
   user: { login: "srosro" }, author_association: "COLLABORATOR", created_at: "2026-01-01T10:00:00Z",
@@ -29,8 +34,10 @@ function gate(at: string, comments: object[], statuses: object[] = []) {
   try {
     const fixtures = { pulls: { head: { sha: "abc1234def" }, user: { login: "author" }, created_at: "2026-01-01T09:00:00Z" }, statuses, comments };
     for (const [name, data] of Object.entries(fixtures)) writeFileSync(join(dir, `${name}.json`), JSON.stringify(data));
-    writeFileSync(join(dir, "gh"), gh);
-    chmodSync(join(dir, "gh"), 0o755);
+    for (const [name, stub] of Object.entries({ gh, date })) {
+      writeFileSync(join(dir, name), stub);
+      chmodSync(join(dir, name), 0o755);
+    }
     const run = spawnSync("bash", [script, "7"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURES: dir, GITHUB_REPOSITORY: "o/r", DRY_RUN: "1", AT: at },
