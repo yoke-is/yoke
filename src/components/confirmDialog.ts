@@ -8,8 +8,10 @@ import "./confirmDialog.css";
 let asking: HTMLDialogElement | null = null;
 
 export function confirmDialog(o: { title: string; detail: string; yes: string; from: HTMLElement; act: () => void }) {
-  if (asking) return;
+  // A dialog something else took off the page no longer counts as asking.
+  if (asking?.isConnected) return;
   const dialog = h("dialog", { class: "confirm-dialog", "aria-labelledby": "confirm-dialog-title" });
+  if (o.detail) dialog.setAttribute("aria-describedby", "confirm-dialog-detail");
   asking = dialog;
   let finished = false;
   const finish = (go: boolean) => {
@@ -29,7 +31,7 @@ export function confirmDialog(o: { title: string; detail: string; yes: string; f
       { class: "confirm-dialog-card" },
       closeX(() => finish(false)),
       h("h2", { id: "confirm-dialog-title" }, o.title),
-      o.detail ? h("p", {}, o.detail) : null,
+      o.detail ? h("p", { id: "confirm-dialog-detail" }, o.detail) : null,
       h("div", { class: "confirm-dialog-actions" }, cancel, yes),
     ),
   );
@@ -38,8 +40,14 @@ export function confirmDialog(o: { title: string; detail: string; yes: string; f
     finish(false);
   });
   dialog.addEventListener("close", () => finish(false));
+  // Only a press that starts and ends outside the card closes it, not a text selection dragged out.
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedOutside = event.target === dialog;
+  });
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) finish(false);
+    if (event.target === dialog && pressedOutside) finish(false);
+    pressedOutside = false;
   });
   document.body.append(dialog);
   dialog.showModal();
