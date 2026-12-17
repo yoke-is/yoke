@@ -1252,7 +1252,11 @@ async fn rename_project(
 
 #[tauri::command]
 async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_chief(&id, &chief)?)).await
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename_concierge(b, &p, &chief)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4572,8 +4576,8 @@ async fn set_agent_alias(
     alias: String,
 ) -> R<agents::Aliases> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
-        Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename(b, &p, &cook, &alias)?)
     })
     .await
 }
