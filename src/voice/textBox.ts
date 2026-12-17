@@ -166,7 +166,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     if (now) sel = now;
   };
   // Followed while the box is focused, so a button pressed after a caret move (which takes focus
-  // first) still finds the caret where it was.
+  // first) still finds the caret where it was. A focused box taken off the page loses the
+  // selection inside it, and that change ends the listener.
   let following: AbortController | null = null;
   const follow = () => {
     following?.abort();
@@ -217,6 +218,14 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   };
   /** Put `insert` in place of characters `start` to `end`, as an edit Undo can take back. */
   const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" = "end") => {
+    // An edit made while an input method composes keeps the words it has put in so far.
+    if (composing) {
+      composing = false;
+      words = wordsOf(box);
+      syncSelection(true);
+      start = Math.min(start, words.length);
+      end = Math.min(end, words.length);
+    }
     const a = clamp(Math.min(start, end), words.length);
     const b = clamp(Math.max(start, end), words.length);
     const before = sel;
@@ -317,9 +326,12 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   }, true);
   box.addEventListener("compositionstart", () => (composing = true));
   box.addEventListener("compositionend", () => {
+    // Code that set the words already ended this composition.
+    if (!composing) return;
     composing = false;
     words = wordsOf(box);
-    syncSelection();
+    // It can commit after focus has gone, when a click elsewhere ends it.
+    syncSelection(true);
     settle();
     remember(false);
     changed("insertCompositionText");

@@ -187,3 +187,35 @@ it("lets code that sets the words end a composition, as it ends one in a textare
   expect(box.value).toBe("");
   expect(box.hasAttribute("data-empty")).toBe(true);
 });
+
+it("keeps an input method's words when code inserts mid-composition, and its caret when it commits after focus left", () => {
+  const box = mount();
+  box.value = "ab";
+  box.focus();
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  box.firstChild!.textContent = "abにほ";
+  box.setRangeText("!", 4, 4, "end");
+  expect(box.value).toBe("abにほ!");
+  let heard = 0;
+  box.addEventListener("input", () => heard++);
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect(heard).toBe(0);
+
+  box.value = "cd";
+  box.focus();
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  const text = box.firstChild as Text;
+  text.data = "cd日本";
+  const range = document.createRange();
+  range.setStart(text, 4);
+  range.collapse(true);
+  getSelection()!.removeAllRanges();
+  getSelection()!.addRange(range);
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect(box.value).toBe("cd日本");
+  box.setRangeText("?");
+  expect(box.value).toBe("cd日本?");
+});
