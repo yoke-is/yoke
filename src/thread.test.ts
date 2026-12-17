@@ -123,6 +123,26 @@ describe("routes", () => {
     ]);
   });
 
+  it("sends @all and @all-agents to this project's Concierge and each of its agents, once each", () => {
+    const every = [
+      { kind: "kitchen", project: "Y", label: "AD" },
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: "" },
+    ];
+    for (const text of ["@all-agents pull main", "@all pull main", "@AD, @all and @dragon, pull main"]) {
+      expect(routes(text, yoke, all, undefined, cooks), text).toEqual(every.map((t) => (t.kind === "cook" ? { ...t, body: text } : t)));
+    }
+    // Mention order holds: an agent named first keeps its place, and the group adds the rest.
+    expect(routes("@dragon and @all", yoke, all, undefined, cooks).map((t) => ("label" in t ? t.label : t.kind))).toEqual(["Dragon", "AD"]);
+    expect(routes("@AP and @all-agents", yoke, all, undefined, cooks).map((t) => ("label" in t ? t.label : t.kind))).toEqual(["AP", "AD", "Dragon"]);
+    // @all-people reaches no agent: the message goes to the Concierge.
+    expect(routes("@all-people lunch", yoke, all, undefined, cooks)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    // A person who answers to all keeps it: @all then reaches no agent, though @all-agents still does.
+    expect(routes("@all hi", yoke, all, undefined, cooks, ["all-agents"])).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("@all-agents hi", yoke, all, undefined, cooks, ["all-agents"]).map((t) => t.kind)).toEqual(["kitchen", "cook"]);
+    // An agent named all keeps its name.
+    expect(routes("@all hi", yoke, all, undefined, () => [{ name: "all", label: "All" }])).toEqual([{ kind: "cook", project: "Y", cook: "all", label: "All", body: "@all hi" }]);
+  });
+
   it("falls back to the project's Concierge when there is no known mention", () => {
     expect(routes("@nobody mail me@AP.com", yoke, all, undefined, cooks)).toEqual([
       { kind: "kitchen", project: "Y", label: "AD" },

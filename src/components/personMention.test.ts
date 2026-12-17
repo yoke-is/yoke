@@ -76,7 +76,7 @@ describe("@-mentioning the project's people", () => {
     await type("thanks @ma");
     expect(rows()).toEqual(["@marble Agent here", "@Mark Mark Smith, person here", "@Mary Person here"]);
     await type("thanks @");
-    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
+    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
     await type("@wr");
     expect(rows()).toEqual([]);
     await type("@an");
@@ -145,6 +145,6 @@ describe("@-mentioning the project's people", () => {
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
     const { type, rows } = await composerOn();
     await type("hi @");
-    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
+    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
   });
 });

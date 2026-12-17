@@ -21,6 +21,7 @@ import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
+import { ALL_AGENTS } from "./groupMentionLogic";
 import { HOST, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
@@ -287,6 +288,13 @@ export async function loadThreads(projects: Project[]) {
   render(SOON);
 }
 
+let agentGroups: (p: Project) => readonly string[] = () => ALL_AGENTS;
+/** How to find the group handles that reach every agent in a project, leaving out one a person
+ *  answers to: the chat, which knows the project's people, says when it loads. */
+export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
+  agentGroups = f;
+}
+
 /** Who `text` goes to from `p`'s thread. In a project this Mac joined that is one of its agents or
  *  its Concierge: this Mac's other projects and Plow chats aren't in it. */
 const routeIn = (p: Project, text: string) =>
@@ -312,15 +320,16 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
+  const groups = agentGroups(p);
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
-    const recipients = new Set(recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)));
+    const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
     if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
   const select = () => {
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks);
+    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"
       ? [routeIn(p, text)]

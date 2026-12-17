@@ -383,6 +383,9 @@ pub struct GuestView {
     pub outbox: Vec<Pending>,
     /// The host's own name and photo; `None` until they send them, as an older Yoke never does.
     pub host: Option<SharedHost>,
+    /// The host's member id, as the relay named it: whom a direct message to the host goes to.
+    /// `None` until the relay has said.
+    pub host_id: Option<String>,
 }
 
 pub struct GuestRoom {
@@ -1603,6 +1606,7 @@ impl GuestRoom {
                 .unwrap_or(0),
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
+            host_id: self.j.host.clone(),
         }
     }
 
@@ -3255,6 +3259,15 @@ pub(crate) mod tests {
         g.hello(true, Some("host-1"), Some(access));
         g.set_dm_relay(true);
         (h, g)
+    }
+
+    #[test]
+    fn the_window_learns_the_host_member_id_to_write_to_once_the_relay_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        assert_eq!(g.view(Instant::now()).host_id, None);
+        g.hello(true, Some("host-1"), None);
+        assert_eq!(g.view(Instant::now()).host_id.as_deref(), Some("host-1"));
     }
 
     /// What the guest's socket would send now that is a direct message or receipt.

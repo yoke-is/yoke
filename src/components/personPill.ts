@@ -8,7 +8,9 @@ import { initials } from "../memberAvatarsLogic";
 import { personFacts } from "../personLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { isGuestIn } from "../role";
-import { roomMembers } from "../room";
+import { isShared, roomMembers } from "../room";
+import { dmLists, openDm } from "../dm";
+import { mayWrite } from "../dmLogic";
 import type { Author } from "../thread";
 
 /** The pill whose card is open, by its key. */
@@ -49,7 +51,28 @@ export function personPill(p: Project, who: Author, key: string): HTMLElement {
       h("div", {},
         h("strong", {}, facts.name),
         h("span", { class: "muted" }, facts.role),
-        facts.note ? h("span", { class: "muted" }, facts.note) : null))
+        facts.note ? h("span", { class: "muted" }, facts.note) : null,
+        messageButton(p, who, facts.note)))
     : null;
   return h("span", { class: "person-pill-wrap" }, pill, card);
+}
+
+/** Whom a direct message from this card goes to: null for the viewer themselves, someone not let
+ *  in, a project shared with no one, or a Viewer with no conversation to answer. */
+export function messageTarget(p: Project, who: Author, note: string | null): string | null {
+  const guest = isGuestIn(p.id);
+  if (note || !(guest || isShared(p.id))) return null;
+  const to = who.role === "host" ? (guest ? state.joined?.host_id ?? null : null) : who.id ?? null;
+  if (!to || (guest && to === state.joined?.member)) return null;
+  const viewer = guest && state.joined?.access === "viewer";
+  return mayWrite(viewer, dmLists.get(p.id), to) ? to : null;
+}
+
+function messageButton(p: Project, who: Author, note: string | null): HTMLElement | null {
+  const to = messageTarget(p, who, note);
+  if (!to) return null;
+  return button("Message", () => {
+    openKey = null;
+    openDm(p.id, to);
+  }, "btn person-message");
 }
