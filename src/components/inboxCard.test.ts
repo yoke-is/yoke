@@ -28,6 +28,9 @@ const detail: BeadDetail = {
 beforeEach(() => {
   app.call.mockReset();
   app.render.mockReset();
+  app.select.mockReset();
+  app.setMode.mockReset();
+  app.setView.mockReset();
   chat.sendMessage.mockClear();
   chat.tellConcierge.mockClear();
   chat.sendToLead.mockReset();
@@ -195,7 +198,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   document.body.append(el);
   buttonNamed(el, "Discuss")!.click();
   el = await shown();
-  expect(el.querySelector(".card-chat")?.textContent).toContain("out of the main chat");
+  expect(el.querySelector(".card-chat")?.textContent).toContain("not the main chat");
   // Nothing was said yet, so there is nothing to take to the main chat.
   expect(buttonNamed(el, "Take it to the main chat")!.disabled).toBe(true);
 
@@ -230,6 +233,44 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   expect(inboxCardOverlay()).toBeNull();
   expect(discuss).not.toHaveBeenCalled();
   el.remove();
+
+  // Opened again with everything moved: nothing is left to take there, so nothing is posted twice.
+  chat.threadTurns.mockReturnValue([
+    ...chat.threadTurns(""),
+    { id: "mv", at: 4, text: moved, to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: movedContext, replies: [] },
+  ]);
+  openInboxCard({ kind: "ask", item, discuss });
+  buttonNamed(await shown(), "Discuss")!.click();
+  el = inboxCardOverlay()!;
+  expect(el.textContent).toContain("Taken to the main chat.");
+  expect(buttonNamed(el, "Take it to the main chat")!.disabled).toBe(true);
+  closeInboxCard();
+});
+
+it("a move that finishes after its card was closed doesn't pull the person into the chat; one that fails says so", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q8", at: 1, who: "vale", asker: "vale", text: "Merge?" };
+  chat.threadTurns.mockReturnValue([
+    { id: "c1", at: 2, text: "Why?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q8", about: "vale asks: Merge?" }), replies: [] },
+  ]);
+  let finish = (_: boolean) => {};
+  chat.sendToLead.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  closeInboxCard();
+  finish(true);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(app.setView).not.toHaveBeenCalled();
+  expect(app.select).not.toHaveBeenCalled();
+
+  chat.sendToLead.mockImplementationOnce(async () => false);
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(inboxCardOverlay()!.querySelector(".card-chat .notice")?.textContent).toBe("It wasn't posted to the main chat. Try again."));
+  expect(app.setView).not.toHaveBeenCalled();
   closeInboxCard();
 });
 

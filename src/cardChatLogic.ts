@@ -1,7 +1,7 @@
 // A conversation held inside an Inbox card: messages to the project lead about that card. Each one
 // is an ordinary chat message whose context names the card, so the lead reads what it is about and
 // the main chat can leave it out. Taking it to the main chat posts the exchange there in the open.
-import { authorName, stripMarkers, type Turn } from "./thread";
+import { authorName, stripMarkers, type ChatEvent, type Turn } from "./thread";
 
 export interface CardChat {
   /** Which card: its kind, project and the message or task it is about. */
@@ -39,6 +39,12 @@ export function inCardOnly(t: Pick<Turn, "context">): boolean {
   return !!c && !c.moved;
 }
 
+/** A thread without what was said inside a card and not moved: a message and the replies to it. */
+export function withoutCardOnly(events: readonly ChatEvent[]): ChatEvent[] {
+  const hidden = new Set(events.filter((e) => e.type === "sent" && inCardOnly(e)).map((e) => e.id));
+  return hidden.size ? events.filter((e) => !((e.type === "sent" || e.type === "reply") && hidden.has(e.id))) : [...events];
+}
+
 /** The card's conversation, oldest first: what was said inside it, not the message that moved it. */
 export function cardTurns(turns: Turn[], card: string): Turn[] {
   return turns.filter((t) => {
@@ -47,12 +53,20 @@ export function cardTurns(turns: Turn[], card: string): Turn[] {
   });
 }
 
-/** Whether the card's conversation was taken to the main chat. */
-export function cardMoved(turns: Turn[], card: string): boolean {
-  return turns.some((t) => {
+/** When the card's conversation was last taken to the main chat, or null if it never was. */
+export function cardMovedAt(turns: Turn[], card: string): number | null {
+  let at: number | null = null;
+  for (const t of turns) {
     const c = decodeCardChat(t.context);
-    return c?.card === card && !!c.moved;
-  });
+    if (c?.card === card && c.moved && (at === null || t.at > at)) at = t.at;
+  }
+  return at;
+}
+
+/** What a move takes to the main chat: what was said since the last move, so nothing is posted twice. */
+export function unmovedTurns(turns: Turn[], card: string): Turn[] {
+  const since = cardMovedAt(turns, card);
+  return cardTurns(turns, card).filter((t) => since === null || t.at > since);
 }
 
 export interface CardLine {
@@ -73,6 +87,6 @@ export function cardLines(turns: Turn[]): CardLine[] {
 /** The main-chat message that takes the conversation there: what it is about and what was said. */
 export function movedMessage(title: string, lines: CardLine[]): string {
   const said = lines.map((l) => `**${l.who}:** ${l.text.trim().replace(/\n+/g, " ")}`).join("\n\n");
-  const quote = said.length <= QUOTE_MAX ? said : `${said.slice(0, QUOTE_MAX - 20)}\n\n[Quote shortened]`;
+  const quote = said.length <= QUOTE_MAX ? said : `${Array.from(said).slice(0, QUOTE_MAX - 20).join("")}\n\n[Quote shortened]`;
   return [`Taking our discussion of “${title}” to the main chat.`, quote].filter(Boolean).join("\n\n");
 }

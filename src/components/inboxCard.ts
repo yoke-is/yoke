@@ -6,7 +6,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { cardLines, cardMoved, cardTurns, encodeCardChat, movedMessage } from "../cardChatLogic";
+import { cardLines, cardMovedAt, cardTurns, encodeCardChat, movedMessage, unmovedTurns } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
@@ -173,8 +173,9 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   const p = project(projectOf(source));
   if (!p || !talk || talk.sending) return false;
   const key = cardKey(source);
-  const lines = cardLines(cardTurns(threadTurns(p.id), key));
+  const lines = cardLines(unmovedTurns(threadTurns(p.id), key));
   if (!lines.length) return false;
+  const at = opening;
   const t = talk;
   t.sending = true;
   t.problem = "";
@@ -186,6 +187,11 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
     chat.sendError.delete(p.id);
     render();
     return false;
+  }
+  // Posted; a card closed or replaced meanwhile doesn't pull the person away from where they are now.
+  if (at !== opening) {
+    render();
+    return true;
   }
   closeInboxCard();
   setMode({ kind: "view" });
@@ -220,23 +226,27 @@ function drawTalk(source: CardSource) {
   const turns = p ? threadTurns(p.id) : [];
   const key = cardKey(source);
   const lines = cardLines(cardTurns(turns, key));
-  const moved = cardMoved(turns, key);
+  const moved = cardMovedAt(turns, key) !== null;
+  const unmoved = unmovedTurns(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
   const lead = p ? chiefLabel(p) : "the project lead";
-  const sig = JSON.stringify([lines, moved, waiting, talk.sending, talk.problem, lead]);
+  const sig = JSON.stringify([lines, moved, unmoved, waiting, talk.sending, talk.problem, lead]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
   talk.drawn = sig;
   const list = talk.el.querySelector(".card-chat-lines")!;
   list.replaceChildren(
-    ...(lines.length ? [] : [h("p", { class: "muted" }, `Only ${lead} gets these. They stay in this card, out of the main chat, until you take them there.`)]),
+    ...(lines.length ? [] : [h("p", { class: "muted" }, `These go to ${lead}. They stay in this card, not the main chat, until you take them there.`)]),
     ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), h("p", {}, l.text))),
     ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
   );
   list.scrollTop = list.scrollHeight;
   const foot = talk.el.querySelector(".card-chat-foot")!;
-  const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), { disabled: !lines.length || talk.sending, title: "Posts what was said here to the project's chat, where everyone in it can read it" });
+  const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
+    disabled: !unmoved || talk.sending,
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
+  });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
     ...(moved ? [h("p", { class: "muted" }, "Taken to the main chat.")] : []),

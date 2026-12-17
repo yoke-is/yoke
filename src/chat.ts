@@ -647,7 +647,8 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   if (to !== p.id) refreshProject(to);
 }
 
-/** Send to the project's lead (its Concierge), whoever the words name or the chat last asked. */
+/** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat
+ *  last asked doesn't route it elsewhere. */
 export function sendToLead(p: Project, text: string, context?: string): Promise<boolean> {
   return sendTo(p, p.id, text, context);
 }

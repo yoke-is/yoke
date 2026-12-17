@@ -348,3 +348,17 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   source.approved();
   expect(sections(inboxView()).Tasks).toEqual([]);
 });
+
+it("a question the lead asks inside an Inbox card is answered there, not listed again", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: 40, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: 50, file: "h", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nNothing; shall I go ahead?` },
+  ]]]);
+  const answer = sections(inboxView())["Needs your answer"];
+  expect(answer).toHaveLength(1);
+  expect(answer[0]).toContain("Deploy now?");
+});
