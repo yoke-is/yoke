@@ -15,6 +15,8 @@ export interface InboxItem {
   text: string;
   /** An agent wrote it to another agent, so no reviewer read it. */
   agent?: true;
+  /** It @-mentions the viewer and they haven't opened it: the key opening it marks opened. */
+  mention?: string;
 }
 
 export interface Inbox {

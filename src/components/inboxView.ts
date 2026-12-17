@@ -6,9 +6,10 @@ import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
-import type { ChatEvent } from "../thread";
+import { turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine } from "../attention";
-import { showAnswerInChat, showInChat } from "./chatView";
+import { ownHandles, showAnswerInChat, showInChat } from "./chatView";
+import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 import { landOn, openBead } from "../board";
@@ -49,7 +50,11 @@ let memo: { from: string; inbox: Inbox } | null = null;
 /** The inbox as it stands: each of the host's projects' loaded threads, against the viewer's read cursors. */
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
-  const projects = ownProjects().filter((p) => !isRemoteAgent(p)).map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  const own = ownProjects().filter((p) => !isRemoteAgent(p));
+  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
+  const handles = own.map(ownHandles);
+  const opened = own.map((p) => openedIn(browserStore(), p.id));
   let read = readCursors(chat.viewer);
   const start = startCursors(projects, threads, read);
   if (start) read = saveCursors(chat.viewer, start);
@@ -59,15 +64,31 @@ export function currentInbox(now = Date.now()): Inbox {
     chat.viewer,
     who,
     read,
-    projects.map((p) => {
+    projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events)];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], [...opened[i]]];
     }),
+    // A mention stops being marked once it is older than the marks reach.
+    Math.floor(now / 3_600_000),
   ]);
   if (memo?.from === from) return memo.inbox;
-  const inbox = inboxOf(projects, threads, chat.viewer, who, read);
+  const listed = inboxOf(projects, threads, chat.viewer, who, read);
+  const inbox = withMentionMarks(listed, own.map((p, i) => {
+    const turns = turnsOf([...(threads.get(p.id) ?? [])]);
+    const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
+    return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now) };
+  }));
   memo = { from, inbox };
   return inbox;
+}
+
+/** How many messages in each project @-mention the viewer and aren't opened yet: its sidebar row's
+ *  blue mark. The Inbox lists each of them, so the two agree. A project with none is left out. */
+export function mentionCounts(): Map<string, number> {
+  const keys = new Map<string, Set<string>>();
+  if (state.role === "guest") return new Map();
+  for (const i of currentInbox().mentions) if (i.mention) keys.set(i.project, (keys.get(i.project) ?? new Set()).add(i.mention));
+  return new Map([...keys].map(([project, set]) => [project, set.size]));
 }
 
 /** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
@@ -222,6 +243,8 @@ function tasksSection(news: TaskNews[], now: number): HTMLElement {
 }
 
 function open(item: InboxItem, answer: boolean) {
+  // Opening a mention here clears its blue marks, as opening it from the rail does.
+  if (item.mention) markOpened(browserStore(), item.project, item.mention);
   setMode({ kind: "view" });
   select(item.project);
   if (answer) showAnswerInChat(item);
@@ -247,9 +270,10 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
+            i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-          ], () => open(i, answer), "inbox-item");
+          ], () => open(i, answer), i.mention ? "inbox-item mentioned" : "inbox-item");
           row.setAttribute("title", `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))
@@ -267,6 +291,7 @@ export function inboxView(): HTMLElement {
   const unread = inbox.mentions.length + inbox.replies.length + news.length + dms.length;
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
+    for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
     seenTaskNews(news);
     for (const d of dms) void call("dm_read", { id: d.project, with: d.with, at: d.at }).then(() => refreshDms(), () => {});
     render();
