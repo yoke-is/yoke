@@ -155,7 +155,9 @@ function needsYouSection(tasks: { project: string; id: string }[]): HTMLElement 
 }
 
 /** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all.
- *  A request to the agents counts until it is answered: looking at it doesn't let it through. */
+ *  A request to the agents counts until it is answered: looking at it doesn't let it through.
+ *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
+ *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
   return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
 }

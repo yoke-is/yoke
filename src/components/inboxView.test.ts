@@ -383,6 +383,20 @@ it("a message from someone you invited waits under Requests to your agents, coun
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
 });
 
+it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const unread = inboxUnreadCount();
+  needs.ids = ["t-1"];
+  hands.count = 2;
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
+  const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
+  expect(order.slice(0, 5)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you", "Requests to your agents", "Direct messages"]);
+  // The question waiting on an answer, two Hands items, one task and one held request.
+  expect(inboxBadge()).toBe(5);
+  // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
+  expect(inboxUnreadCount()).toBe(unread + 1);
+});
+
 it("says so when nobody you invited is waiting on your Approve", async () => {
   const { inboxView } = await import("./inboxView");
   expect(inboxView().querySelector("section[aria-label='Requests to your agents']")!.textContent).toContain("Nobody you invited is waiting on your Approve.");
