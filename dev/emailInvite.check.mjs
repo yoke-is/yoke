@@ -39,7 +39,7 @@ try {
   await dialog.locator('select.room-role').selectOption('owner');
   await dialog.locator('input.room-email').fill('ada@example.com');
   await send.click();
-  await dialog.locator('button.share-send:disabled', { hasText: 'Sending…' }).waitFor();
+  await dialog.locator('button.share-send[aria-disabled="true"]', { hasText: 'Sending…' }).waitFor();
   await card.screenshot({ path: `${out}/1a-sending.png` });
   await page.evaluate(() => window.__letSend());
   await dialog.locator('button.share-send.sent', { hasText: 'Sent' }).waitFor();

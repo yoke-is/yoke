@@ -498,26 +498,31 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
   to.dataset.draft = key;
   to.value = emailDrafts.get(key) ?? "";
+  // Sending… keeps the button focusable (aria-disabled, and the submit handler ignores a press),
+  // so a keyboard user who pressed it is still on it after the redraw.
+  const send = h("button", { type: "submit" });
+  send.dataset.send = key;
+  const paint = () => {
+    const now = sending.has(key) ? "sending" : justSent.has(key) ? "sent" : "ready";
+    send.className = `btn primary share-send${now === "sent" ? " sent" : ""}`;
+    send.setAttribute("aria-disabled", String(now === "sending"));
+    send.replaceChildren(...(now === "sending" ? ["Sending…"] : now === "sent" ? [icon(Check, 14), "Sent"] : ["Email invite"]));
+  };
+  paint();
   to.addEventListener("input", () => {
     emailDrafts.set(key, to.value);
     if (justSent.has(key)) {
       clearSent(key);
-      send.replaceChildren("Email invite");
-      send.classList.remove("sent");
+      paint();
     }
   });
-  // The box this one replaces is still on screen while a redraw builds it: take its focus.
+  // The box or button this one replaces is still on screen while a redraw builds it: take its focus.
   const old = document.activeElement;
   if (old instanceof HTMLInputElement && old.dataset.draft === key) {
     queueMicrotask(() => to.isConnected && to.focus());
+  } else if (old instanceof HTMLButtonElement && old.dataset.send === key) {
+    queueMicrotask(() => send.isConnected && send.focus());
   }
-  const isSent = justSent.has(key);
-  const send = h(
-    "button",
-    { type: "submit", class: `btn primary share-send${isSent ? " sent" : ""}` },
-    ...(sending.has(key) ? ["Sending…"] : isSent ? [icon(Check, 14), "Sent"] : ["Email invite"]),
-  );
-  send.disabled = sending.has(key);
   const form = h("form", { class: "room-email-form" }, to, " ", send);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -539,7 +544,8 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
           sending.delete(key);
           void loadInvites(p);
         }
-        emailDrafts.delete(key);
+        // Keep an address the host started typing while this one went.
+        if ((emailDrafts.get(key) ?? "").trim() === email) emailDrafts.delete(key);
         const sent = { email, role, ...went };
         // A second invite to the same address gets its own row: the first one's link still works.
         emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);

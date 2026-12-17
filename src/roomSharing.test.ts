@@ -352,36 +352,54 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
 });
 
 it("Email invite is a button that says Sending… while it goes and Sent once the relay emailed it", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout"] });
-  try {
-    let went: (v: { how: string; invite: string }) => void = () => {};
-    answers.mockImplementation(async (cmd: string) => {
-      if (cmd === "room_view") return openRoom;
-      if (cmd === "room_invite_email") return new Promise((r) => (went = r));
-      return null;
-    });
-    const p = project("sharing-email-button");
-    mount(p);
-    await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
-    const b = () => sendButton();
-    // A button, not a link.
-    expect(b().classList.contains("link")).toBe(false);
-    expect(b().type).toBe("submit");
-    document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-    b().click();
-    await vi.waitFor(() => expect(b().textContent).toBe("Sending…"));
-    expect(b().disabled).toBe(true);
-    // A second press while it goes sends nothing more.
-    b().click();
-    went({ how: "emailed", invite: "i1" });
-    await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
-    expect(b().disabled).toBe(false);
-    expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
-    vi.advanceTimersByTime(COPIED_MS);
-    expect(b().textContent).toBe("Email invite");
-  } finally {
-    vi.useRealTimers();
-  }
+  let went: (v: { how: string; invite: string }) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") return new Promise((r) => (went = r));
+    return null;
+  });
+  const p = project("sharing-email-button");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const b = () => sendButton();
+  // A button, not a link.
+  expect(b().classList.contains("link")).toBe(false);
+  expect(b().type).toBe("submit");
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  b().focus();
+  b().click();
+  await vi.waitFor(() => expect(b().textContent).toBe("Sending…"));
+  expect(b().getAttribute("aria-disabled")).toBe("true");
+  // The redrawn button keeps a keyboard user's focus.
+  await vi.waitFor(() => expect(document.activeElement).toBe(b()));
+  // A second press while it goes sends nothing more.
+  b().click();
+  // The next address, typed while this one goes, stays.
+  box().value = "bo@example.com";
+  box().dispatchEvent(new Event("input"));
+  went({ how: "emailed", invite: "i1" });
+  await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
+  expect(b().getAttribute("aria-disabled")).toBe("false");
+  expect(box().value).toBe("bo@example.com");
+  expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
+  // Sent goes back to Email invite after COPIED_MS.
+  await vi.waitFor(() => expect(b().textContent).toBe("Email invite"), { timeout: COPIED_MS + 1000 });
+});
+
+it("typing the next address takes Sent away at once", async () => {
+  emails("emailed");
+  const p = project("sharing-email-sent-typing");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sent"));
+  box().value = "b";
+  box().dispatchEvent(new Event("input"));
+  expect(sendButton().textContent).toBe("Email invite");
+  expect(sendButton().classList.contains("sent")).toBe(false);
 });
 
 it("doesn't say Sent when the invite only opened in the mail app, or didn't go", async () => {
@@ -402,7 +420,7 @@ it("doesn't say Sent when the invite only opened in the mail app, or didn't go",
   sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't open your mail app."));
   expect(sendButton().textContent).toBe("Email invite");
-  expect(sendButton().disabled).toBe(false);
+  expect(sendButton().getAttribute("aria-disabled")).toBe("false");
 });
 
 it("sends Email invite on the first click while a role card is open", async () => {
