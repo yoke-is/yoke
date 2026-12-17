@@ -61,7 +61,8 @@ try {
   await phone.locator('.drawer').getByRole('listbox', { name: 'Consulted suggestions' }).getByRole('option', { name: 'Bo Chen', exact: true }).click();
   const phoneX = phone.locator('.drawer .arci-consulted .arci-chip .arci-remove').first();
   await phoneX.waitFor();
-  await phone.locator('.drawer h2, .drawer input').first().focus();
+  await phone.evaluate(() => (document.activeElement instanceof HTMLElement) && document.activeElement.blur());
+  assert.equal(await phoneX.evaluate((el) => el.closest('.arci-chip').contains(document.activeElement)), false, 'nothing in the pill has focus');
   assert.equal(await phoneX.evaluate((el) => getComputedStyle(el).opacity), '1', 'the x shows without hover');
   await touch.close();
   assert.deepEqual(errors, []);
