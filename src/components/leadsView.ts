@@ -53,11 +53,13 @@ function jobsOf(project: string): Read | undefined {
 
 const label = (project: string, id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic ?? false);
 
-const needsOf = (p: Project) => (a: AgentState): string => {
+// The Board assigns under the name the panel shows, so a task is the agent's under either name.
+const needsOf = (p: Project, shown: (a: AgentState) => string) => (a: AgentState): string => {
   const held = heldLine(a);
   if (held) return held;
   const owners = chat.beadOwners.get(p.id);
-  const mine = [...(chat.beadNeedsYou.get(p.id) ?? [])].find((id) => owners?.get(id)?.toLowerCase() === a.name.toLowerCase());
+  const names = new Set([a.name, shown(a)].map((n) => n.toLowerCase()));
+  const mine = [...(chat.beadNeedsYou.get(p.id) ?? [])].find((id) => names.has(owners?.get(id)?.toLowerCase() ?? ""));
   return mine ? `${label(p.id, mine)} needs you` : "";
 };
 
@@ -77,7 +79,7 @@ export function leadsList(p: Project, list: AgentState[], row: (a: AgentState) =
   const control = h("div", { class: "agents-view", role: "group", "aria-label": "Show agents" }, pick("leads"), pick("all"));
   if (view === "all") return h("div", {}, control, plain(list, row));
   const shown = (a: AgentState) => agentName(p, a, agents.aliases[p.id]);
-  const l = leads(list, r.jobs, r.status, shown, needsOf(p));
+  const l = leads(list, r.jobs, r.status, shown, needsOf(p, shown));
   const ul = h("ul", { class: "agents leads" });
   if (l.concierge) ul.append(row(l.concierge));
   for (const j of l.jobs) ul.append(jobRow(p, j, row, r));
