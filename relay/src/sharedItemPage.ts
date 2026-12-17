@@ -69,7 +69,8 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .lanes section{display:flex;flex-direction:column;align-items:flex-start;gap:.4rem}
 .lanes h3{margin:0;font-size:.9rem}
 .lanes .count{font-weight:400}
-@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
+.lanes .more{margin:0;font-size:.85rem;color:#6b6860}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
 `;
 
 /** A slim bar in the site's black and amber: Yoke's symbol and name, the project, and who is signed in. */

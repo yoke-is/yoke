@@ -505,6 +505,8 @@ it("lays out an epic's tasks by status, as its panel does", async () => {
   snapshot = {
     kind: "epic", id: "yoke-7k2", title: "Voice composer", text: "Talk instead of typing.", project: "Yoke", status: "blocked", needs_you: true, priority: 2,
     children: ["yoke-7k2.1", "yoke-7k2.4", "yoke-7k2.5", "yoke-7k2.7", "yoke-unknown"],
+    // A long epic's snapshot holds only some of its tasks, but counts them all.
+    task_counts: { blocked: 2, in_progress: 1, done: 4 },
     refs: [
       { id: "yoke-7k2.1", epic: false, status: "done", priority: 2 },
       { id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 2, size: "S" },
@@ -516,11 +518,11 @@ it("lays out an epic's tasks by status, as its panel does", async () => {
   await open();
   await vi.waitFor(() => expect(document.querySelector(".lanes")).not.toBeNull());
   expect(document.querySelector(".item-pill .pill-id")!.textContent).toBe("epic-7k2");
-  const lanes = [...document.querySelectorAll(".lanes section")].map((lane) => [lane.querySelector("h3")!.textContent, pills(lane).map((p) => p.querySelector(".pill-id")!.textContent)]);
+  const lanes = [...document.querySelectorAll(".lanes section")].map((lane) => [lane.querySelector("h3")!.textContent, pills(lane).map((p) => p.querySelector(".pill-id")!.textContent), lane.querySelector(".more")?.textContent]);
   expect(lanes).toEqual([
-    ["Blocked 2", ["task-7k2.5", "task-7k2.7"]],
-    ["In progress 1", ["task-7k2.4"]],
-    ["Done 1", ["task-7k2.1"]],
+    ["Blocked 2", ["task-7k2.5", "task-7k2.7"], undefined],
+    ["In progress 1", ["task-7k2.4"], undefined],
+    ["Done 4", ["task-7k2.1"], "3 more in Yoke"],
   ]);
   expect(document.querySelector(".lanes")!.compareDocumentPosition(document.querySelector("article")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 });
@@ -543,4 +545,19 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   await vi.waitFor(() => expect(account.hidden).toBe(false));
   expect(account.textContent).toBe("DDROdio");
   expect(account.title).toBe("Signed in as DROdio");
+});
+
+it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {
+  snapshot = { ...task, text: "" };
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })];
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".details")).not.toBeNull());
+  expect([...document.querySelectorAll(".section-title")].map((h) => h.textContent)).toEqual(["Details"]);
+  expect(document.querySelector(".banner .project")!.textContent).toBe("Yoke");
+  // A later sign-in finds the link revoked.
+  answers = [() => new Response(null, { status: 404 })];
+  signIn(link("Open in browser") ?? [...document.querySelectorAll<HTMLAnchorElement>("a[href^='/s/auth/']")][0]);
+  await vi.waitFor(() => expect(status()).toMatch(/unavailable/));
+  expect(document.querySelector(".banner .project")!.textContent).toBe("");
+  expect(document.querySelector(".item-pill, .details")).toBeNull();
 });

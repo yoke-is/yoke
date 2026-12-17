@@ -186,13 +186,13 @@ function messagePill(id) {
   return link;
 }
 
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The item's words with its task, epic and message references as pills, as the app shows them. */
 function withPills(text, refs) {
   const spelled = new Map();
   for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
-  const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escape);
+  const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
   const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
   const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
   const parts = [];
@@ -211,6 +211,7 @@ const itemEnd = () => main.querySelector('.lanes') ?? content;
 
 function clearPanel() {
   for (const old of main.querySelectorAll('.item-pill, .details, .section-title, .lanes')) old.remove();
+  showProject('');
 }
 
 /** The item as its panel in the app: its pill, its details, its words and an epic's tasks. */
@@ -219,18 +220,18 @@ function showItem(item) {
   showProject(item.project);
   const refs = Array.isArray(item.refs) ? item.refs.map(pillOf).filter(Boolean).slice(0, 200) : [];
   const byId = new Map(refs.map(ref => [ref.id, ref]));
-  const status = item.kind === 'message' ? null : columnOf(item.status);
+  const column = item.kind === 'message' ? null : columnOf(item.status);
   content.replaceChildren(...withPills(item.text, refs));
   content.hidden = !item.text;
-  if (!status) return;
-  const self = { id: item.id, epic: item.kind === 'epic', status, needsYou: item.needs_you === true,
+  if (!column) return;
+  const self = { id: item.id, epic: item.kind === 'epic', status: column, needsYou: item.needs_you === true,
     priority: priorityOf(item.priority), size: sizeOf(item.size) };
   const pill = beadPill(self);
   pill.classList.add('item-pill');
   title.before(pill);
   const rows = el('dl', 'details');
   const row = (name, ...value) => rows.append(el('div', null, el('dt', null, name), el('dd', null, ...value)));
-  const words = el('span', 'status', COLUMN_NAMES[status]);
+  const words = el('span', 'status', COLUMN_NAMES[column]);
   words.style.setProperty('--dot', colorOf(self));
   row('Status', words);
   row('Priority', self.priority === null ? el('span', 'prio outline', 'P–') : chiclet(self.priority));
@@ -240,14 +241,20 @@ function showItem(item) {
   if (parent) row('Epic', beadPill(parent));
   const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
   if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
-  content.before(el('h2', 'section-title', 'Details'), rows, el('h2', 'section-title', 'Description'));
+  content.before(el('h2', 'section-title', 'Details'), rows, item.text ? el('h2', 'section-title', 'Description') : null);
   const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
-  if (!children.length) return;
+  const counts = item.task_counts && typeof item.task_counts === 'object' ? item.task_counts : {};
   const lanes = el('div', 'lanes');
   for (const [key, name] of COLUMNS) {
     const here = children.filter(child => (child.status ?? 'backlog') === key);
-    if (here.length) lanes.append(el('section', null, el('h3', null, name + ' ', el('span', 'count', String(here.length))), ...here.map(child => beadPill(child))));
+    // Every task counts, also the ones a long epic's snapshot leaves out.
+    const count = Math.max(here.length, Number.isSafeInteger(counts[key]) ? counts[key] : 0);
+    if (!count) continue;
+    const more = count - here.length;
+    lanes.append(el('section', null, el('h3', null, name + ' ', el('span', 'count', String(count))), ...here.map(child => beadPill(child)),
+      more ? el('p', 'more', `${more} more in Yoke`) : null));
   }
+  if (!lanes.children.length) return;
   lanes.setAttribute('aria-label', 'Tasks');
   content.after(lanes);
 }

@@ -72,9 +72,13 @@ pub struct More {
     /// A task's epic, by id; its mark is in `refs`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// An epic's tasks, by id; their marks are in `refs`.
+    /// An epic's tasks, by id, at most as many as fit `refs`; their marks are in `refs`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,
+    /// How many of an epic's tasks are in each Board column, all of them: past the cap on
+    /// `refs`, `children` holds only some.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_counts: std::collections::BTreeMap<&'static str, usize>,
     /// The pill of each task or epic the item names or holds: never its title or words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<Ref>,

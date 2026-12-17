@@ -117,16 +117,27 @@ fn column(bead: &Bead, by_id: &BTreeMap<&str, &Bead>) -> &'static str {
     "backlog"
 }
 
+/// Each bead's tasks, by the bead's id.
+type Kids<'a> = BTreeMap<&'a str, Vec<&'a Bead>>;
+
+fn kids_of(beads: &[Bead]) -> Kids<'_> {
+    let mut kids: Kids = BTreeMap::new();
+    for bead in beads {
+        if let Some(parent) = bead.parent.as_deref() {
+            kids.entry(parent).or_default().push(bead);
+        }
+    }
+    kids
+}
+
 /// Any bead's status: an epic's from its tasks (`epicColumn` in src/boardLogic.ts), and whether
-/// it, or for an epic one of its open tasks, waits on its person (`beadMark`).
-fn status(bead: &Bead, all: &[Bead], by_id: &BTreeMap<&str, &Bead>) -> (&'static str, bool) {
+/// it, or for an epic one of its open tasks, waits on its person (`beadMark`). The cases both
+/// follow are in test-fixtures/board-columns.json.
+fn status(bead: &Bead, kids: &Kids, by_id: &BTreeMap<&str, &Bead>) -> (&'static str, bool) {
     if !is_epic(bead) {
         return (column(bead, by_id), needs_you(bead));
     }
-    let kids: Vec<&Bead> = all
-        .iter()
-        .filter(|k| k.parent.as_deref() == Some(bead.id.as_str()))
-        .collect();
+    let kids = kids.get(bead.id.as_str()).map_or(&[][..], Vec::as_slice);
     let cols: Vec<&str> = kids.iter().map(|k| column(k, by_id)).collect();
     let own = column(bead, by_id);
     let col = if own == "done" {
@@ -153,8 +164,8 @@ fn label_value(bead: &Bead, prefix: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn pill(bead: &Bead, all: &[Bead], by_id: &BTreeMap<&str, &Bead>) -> Ref {
-    let (status, needs_you) = status(bead, all, by_id);
+fn pill(bead: &Bead, kids: &Kids, by_id: &BTreeMap<&str, &Bead>) -> Ref {
+    let (status, needs_you) = status(bead, kids, by_id);
     Ref {
         id: bead.id.clone(),
         epic: is_epic(bead),
@@ -201,32 +212,50 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
             }
     })?;
     let by_id: BTreeMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let kids = kids_of(beads);
     let text = shared_text(&bead.description);
-    let (col, needs) = status(bead, beads, &by_id);
-    let children: Vec<&Bead> = beads
-        .iter()
-        .filter(|k| k.parent.as_deref() == Some(bead.id.as_str()))
-        .take(MAX_REFS)
-        .collect();
+    let (col, needs) = status(bead, &kids, &by_id);
     let parent = bead
         .parent
         .as_deref()
         .and_then(|p| by_id.get(p).copied())
         .filter(|p| is_epic(p));
-    let mut refs: Vec<Ref> = parent
-        .into_iter()
-        .chain(children.iter().copied())
-        .map(|b| pill(b, beads, &by_id))
+    let mut refs: Vec<Ref> = parent.map(|p| pill(p, &kids, &by_id)).into_iter().collect();
+    // Every task counts in its lane. Past the cap, the ones that need someone stay as pills.
+    let tasks: Vec<Ref> = kids
+        .get(bead.id.as_str())
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|k| pill(k, &kids, &by_id))
         .collect();
-    for other in beads {
-        if refs.len() >= MAX_REFS {
-            break;
-        }
-        if other.id != bead.id
-            && !refs.iter().any(|r| r.id == other.id)
-            && spellings(other).iter().any(|s| names(&text, s))
-        {
-            refs.push(pill(other, beads, &by_id));
+    let mut task_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for task in &tasks {
+        *task_counts.entry(task.status).or_default() += 1;
+    }
+    let urgency = |r: &Ref| match (r.status, r.needs_you) {
+        ("blocked", true) => 0,
+        ("blocked", false) => 1,
+        ("in_progress", _) => 2,
+        ("backlog", _) => 3,
+        _ => 4,
+    };
+    let mut shown: Vec<usize> = (0..tasks.len()).collect();
+    shown.sort_by_key(|&i| urgency(&tasks[i]));
+    shown.truncate(MAX_REFS - refs.len());
+    shown.sort_unstable();
+    let children: Vec<String> = shown.iter().map(|&i| tasks[i].id.clone()).collect();
+    refs.extend(shown.into_iter().map(|i| tasks[i].clone()));
+    if text.contains('-') {
+        for other in beads {
+            if refs.len() >= MAX_REFS {
+                break;
+            }
+            if other.id != bead.id
+                && !refs.iter().any(|r| r.id == other.id)
+                && spellings(other).iter().any(|s| names(&text, s))
+            {
+                refs.push(pill(other, &kids, &by_id));
+            }
         }
     }
     Some(Snapshot {
@@ -248,7 +277,8 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
                 .cloned()
                 .collect(),
             parent: parent.map(|p| p.id.clone()),
-            children: children.iter().map(|k| k.id.clone()).collect(),
+            children,
+            task_counts,
             refs,
         },
     })
@@ -533,6 +563,74 @@ mod tests {
         for private in ["Mic", "Detect", "eng1"] {
             assert!(!wire.to_string().contains(private), "{private}");
         }
+    }
+
+    #[test]
+    fn every_bead_has_the_status_the_board_gives_it() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/board-columns.json")).unwrap();
+        let beads: Vec<Bead> = serde_json::from_value(shared["beads"].clone()).unwrap();
+        let by_id: BTreeMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        let kids = kids_of(&beads);
+        for (id, want) in shared["expected"].as_object().unwrap() {
+            let (col, needs) = status(by_id[id.as_str()], &kids, &by_id);
+            assert_eq!(serde_json::json!([col, needs]), *want, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_long_epic_counts_every_task_and_keeps_the_ones_that_need_someone() {
+        let mut list = vec![
+            serde_json::json!({"id":"big", "title":"Big", "issue_type":"epic", "status":"open", "parent":"top"}),
+            serde_json::json!({"id":"top", "title":"Top", "issue_type":"epic", "status":"open"}),
+        ];
+        for n in 0..70 {
+            list.push(
+                serde_json::json!({"id": format!("big.{n}"), "status": "closed", "parent": "big"}),
+            );
+        }
+        list.push(serde_json::json!({"id":"big.70", "status":"open", "parent":"big", "labels":["needs-you"]}));
+        list.push(serde_json::json!({"id":"big.71", "status":"blocked", "parent":"big"}));
+        let beads: Vec<Bead> = serde_json::from_value(serde_json::Value::Array(list)).unwrap();
+        let epic = snapshot_from_beads(
+            &beads,
+            &Target {
+                kind: Kind::Epic,
+                id: "big".into(),
+            },
+        )
+        .unwrap();
+        let more = &epic.more;
+        assert_eq!(
+            more.refs.len(),
+            MAX_REFS,
+            "the epic's own epic counts toward the cap"
+        );
+        assert_eq!(more.children.len(), MAX_REFS - 1);
+        assert_eq!(
+            more.task_counts,
+            BTreeMap::from([("blocked", 2), ("done", 70)])
+        );
+        // Kept in the epic's own order, the waiting ones included.
+        assert_eq!(more.children.first().map(String::as_str), Some("big.0"));
+        assert_eq!(
+            more.children[more.children.len() - 2..],
+            ["big.70", "big.71"]
+        );
+    }
+
+    #[test]
+    fn an_id_beside_other_scripts_and_punctuation_is_still_named() {
+        assert!(names(
+            "Siehe «yoke-1» und yoke-2—fertig. 任务yoke-3",
+            "yoke-1"
+        ));
+        assert!(names("yoke-2—fertig", "yoke-2"));
+        assert!(names("任务 yoke-3。", "yoke-3"));
+        assert!(!names("yoke-1.2", "yoke-1"));
+        assert!(names("end of yoke-1.", "yoke-1"));
+        assert!(!names("a/yoke-1", "yoke-1"));
+        assert!(!names("", "yoke-1"));
     }
 
     #[test]
