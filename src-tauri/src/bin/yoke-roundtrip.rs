@@ -23,6 +23,7 @@ fn main() {
     );
     let mut isolated = false;
     let mut text_set = false;
+    let mut timeout_set = false;
     let mut keep = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -31,6 +32,7 @@ fn main() {
             "--keep" => keep = true,
             "--project" => names.push(args.next().expect("--project NAME")),
             "--timeout" => {
+                timeout_set = true;
                 timeout = Duration::from_secs(
                     args.next()
                         .expect("--timeout SECS")
@@ -50,7 +52,7 @@ fn main() {
     }
 
     if isolated {
-        if !names.is_empty() || timeout != Duration::from_secs(600) || text_set {
+        if !names.is_empty() || timeout_set || text_set {
             fail(&"--isolated takes only --keep: it messages no project");
         }
         // No other thread has started yet, so this process may point its own HOME elsewhere.
