@@ -42,6 +42,7 @@ import {
   newestComments,
   splitComments,
   auditLog,
+  createdEntry,
   type AccountableChange,
   moveComment,
   moveTicket,
@@ -596,7 +597,7 @@ class Board {
     // Only the log changes: replace it alone, so focus and a half-written comment stay put.
     const data = this.detail?.id === id ? this.detail.data : null;
     const shown = this.el.querySelector(".drawer .task-audit");
-    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(id, splitComments(data.comments).notes));
+    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(data.bead, splitComments(data.comments).notes));
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
@@ -1787,12 +1788,13 @@ class Board {
     const section = this.taskSection(`Comments (${comments.length})`, this.commentBox(b), ...newestComments(comments).map((c) =>
       h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
     ));
-    return [section, this.auditSection(b.id, notes)];
+    return [section, this.auditSection(b, notes)];
   }
 
-  /** The audit log of `id`: its log notes and Accountable changes, closed until opened. */
-  private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
-    const changes = this.accountableChanges.get(id);
+  /** The audit log of `b`: how it was made, then its log notes and Accountable changes, closed
+   *  until opened. */
+  private auditSection(b: Bead, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
+    const changes = this.accountableChanges.get(b.id);
     // Two people who share a name are told apart as the pickers do: by role, or as having left.
     const p = this.people;
     const roles = new Map((p?.members ?? []).map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
@@ -1801,7 +1803,7 @@ class Board {
       const r = roles.get(id);
       return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
     };
-    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b));
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,

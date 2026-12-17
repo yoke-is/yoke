@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import { auditLog, splitComments } from "./boardLogic";
+import { auditLog, createdEntry, splitComments } from "./boardLogic";
 import { optionTexts, selectPerson } from "./boardPeopleTestHelpers";
 import { hostTask } from "./boardTestFixtures";
 
@@ -29,16 +29,27 @@ describe("a task's comments and audit log", () => {
     expect(notes.map((n) => `${n.author}: ${n.text}`)).toEqual(["finch: Tests pass at 78a7916a.", "DROdio: Handoff to iris.\n\nBranch pushed."]);
   });
 
-  it("lists notes and Accountable changes together, newest first, saying what it was before", () => {
+  it("lists notes and Accountable changes together, oldest first, saying what it was before", () => {
     const log = auditLog([c("finch", "Tests pass.", "2026-12-16T05:00:00Z")], [
       { at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" },
       { at: Date.parse("2026-12-16T06:00:00Z"), by: "Ben", before: "Ana", after: null },
     ]);
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([
-      "Ben: Put Accountable back to the default (was Ana)",
-      "finch: Tests pass.",
       "DROdio: Made Ana Accountable",
+      "finch: Tests pass.",
+      "Ben: Put Accountable back to the default (was Ana)",
     ]);
+  });
+
+  it("starts with how the epic or task was made, from the message it cites", () => {
+    const msg = "01MA2CSVRDAWBZXA3Z73HBXX4N";
+    const epic = { issue_type: "epic", created_at: "2026-12-17T16:20:47Z", created_by: "sous", description: `msg-${msg}. DROdio's feedback; also msg-01MA2B1W7XKQMK27T5J2BZ54S2.` };
+    const created = createdEntry(epic);
+    expect(created).toEqual({ at: Date.parse(epic.created_at), who: "sous", text: `Epic created from msg-${msg}`, created: true });
+    const log = auditLog([c("finch", "Tests pass.", "2026-12-17T16:30:00Z")], [{ at: Date.parse("2026-12-17T16:25:00Z"), by: "DROdio", before: null, after: "Ana" }], undefined, created);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([`sous: Epic created from msg-${msg}`, "DROdio: Made Ana Accountable", "finch: Tests pass."]);
+    expect(createdEntry({ ...epic, issue_type: "bug", description: "No message." })!.text).toBe("Task created");
+    expect(createdEntry({ issue_type: "task", created_at: null, created_by: null, description: `msg-${msg}` })).toBeNull();
   });
 
   it("says when the Accountable person only changed their name, not that another took over", () => {
@@ -47,7 +58,7 @@ describe("a task's comments and audit log", () => {
       { at, by: "DROdio", before: null, after: "Sam" },
       { at: at + 1, by: "Samantha", before: "Sam", after: "Samantha", renamed: true },
     ]);
-    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["Samantha: Changed their name from Sam", "DROdio: Made Sam Accountable"]);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["DROdio: Made Sam Accountable", "Samantha: Changed their name from Sam"]);
   });
 
   it("tells apart two people who share a name when Accountable moves from one to the other", () => {
@@ -57,11 +68,11 @@ describe("a task's comments and audit log", () => {
       { at: at + 1, by: "DROdio", before: "Sam", after: null, before_id: "user_2b2222" },
     ];
     expect(auditLog([], changes).map((e) => e.text)).toEqual([
-      "Put Accountable back to the default (was Sam)",
       "Made Sam (…2222) Accountable (was Sam (…1111))",
+      "Put Accountable back to the default (was Sam)",
     ]);
     const role = (id: string) => (id === "user_2a1111" ? "Owner" : "Collaborator");
-    expect(auditLog([], changes, role)[1].text).toBe("Made Sam (Collaborator) Accountable (was Sam (Owner))");
+    expect(auditLog([], changes, role)[0].text).toBe("Made Sam (Collaborator) Accountable (was Sam (Owner))");
   });
 });
 
@@ -71,10 +82,10 @@ describe("the task page's audit log", () => {
   const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
-  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false) {
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}) {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "beads_list") return [{ ...hostTask }];
-      if (cmd === "bead_show") return { bead: { ...hostTask }, comments };
+      if (cmd === "beads_list") return [{ ...hostTask, ...bead }];
+      if (cmd === "bead_show") return { bead: { ...hostTask, ...bead }, comments };
       if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
       if (cmd === "accountable_history") return history();
       return null;
@@ -98,7 +109,7 @@ describe("the task page's audit log", () => {
     changes.push(made("DROdio"));
     selectPerson(pick(), "DROdio");
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
-    expect(audit().querySelector(".audit-list li")!.textContent).toContain("Made DROdio Accountable");
+    expect(audit().querySelector(".audit-list li:last-child")!.textContent).toContain("Made DROdio Accountable");
   });
 
   it("never looks a person's name up on GitHub, and keeps a note's message reference clickable", async () => {
@@ -106,10 +117,22 @@ describe("the task page's audit log", () => {
     const show = vi.fn();
     const call = await openTask([c("finch", `Log: handoff in Yoke msg ${id}.`)], async () => [made("Ana#1234")], show);
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
-    expect(audit().querySelector(".audit-list .text")!.innerHTML).toBe("Made Ana#1234 Accountable");
+    expect(audit().querySelector(".audit-list li:last-child .text")!.innerHTML).toBe("Made Ana#1234 Accountable");
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("pull_request");
     audit().querySelector<HTMLButtonElement>(".msg-pill")!.click();
     expect(show).toHaveBeenCalledWith(id);
+  });
+
+  it("opens with 'Epic created' and its message pill, then the later changes", async () => {
+    const msg = "01MA2CSVRDAWBZXA3Z73HBXX4N";
+    const show = vi.fn();
+    await openTask([], async () => [made("Ana")], show, false, { issue_type: "epic", created_at: "2026-12-16T05:00:00Z", created_by: "sous", description: `msg-${msg}. Feedback on the epic panel.` });
+    await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
+    const rows = [...audit().querySelectorAll(".audit-list li")];
+    expect(rows.map((r) => r.querySelector(".text")!.textContent)).toEqual([`Epic created from msg-${msg.slice(-7)}`, "Made Ana Accountable"]);
+    expect(rows[0].querySelector(".who b")!.textContent).toBe("sous");
+    rows[0].querySelector<HTMLButtonElement>(".msg-pill")!.click();
+    expect(show).toHaveBeenCalledWith(msg);
   });
 
   it("isn't on a guest's page, which never asks for the changes", async () => {
