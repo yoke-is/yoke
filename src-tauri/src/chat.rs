@@ -956,7 +956,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook)?;
         let line = steer_line(bridge, thread, to, author, text);
         if line != text.trim()
             && line.trim().chars().count() > crate::agents::MAX_LINE
@@ -967,24 +967,20 @@ impl Threads {
                 crate::agents::MAX_LINE
             )));
         }
-        // A line and Enter typed over a question would answer it: a permission the person
-        // never read could be granted. A blocked agent isn't working to steer. Best effort: a
-        // question drawn after this read and before the typing isn't seen.
-        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
-            eprintln!(
-                "yoke: couldn't read {cook}'s screen in {} before a steer: {e}",
-                to.id
-            );
-            BridgeError::Refused(format!(
-                "Couldn't read {label}'s screen, so the steer wasn't sent. Try again, or press Enter to queue the message."
-            ))
-        })?;
-        if asking(agent, &screen.lines) {
-            return Err(BridgeError::Invalid(format!(
+        // A blocked agent isn't working to steer. type_line refuses a question on its screen.
+        if blocked(agent) {
+            return Err(BridgeError::Refused(format!(
                 "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
             )));
         }
-        let typed = crate::agents::type_line(bridge, to, cook, &line)?;
+        let typed =
+            crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
+                .map_err(|e| match e {
+                    BridgeError::Refused(d) => BridgeError::Refused(format!(
+                        "{d} You can also press Enter to queue the message."
+                    )),
+                    other => other,
+                })?;
         let e = Event::Steered {
             id: crate::store::new_id(),
             at: now_ms(),
@@ -1028,7 +1024,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook)?;
         let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
             eprintln!(
                 "yoke: couldn't read {cook}'s screen in {} before an interrupt: {e}",
@@ -1038,7 +1034,7 @@ impl Threads {
                 "Couldn't read {label}'s screen, so nothing was pressed. Try again."
             ))
         })?;
-        if asking(agent, &screen.lines) {
+        if blocked(agent) || crate::agents::at_question(&screen.lines) {
             return Err(BridgeError::Invalid(format!(
                 "{label} is waiting on a question or is blocked, and Escape would decline it. Answer it first."
             )));
@@ -1104,7 +1100,7 @@ impl Threads {
                     to.name
                 )));
             }
-            cook_label(bridge, to, cook)?
+            crate::agents::cook_label(bridge, to, cook)?
         } else if to.chief.trim().is_empty() {
             to.name.clone()
         } else {
@@ -2067,38 +2063,10 @@ fn steer_line(
     }
 }
 
-/// Whether `agent` waits on the person: blocked, or a question on its screen that a typed line
-/// would answer and Escape would decline. A blocked agent isn't working to steer or interrupt.
-fn asking(agent: &crate::bridge::AgentState, lines: &[String]) -> bool {
-    agent.state == "blocked"
-        || agent.blocked.is_some()
-        || crate::asks::prompt(lines).is_some()
-        || yes_no_question(lines)
-}
-
-/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
-/// Lines below the question, such as an input box and a footer, can take several. Output that
-/// only mentions y/n also matches: refusing a steer is the safe side of that mistake.
-fn yes_no_question(lines: &[String]) -> bool {
-    static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
-    lines
-        .iter()
-        .rev()
-        .filter(|l| !l.trim().is_empty())
-        .take(10)
-        .any(|l| re.is_match(l))
-}
-
-/// How the thread names `cook` of `to`: the name the person gave it, else its kitchen name.
-fn cook_label(bridge: &KitchenBridge, to: &Project, cook: &str) -> Result<String> {
-    Ok(crate::agents::load_aliases(bridge.store())?
-        .projects
-        .get(&to.id)
-        .and_then(|names| names.get(cook))
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| cook.to_string()))
+/// Whether `agent` is blocked, waiting on the person. A blocked agent isn't working to steer or
+/// interrupt.
+fn blocked(agent: &crate::bridge::AgentState) -> bool {
+    agent.state == "blocked" || agent.blocked.is_some()
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
@@ -2767,38 +2735,6 @@ mod tests {
             rig.calls().iter().filter(|c| c[0] == "type").count(),
             before
         );
-    }
-
-    #[test]
-    fn a_yes_no_question_is_seen_under_a_footer() {
-        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for q in [
-            "Overwrite? (y/n)",
-            "Continue [Y/n]",
-            "Trust host (yes/no/[fingerprint])?",
-            "Apply? [y/n/a]",
-            "ok y/n",
-        ] {
-            assert!(
-                yes_no_question(&lines(&[
-                    q,
-                    "",
-                    "╭────╮",
-                    "│ >  │",
-                    "╰────╯",
-                    "? for shortcuts"
-                ])),
-                "{q}"
-            );
-        }
-        for not in [
-            "Analyzing...",
-            "syncing/notes",
-            "why/no-op.rs",
-            "yesterday/now",
-        ] {
-            assert!(!yes_no_question(&lines(&[not])), "{not}");
-        }
     }
 
     #[test]

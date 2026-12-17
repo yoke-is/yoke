@@ -130,10 +130,62 @@ pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
     parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
 }
 
+/// Who sees the agent's screen when a line is typed into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// Nobody is looking at it (a steer from the chat): a line and Enter typed over a
+    /// question would answer it, so a permission the person never read could be granted.
+    /// Refused while the screen shows a question or the agent is blocked.
+    Unseen,
+    /// The person is looking at the screen in the live view and types what they mean, an
+    /// answer included.
+    Seen,
+}
+
+/// Whether `lines` end in a question a typed line would answer and Escape would decline: an
+/// option prompt, or a `(y/n)`-style question.
+pub(crate) fn at_question(lines: &[String]) -> bool {
+    crate::asks::prompt(lines).is_some() || yes_no_question(lines)
+}
+
+/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+/// Lines below the question, such as an input box and a footer, can take several. Output that
+/// only mentions y/n also matches: refusing to type is the safe side of that mistake.
+fn yes_no_question(lines: &[String]) -> bool {
+    static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(10)
+        .any(|l| re.is_match(l))
+}
+
+/// How the person's own name for `cook` in `project` reads, else its kitchen name.
+pub(crate) fn cook_label(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    Ok(load_aliases(b.store())?
+        .projects
+        .get(&project.id)
+        .and_then(|names| names.get(cook))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| cook.to_string()))
+}
+
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
 /// expected text is on screen, so a line just read from the screen is the
-/// expectation.
-pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<Typed> {
+/// expectation. `Typing::Unseen` refuses, before any key, when that screen
+/// can't be read, shows a question or belongs to a blocked agent: each
+/// refusal is worded for the person. Best effort: a question drawn after the
+/// read and before the typing isn't seen.
+pub fn type_line(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    text: &str,
+    typing: Typing,
+) -> Result<Typed> {
     check_cook(cook)?;
     let text = text.trim();
     if text.is_empty() {
@@ -147,7 +199,32 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     let k = b.kitchen_of(project)?;
     // No retry: a failed call may still have typed, and a second try would
     // type the line twice.
-    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+    let screen = b
+        .kitchen_call(&k.host, &k.name, &["peek", "--", cook])
+        .and_then(|out| parse_screen(&out));
+    if typing == Typing::Unseen {
+        let label = || cook_label(b, project, cook).unwrap_or_else(|_| cook.to_string());
+        match &screen {
+            Err(e) => {
+                eprintln!(
+                    "yoke: couldn't read {cook}'s screen in {} before typing: {e}",
+                    project.id
+                );
+                return Err(BridgeError::Refused(format!(
+                    "Couldn't read {}'s screen, so nothing was typed. Try again.",
+                    label()
+                )));
+            }
+            Ok(s) if s.state == "blocked" || at_question(&s.lines) => {
+                return Err(BridgeError::Refused(format!(
+                    "{} is waiting on a question or is blocked, so a typed line could answer it. Answer it first.",
+                    label()
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
+    let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
         return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
     };
@@ -1179,7 +1256,7 @@ mod tests {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             assert!(
-                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ")
+                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ", Typing::Seen)
                     .unwrap()
                     .sent
             );
@@ -1365,12 +1442,12 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for bad in ["  ", "one\ntwo"] {
             assert!(matches!(
-                type_line(&rig.bridge, &p, "eng1", bad),
+                type_line(&rig.bridge, &p, "eng1", bad, Typing::Seen),
                 Err(BridgeError::Invalid(_))
             ));
         }
         assert!(matches!(
-            type_line(&rig.bridge, &p, "../x", "hi"),
+            type_line(&rig.bridge, &p, "../x", "hi", Typing::Seen),
             Err(BridgeError::Invalid(_))
         ));
         assert!(rig.calls().is_empty());
@@ -1380,7 +1457,7 @@ mod tests {
     fn type_line_keeps_a_leading_dash_a_value() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        type_line(&rig.bridge, &p, "eng1", "--force").unwrap();
+        type_line(&rig.bridge, &p, "eng1", "--force", Typing::Seen).unwrap();
         let calls = rig.calls();
         assert_eq!(&calls[1][4..], &["--", "eng1", "--force"]);
         assert_eq!(calls[2][3], "--expect=--force");
@@ -1390,13 +1467,17 @@ mod tests {
     fn type_line_says_when_enter_failed_and_never_types_twice() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap();
+        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now", Typing::Seen).unwrap();
         assert!(!t.sent);
         assert!(t.detail.unwrap().contains("expected text not found"));
         assert_eq!(t.kind.as_deref(), Some("failed"));
         assert_eq!(error_kind(&BridgeError::Timeout("x".into())), "timeout");
-        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").is_err());
-        assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
+        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now", Typing::Seen).is_err());
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "fine", Typing::Seen)
+                .unwrap()
+                .sent
+        );
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();
         assert_eq!(types, 3, "one type per attempt");
     }
@@ -1427,11 +1508,94 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_no_question_is_seen_under_a_footer() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for q in [
+            "Overwrite? (y/n)",
+            "Continue [Y/n]",
+            "Trust host (yes/no/[fingerprint])?",
+            "Apply? [y/n/a]",
+            "ok y/n",
+        ] {
+            assert!(
+                yes_no_question(&lines(&[
+                    q,
+                    "",
+                    "╭────╮",
+                    "│ >  │",
+                    "╰────╯",
+                    "? for shortcuts"
+                ])),
+                "{q}"
+            );
+        }
+        for not in [
+            "Analyzing...",
+            "syncing/notes",
+            "why/no-op.rs",
+            "yesterday/now",
+        ] {
+            assert!(!yes_no_question(&lines(&[not])), "{not}");
+        }
+    }
+
+    #[test]
+    fn unseen_typing_never_types_over_a_question_or_into_a_blocked_agent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let refused = |screen: &str| {
+            std::fs::write(rig.dir.path().join("peek.json"), screen).unwrap();
+            let e = type_line(&rig.bridge, &p, "eng1", "y", Typing::Unseen).unwrap_err();
+            assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+            e.to_string()
+        };
+        for screen in [
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+            r#"{"agent":"eng1","state":"busy","lines":["Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+            r#"{"agent":"eng1","state":"blocked","lines":["  k/eng1 | eng | t1"]}"#,
+        ] {
+            assert!(
+                refused(screen).starts_with("eng1 is waiting on a question"),
+                "{screen}"
+            );
+        }
+        assert!(refused("not json").starts_with("Couldn't read eng1's screen"));
+        // A peek that fails outright (kitchen, ssh) is the same refusal, never its raw error.
+        std::fs::remove_file(rig.dir.path().join("peek.json")).unwrap();
+        let e = type_line(&rig.bridge, &p, "failpeek", "y", Typing::Unseen).unwrap_err();
+        assert!(
+            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")
+                && !d.contains("no running kitchen")),
+            "{e:?}"
+        );
+        assert!(
+            rig.calls().iter().all(|c| c[0] == "peek"),
+            "no key was sent: {:?}",
+            rig.calls()
+        );
+        // The live view's person sees the question, and their answer goes.
+        std::fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "y", Typing::Seen)
+                .unwrap()
+                .sent
+        );
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|c| c[0] == "type" && c.last().unwrap() == "y"));
+    }
+
+    #[test]
     fn type_line_refuses_an_empty_screen() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
-            type_line(&rig.bridge, &p, "blank", "hi"),
+            type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
             Err(BridgeError::Failed(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
