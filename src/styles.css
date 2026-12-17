@@ -1064,6 +1064,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-withdraw { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .share-withdraw:hover { color: var(--ink); }
 .share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-send { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
+.share-send.sent, .share-send.sent:hover:not(:disabled) { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }

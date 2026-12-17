@@ -37,6 +37,8 @@ const withdrawButton = (to: string) =>
     ?.querySelector<HTMLButtonElement>("button");
 const project = (id: string): Project => ({ id, name: "Site", folder: "/work", kitchen: { host: "local", name: "site" } });
 const find = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
+/** Email invite's button, whatever it says right now (Sending…, Sent). */
+const sendButton = () => document.querySelector<HTMLButtonElement>("button.share-send")!;
 function mount(p: Project, bead?: string, canvas?: string) {
   const draw = () => document.body.replaceChildren(roomFacts(p, bead, canvas));
   app.render.mockImplementation(draw);
@@ -349,6 +351,60 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   expect(controlContext).toHaveBeenCalledWith("Admit Bo as Owner", p);
 });
 
+it("Email invite is a button that says Sending… while it goes and Sent once the relay emailed it", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    let went: (v: { how: string; invite: string }) => void = () => {};
+    answers.mockImplementation(async (cmd: string) => {
+      if (cmd === "room_view") return openRoom;
+      if (cmd === "room_invite_email") return new Promise((r) => (went = r));
+      return null;
+    });
+    const p = project("sharing-email-button");
+    mount(p);
+    await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+    const b = () => sendButton();
+    // A button, not a link.
+    expect(b().classList.contains("link")).toBe(false);
+    expect(b().type).toBe("submit");
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+    b().click();
+    await vi.waitFor(() => expect(b().textContent).toBe("Sending…"));
+    expect(b().disabled).toBe(true);
+    // A second press while it goes sends nothing more.
+    b().click();
+    went({ how: "emailed", invite: "i1" });
+    await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
+    expect(b().disabled).toBe(false);
+    expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
+    vi.advanceTimersByTime(COPIED_MS);
+    expect(b().textContent).toBe("Email invite");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("doesn't say Sent when the invite only opened in the mail app, or didn't go", async () => {
+  emails("mail_app");
+  const p = project("sharing-email-mail-app");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
+  expect(sendButton().textContent).toBe("Email invite");
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") throw { kind: "relay", message: "Couldn't open your mail app. Use Copy invite link instead." };
+    return null;
+  });
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't open your mail app."));
+  expect(sendButton().textContent).toBe("Email invite");
+  expect(sendButton().disabled).toBe(false);
+});
+
 it("sends Email invite on the first click while a role card is open", async () => {
   emails("mail_app");
   const p = project("sharing-email-open-card");
@@ -357,7 +413,7 @@ it("sends Email invite on the first click while a role card is open", async () =
   openCard("Viewer");
   expect(card("Viewer").classList.contains("open")).toBe(true);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "pat@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "pat@example.com", role: "collaborator" }));
   // The click outside the cards still closes the open one.
   await vi.waitFor(() => expect(card("Viewer").classList.contains("open")).toBe(false));
@@ -371,10 +427,10 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
   pick.value = "owner";
   pick.dispatchEvent(new Event("change"));
-  find("Email invite")!.click();
+  sendButton().click();
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
-  find("Email invite")!.click();
+  sendButton().click();
   const sent = () => document.querySelector(".share-sent")?.textContent;
   const invited = () => [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
   await vi.waitFor(() => expect(sent()).toBe("Mail opened for ada@example.com"));
@@ -382,9 +438,9 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""]]);
   // It stays: through redraws and the next sharing action, which clears the dialog's note.
   app.render();
-  find("Email invite")!.click();
+  sendButton().click();
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(sent()).toBe("Mail opened for bo@example.com"));
   expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""], ["bo@example.com", "Owner", "Mail opened", ""]]);
   expect(document.querySelector(".room-note")).toBeNull();
@@ -392,7 +448,7 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   pick.value = "viewer";
   pick.dispatchEvent(new Event("change"));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(invited()).toEqual([
     ["ada@example.com", "Owner", "Mail opened", ""],
     ["bo@example.com", "Owner", "Mail opened", ""],
@@ -409,7 +465,7 @@ it("withdraws an emailed invite from its row, so its link stops working", async 
   const rows = () => [...document.querySelectorAll(".share-person.invited .share-person-name")].map((c) => c.textContent);
   for (const to of ["ada@example.com", "bo@example.com"]) {
     document.querySelector<HTMLInputElement>("input.room-email")!.value = to;
-    find("Email invite")!.click();
+    sendButton().click();
     await vi.waitFor(() => expect(sent()).toBe(`Emailed to ${to}`));
   }
   const withdraw = (to: string) => withdrawButton(to)!;
@@ -431,7 +487,7 @@ it("keeps an invite's row when it couldn't be withdrawn, and says so", async () 
   mount(project("sharing-email-withdraw-fails"));
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
   withdrawButton("ada@example.com")!.click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain(message));
@@ -444,7 +500,7 @@ it("says when someone had already used the invite it withdraws, since that doesn
   mount(project("sharing-email-withdraw-used"));
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
   withdrawButton("ada@example.com")!.click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com was already used. To take out whoever used it, use Remove under People."));
@@ -457,7 +513,7 @@ it("says the invite was emailed when Yoke sent it itself", async () => {
   mount(p);
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
   const invited = [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
   expect(invited).toEqual([["ada@example.com", "Collaborator", "Emailed", ""]]);
@@ -474,7 +530,7 @@ it("opened from a canvas, copies and emails a link that opens on that canvas", a
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
   await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
@@ -506,13 +562,13 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
     }
     return null;
   });
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
   expect(box().value).toBe("ada@example.com");
   expect(document.querySelector(".share-sent")).toBeNull();
   // Sent again, and this time the mail app opens.
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
-  find("Email invite")!.click();
+  sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
   expect(box().value).toBe("");
 });

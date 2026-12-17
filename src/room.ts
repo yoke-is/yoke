@@ -481,33 +481,62 @@ function withdrawEmailed(p: Project, x: Emailed) {
   );
 }
 
+/** Address boxes (per project and card) whose invite is on its way: their button reads Sending…. */
+const sending = new Set<string>();
+/** Address boxes whose invite the relay just emailed: their button reads Sent until COPIED_MS
+ *  passes or the host starts typing the next address. */
+const justSent = new Map<string, ReturnType<typeof setTimeout>>();
+function clearSent(key: string) {
+  clearTimeout(justSent.get(key));
+  justSent.delete(key);
+}
+
 /** An address box and Email invite: Yoke emails the invite, or else it opens as a new message in
- *  the host's own mail app. */
+ *  the host's own mail app. Only a relay's send reads Sent; the mail app's says so below. */
 function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
   to.dataset.draft = key;
   to.value = emailDrafts.get(key) ?? "";
-  to.addEventListener("input", () => emailDrafts.set(key, to.value));
+  to.addEventListener("input", () => {
+    emailDrafts.set(key, to.value);
+    if (justSent.has(key)) {
+      clearSent(key);
+      send.replaceChildren("Email invite");
+      send.classList.remove("sent");
+    }
+  });
   // The box this one replaces is still on screen while a redraw builds it: take its focus.
   const old = document.activeElement;
   if (old instanceof HTMLInputElement && old.dataset.draft === key) {
     queueMicrotask(() => to.isConnected && to.focus());
   }
-  const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
+  const isSent = justSent.has(key);
+  const send = h(
+    "button",
+    { type: "submit", class: `btn primary share-send${isSent ? " sent" : ""}` },
+    ...(sending.has(key) ? ["Sending…"] : isSent ? [icon(Check, 14), "Sent"] : ["Email invite"]),
+  );
+  send.disabled = sending.has(key);
+  const form = h("form", { class: "room-email-form" }, to, " ", send);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (sending.has(key)) return;
     const email = to.value.trim();
     if (!email) return to.focus();
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
+        clearSent(key);
+        sending.add(key);
+        render();
         // The relay makes the invite before the mail goes out or the mail app opens: read the
         // history either way.
         let went: Pick<Emailed, "how" | "invite">;
         try {
           went = await call<Pick<Emailed, "how" | "invite">>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         } finally {
+          sending.delete(key);
           void loadInvites(p);
         }
         emailDrafts.delete(key);
@@ -515,6 +544,15 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         // A second invite to the same address gets its own row: the first one's link still works.
         emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);
         lastEmailed.set(p.id, sent);
+        if (went.how === "emailed") {
+          justSent.set(
+            key,
+            setTimeout(() => {
+              justSent.delete(key);
+              render();
+            }, COPIED_MS),
+          );
+        }
       }),
     );
   });
