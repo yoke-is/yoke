@@ -288,3 +288,35 @@ it("switches priority menus between cards and applies an item to the second card
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_set_priority", { id: "r1", bead: "demo-2", priority: 4 }));
   expect(el.querySelector(".prio-menu")).toBeNull();
 });
+
+describe("an epic in a lane", () => {
+  const epic = { ...beads[0], id: "e-1", title: "Search", issue_type: "epic" };
+  const kid = (id: string, over: Partial<Bead>) => ({ ...beads[0], id, parent: "e-1", ...over });
+  const draw = async (all: Bead[]) => {
+    const host: Project = { ...room, id: "p1", folder: "/work/yoke" };
+    const el = boardView(host, vi.fn(async (cmd: string) => (cmd === "beads_list" ? all : null)) as never, false);
+    await vi.waitFor(() => expect(el.querySelector(".lane .epic-card")).not.toBeNull());
+    return el;
+  };
+
+  it("sits in the lane its tasks put it in, as a card its tasks move and a drag can't", async () => {
+    const el = await draw([epic, kid("e-1.1", { labels: ["blocked"] }), kid("e-1.2", { status: "in_progress", assignee: "eng1" })]);
+    const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
+    expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
+    expect(card.hasAttribute("data-drag")).toBe(false);
+    expect(el.querySelector('.lane .card[data-bead-id="e-1.2"]')!.hasAttribute("data-drag")).toBe(true);
+    expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked");
+    // Held only by a task, the epic itself has no reason line; the line counts the held task.
+    expect(card.querySelector(".why")).toBeNull();
+    // The lane counts its tasks, as the project light does.
+    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1");
+    expect(el.querySelectorAll('.lane[data-column="blocked"] .card')).toHaveLength(2);
+  });
+
+  it("says why when the epic itself waits on its person", async () => {
+    const el = await draw([{ ...epic, labels: ["needs-you"] }, kid("e-1.1", {})]);
+    const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
+    expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
+    expect(card.querySelector(".why.needs-you")!.textContent).toBe("Needs you");
+  });
+});

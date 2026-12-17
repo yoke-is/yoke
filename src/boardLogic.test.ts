@@ -83,22 +83,31 @@ describe("buildBoard", () => {
     // A stalled task holds its epic in Blocked, above the tasks there.
     expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-1", "e-1.3"]);
     expect(m.columns.in_progress.map((b) => b.id)).toEqual(["e-1.2"]);
-    expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1", "e-2"]);
+    // A closed epic has no place in the lanes, as on the left.
+    expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
   });
 
-  it("lists open epics at the top of a lane in rank order, and done ones by when they finished", () => {
+  it("lists open epics at the top of a lane in the left's order, and keeps closed ones out of Done", () => {
     const m = buildBoard(
       [
         bead("t-1", { priority: 0 }),
         bead("e-b", { issue_type: "epic", rank: 2 }),
         bead("e-a", { issue_type: "epic", rank: 1 }),
-        bead("e-old", { issue_type: "epic", status: "closed", closed_at: "2026-12-01T00:00:00Z" }),
+        // Ranked last, but it holds an open P0, so it leads on the left and in its lane.
+        bead("e-p0", { issue_type: "epic", rank: 3 }),
+        bead("e-p0.1", { parent: "e-p0", priority: 0, labels: ["blocked"] }),
+        bead("e-blocked", { issue_type: "epic", rank: 4 }),
+        bead("e-blocked.1", { parent: "e-blocked", labels: ["blocked"] }),
+        bead("e-finished", { issue_type: "epic" }),
+        bead("e-finished.1", { parent: "e-finished", status: "closed", closed_at: "2026-12-01T00:00:00Z" }),
+        bead("e-old", { issue_type: "epic", status: "closed", closed_at: "2026-12-11T00:00:00Z" }),
         bead("t-new", { status: "closed", closed_at: "2026-12-10T00:00:00Z" }),
       ],
       null,
     );
     expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-a", "e-b", "t-1"]);
-    expect(m.columns.done.map((b) => b.id)).toEqual(["t-new", "e-old"]);
+    expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-p0", "e-blocked", "e-p0.1", "e-blocked.1"]);
+    expect(m.columns.done.map((b) => b.id)).toEqual(["e-finished", "t-new", "e-finished.1"]);
   });
 
   it("draws an epic's strip as a mini board: a bar per task, naming it, grouped by column in board order", () => {

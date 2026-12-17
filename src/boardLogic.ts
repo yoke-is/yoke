@@ -353,9 +353,9 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 
 /**
  * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
- * The columns hold every bead, each epic in the column its tasks put it in (epicColumn), open
- * epics at the top in rank order. With an epic filter, the columns hold only that epic's
- * children; with a label, only beads carrying it.
+ * The columns hold the tasks and each open epic, in the column its tasks put it in (epicColumn)
+ * and at the top in the left's order. A closed epic is in neither, so it can't crowd Done. With
+ * an epic filter, the columns hold only that epic's children; with a label, only beads carrying it.
  */
 export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
@@ -367,17 +367,24 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
-  const epicsFirst = (by: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) =>
-    isEpic(a) !== isEpic(b) ? Number(isEpic(b)) - Number(isEpic(a)) : isEpic(a) ? byRankThenPriority(a, b) : by(a, b);
+  // Open epics come first in a lane, in the order the left shows them (an open P0's epic first).
+  const place = new Map(epics.map((e, i) => [e.epic.id, i]));
+  const epicsFirst = (tasks: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) => {
+    const pa = place.get(a.id) ?? Infinity;
+    const pb = place.get(b.id) ?? Infinity;
+    if (pa !== Infinity || pb !== Infinity) return pa === pb ? 0 : pa < pb ? -1 : 1;
+    return tasks(a, b);
+  };
   for (const b of all) {
-    if (filter && (isEpic(b) || b.parent !== filter)) continue;
+    if (isEpic(b) && (filter || b.status === "closed")) continue;
+    if (filter && b.parent !== filter) continue;
     if (label !== null && !b.labels.includes(label)) continue;
     columns[statusColumn(b, all, byId)].push(b);
   }
   columns.backlog.sort(epicsFirst(byPriorityThenAge));
   columns.blocked.sort(epicsFirst(byPriorityThenAge));
   columns.in_progress.sort(epicsFirst(byPriorityThenAge));
-  columns.done.sort(byRecentlyClosed);
+  columns.done.sort(epicsFirst(byRecentlyClosed));
   return { epics, columns, filter };
 }
 

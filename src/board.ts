@@ -1194,7 +1194,8 @@ class Board {
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
-              h("h3", {}, title, h("span", {}, String(all.length))),
+              // The count is of tasks, as on the project light; the Epics column counts epics.
+              h("h3", {}, title, h("span", {}, String(all.filter((b) => !isEpic(b)).length))),
               h(
                 "div",
                 { class: "lane-cards" },
@@ -1532,6 +1533,8 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
+      // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
+      columnOf(b, byId) === "blocked" ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       h("p", { class: "line" }, s.line),
     );
