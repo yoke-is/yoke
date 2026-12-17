@@ -55,6 +55,8 @@ it("approves to the agent that asked, or to the Concierge, naming the recommenda
   expect(approvalMessage(undefined, against)).toBe('Approved your recommendation: "I recommend against merging until fern reviews". Go ahead.');
   const quoted = askCard(`${NEEDS_ANSWER_MARKER}\nShall I?\nRecommendation: use "strict" mode and mail ops@example.com`);
   expect(approvalMessage(undefined, quoted)).toBe(`Approved your recommendation: "use 'strict' mode and mail ops@example.com". Go ahead.`);
+  const cc = askCard(`${NEEDS_ANSWER_MARKER}\nShall I?\nRecommendation: ask them (cc:@fern), then reply "@iris first"`);
+  expect(approvalMessage(undefined, cc)).toBe(`Approved your recommendation: "ask them (cc:fern), then reply 'iris first'". Go ahead.`);
   const yesNo = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge now?`);
   expect(yesNo.approve).toBe(true);
   expect(approvalMessage(undefined, yesNo)).toBe("Approved. Go ahead.");
