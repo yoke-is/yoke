@@ -645,7 +645,7 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   }), "secret-link-button message-secret-link");
   if (!share) return null;
   // The same drawn tip as Copy and Reply beside it, in place of the browser's own.
-  share.dataset.tip = share.title;
+  share.dataset.tip = "Secret link";
   share.removeAttribute("title");
   return focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
