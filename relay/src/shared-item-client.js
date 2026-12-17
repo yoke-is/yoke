@@ -5,6 +5,13 @@ const content = document.querySelector('article');
 const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
+const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const WAITING = 'Waiting for the owner to let you in.';
+
+/** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
+ *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
+ *  fresh sign-in because the session had expired. */
+const asker = { token: null, standing: null, retry: false };
 
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
@@ -36,7 +43,10 @@ function showUnavailable(message = unavailable) {
   status.textContent = message;
 }
 
+let currentKey = null;
+
 async function readItem(key, token) {
+  currentKey = key;
   const response = await fetch(main.dataset.item, {
     cache: 'no-store',
     credentials: 'omit',
@@ -46,7 +56,8 @@ async function readItem(key, token) {
   });
   if (response.status === 401 && !token) return offerSignIn(key, true);
   if (response.status === 403 && token && (await response.json()).error === 'not_member') {
-    return showUnavailable('Ask the person who sent the link to admit you to the project.');
+    showUnavailable('Ask the person who sent the link to admit you to the project, or request to join.');
+    return offerRequest(token, true);
   }
   if (!response.ok) throw new Error();
 
@@ -65,6 +76,7 @@ async function readItem(key, token) {
   actions.replaceChildren();
   if (member === true) retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
   else offerReply(key, !!token);
+  if (member !== true && token) void offerRequest(token, false);
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
@@ -73,7 +85,78 @@ async function readItem(key, token) {
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
-  else status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+  else if (!standingNote()) status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+}
+
+const joinPath = () => main.dataset.item + '/join';
+
+function standingNote() {
+  return asker.standing === 'requested' ? REQUESTED : asker.standing === 'waiting' ? WAITING : '';
+}
+
+/** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
+ *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
+async function offerRequest(token, button) {
+  asker.token = token;
+  asker.standing = null;
+  try {
+    const response = await fetch(joinPath(), {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    const { status: standing } = response.ok ? await response.json() : {};
+    if (['none', 'requested', 'waiting'].includes(standing)) asker.standing = standing;
+  } catch { /* unknown: Request to join stays on offer, and the relay keeps one request per account */ }
+  if (asker.token !== token) return;
+  if (standingNote()) status.textContent = standingNote();
+  if (asker.retry && asker.standing !== 'requested' && asker.standing !== 'waiting') {
+    asker.retry = false;
+    status.textContent = await requestToJoin();
+  }
+  if (button && !standingNote()) {
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'primary';
+    ask.textContent = 'Request to join';
+    ask.addEventListener('click', async () => {
+      ask.disabled = true;
+      status.textContent = await requestToJoin();
+      if (standingNote()) ask.remove();
+      else ask.disabled = false;
+    });
+    actions.append(ask);
+  }
+}
+
+/** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
+ *  to sign in again, and the request goes once it comes back. */
+async function requestToJoin() {
+  let response;
+  try {
+    response = await fetch(joinPath(), {
+      method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + asker.token },
+    });
+  } catch {
+    return 'Couldn\'t send the request. Check your connection and try again.';
+  }
+  const { error } = response.ok ? {} : await response.json().catch(() => ({}));
+  if (response.ok) {
+    asker.standing = 'requested';
+    return REQUESTED;
+  }
+  if (response.status === 401) {
+    asker.retry = true;
+    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    again.dataset.signIn = '';
+    return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
+  }
+  if (error === 'already_member') return 'This account is already in the project. Open this item in Yoke.';
+  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
+  if (response.status === 404) return unavailable;
+  return 'Couldn\'t send the request. Try again.';
 }
 
 function offerApp(target) {
@@ -181,8 +264,22 @@ function askToJoin(key, signedIn) {
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
-  if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Ask the person who sent you this link to add you, then open this item in Yoke to reply.';
+  if (signedIn && standingNote()) {
+    why.textContent = standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
+  } else if (signedIn) {
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'primary';
+    ask.textContent = 'Request to join';
+    ask.addEventListener('click', async () => {
+      ask.disabled = true;
+      why.textContent = await requestToJoin();
+      status.textContent = standingNote() || status.textContent;
+      if (standingNote()) ask.remove();
+      else ask.disabled = false;
+    });
+    choices.append(ask);
   } else {
     why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
