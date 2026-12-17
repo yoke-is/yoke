@@ -483,40 +483,85 @@ function withdrawEmailed(p: Project, x: Emailed) {
   );
 }
 
+/** Address boxes (per project and card) whose invite is on its way: their button reads Sending…. */
+const sending = new Set<string>();
+/** Address boxes whose invite the relay just emailed: their button reads Sent until COPIED_MS
+ *  passes or the host starts typing the next address. */
+const justSent = new Map<string, ReturnType<typeof setTimeout>>();
+function clearSent(key: string) {
+  clearTimeout(justSent.get(key));
+  justSent.delete(key);
+}
+
 /** An address box and Email invite: Yoke emails the invite, or else it opens as a new message in
- *  the host's own mail app. */
+ *  the host's own mail app. Only a relay's send reads Sent; the mail app's says so below. */
 function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
   to.dataset.draft = key;
   to.value = emailDrafts.get(key) ?? "";
-  to.addEventListener("input", () => emailDrafts.set(key, to.value));
-  // The box this one replaces is still on screen while a redraw builds it: take its focus.
+  // Sending… keeps the button focusable (aria-disabled, and the submit handler ignores a press),
+  // so a keyboard user who pressed it is still on it after the redraw.
+  const send = h("button", { type: "submit" });
+  send.dataset.send = key;
+  const paint = () => {
+    const now = sending.has(key) ? "sending" : justSent.has(key) ? "sent" : "ready";
+    send.className = `btn primary share-send${now === "sent" ? " sent" : ""}`;
+    send.setAttribute("aria-disabled", String(now === "sending"));
+    send.replaceChildren(...(now === "sending" ? ["Sending…"] : now === "sent" ? [icon(Check, 14), "Sent"] : ["Email invite"]));
+  };
+  paint();
+  to.addEventListener("input", () => {
+    emailDrafts.set(key, to.value);
+    if (justSent.has(key)) {
+      clearSent(key);
+      paint();
+    }
+  });
+  // The box or button this one replaces is still on screen while a redraw builds it: take its focus.
   const old = document.activeElement;
   if (old instanceof HTMLInputElement && old.dataset.draft === key) {
     queueMicrotask(() => to.isConnected && to.focus());
+  } else if (old instanceof HTMLButtonElement && old.dataset.send === key) {
+    queueMicrotask(() => send.isConnected && send.focus());
   }
-  const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
+  const form = h("form", { class: "room-email-form" }, to, " ", send);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (sending.has(key)) return;
     const email = to.value.trim();
     if (!email) return to.focus();
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
+        clearSent(key);
+        sending.add(key);
+        render();
         // The relay makes the invite before the mail goes out or the mail app opens: read the
         // history either way.
         let went: Pick<Emailed, "how" | "invite">;
         try {
           went = await call<Pick<Emailed, "how" | "invite">>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         } finally {
+          sending.delete(key);
           void loadInvites(p);
         }
-        emailDrafts.delete(key);
+        // Keep an address the host started typing while this one went, and don't say Sent beside it.
+        const next = (emailDrafts.get(key) ?? "").trim();
+        if (next === email) emailDrafts.delete(key);
         const sent = { email, role, ...went };
         // A second invite to the same address gets its own row: the first one's link still works.
         emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);
         lastEmailed.set(p.id, sent);
+        if (went.how === "emailed" && (next === email || !next)) {
+          justSent.set(
+            key,
+            setTimeout(() => {
+              justSent.delete(key);
+              render();
+            }, COPIED_MS),
+          );
+        }
       }),
     );
   });

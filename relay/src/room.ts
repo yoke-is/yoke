@@ -24,16 +24,22 @@ const LIBRARY_REPLY = "library-reply";
 const DM = "dm";
 /** The host's signed announcement of the room's current key epoch, to one member still sealing under an older one. */
 const EPOCH = "epoch";
+/** A reply someone posted on a shared item's page, sealed with that link's key, for the host's app to
+ *  open and post in the project's chat as theirs. Only the relay writes one, after checking who sent it. */
+const SHARE_REPLY = "share-reply";
+/** A shared item page's reply id, and the most of its sealed text the relay takes. */
+const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
+const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
 // The owner's phone asks the host to act; it never speaks for the host.
 const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
-const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify"]);
+const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify", SHARE_REPLY]);
 
 /** What a guest may do in a project room: Owner everything, Collaborator add but not delete, Viewer only look. */
 export const ROOM_ROLES = ["owner", "collaborator", "viewer"] as const;
@@ -394,16 +400,19 @@ export class Room extends DurableObject<RoomEnv> {
       this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", user).toArray().length > 0;
   }
 
-  private async shareActor(request: Request, read: boolean): Promise<Verified | Response> {
+  /** Who is asking about a shared item, Clerk-checked. A same-origin browser session (the shared
+   *  item page's) will do for a read and for a member's reply (`anyMember`), never for the host's
+   *  changes to the link. */
+  private async shareActor(request: Request, read: boolean, anyMember = false): Promise<Verified | Response> {
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
     const origin = this.env.DEPLOY_LOGIN_ORIGIN;
-    const session = read && origin && new URL(request.url).origin === origin
+    const session = (read || anyMember) && origin && new URL(request.url).origin === origin
       ? await verifyPreviewSession(bearer, this.env, origin)
       : null;
     const actor = session ?? await verifyToken(bearer, this.env);
     if (!actor) return error("unauthorized", 401);
     if (this.meta("kind") !== "project") return error("not_found", 404);
-    if (!read && actor.user !== this.meta("owner")) return error("host_only", 403);
+    if (!read && !anyMember && actor.user !== this.meta("owner")) return error("host_only", 403);
     if (!this.shareMember(actor)) return error("not_member", 403);
     try {
       if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
@@ -473,6 +482,37 @@ export class Room extends DurableObject<RoomEnv> {
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }
 
+  /** The host or an admitted member posts a reply from a live share's page. The text is sealed with
+   *  the link's key, which the relay never holds; the relay checks who sent it and passes it to the
+   *  host's app as a stored frame from them, which the app opens and posts in the project's chat. A
+   *  Viewer may not post, here as in the room. */
+  private async shareReply(request: Request, id: string): Promise<Response> {
+    if (request.method !== "POST") return error("method_not_allowed", 405);
+    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    const read = await jsonWithin<{ id?: unknown; sealed?: unknown }>(request);
+    if (read instanceof Response) return read;
+    const body = read.body;
+    const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).length : 0;
+    const reply = body?.id, sealed = body?.sealed;
+    if (fields !== 2 || typeof reply !== "string" || !SHARE_REPLY_ID.test(reply) ||
+        typeof sealed !== "string" || sealed.length > SHARE_REPLY_MAX || !sealedItem(sealed)) {
+      return error("bad_reply", 400);
+    }
+    const actor = await this.shareActor(request, false, true);
+    if (actor instanceof Response) return actor;
+    // Read again after Clerk: the host may have revoked the link, removed them or made them a Viewer.
+    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    if (actor.user !== this.meta("owner")) {
+      const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
+      if (role === "viewer") return error("viewer", 403);
+    }
+    // A room only for a project's links, which the host's app never opens, would keep it unread.
+    if (!this.meta("host_app")) return error("no_host_app", 409);
+    this.forward({ v: 1, from: actor.user, type: SHARE_REPLY, body: JSON.stringify({ share: id, id: reply, sealed }) });
+    return json({ status: "sent" }, 202);
+  }
+
   /** A signed-in visitor holding a live share's link asks the host to let them in (POST), or reads
    *  where they stand (GET). It records who asked and nothing else: no member row, no socket, no
    *  item. The host answers by inviting them, so the link itself never lets anyone in. */
@@ -528,8 +568,12 @@ export class Room extends DurableObject<RoomEnv> {
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
-      const [, id, join] = /^\/shares\/([0-9a-f]{32})(\/join)?$/.exec(pathname) ?? [];
-      const response = !id ? error("not_found", 404) : join ? await this.askToJoin(request, id) : await this.sharedItem(request, id);
+      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply)?$/.exec(pathname) ?? [];
+      const response = !id
+        ? error("not_found", 404)
+        : sub === "/join" ? await this.askToJoin(request, id)
+        : sub === "/reply" ? await this.shareReply(request, id)
+        : await this.sharedItem(request, id);
       response.headers.set("cache-control", "no-store");
       return response;
     }
@@ -937,6 +981,13 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** Closes a socket whose person isn't in the room: one the host removed is told so again (as a
+   *  socket open at the removal was), so their Yoke can tell that from a sign-in to another account. */
+  private refuse(ws: WebSocket, member: string): void {
+    if (this.isRemoved(member)) shut(ws, 4003, "revoked");
+    else shut(ws, 4001, "unauthorized");
+  }
+
   /** Whether the host removed `member` and hasn't admitted them since. */
   private isRemoved(member: string): boolean {
     return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length > 0;
@@ -1080,7 +1131,8 @@ export class Room extends DurableObject<RoomEnv> {
       const owner = token?.user === this.meta("owner");
       const row = () =>
         this.sql.exec<{ admitted: number; role: RoomRole }>("SELECT admitted, role FROM members WHERE id = ?", token!.user).toArray()[0];
-      if (!token || (!owner && !row())) return shut(ws, 4001, "unauthorized");
+      if (!token) return shut(ws, 4001, "unauthorized");
+      if (!owner && !row()) return this.refuse(ws, token.user);
       // Checked here too, not only by refusing invites: a control room is its creator's alone.
       if (!owner && this.meta("kind") === "control") return shut(ws, 4001, "unauthorized");
       if (owner && msg.device !== undefined && msg.device !== "host" && msg.device !== "remote") {
@@ -1095,7 +1147,7 @@ export class Room extends DurableObject<RoomEnv> {
       if ((ws.deserializeAttachment() as Attachment).closed) return;
       // Read again: a revoke or an admit may have landed while Clerk was being asked.
       const member = owner ? undefined : row();
-      if (!owner && !member) return shut(ws, 4001, "unauthorized");
+      if (!owner && !member) return this.refuse(ws, token.user);
       const since = Number(msg.since);
       Object.assign(att, {
         member: token.user,
@@ -1107,6 +1159,9 @@ export class Room extends DurableObject<RoomEnv> {
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);
+      // A room the host's app reads, in a version that posts replies from a shared item's page:
+      // one stored here reaches the chat. An older app would drop it.
+      if (att.role === "host" && msg.shareReplies === true && !this.meta("host_app")) this.setMeta("host_app", "1");
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();
@@ -1116,6 +1171,7 @@ export class Room extends DurableObject<RoomEnv> {
     const type = msg.type as FrameType;
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
+    if (type === SHARE_REPLY) return this.reject(ws, "relay_only");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
     const keyAsk = type === "send" && KEY_ASK.test(msg.body);
     // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
@@ -1269,7 +1325,7 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
   if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;
-  if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
+  if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control" && frame.type !== SHARE_REPLY;
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }
 

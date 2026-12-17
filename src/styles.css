@@ -328,6 +328,15 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+.dialog .autonomy-form { display: grid; gap: 10px; }
+.dialog .autonomy-form .yolo-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.dialog .autonomy-form .yolo-note[hidden] { display: none; }
+.dialog .autonomy-form .yolo-note input { flex: none; margin-top: 2px; }
+.dialog .autonomy-form h3 { margin: 6px 0 0; font-size: 13px; }
+.dialog .autonomy-form .autonomy-people { margin: 0; padding-left: 18px; }
+.dialog .autonomy-form .row { display: flex; gap: 8px; align-items: center; }
+.dialog .autonomy-form .row[hidden] { display: none; }
+.dialog .autonomy-form .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .dialog .jobs-form { max-height: min(70vh, 640px); overflow-y: auto; }
 .dialog .jobs-form .job { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
 .dialog .jobs-form .job h3, .dialog .jobs-form .job h4 { margin: 0; }
@@ -601,7 +610,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; box-shadow: inset 0 0 0 1px #cfccc4; }
 /* The main call to action: amber with ink text (about 11:1 contrast). */
 .btn.primary { background: var(--amber); color: var(--ink); box-shadow: none; }
-.btn.primary:hover:not(:disabled) { background: var(--amber-strong); }
+.btn.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--amber-strong); }
 .btn.primary:disabled { opacity: 0.55; }
 .banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
 
@@ -1064,6 +1073,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-withdraw { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .share-withdraw:hover { color: var(--ink); }
 .share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
+.share-send { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: 30px; padding: 0 14px; white-space: nowrap; }
+.share-send[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.btn.primary.share-send.sent, .btn.primary.share-send.sent:hover { background: var(--ok-text); color: var(--white); }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }

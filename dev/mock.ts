@@ -91,6 +91,7 @@
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
+//   removed             the host removed the guest (mode=guest) from the room; it is still on screen
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
@@ -102,6 +103,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
+//   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
+//                       host stopped sharing: the guest's Yoke leaves on its own
 //   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
@@ -493,6 +496,9 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** The mock project's own Accountable person, as `accountable.rs` keeps it. */
+let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
+let projectAccountableVersion = 0;
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
@@ -588,6 +594,11 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+// ?revoked (or revoked=deleted): the relay said the host removed the guest (mode=guest or joined),
+// or the host stopped sharing. The guest's Yoke leaves on its own, so a guest-only window that
+// reloads starts fresh. (?removed alone stays on screen, as a removal the relay didn't confirm.)
+const removedBy = params.get("revoked");
+const LEFT_REMOVED = "mock.leftRemoved";
 /** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
 const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
@@ -608,7 +619,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1302,6 +1313,7 @@ mockIPC(async (cmd, args) => {
           document.documentElement.dataset.appModePaused = "";
         });
       }
+      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", room: null };
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
@@ -1319,6 +1331,7 @@ mockIPC(async (cmd, args) => {
     }
     case "guest_leave":
       joined = false;
+      if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
@@ -1723,6 +1736,16 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "project_accountable":
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion };
+    case "project_accountable_set": {
+      const { name, member, version } = args as { name: string; member: string | null; version: number };
+      if (version !== projectAccountableVersion) throw { kind: "invalid", message: "Someone changed who is Accountable since" };
+      const before = projectAccountable;
+      projectAccountable = member ? { name, id: member, chosen: true } : { name: "Me", chosen: false };
+      projectAccountableVersion += 1;
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion, before };
+    }
     case "room_task_changes":
       return [
         { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
@@ -1732,6 +1755,7 @@ mockIPC(async (cmd, args) => {
     case "room_accountable":
       return guestIn(a.id) ? {
         host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }],
+        project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
       } : null;

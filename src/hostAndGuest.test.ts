@@ -380,3 +380,36 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
     expect(hasComposerDrafts()).toBe(false);
   });
 });
+
+describe("a Mac that hosts a project, removed from someone else's", () => {
+  beforeAll(async () => {
+    Object.assign(room, { removed: true });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { removed: false });
+  });
+
+  it("can leave from the notice on the Board and from the sidebar, and has no message box", async () => {
+    const app = await import("./app");
+    await open("Rocket");
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    app.setView("board");
+    await vi.waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    expect(has("main.board .banner", "Leave project")).toBe(true);
+    expect(has(".projects", "Leave Rocket")).toBe(true);
+    expect(has(".projects", "Leave Harbor")).toBe(false);
+  });
+
+  it("leaves in one press of the notice's Leave and can then join another project", async () => {
+    press("main .banner", "Leave project");
+    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
+    (await import("./app")).setView("chat");
+    await openLink(OTHER_LINK);
+    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
+  });
+});

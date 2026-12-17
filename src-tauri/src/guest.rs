@@ -334,6 +334,10 @@ pub struct Joined {
     /// The host removed this guest, or the guest left the host's organization.
     #[serde(default)]
     removed: bool,
+    /// The relay said the host removed this guest (4003; it is also `removed`), as against a
+    /// 4001 "unauthorized", which a sign-in to another account also gets.
+    #[serde(default)]
+    revoked: bool,
     /// The host deleted the room (it is also `removed`).
     #[serde(default)]
     deleted: bool,
@@ -392,6 +396,8 @@ pub struct GuestView {
     /// Owner, Collaborator or Viewer: a Viewer can't type or act.
     pub access: crate::room::RoomRole,
     pub removed: bool,
+    /// The relay said the host removed this guest, not only that it no longer lets them in.
+    pub revoked: bool,
     /// The host deleted the room: it is gone for everyone.
     pub deleted: bool,
     /// The guest is no longer in the host's organization.
@@ -639,6 +645,7 @@ impl GuestRoom {
             last_seq: 0,
             admitted: false,
             removed: false,
+            revoked: false,
             deleted: false,
             left_org: false,
             access: Default::default(),
@@ -1021,6 +1028,12 @@ impl GuestRoom {
         self.j.removed = true;
         self.other_account = false;
         self.persist();
+    }
+
+    /// The relay closed with the host's removal of this guest.
+    pub fn revoked(&mut self) {
+        self.j.revoked = true;
+        self.removed();
     }
 
     /// The relay says the signed-in person isn't in the room (4001 "unauthorized"). Signed in
@@ -1755,6 +1768,7 @@ impl GuestRoom {
             admitted: self.let_in().is_ok(),
             access: self.j.access,
             removed: self.j.removed,
+            revoked: self.j.revoked,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
             other_account: self.other_account,
@@ -2135,7 +2149,7 @@ fn session(
                             lock().left_org();
                             changed();
                         } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4003) {
-                            lock().removed();
+                            lock().revoked();
                             changed();
                         } else if c.as_ref().is_some_and(|c| {
                             u16::from(c.code) == 4001 && &*c.reason == "unauthorized"
@@ -5645,6 +5659,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
+        // A sign-in to another account gets the same close: not the host's word.
+        assert!(!g.j.revoked);
     }
 
     /// A Clerk-shaped session token for `user`: only its payload's `sub` is read.
@@ -5911,7 +5927,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         });
         assert!(l.accept().is_err(), "the guest reconnected");
         let v = room.lock().unwrap().view(Instant::now());
-        assert!(v.removed && !v.left_org && !v.deleted);
+        assert!(v.removed && v.revoked && !v.left_org && !v.deleted);
     }
 
     #[test]
@@ -7235,6 +7251,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 "choices": ["Dan", {"id": "m1", "name": "Sam"}],
                 "chosen": {"demo-1": "Sam"},
                 "chosen_ids": {"demo-1": "m1"},
+                "project": {"name": "Dan", "chosen": false},
             }))
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
@@ -7294,6 +7311,51 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(
             g.accountable().unwrap()["defaults"],
             serde_json::json!({"demo-2": {"name": "Sam", "from": "message"}})
+        );
+    }
+
+    #[test]
+    fn a_guest_is_told_who_answers_for_the_project() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let mut send = |h: &mut HostRoom, g: &mut GuestRoom| {
+            let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+                .filter(|f| f.kind == "beads")
+                .collect();
+            g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+            g.accountable().unwrap()["project"].clone()
+        };
+        assert_eq!(
+            send(&mut h, &mut g),
+            serde_json::json!({"name": "Dan", "chosen": false})
+        );
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        crate::accountable::set_project(
+            &picks,
+            "P",
+            "Sam",
+            Some("m1"),
+            "Dan",
+            None,
+            "Dan",
+            &choices,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            send(&mut h, &mut g),
+            serde_json::json!({"name": "Sam", "id": "m1", "chosen": true})
         );
     }
 

@@ -69,6 +69,7 @@
 }
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
+.board-view .card .line { margin: 4px 0 0; font-size: 11.5px; color: var(--b-faint); }
 /* Red text only when its person must act; a wait is ink with an amber mark (amber is never text). */
 .board-view .card .why { margin: 0 0 4px; font-size: 11.5px; color: var(--ink, #15140F); }
 .board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn-mark, #b05e00); vertical-align: 1px; }

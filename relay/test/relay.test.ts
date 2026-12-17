@@ -818,7 +818,7 @@ describe("invites", () => {
     // The room's socket doesn't let them in on their old sign-in.
     const c = await connect(r.room);
     c.send({ type: "auth", token: tok });
-    expect(await c.closed).toBe(4001);
+    expect(await c.closed).toBe(4003);
     // A new invite lets them wait for Admit, marked as returning.
     expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
@@ -1161,7 +1161,7 @@ describe("membership", () => {
     await held;
     expect((await call(`/api/rooms/${r.room}/members/${g.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     release();
-    expect(await c.closed).toBe(4001);
+    expect(await c.closed).toBe(4003);
     await elsewhere;
   });
 
@@ -2110,7 +2110,7 @@ describe("sockets", () => {
     await host.quiet();
     const again = await connect(room);
     again.send({ type: "auth", token: g.token });
-    expect(await again.closed).toBe(4001);
+    expect(await again.closed).toBe(4003);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
   });
 });
@@ -2654,8 +2654,9 @@ describe("project invitations with an organization owner", () => {
     const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
     expect((await list.json() as Msg).members).toMatchObject([{ id: outsider, photo: "https://img.clerk.com/new" }]);
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
+    // Away when it happened: told it was removed when it comes back, not only that it isn't let in.
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
-    expect(await removed.closed).toBe(4001);
+    expect(await removed.closed).toBe(4003);
   });
   it("tells the host when someone redeems again under a new name, and they stay admitted", async () => {
     const r = await project(), own = newOrg(), id = seat(own, "Ada"), jwt = await token(id);
@@ -3485,5 +3486,123 @@ describe("asking to join a project from a shared item", () => {
       await room.alarm();
     });
     expect(await requests(r)).toEqual([]);
+  });
+});
+
+describe("replying from a shared item page", () => {
+  const share = "e".repeat(32);
+  const sealedReply = "C".repeat(60);
+  const reply = (r: Room_, tok?: string, body: unknown = { id: "reply-0000000001", sealed: sealedReply }, item = share) =>
+    call(`/api/rooms/${r.room}/shares/${item}/reply`, { token: tok, body });
+  async function shared(visibility: "anyone" | "members" = "anyone") {
+    const r = await createRoom();
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, sealed: "A".repeat(40) } })).status).toBe(201);
+    return r;
+  }
+  /** A socket signed in, past what the room replays to it. The host's is an app that reads page replies,
+   *  unless `older`. */
+  async function live(r: Room_, tok: string, older = false) {
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: tok, ...(tok === r.hostToken && !older && { shareReplies: true }) });
+    expect((await c.next()).type).toBe("hello");
+    for (;;) {
+      try { await c.next(300); } catch { return c; }
+    }
+  }
+
+  it("passes an admitted member's sealed reply to the host's app alone, from the member Clerk signed in", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    const bo = await guest(r, { name: "Bo" });
+    const host = await live(r, r.hostToken);
+    const other = await live(r, bo.token);
+    const posted = await reply(r, ada.token);
+    expect(posted.status).toBe(202);
+    expect(posted.headers.get("cache-control")).toBe("no-store");
+    const frame = await host.next();
+    expect(frame).toMatchObject({ type: "share-reply", from: ada.member });
+    expect(frame.device).toBeUndefined();
+    expect(JSON.parse(frame.body as string)).toEqual({ share, id: "reply-0000000001", sealed: sealedReply });
+    await other.quiet();
+    // The host's own reply from the page reaches its app too.
+    expect((await reply(r, r.hostToken, { id: "reply-0000000002", sealed: sealedReply })).status).toBe(202);
+    expect(await host.next()).toMatchObject({ type: "share-reply", from: r.host });
+
+    // The shared item page signs in with a browser session on the relay's own origin.
+    const origin = "https://relay-staging.yoke.is";
+    const session = async (azp: string) => `Bearer ${await new SignJWT({ sid: "sess_replytest", azp })
+      .setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(ada.member)
+      .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await signingKey)}`;
+    const browser = async (azp: string, at = origin) => SELF.fetch(`${at}/api/rooms/${r.room}/shares/${share}/reply`, {
+      method: "POST", headers: { authorization: await session(azp), "content-type": "application/json" },
+      body: JSON.stringify({ id: "reply-0000000003", sealed: sealedReply }),
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await browser(origin)).status).toBe(202);
+    expect(await host.next()).toMatchObject({ type: "share-reply", from: ada.member });
+    expect((await browser(BASE)).status).toBe(401);
+    expect((await browser(origin, BASE)).status).toBe(401);
+    warn.mockRestore();
+    await host.quiet();
+  });
+
+  it("refuses anyone who can't post in the project, and a reply to a link that isn't live", async () => {
+    const r = await shared();
+    const waiting = await guest(r, { admit: false });
+    const viewer = await guest(r, { name: "Vi", access: "viewer" });
+    const outsider = await token(seat(newOrg(), "Sam"));
+    expect((await reply(r)).status).toBe(401);
+    expect((await reply(r, outsider)).status).toBe(403);
+    expect((await reply(r, waiting.token)).status).toBe(403);
+    const refused = await reply(r, viewer.token);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "viewer" });
+    const ada = await guest(r);
+    expect((await reply(r, ada.token, undefined, "f".repeat(32))).status).toBe(404);
+    for (const body of [{ id: "x", sealed: sealedReply }, { id: "reply-0000000001", sealed: "not base64!" }, { id: "reply-0000000001", sealed: sealedReply, text: "plain" }, { id: "reply-0000000001", sealed: "C".repeat(13_000) }]) {
+      expect((await reply(r, ada.token, body)).status).toBe(400);
+    }
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await reply(r, ada.token)).status).toBe(404);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+  });
+
+  it("is refused in a room the host's app has never opened, such as one kept only for links", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    const refused = await reply(r, ada.token);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: "no_host_app" });
+    expect((await reply(r, r.hostToken)).status).toBe(409);
+    // The host's phone isn't the host's app: it can't post a reply in the chat.
+    const phone = await connect(r.room);
+    phone.send({ type: "auth", token: r.hostToken, device: "remote" });
+    expect((await phone.next()).type).toBe("hello");
+    expect((await reply(r, ada.token)).status).toBe(409);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+    // A host app that doesn't post page replies doesn't count either.
+    const older = await live(r, r.hostToken, true);
+    expect((await reply(r, ada.token)).status).toBe(409);
+    older.ws.close();
+    const host = await live(r, r.hostToken);
+    expect((await reply(r, ada.token)).status).toBe(202);
+    // It stays marked while the host's app is away: the reply waits for it.
+    host.ws.close();
+    await live(r, ada.token);
+    expect((await reply(r, ada.token, { id: "reply-0000000009", sealed: sealedReply })).status).toBe(202);
+  });
+
+  it("can't be sent over a socket, by a member or the host, so only the checked route makes one", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    for (const tok of [ada.token, r.hostToken]) {
+      const socket = await live(r, tok);
+      socket.send({ type: "share-reply", body: JSON.stringify({ share, id: "reply-0000000001", sealed: sealedReply }) });
+      expect(await socket.next()).toMatchObject({ type: "error", error: "relay_only" });
+    }
   });
 });
