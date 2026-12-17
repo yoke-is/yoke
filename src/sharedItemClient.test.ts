@@ -81,22 +81,10 @@ it("puts Open in app at the top right, beside the title and above the message, o
   // The reply box sits under the message, not in the header.
   expect(document.querySelector(".reply")!.previousElementSibling).toBe(document.querySelector("article"));
   app.click();
-  expect(status()).toBe("Opening in Yoke for Mac…");
+  expect(status()).toBe("Opening in Yoke for Mac… If it doesn't open, get Yoke for Mac at yoke.is.");
   // Yoke for Mac taking focus clears the note.
   window.dispatchEvent(new Event("blur"));
   expect(status()).toBe("");
-  // Without it, the note says where to get the app.
-  vi.useFakeTimers();
-  try {
-    app.click();
-    app.click();
-    vi.advanceTimersByTime(4000);
-    expect(status()).toBe("If Yoke for Mac didn't open, get it at yoke.is.");
-    window.dispatchEvent(new Event("blur"));
-    expect(status()).toBe("If Yoke for Mac didn't open, get it at yoke.is.");
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 it("a signed-in member's click on Open in app opens the item in the app", async () => {
@@ -113,7 +101,7 @@ it("a signed-in member's click on Open in app opens the item in the app", async 
   // Nothing stops the browser following it: the yoke:// address hands this item to Yoke for Mac.
   expect(click.defaultPrevented).toBe(false);
   expect(app.getAttribute("href")).toBe("yoke://shared-item?" + target);
-  expect(status()).toBe("Opening in Yoke for Mac…");
+  expect(status()).toBe("Opening in Yoke for Mac… If it doesn't open, get Yoke for Mac at yoke.is.");
   expect(link("Open in browser")!.getAttribute("href")).toBe(WEB + "/#" + target);
   expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app", "Open in browser"]);
 });

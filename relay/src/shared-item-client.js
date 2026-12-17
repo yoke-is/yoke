@@ -80,23 +80,13 @@ function offerApp(target) {
   const link = linkTo('yoke://shared-item?' + target, 'Open in app', false);
   link.className = 'primary';
   link.title = 'Open this item in Yoke for Mac';
-  const opening = 'Opening in Yoke for Mac…';
-  const missing = 'If Yoke for Mac didn\'t open, get it at yoke.is.';
-  let wait = 0;
-  // The app taking focus is the only sign it opened: the note goes then, or says what to do after a while.
-  const opened = () => {
-    clearTimeout(wait);
-    if (status.textContent === opening) status.textContent = '';
-  };
+  const opening = 'Opening in Yoke for Mac… If it doesn\'t open, get Yoke for Mac at yoke.is.';
+  // The app taking focus is the only sign it opened; the note goes then.
+  const opened = () => { if (status.textContent === opening) status.textContent = ''; };
   link.addEventListener('click', () => {
     status.textContent = opening;
-    clearTimeout(wait);
     window.removeEventListener('blur', opened);
     window.addEventListener('blur', opened, { once: true });
-    wait = setTimeout(() => {
-      window.removeEventListener('blur', opened);
-      if (status.textContent === opening) status.textContent = missing;
-    }, 4000);
   });
 }
 
