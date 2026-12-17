@@ -179,12 +179,15 @@ it("previews exactly what each copy option copies, collapsed until opened", asyn
   expect(previews.map(d => d.querySelector("pre")?.textContent)).toEqual([item.textBlock, item.headers]);
 });
 
-it("says there is nothing to copy when the item has no headers", () => {
-  const dialog = open({ ...item, headers: "" }, service());
-  const headers = [...dialog.querySelectorAll("details")][1];
-  expect(headers.querySelector("pre")).toBeNull();
-  expect(headers.textContent).toContain("No headers in this item.");
-  expect(button(dialog, "Copy headers").disabled).toBe(true);
+it.each([
+  ["headers", { headers: "" }, 1, "No headers in this item.", "Copy headers"],
+  ["text", { textBlock: "" }, 0, "No text in this item.", "Copy text block"],
+] as const)("says there is nothing to copy when the item has no %s", (_kind, empty, index, note, label) => {
+  const dialog = open({ ...item, ...empty }, service());
+  const row = [...dialog.querySelectorAll("details")][index];
+  expect(row.querySelector("pre")).toBeNull();
+  expect(row.textContent).toContain(note);
+  expect(button(dialog, label).disabled).toBe(true);
 });
 
 it("offers only the link when the item has no text block or headers", () => {

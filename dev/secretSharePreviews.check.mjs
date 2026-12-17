@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.py and pass a screenshot directory.');
@@ -14,10 +14,12 @@ const project = '01SEEDLOCAL';
 const turn = '01PREVIEWFIXTURE';
 const reply = '# Launch review\n\nSupport confirmed the timing.\n\n## Next steps\n\nShip the notes on Friday.';
 const headers = '# Launch review\n## Next steps';
-const browser = await chromium.launch({ headless: true });
+// ENGINE=webkit checks the layout in the engine the Mac app runs on; it can't grant clipboard access.
+const onWebKit = process.env.ENGINE === 'webkit';
+const browser = await (onWebKit ? webkit : chromium).launch({ headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, colorScheme: 'light' });
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: mockUrl.origin });
+  if (!onWebKit) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: mockUrl.origin });
   await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === mockUrl.origin ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -53,7 +55,7 @@ try {
   for (const name of ['Share text block', 'Copy all headers']) await dialog.locator('summary', { hasText: name }).click();
   const shown = await dialog.locator('pre.secret-share-preview').allTextContents();
   assert.deepEqual(shown, [reply, headers], 'Each preview shows exactly what its Copy writes');
-  for (const [label, text] of [['Copy text block', reply], ['Copy headers', headers]]) {
+  for (const [label, text] of onWebKit ? [] : [['Copy text block', reply], ['Copy headers', headers]]) {
     await dialog.getByRole('button', { name: label, exact: true }).click();
     await page.waitForFunction(async (text) => (await navigator.clipboard.readText()) === text, text);
   }
