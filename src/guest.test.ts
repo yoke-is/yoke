@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -511,5 +511,109 @@ describe("an invited person's facts", () => {
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
     app.state.joined = view({});
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
+  });
+});
+
+describe("a guest the host shut out leaves on their own", () => {
+  type GuestMod = typeof import("./guest");
+  let watchGuest: GuestMod["watchGuest"], tellShutOut: GuestMod["tellShutOut"];
+  const hooli = { id: "r", name: "Hooli", path: "", remote: null };
+  const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
+  const reload = vi.fn();
+
+  let changed!: () => void;
+  beforeEach(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") changed = handler as never;
+      return () => {};
+    });
+    reload.mockReset();
+    vi.stubGlobal("location", { ...window.location, reload });
+    ({ watchGuest, tellShutOut } = await import("./guest"));
+    app.state.projects = [hooli, { id: "own", name: "Mine" }];
+    app.state.selected = "r";
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("leaves a project the host removed them from, and says who removed them from what", async () => {
+    // A Mac that also hosts stays open, so the project leaves its sidebar in place.
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).toBeNull();
+    expect((app.state.projects as { id: string }[]).map((p) => p.id)).toEqual(["own"]);
+    expect(app.state.selected).toBe("own");
+    expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
+    // Told once: the note isn't kept for the next start.
+    tellShutOut();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("leaves when the host stops sharing or deletes the project, and says so", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, deleted: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual(["DROdio stopped sharing Hooli."]);
+  });
+
+  it("leaves when the removal arrives while Yoke is open", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ admitted: true, host_online: true });
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true }) : null));
+    watchGuest();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    changed();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual(["The host removed you from Hooli."]);
+  });
+
+  it("in a guest's own window, leaves, starts over, and then tells them once", async () => {
+    // Removed while Yoke was closed: the saved room still says so when it opens again.
+    app.state.joined = view({ removed: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    // The window that comes back says why the project is gone, once.
+    tellShutOut();
+    expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
+    document.querySelector(".toast")!.remove();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, left_org: true });
+    watchGuest();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).not.toBeNull();
+  });
+
+  it("a leave that fails says why, keeps no note, and isn't tried at every refresh", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true });
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return cmd === "guest_view" ? view({ removed: true }) : null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()).toEqual(["Everything is stopped. Resume to leave the project."]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+    changed();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_view"));
+    await flush();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(1);
   });
 });
