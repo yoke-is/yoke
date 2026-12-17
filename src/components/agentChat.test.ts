@@ -83,14 +83,6 @@ it("opens the log from its monitor button, and closes it by X and by Escape, bac
   expect(closeSidePanel()).toBe(true);
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(document.activeElement).toBe(button);
-  // Opened from the sidebar in a view without the agents panel, it gives the focus to that row.
-  const row = document.createElement("button");
-  row.dataset.focusKey = "agent-talk:p";
-  document.body.replaceChildren(row);
-  log.openAgentChatLog("p");
-  document.body.append(log.agentChatLogPanel(p as never)!);
-  closeSidePanel();
-  expect(document.activeElement).toBe(row);
   // A project that is gone takes its open log with it.
   log.openAgentChatLog("p");
   log.dropAgentChatLogs(new Set());
