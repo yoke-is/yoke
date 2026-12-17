@@ -75,6 +75,26 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     expect(box(el, "tasks").disabled).toBe(false);
   });
 
+  it("never hide a task or epic waiting on its person", async () => {
+    const asks = { ...beads[0], id: "t-2", title: "Approve the copy", labels: ["needs-you"] };
+    const askingEpic = { ...beads[0], id: "e-2", title: "Pricing", issue_type: "epic", labels: ["needs-you"] };
+    const el = boardView(room, vi.fn(async () => [epic, kid, loose, asks, askingEpic]) as never, true);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelectorAll(".lane .card")).toHaveLength(5));
+    flip(el, "tasks");
+    expect(el.querySelector('.lane [data-bead-id="t-2"]')).not.toBeNull();
+    flip(el, "tasks");
+    flip(el, "epics");
+    expect(el.querySelector('.lane [data-bead-id="e-2"]')).not.toBeNull();
+    expect(el.querySelector('.lane [data-bead-id="e-1"]')).toBeNull();
+  });
+
+  it("show both when the saved choice can't be read", async () => {
+    localStorage.setItem("yoke.board.kinds." + room.id, "{not json");
+    const el = await draw();
+    expect(box(el, "epics").checked && box(el, "tasks").checked).toBe(true);
+  });
+
   it("keep the choice for the project when the Board opens again", async () => {
     flip(await draw(), "tasks");
     stopBoard();
@@ -96,5 +116,27 @@ describe("the Board's Epics and Tasks checkboxes", () => {
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
     expect(css).toMatch(/\.board-view \.card\.epic-card\s*\{[^}]*background:\s*var\(--ink/);
     expect(css).toMatch(/\.board-view \.card\.epic-card \.t\s*\{[^}]*color:\s*#fff/);
+  });
+});
+
+describe("the Tasks checkbox with the In progress stale filter", () => {
+  it("counts the tasks the stale filter held back among those hidden, with no second line for them", async () => {
+    const now = Date.now();
+    const proj = { id: "p-kinds", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+    localStorage.setItem("yoke.board.stale." + proj.id, JSON.stringify({ key: "hour" }));
+    const working = (id: string, ms: number) => ({ ...beads[0], id, title: id, status: "in_progress", assignee: "eng1", updated_at: new Date(now - ms).toISOString() });
+    const list = [working("t-old", 2 * 86_400_000), working("t-new", 60_000)];
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_activity" ? {} : null));
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    const lane = () => el.querySelector<HTMLElement>(".lane-in_progress")!;
+    await vi.waitFor(() => expect(lane().textContent).toContain("1 hidden by the filter"));
+    const tasks = el.querySelector<HTMLInputElement>('.board-kinds [name="show-tasks"]')!;
+    tasks.checked = false;
+    tasks.dispatchEvent(new Event("change"));
+    expect(lane().querySelectorAll(".card")).toHaveLength(0);
+    expect(lane().textContent).toContain("2 tasks hidden");
+    expect(lane().textContent).not.toContain("hidden by the filter");
+    expect(lane().textContent).not.toContain("Nothing here");
   });
 });

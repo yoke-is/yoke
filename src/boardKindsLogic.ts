@@ -1,6 +1,6 @@
 // Which kinds of card the Board's lanes show: epics, tasks or both.
 
-import { isEpic, type Bead } from "./boardLogic";
+import { isEpic, needsYou, type Bead } from "./boardLogic";
 
 export type BoardKinds = { epics: boolean; tasks: boolean };
 
@@ -22,8 +22,9 @@ export function toggleBoardKind(kinds: BoardKinds, kind: BoardKind): BoardKinds 
   return next.epics || next.tasks ? next : kinds;
 }
 
+/** One waiting on its person shows whatever is ticked: a choice of view never hides what they must do. */
 export function keptByKind(b: Bead, kinds: BoardKinds): boolean {
-  return isEpic(b) ? kinds.epics : kinds.tasks;
+  return needsYou(b) || (isEpic(b) ? kinds.epics : kinds.tasks);
 }
 
 /** What a lane says it holds out of sight: "2 epics hidden", "1 task hidden". */
