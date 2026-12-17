@@ -116,11 +116,10 @@ jobs:
         run: |
           if [ -n "$YOKE_IOS_TEAM" ]; then export APPLE_DEVELOPMENT_TEAM="$YOKE_IOS_TEAM"; fi
           npx tauri ios build --target aarch64 --no-sign --ci --build-number "$GITHUB_RUN_NUMBER"
-          apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -path '*elease-iphoneos*' -name '*.app' -type d -prune 2>/dev/null || true)
-          echo "$apps"
-          app=$(head -1 <<<"$apps")
-          test -n "$app" || { echo "the build left no Release iphoneos .app"; exit 1; }
-          scripts/ios-check-signing.sh "$app" production "$GITHUB_RUN_NUMBER"
+          ipa=$(find src-tauri-ios/gen/apple/build -name '*.ipa' | head -1)
+          test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
+          rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          scripts/ios-check-signing.sh "$RUNNER_TEMP"/ipa/Payload/*.app production "$GITHUB_RUN_NUMBER"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
