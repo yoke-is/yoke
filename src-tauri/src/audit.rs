@@ -22,6 +22,7 @@
 //! A project's log stays when the project is removed: it is the record of what
 //! happened in it.
 
+use crate::auth;
 use crate::chat::{Author, Event, Role};
 use crate::owners;
 use crate::store::{read_json, Config};
@@ -238,7 +239,7 @@ fn host_name(app_dir: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn owners(app_dir: &Path) -> Option<owners::Owners> {
+fn load_owners(app_dir: &Path) -> Option<owners::Owners> {
     read_json(&app_dir.join("owners.json")).ok().flatten()
 }
 
@@ -246,14 +247,35 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
     o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
+/// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
+/// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
+/// Mac's account (no user id), or the user id signed in here. `me` is asked only for the last,
+/// and a sign-in it can't name counts as someone else, so the entry claims nothing.
+fn hosts_own(owner: Option<&owners::Who>, me: &dyn Fn() -> auth::LocalUser) -> bool {
+    match owner.and_then(|o| o.user_id.as_deref()) {
+        None => true,
+        Some(id) => me() == auth::LocalUser::Known(id.to_string()),
+    }
+}
+
 /// Enter `facts` in `project`'s log, in order.
 pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
+    record_as(app_dir, project, facts, &auth::local_user)
+}
+
+/// `record`, with `me` saying who is signed in on this Mac.
+fn record_as(
+    app_dir: &Path,
+    project: &str,
+    facts: &[Fact],
+    me: &dyn Fn() -> auth::LocalUser,
+) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
     let file = path(app_dir, project)?;
     let accountable = host_name(app_dir);
-    let owners = owners(app_dir);
+    let owners = load_owners(app_dir);
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(file.parent().expect("audit/ has a parent"))?;
     let mut f = OpenOptions::new()
@@ -273,10 +295,11 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
             .agent
             .as_deref()
             .and_then(|a| owner_of(owners.as_ref(), project, a));
-        // Asking an agent someone else owns needs their approval, which the gate enters.
-        let approval = match (&fact.approval, &agent_owner) {
-            (Some(Approval::NotRequired), Some(o)) if o.name != fact.actor.name => None,
-            (a, _) => a.clone(),
+        // The host asking an agent someone else owns needs that person's approval, which is
+        // the approval gate's entry to make, not this one's.
+        let approval = match &fact.approval {
+            Some(Approval::NotRequired) if !hosts_own(agent_owner.as_ref(), me) => None,
+            a => a.clone(),
         };
         let e = Entry {
             id: ulid::Ulid::new().to_string(),
@@ -583,6 +606,10 @@ mod tests {
         d
     }
 
+    fn dro_signed_in() -> auth::LocalUser {
+        auth::LocalUser::Known("user_dro".into())
+    }
+
     fn megan() -> Author {
         Author {
             id: "m-megan".into(),
@@ -622,7 +649,7 @@ mod tests {
             ticket: None,
             group_id: None,
         };
-        record(d.path(), "p", &[from_event(&message)]).unwrap();
+        record_as(d.path(), "p", &[from_event(&message)], &dro_signed_in).unwrap();
         let dro = Actor::person(&Author {
             name: "DROdio".into(),
             ..Author::default()
@@ -890,54 +917,71 @@ mod tests {
             );
         }
         assert!(!d.path().join("config.jsonl").exists());
+        // The ids Yoke makes for projects are taken.
+        let real = crate::store::new_id();
+        let f = Fact::new(1, "message", "x".into(), Actor::agent("a"));
+        record(d.path(), &real, &[f]).unwrap();
+        assert_eq!(read(d.path(), &real).unwrap().entries.len(), 1);
     }
 
     #[test]
     fn the_host_asking_an_agent_someone_else_owns_is_left_for_the_gate() {
         let d = dir();
         let mut o: owners::Owners = read_json(&d.path().join("owners.json")).unwrap().unwrap();
-        o.projects.entry("p".into()).or_default().insert(
-            "otter".into(),
-            owners::Owner {
-                who: owners::Who {
-                    name: "Megan".into(),
-                    user_id: None,
+        let mut hire = |agent: &str, name: &str, user_id: Option<&str>| {
+            o.projects.entry("p".into()).or_default().insert(
+                agent.into(),
+                owners::Owner {
+                    who: owners::Who {
+                        name: name.into(),
+                        user_id: user_id.map(String::from),
+                    },
+                    how: owners::How::Hired,
+                    since: 1,
                 },
-                how: owners::How::Hired,
-                since: 1,
-            },
-        );
-        write_json(&d.path().join("owners.json"), &o).unwrap();
-        let sent = |cook: &str| Event::Sent {
-            id: "m".into(),
-            at: 1,
-            text: "hi".into(),
-            to: "p".into(),
-            label: "Yoke".into(),
-            cook: Some(cook.into()),
-            context: None,
-            author: Author {
-                name: "DROdio".into(),
-                role: Role::Host,
-                ..Author::default()
-            },
-            ticket: None,
-            group_id: None,
+            );
         };
-        record(
-            d.path(),
-            "p",
-            &[from_event(&sent("dragon")), from_event(&sent("otter"))],
-        )
-        .unwrap();
-        let log = read(d.path(), "p").unwrap();
-        assert_eq!(
+        hire("otter", "Megan", Some("user_megan"));
+        // Someone else who goes by the host's name: told apart by their account.
+        hire("namesake", "DROdio", Some("user_other"));
+        // Hired on this Mac with no sign-in: this Mac's account, the host's.
+        hire("local", "Mac user", None);
+        write_json(&d.path().join("owners.json"), &o).unwrap();
+        let sent = |cook: &str| {
+            from_event(&Event::Sent {
+                id: "m".into(),
+                at: 1,
+                text: "hi".into(),
+                to: "p".into(),
+                label: "Yoke".into(),
+                cook: Some(cook.into()),
+                context: None,
+                author: Author {
+                    name: "DROdio".into(),
+                    role: Role::Host,
+                    ..Author::default()
+                },
+                ticket: None,
+                group_id: None,
+            })
+        };
+        let facts: Vec<_> = ["dragon", "otter", "namesake", "local"].map(sent).to_vec();
+        record_as(d.path(), "p", &facts, &dro_signed_in).unwrap();
+        let mine = Some(Approval::NotRequired);
+        let got = |log: Log| {
             log.entries
-                .iter()
-                .map(|e| e.approval.clone())
-                .collect::<Vec<_>>(),
-            [Some(Approval::NotRequired), None]
+                .into_iter()
+                .map(|e| e.approval)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            got(read(d.path(), "p").unwrap()),
+            [mine.clone(), None, None, mine.clone()]
         );
+        // A sign-in Yoke can't name yet counts as someone else: the entry claims nothing.
+        fs::remove_file(path(d.path(), "p").unwrap()).unwrap();
+        record_as(d.path(), "p", &facts, &|| auth::LocalUser::Unresolved).unwrap();
+        assert_eq!(got(read(d.path(), "p").unwrap()), [None, None, None, mine]);
     }
 
     #[test]
