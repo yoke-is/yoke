@@ -113,6 +113,19 @@ describe("Attention", () => {
     expect(a.count()).toBe(1);
   });
 
+  it("tells the viewer they were mentioned, even right after another banner", () => {
+    const a = new Attention();
+    const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+    const me = { ...away, me: ["Mark", "Mark-Smith"] };
+    a.observe("Y", [], HOST, me);
+    expect(a.observe("Y", [said("a", "hello")], HOST, me)?.title).toBe("Sam");
+    const events = [said("a", "hello"), said("b", "Can @mark check the copy?")];
+    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?" });
+    // A handle in code, or someone else's, is no mention of the viewer.
+    expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
+    expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
     const a = new Attention();
     a.observe("Y", [], HOST, away);
