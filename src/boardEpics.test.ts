@@ -76,7 +76,7 @@ describe("the board's layout", () => {
     expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
     const mark = pill.querySelector<SVGElement>("svg.epic-mark")!;
-    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(mark.style.color).toBe("var(--ok, #2a8f52)");
     expect(pill.title).toContain("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
     const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);

@@ -124,6 +124,18 @@ describe("text contrast", () => {
     expect(given.filter((value) => contrast(value, "var(--white)") < 4.5)).toEqual([]);
   });
 
+  // An agent's status mark is an 8px dot or an icon, so it needs 3:1 (WCAG 1.4.11) on every row
+  // surface it sits on, the selected row's included.
+  for (const status of ["green", "red"]) {
+    it(`the ${status} agent mark is at least 3:1 on every row surface`, () => {
+      const mark = prop(square(`.agent.mark-${status} .kind, .live-name.mark-${status} .kind, .app-bar .concierge-mark.mark-${status} .kind`), "color");
+      expect(mark).toBeTruthy();
+      for (const surface of ["--white", "--side", "--side-hover", "--side-sel"]) {
+        expect(contrast(mark!, `var(${surface})`), surface).toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
+
   it("amber is never a text colour: it is 1.8:1 on white", () => {
     expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);

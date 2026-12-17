@@ -31,7 +31,7 @@ describe("a task card", () => {
       [{}, "var(--idle, #a8a69f)", "Backlog"],
       // Blocked on something other than its person is a wait: amber.
       [{ labels: ["blocked"] }, "var(--warn, #e07b00)", "Blocked"],
-      [{ status: "in_progress", assignee: "eng1" }, "var(--ok, #2f9e5b)", "In progress"],
+      [{ status: "in_progress", assignee: "eng1" }, "var(--ok, #2a8f52)", "In progress"],
       [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
       // Waiting on its person puts a task in Blocked, red as the project light is: they must act.
       [{ labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Blocked, needs you"],

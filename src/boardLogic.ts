@@ -158,7 +158,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
 export const STATUS_COLOR: Record<Column, string> = {
   backlog: "var(--idle, #a8a69f)",
   blocked: "var(--warn, #e07b00)",
-  in_progress: "var(--ok, #2f9e5b)",
+  in_progress: "var(--ok, #2a8f52)",
   done: "var(--ink, #15140f)",
 };
 
