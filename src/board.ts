@@ -513,18 +513,19 @@ class Board {
     this.reread();
   }
 
-  /** Who a people field's pill shows for `entry`: their name, and their photo when this board
-   *  knows it (the host's own, or a member's found by id or by a name no one else has). */
-  private faceOf(entry: ArciEntry): PersonFace | undefined {
+  /** Who a people field's pill shows for `entry`: their name, or `shown` when the label must tell
+   *  them from a namesake or say they left, and their photo when this board knows it (the host's
+   *  own, or a member's found by id or by a name no one else has). */
+  private faceOf(entry: ArciEntry, shown?: string): PersonFace | undefined {
     const name = arciName(entry).trim();
     if (!name) return undefined;
     const p = this.people;
-    if (!p) return { name };
+    if (!p) return { name, shown };
     const id = typeof entry === "string" ? undefined : entry.id;
-    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, src: p.hostPhoto?.() };
+    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.() };
     const named = p.members.filter((m) => m.admitted && m.name.trim().toLowerCase() === name.toLowerCase());
     const member = id ? p.members.find((m) => m.id === id) : named.length === 1 ? named[0] : undefined;
-    return { name, photo: member?.photo };
+    return { name, shown, photo: member?.photo };
   }
 
   private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
@@ -589,7 +590,8 @@ class Board {
     const pick = taskPeoplePicker({
       key, label: "Accountable", inputClass: "accountable-pick",
       names: [selected === undefined ? defaultOption : label(selected)],
-      faces: [selected === undefined ? (unsure ? undefined : this.faceOf(fallback.name)) : this.faceOf(selected)],
+      // A default's source ("asked in chat") stays in the tooltip; a namesake's role stays shown.
+      faces: [selected === undefined ? (unsure ? undefined : this.faceOf(fallback.name)) : this.faceOf(selected, label(selected))],
       choices: choices.map((entry) => ({ name: label(entry), pick: () => void this.makeAccountable(b, entry) })),
       // Removing a manual choice restores the inherited default.
       remove: selected ? () => void this.makeAccountable(b, "") : undefined,
@@ -1958,13 +1960,13 @@ class Board {
         const key = `consulted-pick:${b.id}`;
         const pick = taskPeoplePicker({
           key, label: title, inputClass: "consulted-pick", names: labels, busy,
-          faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry)),
+          faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
           choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
           remove: (_, index) => remove(index),
         });
         return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
       }
-      const chips = labels.map((n, i) => personPill({ label: n, face: this.faceOf(selected[i] ?? names[i]), field: title, busy, remove: () => remove(i) }));
+      const chips = labels.map((n, i) => personPill({ label: n, face: this.faceOf(selected[i] ?? names[i], n), field: title, busy, remove: () => remove(i) }));
       const add = left.length
         ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;

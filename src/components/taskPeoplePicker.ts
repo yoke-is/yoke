@@ -2,9 +2,12 @@ import { focusKeyed, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 
-/** Who a pill shows: the plain name, and where their photo is when they have one. */
+/** Who a pill shows: their plain name (for their initials), the words drawn beside their face, and
+ *  where their photo is when they have one. */
 export interface PersonFace {
   name: string;
+  /** The words drawn, when they say more than the name: a namesake's role, or that they left. */
+  shown?: string;
   /** The relay's address for a member's photo. */
   photo?: string | null;
   /** A photo already read, such as the signed-in person's own. */
@@ -25,16 +28,18 @@ interface PersonPill {
 }
 
 /** One person in a people field, drawn like a person's @mention in chat: their face and name.
- *  The x that removes them shows while the pointer is over the pill or the x has focus. */
+ *  The x that removes them shows while the pointer is over the pill or it has focus, and always
+ *  where there is no pointer to hover with. */
 export function personPill({ label, face, field, remove, busy, muted, title }: PersonPill): HTMLElement {
-  const shown = face?.name.trim() ? face.name : label;
+  const shown = face?.name.trim() ? face.shown?.trim() || face.name : label;
   const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? label, "data-label": label },
     face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null) : null,
     h("span", { class: "arci-person" }, shown));
   if (remove) {
-    const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${label} from ${field}`, title: `Remove ${shown}` }, "×");
+    const said = `Remove ${label} from ${field}`;
+    const x = h("button", { type: "button", class: "arci-remove", "aria-label": said, title: said }, "×");
     x.disabled = !!busy;
-    x.addEventListener("click", remove);
+    x.addEventListener("click", () => remove());
     pill.append(x);
   }
   return pill;
