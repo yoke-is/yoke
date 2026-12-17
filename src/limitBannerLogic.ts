@@ -343,6 +343,21 @@ export function movedLine(last: LastMove | null, nowSec: number, names: AgentNam
   return last.renamed ? `${moved} A new agent continues its work there.` : moved;
 }
 
+/** How long the banner can say a lead move is under way: the core's watcher (WATCH_EVERY in
+ * src-tauri/src/limit_move.rs, a minute) reports a lead that hasn't resumed on the new account as a
+ * problem after two of its checks. */
+export const LEAD_PENDING_FOR_SEC = 120;
+
+/** What to say once a move command comes back with the swarm holding a request to move the lead:
+ * the lead's conversation continues on the new account only once it resumes there. `back` is the
+ * move being undone, for Move back. It stays true once the move finishes, since the core doesn't
+ * report a finished move back. Null for any other result. */
+export function leadPendingLine(result: unknown, back: LastMove | null): string | null {
+  if ((result as { state?: unknown } | null)?.state !== "lead_pending") return null;
+  const to = back ? ` back to “${back.from_label}”` : " to another account";
+  return `Yoke started moving the lead agent${to}. Its conversation continues there once it resumes.`;
+}
+
 /** A handover the core logged as needing attention, and the agent it was moving. */
 export interface HandoffFailure { at: number; detail: string; project: string; cook: string }
 

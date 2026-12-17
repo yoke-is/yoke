@@ -6,7 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, MessageCircle, Plus, Users } from "lucide";
-import { inboxBadge, unreadCount } from "./inboxView";
+import { inboxBadge, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
 import { handsButton } from "./hands";
@@ -26,6 +26,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
+  const mentions = mentionCounts();
   // Other Macs' agents are listed under Remote in the agents panel instead.
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
@@ -41,7 +42,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      const mentioned = mentions.get(p.id) ?? 0;
+      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else {
           // People follows the picked project, as Library and Memory do.
@@ -49,7 +51,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           select(p.id);
           if (people) setMode({ kind: "people" });
         }
-      }), "proj");
+      }), mentioned ? "proj mentioned" : "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -151,6 +153,13 @@ function peopleRow(navigate: Navigate): HTMLElement | null {
   const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
+}
+
+/** A blue mark for messages here that @-mention the viewer and aren't opened yet, or nothing at none. */
+function mentionBadge(n: number): HTMLElement | null {
+  if (!n) return null;
+  const what = `${n} ${n === 1 ? "message mentions" : "messages mention"} you, not opened yet`;
+  return h("span", { class: "mention-badge", "aria-label": what, title: what }, n > 1 ? `@${n > 99 ? "99+" : n}` : "@");
 }
 
 /** A small count of what's unread, or nothing at none. */

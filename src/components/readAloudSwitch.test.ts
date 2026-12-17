@@ -192,6 +192,77 @@ it("keeps Escape blocked when the composer is rebuilt in Speak, until a person p
   playback.setSpeakMode(false, rebuilt);
 });
 
+it("says Speak is paused after Escape or Stop, across a rebuild, until a person picks Speak", async () => {
+  const held = "Speak paused. Select Speak to resume.";
+  const shown = () => document.querySelector(".speak-refusal")?.textContent ?? "";
+  const mod = await load(), playback = await import("../speech/playback");
+  const before = {}, rebuilt = {};
+  playback.setSpeakMode(true, before);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  expect(shown()).not.toContain(held);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  expect(shown()).toContain(held);
+  statusChanged(); await flush();
+  expect(shown()).toContain(held);
+  playback.setSpeakMode(false, before);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(shown()).toContain(held);
+  playback.speakPicked(); await flush();
+  expect(shown()).not.toContain(held);
+
+  (await import("../stopSignal")).stopped(); await flush();
+  expect(shown()).toContain(held);
+  // Closed, it stays closed when the composer is rebuilt; the hold itself stays on.
+  [...document.querySelectorAll<HTMLButtonElement>(".speak-refusal button")].find(b => /dismiss|close/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!.click(); await flush();
+  expect(shown()).not.toContain(held);
+  playback.setSpeakMode(false, rebuilt);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(shown()).not.toContain(held);
+  mod.readNewReply("p:held", Date.now() + 3, "p:held#0", () => body("Held reply.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["First reply."]);
+  playback.speakPicked(); await flush();
+  expect(shown()).not.toContain(held);
+  playback.setSpeakMode(false, rebuilt);
+});
+
+it("says Speak is paused once, not again on a rebuild, and never as a person picks Speak", async () => {
+  const held = "Speak paused. Select Speak to resume.";
+  const said: string[] = [];
+  const mod = await load(), playback = await import("../speech/playback");
+  const live = () => document.querySelector('.visually-hidden[role="status"]');
+  // Each write to the live region: a repeated announcement gains a trailing space, so it counts.
+  let last = "";
+  const watcher = new MutationObserver(() => { const t = live()?.textContent ?? ""; if (t && t !== last) said.push(t.trim()); last = t; });
+  watcher.observe(document.body, { subtree: true, childList: true, characterData: true });
+  const before = {}, rebuilt = {};
+  playback.setSpeakMode(true, before);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  playback.setSpeakMode(false, before);
+  playback.setSpeakMode(true, rebuilt); await flush();
+  expect(said.filter(t => t === held)).toHaveLength(1);
+  // A person picks Speak: the composer turns Speak off and on, then reports the pick, in one click.
+  playback.setSpeakMode(false, rebuilt);
+  playback.setSpeakMode(true, rebuilt);
+  playback.speakPicked(); await flush();
+  expect(said.filter(t => t === held)).toHaveLength(1);
+  expect(document.querySelector(".speak-refusal")?.textContent ?? "").not.toContain(held);
+  watcher.disconnect();
+  playback.setSpeakMode(false, rebuilt);
+});
+
+it("says nothing is paused when Stop also turns Speak off", async () => {
+  const mod = await load(), playback = await import("../speech/playback"), stop = await import("../stopSignal");
+  const live = () => document.querySelector('.visually-hidden[role="status"]')?.textContent ?? "";
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  // The composer, built after Speak's own listener, sets Send on Stop.
+  stop.onStop(() => playback.setSpeakMode(false));
+  stop.stopped(); await flush();
+  expect(live()).not.toContain("Speak paused");
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+});
+
 it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");
