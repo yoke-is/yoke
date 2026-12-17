@@ -25,10 +25,16 @@ const yoke = opt("yoke", path.join(home, "Library/Application Support/is.yoke.ap
 const kitchens = path.join(home, ".kitchen/kitchens");
 const kitchen =
   opt("kitchen") ??
-  fs
-    .readdirSync(kitchens)
+  (fs.existsSync(kitchens) ? fs.readdirSync(kitchens) : [])
     .map((d) => path.join(kitchens, d))
     .find((d) => fs.existsSync(path.join(d, "state.json")));
+const reviews = path.join(yoke, "reply-reviews");
+for (const [what, dir] of [["Kitchen state", kitchen && path.join(kitchen, "state.json")], ["Yoke reply reviews", reviews]]) {
+  if (!dir || !fs.existsSync(dir)) {
+    console.error(`${what} not found${dir ? ` at ${dir}` : ""}; pass --kitchen or --yoke.`);
+    process.exit(1);
+  }
+}
 const since = Date.parse(opt("since", "1970-01-01T00:00:00Z"));
 const until = Date.parse(opt("until", "9999-01-01T00:00:00Z"));
 
@@ -62,11 +68,12 @@ const birth = (p) => {
 const groups = new Map();
 let unmatched = 0;
 let unanswered = 0;
-for (const name of fs.readdirSync(path.join(yoke, "reply-reviews"))) {
+let undelivered = 0;
+for (const name of fs.readdirSync(reviews)) {
   if (!name.endsWith(".json")) continue;
   let review;
   try {
-    review = JSON.parse(fs.readFileSync(path.join(yoke, "reply-reviews", name), "utf8"));
+    review = JSON.parse(fs.readFileSync(path.join(reviews, name), "utf8"));
   } catch {
     continue;
   }
@@ -81,6 +88,7 @@ for (const name of fs.readdirSync(path.join(yoke, "reply-reviews"))) {
     unanswered++;
     continue;
   }
+  // Kitchen records queued_at in seconds.
   const queued = ticket.queued_at * 1000;
   const mailbox = path.join(kitchen, "agents", execution.get(ticket.cook) ?? "-", "mailbox");
   const delivered = birth(path.join(mailbox, `${ticket.id}.accepted`));
@@ -92,6 +100,8 @@ for (const name of fs.readdirSync(path.join(yoke, "reply-reviews"))) {
   if (delivered !== null) {
     g.queue.push(delivered - queued);
     g.work.push(answer - delivered);
+  } else {
+    undelivered++;
   }
 }
 
@@ -101,7 +111,9 @@ const pct = (xs, p) => {
   return `${Math.round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] / 1000)}s`;
 };
 const row = (label, xs) => `  ${label.padEnd(18)} n=${String(xs.length).padStart(3)}  p50 ${pct(xs, 50).padStart(6)}  p90 ${pct(xs, 90).padStart(6)}  max ${pct(xs, 100).padStart(6)}`;
-console.log(`kitchen ${kitchen}\nwindow ${new Date(Math.max(since, 0)).toISOString()} .. ${until > 2e14 ? "now" : new Date(until).toISOString()}`);
+const from = opt("since") ? new Date(since).toISOString() : "all";
+const to = opt("until") ? new Date(until).toISOString() : "now";
+console.log(`kitchen ${kitchen}\nwindow ${from} .. ${to}`);
 for (const [key, g] of [...groups].sort()) {
   console.log(key);
   console.log(row("dispatch→answer", g.total));
@@ -109,4 +121,6 @@ for (const [key, g] of [...groups].sort()) {
   console.log(row("queued→delivered", g.queue));
   console.log(row("delivered→answer", g.work));
 }
-console.log(`no matching ticket: ${unmatched}; no answer file yet: ${unanswered}`);
+console.log(
+  `no matching ticket: ${unmatched}; no answer file yet: ${unanswered}; no delivery time (left out of the queue and work rows): ${undelivered}`,
+);
