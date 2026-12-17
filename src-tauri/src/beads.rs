@@ -376,7 +376,11 @@ pub struct FieldChange {
 /// it: the interactions file's lines, then the audit events.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
     let mut changes = interaction_changes(b, project, id)?;
-    changes.extend(label_and_claim_events(b, project, id)?);
+    // A second read: when it fails, the log still shows what the first one found.
+    match label_and_claim_events(b, project, id) {
+        Ok(events) => changes.extend(events),
+        Err(e) => eprintln!("audit log: bd history {id} --events: {e}"),
+    }
     Ok(changes)
 }
 
@@ -451,21 +455,24 @@ fn read_field_changes(
 
 /// Each label change and claim of `id` bd recorded as an audit event, oldest first. A bd too
 /// old to read them (before 1.3, which refuses `--events`) has none to show; that answer is
-/// kept per host and folder until Yoke restarts, so polling an open task doesn't ask again.
+/// kept per host and folder for 10 minutes, so polling an open task doesn't ask again each time
+/// and an upgraded bd is still noticed.
 fn label_and_claim_events(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
 ) -> Result<Vec<FieldChange>> {
+    const ASK_AGAIN: Duration = Duration::from_secs(10 * 60);
     static TOO_OLD: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+        std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     > = std::sync::OnceLock::new();
     let key = (project.kitchen.host.clone(), project.folder.clone());
     let too_old = TOO_OLD.get_or_init(Default::default);
     if too_old
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&key)
+        .get(&key)
+        .is_some_and(|at| at.elapsed() < ASK_AGAIN)
     {
         return Ok(Vec::new());
     }
@@ -478,7 +485,7 @@ fn label_and_claim_events(
             too_old
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(key);
+                .insert(key, std::time::Instant::now());
             Ok(Vec::new())
         }
         Err(e) => Err(e),
@@ -2025,6 +2032,14 @@ mod tests {
                 row("ben", "label", "needs-you"),
             ]
         );
+        // When the events can't be read, the log still has the interactions file's changes.
+        std::fs::remove_file(tmp.path().join("events.json")).unwrap();
+        let left: Vec<String> = field_changes(&b, &p, "t-2")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.by)
+            .collect();
+        assert_eq!(left, ["ana"]);
     }
 
     #[test]
