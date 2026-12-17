@@ -156,6 +156,11 @@ impl DevicePublic {
         }
     }
 
+    /// Both keys decode to 32 bytes, as every device's do.
+    pub fn is_valid(&self) -> bool {
+        decode32(&self.sign).is_some() && decode32(&self.kx).is_some()
+    }
+
     fn verify(&self, domain: &[u8], msg: &[u8], sig: &str) -> bool {
         let (Some(key), Ok(sig)) = (decode32(&self.sign), B64.decode(sig)) else {
             return false;
@@ -500,7 +505,10 @@ impl HostChains {
         device: DevicePublic,
         name: &str,
         now: u64,
-    ) -> Countersign {
+    ) -> Result<Countersign, Refusal> {
+        if !device.is_valid() {
+            return Err(Refusal::BadKey);
+        }
         let stored = self.number();
         let mc = self
             .members
@@ -525,7 +533,7 @@ impl HostChains {
                 revoked: None,
             },
         );
-        self.countersign(
+        Ok(self.countersign(
             host,
             member,
             None,
@@ -533,7 +541,7 @@ impl HostChains {
                 device,
                 added_by: None,
             },
-        )
+        ))
     }
 
     /// Remove ends the member's chain; if they come back, their first device starts a new
@@ -578,7 +586,7 @@ impl HostChains {
             }
         }
         if let Claim::Add { device, .. } = &s.body.claim {
-            if device.id().is_empty() {
+            if !device.is_valid() {
                 return Err(Refusal::BadKey);
             }
             if mc.devices.contains_key(&device.id()) {
@@ -831,14 +839,13 @@ impl HostChains {
             .iter()
             .position(|p| p.statement.hash() == hash)
             .ok_or(Refusal::NotPending)?;
+        let Claim::Revoke { target, .. } = &mc.pending[at].statement.body.claim else {
+            return Err(Refusal::NotPending);
+        };
+        let target = target.clone();
         let p = mc.pending.remove(at);
         mc.declined.insert(hash.clone());
-        let Claim::Revoke { target, .. } = &p.statement.body.claim else {
-            unreachable!("only revocations wait");
-        };
-        let declined = Counted::Decline {
-            target: target.clone(),
-        };
+        let declined = Counted::Decline { target };
         let mut out = vec![Accepted::Countersigned(self.countersign(
             host,
             &s.body.member,
@@ -898,9 +905,11 @@ pub struct MemberView {
     pub generation: u64,
     trusted: BTreeMap<String, DevicePublic>,
     revoked: BTreeSet<String>,
-    /// Devices a trusted device of this member revoked: nothing more they sign is accepted here,
-    /// whatever the host has yet to say.
-    refused: BTreeSet<String>,
+    /// Revocations a trusted device of this member signed, by hash, with their targets: nothing
+    /// more a target signs is accepted here until the host declines that revocation.
+    refused: BTreeMap<String, String>,
+    /// Revocations the host declined, by hash: delivered again, they change nothing here.
+    declined: BTreeSet<String>,
 }
 
 impl MemberView {
@@ -915,7 +924,8 @@ impl MemberView {
             generation: 0,
             trusted: BTreeMap::new(),
             revoked: BTreeSet::new(),
-            refused: BTreeSet::new(),
+            refused: BTreeMap::new(),
+            declined: BTreeSet::new(),
         }
     }
 
@@ -949,7 +959,6 @@ impl MemberView {
             self.generation = b.generation;
             self.trusted.clear();
             self.revoked.clear();
-            self.refused.clear();
         }
         match &b.counted {
             Counted::Add { device, .. } => {
@@ -964,8 +973,11 @@ impl MemberView {
                     self.revoked.insert(id.clone());
                 }
             }
-            Counted::Decline { target } => {
-                self.refused.remove(target);
+            Counted::Decline { .. } => {
+                if let Some(h) = &b.statement {
+                    self.refused.remove(h);
+                    self.declined.insert(h.clone());
+                }
             }
         }
         Ok(())
@@ -980,13 +992,15 @@ impl MemberView {
         if signer == target && !keep.is_empty() {
             return false;
         }
-        let ok = s.body.room == self.room
+        let hash = s.hash();
+        let ok = !self.declined.contains(&hash)
+            && s.body.room == self.room
             && s.body.member == self.member
             && s.body.chain == self.chain
             && self.accepts_from(signer)
             && self.trusted.get(signer).is_some_and(|k| s.verify(k));
         if ok {
-            self.refused.insert(target.clone());
+            self.refused.insert(hash, target.clone());
         }
         ok
     }
@@ -998,7 +1012,7 @@ impl MemberView {
 
     /// Whether this device takes statements signed by `id`.
     pub fn accepts_from(&self, id: &str) -> bool {
-        self.trusts(id) && !self.refused.contains(id)
+        self.trusts(id) && !self.refused.values().any(|t| t == id)
     }
 }
 

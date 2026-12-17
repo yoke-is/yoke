@@ -36,7 +36,9 @@ fn world() -> World {
     let host = DeviceKey::random();
     let a = DeviceKey::random();
     let mut h = HostChains::new(ROOM);
-    let first = h.admit_device(&host, ANN, a.public(), "Ann's MacBook", 1);
+    let first = h
+        .admit_device(&host, ANN, a.public(), "Ann's MacBook", 1)
+        .unwrap();
     World { host, h, a, first }
 }
 
@@ -198,7 +200,8 @@ fn a_first_device_enters_only_through_the_hosts_admit_or_code() {
     );
     assert_eq!(w.take(bo), Err(Refusal::NoChain));
     // The host's Admit gives that member a chain of their own.
-    w.h.admit_device(&w.host, "user_bo", me.public(), "Bo's Mac", 2);
+    w.h.admit_device(&w.host, "user_bo", me.public(), "Bo's Mac", 2)
+        .unwrap();
     assert_ne!(w.h.chain_of("user_bo"), w.h.chain_of(ANN));
 }
 
@@ -220,7 +223,8 @@ fn statements_from_outside_the_chain_from_a_revoked_signer_or_for_another_room_a
     let other_room = Statement::sign(&w.a, other_room.body);
     assert_eq!(w.take(other_room), Err(Refusal::WrongRoom));
 
-    w.h.admit_device(&w.host, "user_bo", DeviceKey::random().public(), "Bo", 2);
+    w.h.admit_device(&w.host, "user_bo", DeviceKey::random().public(), "Bo", 2)
+        .unwrap();
     let for_bo = Statement::sign(
         &w.a,
         Body {
@@ -262,7 +266,9 @@ fn a_member_device_trusts_only_what_the_pinned_host_countersigned() {
     // A countersignature from a key other than the pinned host's.
     let relay = DeviceKey::random();
     let mut other = HostChains::new(ROOM);
-    let fake = other.admit_device(&relay, ANN, c.public(), "relay", 1);
+    let fake = other
+        .admit_device(&relay, ANN, c.public(), "relay", 1)
+        .unwrap();
     assert_eq!(v.apply(&fake), Err(Ignored::NotTheHost));
     let mut relabeled = fake.clone();
     relabeled.body.host = w.host.public().sign;
@@ -535,7 +541,8 @@ fn removing_a_member_ends_their_chain_and_a_return_starts_a_new_one() {
     let stale = w.add_stmt(&b, &DeviceKey::random(), 1);
     w.h.remove_member(ANN);
     assert_eq!(w.take(stale.clone()), Err(Refusal::NoChain));
-    w.h.admit_device(&w.host, ANN, w.a.public(), "Ann's MacBook", 99);
+    w.h.admit_device(&w.host, ANN, w.a.public(), "Ann's MacBook", 99)
+        .unwrap();
     assert_ne!(w.chain(), old);
     assert_eq!(w.take(stale), Err(Refusal::WrongChain));
 }
@@ -592,7 +599,13 @@ fn a_second_revocation_of_a_device_already_revoked_is_dropped() {
     needs_confirmation(w.take(by_a.clone()));
     needs_confirmation(w.take(w.revoke_stmt(&c, &b, &[], &[])));
     assert_eq!(w.h.decisions(ANN).len(), 2);
+    let by_c = w.revoke_stmt(&c, &b, &[], &[]);
     countersigned(w.h.countersign_revocation(&w.host, &by_a, Some(Confirmation::default())));
+    assert!(w.h.decisions(ANN).is_empty());
+    assert!(w.revoked(&b));
+    // Delivered again, either one is refused and opens nothing.
+    assert_eq!(w.take(by_c), Err(Refusal::UnknownTarget));
+    assert_eq!(w.take(by_a), Err(Refusal::UnknownTarget));
     assert!(w.h.decisions(ANN).is_empty());
 }
 
@@ -606,6 +619,75 @@ fn an_addition_with_a_key_that_doesnt_decode_is_refused() {
                 sign: "not-a-key".into(),
                 kx: String::new(),
             },
+            name: "x".into(),
+            added_at: 1,
+        }),
+    );
+    assert_eq!(w.take(s), Err(Refusal::BadKey));
+}
+
+#[test]
+fn a_member_device_settles_each_revocation_by_its_own_decline() {
+    let mut w = world();
+    let (b, add_b) = w.added_a();
+    let (c, add_c) = w.added_a();
+    let mut v = w.view();
+    v.apply(&add_b).unwrap();
+    v.apply(&add_c).unwrap();
+    let by_a = w.revoke_stmt(&w.a, &b, &[], &[]);
+    let by_c = w.revoke_stmt(&c, &b, &[], &[]);
+    needs_confirmation(w.take(by_a.clone()));
+    needs_confirmation(w.take(by_c.clone()));
+    assert!(v.note_revocation(&by_a) && v.note_revocation(&by_c));
+    // Declining a's leaves c's revocation standing, here as on the host.
+    for a in w.h.decline(&w.host, &by_a).unwrap() {
+        v.apply(&countersigned(Ok(a))).unwrap();
+    }
+    assert!(!v.accepts_from(&b.id()));
+    assert_eq!(w.h.decisions(ANN).len(), 1);
+    // a's revocation, redelivered after its decline, changes nothing.
+    assert!(!v.note_revocation(&by_a));
+
+    // A decline that reaches a device before its revocation does settles it all the same.
+    let mut late = w.view();
+    late.apply(&add_b).unwrap();
+    late.apply(&add_c).unwrap();
+    for a in w.h.decline(&w.host, &by_c).unwrap() {
+        late.apply(&countersigned(Ok(a))).unwrap();
+    }
+    assert!(!late.note_revocation(&by_c));
+    assert!(late.accepts_from(&b.id()));
+}
+
+#[test]
+fn a_room_file_saved_before_declines_were_kept_still_loads() {
+    let mut w = world();
+    w.added_a();
+    let mut saved = serde_json::to_value(&w.h).unwrap();
+    saved["members"][ANN]
+        .as_object_mut()
+        .unwrap()
+        .remove("declined");
+    let back: HostChains = serde_json::from_value(saved).unwrap();
+    assert_eq!(back.members[ANN].devices.len(), 2);
+}
+
+#[test]
+fn a_device_whose_exchange_key_doesnt_decode_is_refused_at_admit_and_at_addition() {
+    let mut w = world();
+    let bad = DevicePublic {
+        sign: DeviceKey::random().public().sign,
+        kx: "short".into(),
+    };
+    assert_eq!(
+        w.h.admit_device(&w.host, "user_bo", bad.clone(), "Bo", 1),
+        Err(Refusal::BadKey)
+    );
+    assert!(w.h.chain_of("user_bo").is_none());
+    let s = Statement::sign(
+        &w.a,
+        w.body(Claim::Add {
+            device: bad,
             name: "x".into(),
             added_at: 1,
         }),
