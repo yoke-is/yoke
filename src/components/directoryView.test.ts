@@ -4,11 +4,14 @@ import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({
   state: {
     role: "host",
-    projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }],
-    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
+    selected: "p" as string | null,
+    joined: null as { room: string } | null,
+    projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }, { id: "q", name: "Site", chief: "AS", kitchen: { host: "local", name: "q" } }],
+    status: new Map<string, unknown>([["q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: "kim", this_mac: false } }] }], ["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
   },
-  call: vi.fn(async (cmd: string, args?: { photo?: string }) => {
+  call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
+    if (cmd === "room_view" && args?.id === "q") return { members: [{ id: "kim", name: "Kim", admitted: true, role: "collaborator" }] };
     if (cmd === "room_view") return { members: [
       { id: "ana", name: "Ana Lee", admitted: true, role: "owner", photo: "https://img.clerk.com/ana" },
       { id: "another", name: "Ana Lee", admitted: true, role: "viewer", photo: "https://img.clerk.com/another" },
@@ -18,6 +21,7 @@ const app = vi.hoisted(() => ({
     return null;
   }),
   render: vi.fn(),
+  selectedProject: () => app.state.projects.find((p) => p.id === app.state.selected),
 }));
 vi.mock("../app", () => app);
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
@@ -27,7 +31,7 @@ vi.mock("../signin", () => ({ signedInPerson: () => ({ user_id: "u1" }) }));
 const openAgent = vi.hoisted(() => vi.fn());
 vi.mock("./directoryOpen", () => ({ openAgent }));
 
-it("reads the rooms once, then lists each person with their roles and agents; an agent row opens it", async () => {
+it("reads the selected project's room once, then lists each person with their roles and agents; an agent row opens it", async () => {
   const { directoryView } = await import("./directoryView");
   directoryView();
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
@@ -60,4 +64,43 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
   const rows = [...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
   expect(rows).toEqual([["AD", "Free", false], ["wren", "Stopped", false], ["lark", "Not taking tickets", true]]);
+});
+
+it("lists only the selected project's people, their role there and their agents in it", async () => {
+  const { directoryView } = await import("./directoryView");
+  app.state.selected = "q";
+  try {
+    // Kim's card shows from her agent at once; her role there once Site's room is read.
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Kim"] .dir-roles')).not.toBeNull());
+    const el = directoryView();
+    expect(el.getAttribute("aria-label")).toBe("People in Site");
+    expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim"]);
+    expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
+      "Owner in Site: runs the project from this Mac and approves what ships",
+      "Collaborator in Site: messages the agents and adds to the Library",
+    ]);
+    expect([...el.querySelectorAll(".dir-agent-name")].map((n) => n.textContent)).toEqual(["AS", "moss"]);
+    expect(el.textContent).not.toContain("Yoke");
+    expect(el.textContent).not.toContain("Ana Lee");
+  } finally { app.state.selected = "p"; }
+});
+
+it("says a joined project's people are the owner's to list, and asks to add a project when there is none", async () => {
+  const { directoryView } = await import("./directoryView");
+  try {
+    app.state.joined = { room: "q" };
+    app.state.selected = "q";
+    const joined = directoryView();
+    expect(joined.getAttribute("aria-label")).toBe("People in Site");
+    expect(joined.querySelector("section.dir-person")).toBeNull();
+    expect(joined.textContent).toBe("People lists the projects you run. Site is run from the project owner's Mac.");
+    app.state.joined = null;
+    app.state.selected = null;
+    const none = directoryView();
+    expect(none.querySelector("section.dir-person")).toBeNull();
+    expect(none.textContent).toBe("Add a project to see who's in it.");
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
 });
