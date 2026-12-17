@@ -566,3 +566,30 @@ fn removing_a_member_ends_their_chain_and_a_return_starts_a_new_one() {
     assert_ne!(w.chain(), old);
     assert_eq!(w.take(stale), Err(Refusal::WrongChain));
 }
+
+#[test]
+fn a_revocation_delivered_again_changes_nothing() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let s = w.revoke_stmt(&b, &w.a, &[], &[]);
+    needs_confirmation(w.take(s.clone()));
+    // The relay hands it over again, as it does on a reconnect: still one decision.
+    needs_confirmation(w.take(s.clone()));
+    assert_eq!(w.h.decisions(ANN).len(), 1);
+    // What the target signs meanwhile is held once, however often it arrives.
+    let late = w.add_stmt(&w.a, &DeviceKey::random(), 30);
+    assert_eq!(w.take(late.clone()), Ok(Accepted::Held));
+    assert_eq!(w.take(late), Ok(Accepted::Held));
+    assert_eq!(w.h.decisions(ANN)[0].held.len(), 1);
+
+    let after = w.h.decline(&w.host, &s).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(w.h.decisions(ANN).is_empty());
+    // Declined, it stays declined: a redelivery opens no dialog and holds nothing.
+    assert_eq!(w.take(s), Err(Refusal::Declined));
+    assert!(w.h.decisions(ANN).is_empty());
+    assert!(matches!(
+        w.take(w.add_stmt(&w.a, &DeviceKey::random(), 40)),
+        Ok(Accepted::Countersigned(_))
+    ));
+}

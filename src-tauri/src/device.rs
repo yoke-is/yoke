@@ -324,6 +324,8 @@ pub enum Refusal {
     /// The host can't change the kept set of a revocation another device signed.
     KeptSetIsTheStatements,
     NotPending,
+    /// The host declined this revocation; delivered again, it changes nothing.
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +364,9 @@ pub struct MemberChain {
     pub chain: String,
     pub devices: BTreeMap<String, Record>,
     pending: Vec<Pending>,
+    /// Revocations the host declined, by hash: delivered again, they change nothing.
+    #[serde(default)]
+    declined: BTreeSet<String>,
     /// What was countersigned, in order, so a new host key can countersign it again.
     log: Vec<Logged>,
 }
@@ -508,6 +513,7 @@ impl HostChains {
                 chain: B64.encode(random::<16>()),
                 devices: BTreeMap::new(),
                 pending: Vec::new(),
+                declined: BTreeSet::new(),
                 log: Vec::new(),
             });
         mc.devices.insert(
@@ -569,6 +575,11 @@ impl HostChains {
         }
         if !r.countersigned {
             return Err(Refusal::UnknownSigner);
+        }
+        if let Some(at) = mc.pending_on(&signer) {
+            if mc.pending[at].held.iter().any(|h| h.hash() == s.hash()) {
+                return Ok(Accepted::Held);
+            }
         }
         if let Claim::Add { device, .. } = &s.body.claim {
             if mc.devices.contains_key(&device.id()) {
@@ -643,6 +654,13 @@ impl HostChains {
             return Err(Refusal::UnknownTarget);
         };
         let mc = self.members.get(&s.body.member).ok_or(Refusal::NoChain)?;
+        let hash = s.hash();
+        if mc.declined.contains(&hash) {
+            return Err(Refusal::Declined);
+        }
+        if let Some(p) = mc.pending.iter().find(|p| p.statement.hash() == hash) {
+            return Ok(Accepted::NeedsConfirmation(self.decision(p)));
+        }
         if mc.devices.get(target).is_none_or(|r| r.revoked.is_some()) {
             return Err(Refusal::UnknownTarget);
         }
@@ -811,6 +829,7 @@ impl HostChains {
             .position(|p| p.statement.hash() == hash)
             .ok_or(Refusal::NotPending)?;
         let p = mc.pending.remove(at);
+        mc.declined.insert(hash);
         let mut out = Vec::new();
         for h in p.held {
             if let Claim::Add { device, .. } = &h.body.claim {
