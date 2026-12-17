@@ -734,7 +734,7 @@ export const SCENES = {
       await view(page, 'board');
       await unread(page);
       await page.getByRole('button', { name: /^Inbox/ }).click();
-      for (const name of ['Needs your answer', 'New in your threads']) await page.getByRole('region', { name }).getByRole('button').first().waitFor();
+      for (const name of ['Needs you', 'New in your threads']) await page.getByRole('region', { name }).getByRole('button').first().waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -1082,7 +1082,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      const ask = page.locator("section[aria-label='Needs your answer'] .inbox-item").first();
+      const ask = page.locator("section[aria-label='Needs you'] .inbox-item").first();
       await ask.waitFor();
       await ask.click();
       await page.locator('.inbox-card .inbox-card-actions button').first().waitFor();

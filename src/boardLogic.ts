@@ -630,7 +630,9 @@ export interface AccountableChange {
   renamed?: boolean;
 }
 
-/** One change bd recorded to a task's status, priority or assignee, with who made it. */
+/** One change bd recorded to a task's status, priority, assignee or labels, or a claim of it, with
+ *  who made it. A `label` change has the label taken off in `before` and the one put on in `after`;
+ *  a `claim` has who claimed it in `after`. */
 export interface FieldChange {
   at: string;
   by: string;
@@ -662,6 +664,11 @@ export function fieldChangeText(c: FieldChange): string | null {
       return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
     case "assignee":
       return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+    case "label":
+      if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
+      return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
+    case "claim":
+      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
     default:
       return null;
   }

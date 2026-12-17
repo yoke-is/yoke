@@ -15,7 +15,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
 
-  const ask = page.locator("section[aria-label='Needs your answer'] .inbox-item").first();
+  const ask = page.locator("section[aria-label='Needs you'] .inbox-item").first();
   await ask.waitFor();
   // Kept to open the same card again once the chat has marked the question seen.
   const item = await page.evaluate(async () => (await import('/src/components/inboxView.ts')).currentInbox().answer[0]);

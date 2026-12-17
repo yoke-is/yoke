@@ -292,7 +292,7 @@ export function chatView(p: Project): HTMLElement {
   const ticks = answers.flatMap((item): RailAnswer[] => {
     const key = answerKey(item, turns.find((t) => t.id === item.key));
     const el = msg(key);
-    return el ? [{ el, label: `Needs your answer: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+    return el ? [{ el, label: `Needs you: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
   });
   for (const t of mentioned) {
     const el = msg(t.id);
