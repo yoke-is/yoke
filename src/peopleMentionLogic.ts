@@ -5,7 +5,7 @@
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
-import { authoredMentions, type Mentionable } from "./thread";
+import { authoredMentions, mentionKey, scriptRuns, type Mentionable } from "./thread";
 
 export interface Person {
   name: string;
@@ -22,21 +22,26 @@ export const isPersonMention = (m: Mentionable): m is PersonMention => "person" 
 
 /** A handle's characters are those a mention can hold (see `HANDLE` in thread.ts), in any script.
  *  Accents go from Latin letters ("Émile" is @Emile); other scripts keep their marks, which can be
- *  vowels ("प्रिया"). */
+ *  vowels ("प्रिया"). A space inside a Chinese or Korean name goes ("李 雷" is @李雷), and a
+ *  change of script inside a word becomes "-", where a mention would end. */
 function fullHandle(name: string): string {
+  const cjk = String.raw`[\p{scx=Han}\p{scx=Hangul}]`;
   return name
     .trim()
+    .replace(new RegExp(String.raw`(?<=${cjk})\s+(?=${cjk})`, "gu"), "")
     .normalize("NFD")
     .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
     .normalize("NFC")
-    .replace(/[^\p{L}\p{M}\p{N}_]+/gu, "-")
-    .replace(/^[-\p{M}]+|-+$/gu, "");
+    .split(/[^\p{L}\p{M}\p{N}_\u200C\u200D]+/u)
+    .map((word) => scriptRuns(word.replace(/^[\p{M}\u200C\u200D]+|[\u200C\u200D]+$/gu, "")))
+    .filter(Boolean)
+    .join("-");
 }
 
 /** Each person's handles, the first one the one to offer: first name, then whole name. `taken`
  *  are the handles that already mean someone else, in any case. */
 export function personMentions(project: string, people: readonly Person[], taken: Iterable<string>): PersonMention[] {
-  const used = new Set(Array.from(taken, (t) => t.toLowerCase()));
+  const used = new Set(Array.from(taken, mentionKey));
   const unique: Person[] = [];
   for (const p of people) {
     const key = p.name.trim().toLowerCase();
@@ -50,18 +55,18 @@ export function personMentions(project: string, people: readonly Person[], taken
   // ("O'Brien", "J.R.") gives none: the whole name is the handle then.
   const first = full.map((f) => {
     const word = f.split("-")[0];
-    return word.length > 1 ? word : "";
+    return Array.from(word).length > 1 ? word : "";
   });
   // Whole names first, so a first name never takes someone else's whole name.
   const claim = (handle: string) => {
-    const key = handle.toLowerCase();
+    const key = mentionKey(handle);
     if (!handle || used.has(key)) return false;
     used.add(key);
     return true;
   };
   const whole = full.map(claim);
   const short = unique.map((_, i) => {
-    const shared = !first[i] || first.some((f, j) => j !== i && f.toLowerCase() === first[i].toLowerCase());
+    const shared = !first[i] || first.some((f, j) => j !== i && mentionKey(f) === mentionKey(first[i]));
     return !shared && claim(first[i]);
   });
   const out: PersonMention[] = [];
@@ -76,6 +81,6 @@ export function personMentions(project: string, people: readonly Person[], taken
 /** Whether `text` @-mentions one of `handles` outside code and quotes. */
 export function mentionsAny(text: string, handles: readonly string[]): boolean {
   if (!handles.length) return false;
-  const mine = new Set(handles.map((h) => h.toLowerCase()));
+  const mine = new Set(handles.map(mentionKey));
   return authoredMentions(text).some((m) => mine.has(m));
 }
