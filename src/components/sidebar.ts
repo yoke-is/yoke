@@ -16,7 +16,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { isGuestIn } from "../role";
+import { featuresIn, isGuestIn } from "../role";
 import { openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -130,7 +130,7 @@ function label(text: string): HTMLElement {
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
 function libraryRow(navigate: Navigate): HTMLElement | null {
   const p = selectedProject();
-  if (!p) return null;
+  if (!p || !featuresIn(p.id).library) return null;
   const row = button([icon(Library), label("Library")], () => navigate(() => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");
@@ -142,7 +142,7 @@ function libraryRow(navigate: Navigate): HTMLElement | null {
 /** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
 function memoryRow(): HTMLElement | null {
   const p = selectedProject();
-  if (!p || isGuestIn(p.id)) return null;
+  if (!p || !featuresIn(p.id).memory) return null;
   const row = button([icon(MemoryIcon), label("Memory")], () => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("memory");
@@ -181,9 +181,10 @@ function guestDmRow(navigate: Navigate): HTMLElement | null {
   return withContext(row, controlContext("Open your direct messages with people in this project"));
 }
 
-/** Opens who's who: each person in the host's projects, what they can do, and their agents. */
+/** Opens who's who: each person in the project, what they can do, and their agents. A Mac that only
+ *  joined has it where its role there includes People. */
 function peopleRow(navigate: Navigate): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (state.role === "guest" && !featuresIn(state.selected).people) return null;
   const row = button([icon(Users), label("People")], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
