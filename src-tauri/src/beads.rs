@@ -369,38 +369,47 @@ pub struct FieldChange {
     pub reason: Option<String>,
 }
 
+/// How long the tracker folder `bd where` gave is used before it is asked again: a task page
+/// reads its changes on every poll, and a tracker moves rarely.
+const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
+
 /// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
-/// `bd where`, as the project's folder may point bd at another one, asked once per host and
-/// folder and again when the file isn't where it was; the lines are read with `grep` there, on
-/// the project's own Mac, in the C locale so its message for a missing file reads the same
-/// everywhere. A tracker whose folder `bd where` just gave has no such file until bd records
-/// a change.
+/// `bd where`, as the project's folder may point bd at another one, asked again once it is
+/// `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the project's own Mac, in
+/// the C locale so its message for a missing file reads the same everywhere. A tracker with no
+/// such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
-    static DIRS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
-    > = std::sync::OnceLock::new();
+    field_changes_within(b, project, id, TRACKER_DIR_TTL)
+}
+
+fn field_changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ttl: Duration,
+) -> Result<Vec<FieldChange>> {
+    type Dirs = std::collections::HashMap<(String, String), (String, std::time::Instant)>;
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Dirs>> = std::sync::OnceLock::new();
     check_bead_id(id)?;
     let key = (project.kitchen.host.clone(), project.folder.clone());
     let dirs = DIRS.get_or_init(Default::default);
-    let resolve = || -> Result<String> {
-        let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
-        dirs.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), dir.clone());
-        Ok(dir)
-    };
     let cached = dirs
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .cloned();
-    if let Some(dir) = cached {
-        if let Some(changes) = read_field_changes(b, project, id, &dir)? {
-            return Ok(changes);
+        .filter(|(_, at)| at.elapsed() < ttl)
+        .map(|(dir, _)| dir.clone());
+    let dir = match cached {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (dir.clone(), std::time::Instant::now()));
+            dir
         }
-        // The tracker moved since it was asked where it is.
-    }
-    Ok(read_field_changes(b, project, id, &resolve()?)?.unwrap_or_default())
+    };
+    Ok(read_field_changes(b, project, id, &dir)?.unwrap_or_default())
 }
 
 /// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
@@ -1817,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    fn field_changes_ask_bd_where_once_and_again_once_the_tracker_moves() {
+    fn field_changes_ask_bd_where_once_until_it_is_stale() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
@@ -1864,17 +1873,23 @@ mod tests {
                 .count()
         };
         let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ana"]);
+        let hour = Duration::from_secs(3600);
+        let read = |ttl| by(field_changes_within(&b, &p, "t-1", ttl).unwrap());
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(read(hour), ["ana"]);
         assert_eq!(asked(), 1, "the folder is asked for once");
-        // The tracker moves: the old file is gone, so bd is asked again, once.
+        // The tracker moves. Until the folder is stale its old place reads as no changes, with
+        // no second `bd where`; once stale, bd is asked again.
         std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
         std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
         std::fs::write(&points, new.to_str().unwrap()).unwrap();
-        assert_eq!(by(field_changes(&b, &p, "t-1").unwrap()), ["ben"]);
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 1);
+        assert_eq!(read(Duration::ZERO), ["ben"]);
         assert_eq!(asked(), 2);
-        // A tracker with no file yet has no changes, and isn't an error.
+        // A tracker with no file yet has no changes, isn't an error, and asks bd nothing more.
         std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
-        assert!(field_changes(&b, &p, "t-1").unwrap().is_empty());
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 2);
     }
 }
