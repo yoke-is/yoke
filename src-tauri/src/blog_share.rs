@@ -22,6 +22,7 @@ use std::time::Duration;
 
 pub const FILE: &str = "blogs.json";
 pub const LOG: &str = "blog-drafts.jsonl";
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "is.yoke.app.blog";
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A picture can take a while to send on a slow link.
