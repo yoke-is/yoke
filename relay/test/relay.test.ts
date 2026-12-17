@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -3199,5 +3199,205 @@ describe("room keys and epochs", () => {
     await runInDurableObject(stub(r.room), (relay: Room) => (relay as unknown as { upgrade(): void }).upgrade());
     expect((await read(r, r.hostToken)).rows).toEqual([]);
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
+  });
+});
+
+describe("asking to join a project from a shared item", () => {
+  const share = "d".repeat(32);
+  async function project() {
+    const org = newOrg(), host = seat(org, "Owner", "org:admin"), hostToken = await token(host);
+    const made = await call("/api/rooms", { token: hostToken, body: { org, guest_scope: "project" }, from: `198.18.9.${++ip % 250}` });
+    expect(made.status).toBe(201);
+    const r = { room: (await made.json() as Msg).room as string, org, host, hostToken };
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    return r;
+  }
+  // A fresh client address per ask keeps the real per-address limit out of the way.
+  const ask = (r: Room_, tok?: string, method = "POST", item = share) =>
+    call(`/api/rooms/${r.room}/shares/${item}/join`, { method, token: tok, from: `198.18.10.${++ip % 250}` });
+  const requests = async (r: Room_) => {
+    const res = await call(`/api/rooms/${r.room}/join-requests`, { method: "GET", token: r.hostToken });
+    expect(res.status).toBe(200);
+    return (await res.json() as Msg).requests as Msg[];
+  };
+  const mark = (r: Room_, member: string, status: string, tok = r.hostToken) =>
+    call(`/api/rooms/${r.room}/join-requests/${member}`, { method: "PATCH", token: tok, body: { status } });
+  const stranger = async (name = "Sam") => {
+    const member = seat(newOrg(), name);
+    return { member, token: await token(member) };
+  };
+
+  it("records one request per signed-in account, named by Clerk, for the host alone to read", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r)).status).toBe(401);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "none" });
+    const asked = await ask(r, sam.token);
+    expect(asked.status).toBe(201);
+    expect(await asked.json()).toEqual({ status: "requested" });
+    expect((await ask(r, sam.token)).status).toBe(200);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([
+      expect.objectContaining({ member: sam.member, name: "Sam Lovelace", email: "sam@example.com", share, status: "open", returning: false }),
+    ]);
+    expect((await call(`/api/rooms/${r.room}/join-requests`, { method: "GET", token: sam.token })).status).toBe(403);
+    expect((await mark(r, sam.member, "dismissed", sam.token)).status).toBe(403);
+  });
+
+  it("is not an invite: asking adds no member, opens no socket and reads no members-only item", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const secret = "e".repeat(32);
+    expect((await call(`/api/rooms/${r.room}/shares/${secret}`, { token: r.hostToken, body: { visibility: "members", sealed: "B".repeat(40) } })).status).toBe(201);
+    expect((await ask(r, sam.token)).status).toBe(201);
+    const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
+    expect((await list.json() as Msg).members).toEqual([]);
+    expect((await call(`/api/rooms/${r.room}/shares/${secret}`, { method: "GET", token: sam.token })).status).toBe(403);
+    const socket = await connect(r.room);
+    socket.send({ type: "auth", token: sam.token });
+    expect(await socket.closed).toBe(4001);
+  });
+
+  it("needs a live share: an unknown or revoked one takes no request", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token, "POST", "f".repeat(32))).status).toBe(404);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await ask(r, sam.token)).status).toBe(404);
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("tells the host and members apart from strangers", async () => {
+    const r = await project();
+    expect((await ask(r, r.hostToken)).status).toBe(409);
+    const ada = await stranger("Ada");
+    expect((await redeem(r.room, await invite(r), ada.token)).status).toBe(201);
+    expect(await (await ask(r, ada.token, "GET")).json()).toEqual({ status: "waiting" });
+    expect((await ask(r, ada.token)).status).toBe(409);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}/admit`, { token: r.hostToken })).status).toBe(204);
+    expect(await (await ask(r, ada.token, "GET")).json()).toEqual({ status: "member" });
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("a dismissed request stays dismissed when asked again, never says so, and comes back on undo", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "dismissed")).status).toBe(204);
+    expect((await ask(r, sam.token)).status).toBe(200);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, status: "dismissed" })]);
+    expect((await mark(r, sam.member, "open")).status).toBe(204);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, status: "open" })]);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+    expect((await mark(r, sam.member, "admitted")).status).toBe(400);
+    expect((await mark(r, seat(newOrg(), "Nobody"), "open")).status).toBe(404);
+  });
+
+  it("ends when the requester joins through an invite", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+    expect((await redeem(r.room, await invite(r, "viewer"), sam.token)).status).toBe(201);
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("holds at most JOIN_REQUESTS_MAX open requests; an existing one can still ask again", async () => {
+    const r = await project();
+    const first = await stranger("First");
+    expect((await ask(r, first.token)).status).toBe(201);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 1; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, ?, 'open', ?)", `user_fill${i}`, share, Date.now());
+    });
+    const late = await stranger("Late");
+    const refused = await ask(r, late.token);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "requests_full" });
+    expect((await ask(r, first.token)).status).toBe(200);
+    expect((await mark(r, first.member, "dismissed")).status).toBe(204);
+    expect((await ask(r, late.token)).status).toBe(201);
+  });
+
+  it("in a team room, only the team's people may ask", async () => {
+    const r = await createRoom();
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    const outsider = await stranger();
+    expect((await ask(r, outsider.token)).status).toBe(403);
+    const teammate = await token(seat(r.org, "Tess"));
+    expect((await ask(r, teammate)).status).toBe(201);
+  });
+
+  it("reads where someone stands without asking Clerk", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const before = clerk.calls;
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "none" });
+    expect(clerk.calls).toBe(before);
+  });
+
+  it("reopening a request counts against the cap like a new ask", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "dismissed")).status).toBe(204);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 0; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, ?, 'open', ?)", `user_fill${i}`, share, Date.now());
+    });
+    const refused = await mark(r, sam.member, "open");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "requests_full" });
+    expect((await mark(r, "user_fill0", "open")).status).toBe(204);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+  });
+
+  it("refreshes the asker's name on a second ask, marks someone the host removed, and refuses a bad answer", async () => {
+    const r = await project();
+    const own = newOrg(), id = seat(own, "Sam"), jwt = await token(id);
+    expect((await ask(r, jwt)).status).toBe(201);
+    clerk.orgs.get(own)!.get(id)!.first = "Samuel";
+    expect((await ask(r, jwt)).status).toBe(200);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, name: "Samuel Lovelace", returning: false })]);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      state.storage.sql.exec("INSERT INTO removed (id) VALUES (?)", id);
+    });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, returning: true })]);
+    const garbled = await SELF.fetch(`${BASE}/api/rooms/${r.room}/join-requests/${id}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" }, body: "{not json",
+    });
+    expect(garbled.status).toBe(400);
+    expect((await mark(r, id, "")).status).toBe(400);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, status: "open" })]);
+  });
+
+  it("limits asks per address before the room is reached", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const limit = vi.fn(async () => ({ success: false }));
+    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit } };
+    const refused = await worker.fetch(new Request(`${BASE}/api/rooms/${r.room}/shares/${share}/join`, {
+      method: "POST", headers: { authorization: `Bearer ${sam.token}`, "cf-connecting-ip": "198.18.9.1" },
+    }), limited);
+    expect(refused.status).toBe(429);
+    expect(limit.mock.calls).toEqual([[{ key: "join:198.18.9.1" }]]);
+    expect(await requests(r)).toEqual([]);
+    const read = await worker.fetch(new Request(`${BASE}/api/rooms/${r.room}/shares/${share}/join`, {
+      headers: { authorization: `Bearer ${sam.token}` },
+    }), limited);
+    expect(read.status).toBe(200);
+    expect(limit).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets requests left untouched past INVITE_KEEP_MS", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (room: Room, state) => {
+      state.storage.sql.exec("UPDATE join_requests SET created = ?", Date.now() - INVITE_KEEP_MS - 1);
+      await room.alarm();
+    });
+    expect(await requests(r)).toEqual([]);
   });
 });

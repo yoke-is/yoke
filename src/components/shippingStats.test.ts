@@ -25,7 +25,7 @@ it("draws a year of days for each person who may be Accountable, counting what s
   expect(rows.map((r) => r.getAttribute("data-person"))).toEqual(["Me", "Sam"]);
   const line = (row: Element) => [row.querySelector(".ship-person strong")?.textContent, row.querySelector(".ship-person span")?.textContent];
   expect(line(rows[0])).toEqual(["Me", "2 shipped in the last year"]);
-  expect(line(rows[1])).toEqual(["Sam", "1 shipped in the last year"]);
+  expect(line(rows[1])).toEqual(["Sam", "1 shipped in the last year, and 1 more closed without naming a merge"]);
   expect(rows[0].querySelectorAll(".ship-days > .ship-day")).toHaveLength(WEEKS * 7);
   const monday = rows[0].querySelector('[data-day="2026-12-14"]')!;
   expect(monday.getAttribute("data-count")).toBe("2");
@@ -36,6 +36,29 @@ it("draws a year of days for each person who may be Accountable, counting what s
   expect(rows[0].querySelectorAll(".ship-future")).toHaveLength(3);
   expect(view.textContent).not.toContain("Nothing shipped in the last year yet.");
   expect(view.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("outlines days with tasks that closed without naming a merge, release or deploy, and counts them apart", () => {
+  const beads = [
+    bead({ id: "a", close_reason: "Merged in #1", closed_at: "2026-12-14T10:00:00" }),
+    bead({ id: "b", close_reason: "Closed", closed_at: "2026-12-14T11:00:00" }),
+    bead({ id: "c", close_reason: "Closed", closed_at: "2026-12-09T11:00:00" }),
+    bead({ id: "d", close_reason: "Closed", closed_at: "2026-12-09T12:00:00" }),
+  ];
+  const view = shippingView("p", { beads, host: "Me", members: [], chosen: {} }, false, now);
+  const row = view.querySelector('li[data-person="Me"]')!;
+  expect(row.querySelector(".ship-person span")?.textContent).toBe("1 shipped in the last year, and 3 more closed without naming a merge");
+  const quiet = row.querySelector('[data-day="2026-12-09"]')!;
+  expect(quiet.className).toBe("ship-day ship-l0 ship-closed");
+  expect(quiet.getAttribute("data-closed")).toBe("2");
+  expect(quiet.getAttribute("title")).toMatch(/^Nothing shipped; 2 closed without naming a merge on /);
+  const both = row.querySelector('[data-day="2026-12-14"]')!;
+  expect(both.className).toBe("ship-day ship-l4");
+  expect(both.getAttribute("title")).toMatch(/^1 shipped; 1 closed without naming a merge on /);
+  expect(row.querySelector('[data-day="2026-12-10"]')!.className).toBe("ship-day ship-l0");
+  expect(row.querySelector(".ship-days")?.getAttribute("aria-label")).toBe("Me: 1 shipped in the last year, and 3 more closed without naming a merge");
+  expect(view.querySelector(".ship-legend")?.textContent).toContain("Closed without naming a merge");
+  expect(view.textContent).not.toContain("Nothing shipped in the last year yet.");
 });
 
 it("keeps the last read on screen when reading again fails, and says so", () => {

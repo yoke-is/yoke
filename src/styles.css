@@ -171,11 +171,16 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped; a "Yoke › Page" (or "Yoke › Project › Page") breadcrumb on every other page */
+/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
-.app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.app-bar .breadcrumb-back { cursor: pointer; }
-.app-bar .breadcrumb-project { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+/* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
+   are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
+   Here/Away and Stop always show. */
+.app-bar .page-breadcrumb > * { flex: none; }
+.app-bar .page-breadcrumb > .crumb-lead { flex: 0 1 auto; min-width: 0; }
+.app-bar .page-breadcrumb > [role="heading"] .breadcrumb-back { max-width: 24ch; }
+.app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
 .app-bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
@@ -460,8 +465,11 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
 .msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
-.msg:hover .message-secret-link, .msg .message-secret-link:focus-visible { opacity: 1; }
+.msg:hover .message-secret-link, .msg .message-secret-link:focus-visible, .msg .message-secret-link.copied { opacity: 1; }
 .msg .copy.copied { color: var(--ok-text); }
+/* The link is on the clipboard: a green check, for a few seconds, in place of the link icon. */
+.secret-link-button.copied, .msg .message-secret-link.copied, .msg .message-secret-link.copied:hover { color: var(--ok-text); }
+.secret-link-button.copied::before { -webkit-mask-image: var(--secret-link-copied-icon); mask-image: var(--secret-link-copied-icon); }
 .msg .msg-menu { position: relative; align-self: center; }
 .msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .msg-menu > summary::-webkit-details-marker { display: none; }
@@ -489,7 +497,7 @@ input, select { font: inherit; color: inherit; }
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
-.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
+.msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
@@ -1112,6 +1120,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
 .inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
 .side .inbox-badge { margin-left: auto; background: var(--white); }
+.side .inbox-badge.unread { background: var(--bad); color: var(--white); }
 .inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
 .inbox .inbox-item { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
 .inbox .inbox-item:hover, .inbox .inbox-item:focus-visible { background: var(--side); }

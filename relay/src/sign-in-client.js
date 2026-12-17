@@ -254,7 +254,10 @@ export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  let flow = null, result = null, busy = false, signingUp = true, names = false;
+  // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
+  // once, so the toggle's reload opens on Sign up, as its label says.
+  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
+  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
@@ -288,11 +291,15 @@ export function mountEmailPage(clerk, config, root = document) {
     }
     throw new Error('additional_verification_required');
   };
+  const showMode = () => {
+    button().textContent = signingUp ? 'Sign up' : 'Log in';
+    toggle.textContent = signingUp ? 'or log in' : 'or sign up';
+  };
+  if (!signingUp) showMode();
   toggle.addEventListener('click', (event) => {
     event.preventDefault(); if (busy) return;
     if (flow) { location.reload(); return; }
-    signingUp = !signingUp; button().textContent = signingUp ? 'Sign up' : 'Log in';
-    toggle.textContent = signingUp ? 'or log in' : 'or sign up'; form.querySelector('input')?.focus();
+    signingUp = !signingUp; showMode(); form.querySelector('input')?.focus();
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;

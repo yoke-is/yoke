@@ -74,6 +74,20 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   return "backlog";
 }
 
+/** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
+ *  step, an access the agents lack, or work whose merge waits on the host. The claim command's
+ *  own list is `PULL_SKIPS` in src-tauri/src/preamble.rs; a test keeps the two the same. */
+export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high"];
+
+/** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
+ *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
+ *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
+ *  later date, which the Board's tasks don't carry, so such a task still counts here. */
+export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
+  return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
+    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
+}
+
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
  *  epic's status comes from its tasks. The same rule refuses the write in the backend. */
 export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string | null {
