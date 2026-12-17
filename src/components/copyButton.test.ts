@@ -77,6 +77,7 @@ describe("copy on hover", () => {
     expect(badges.map((b) => b.textContent)).toEqual(["Reviewed"]);
     expect(badges[0].getAttribute("title")).toBe("Reviewer’s note: it is only queued\n\nOriginal reply:\nMerged.");
     expect(badges[0].getAttribute("tabindex")).toBe("0");
+    expect(badges[0].getAttribute("aria-description")).toBe(badges[0].getAttribute("title"));
     expect(await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!)).toBe("Queued to merge.");
   });
 
