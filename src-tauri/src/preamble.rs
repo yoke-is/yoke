@@ -1115,6 +1115,8 @@ mod tests {
             .join(" ");
         assert!(t.contains("needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
         assert!(t.contains("Nothing else gets needs-you"));
+        // An irreversible step rated too low still goes to the person.
+        assert!(t.contains("a deployment while automatic deploys are off, an unrecoverable loss or irreversible commitment)"));
         // A safety classifier or sandbox refusing a push is not a decision of the person's.
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
@@ -1124,6 +1126,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(instructions.contains("`needs-you` is for five things only"));
+        assert!(instructions.contains(
+            "work at or above the asking threshold above, or one of the irreversible actions above"
+        ));
         assert!(instructions.contains("BLOCKED on tooling"));
     }
 
