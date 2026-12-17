@@ -36,6 +36,14 @@ const measure = () => {
     lastAgentsInView: inView(talk.at(-1)),
     underProjects: document.elementFromPoint(list.left + 60, list.top + 12)?.closest('.proj, .agent-talk button, .side-head')?.className,
     marked: ['.proj[aria-current]', '.agent-talk [aria-current]'].map((row) => side.querySelector(row)).map((el) => el && getComputedStyle(el).backgroundColor),
+    // A project's name, wrapped or not, never runs under its share badge.
+    nameOverBadge: [...side.querySelectorAll('.projects > li')].flatMap((li) => {
+      const badge = li.querySelector(':scope > .alloc-badge'), name = li.querySelector('.proj .name');
+      if (!badge || !name) return [];
+      const b = box(badge), text = document.createRange();
+      text.selectNodeContents(name.firstChild);
+      return [...text.getClientRects()].some((r) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom) ? [name.firstChild.textContent] : [];
+    }),
   };
 };
 
@@ -73,6 +81,7 @@ try {
     for (const at of [first, scrolled]) {
       assert.deepEqual(at.outside, [], 'every row and count stays inside the sidebar');
       assert.deepEqual(at.cut, [], 'every count shows whole');
+      assert.deepEqual(at.nameOverBadge, [], 'no project name runs under its share badge');
       assert(at.accountInView, 'the rows below the lists stay on screen');
     }
     assert.equal(first.projectsRoom, alone.projectsRoom, 'projects keep the room they have without agent conversations');
