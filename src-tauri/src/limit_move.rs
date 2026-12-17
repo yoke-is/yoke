@@ -694,16 +694,10 @@ fn rehire(
     before: &[InterruptedTicket],
     pending: &[String],
 ) -> Result<String> {
-    let taken = h.names()?;
-    let name = free_name(&m.cook, &taken);
+    let name = free_name(&m.cook, &h.names()?);
     let before: BTreeSet<_> = before.iter().map(|t| t.id.as_str()).collect();
     let stays = |why: String| {
-        let mut names = vec![
-            (name.as_str(), "the new agent"),
-            (m.cook.as_str(), "the agent"),
-        ];
-        names.extend(taken.iter().map(|n| (n.as_str(), "another agent")));
-        let why = without_names(&why, &names);
+        let why = without_names(&why, &[(&name, "the new agent"), (&m.cook, "the agent")]);
         failed(&format!(
             "the agent {} \"{}\": the new agent couldn't start ({why})",
             stays(m),
@@ -794,9 +788,8 @@ fn rehire(
     Ok(name)
 }
 
-/// `text` with each whole-word kitchen name in `names`, in any case, replaced by the plain words of
-/// its first match, so a reason quoted from the kitchen doesn't show the banner a name the person
-/// never gave.
+/// `text` with each whole-word kitchen name in `names` replaced by its plain words, so a reason
+/// quoted from the kitchen doesn't show the banner a name the person never gave.
 fn without_names(text: &str, names: &[(&str, &str)]) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
     let mut out = String::with_capacity(text.len());
@@ -806,10 +799,7 @@ fn without_names(text: &str, names: &[(&str, &str)]) -> String {
         rest = &rest[start..];
         let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
         let token = &rest[..end];
-        let plain = names
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(token))
-            .map(|(_, p)| *p);
+        let plain = names.iter().find(|(n, _)| *n == token).map(|(_, p)| *p);
         out.push_str(plain.unwrap_or(token));
         rest = &rest[token.len()..];
     }
@@ -2561,8 +2551,7 @@ mod tests {
         let texts = [
             err(rehire(
                 &hands(Ok(Some(
-                    "Eng-moved is already used or reserved here, like qa: choose another name."
-                        .into(),
+                    "eng-moved is already used or reserved here: choose another name.".into(),
                 ))),
                 &eng_to_work(),
                 &[],
@@ -2634,20 +2623,15 @@ mod tests {
 
     #[test]
     fn kitchen_names_in_a_quoted_reason_become_plain_words_only_as_whole_words() {
-        let names = [
-            ("app-moved", "the new agent"),
-            ("app", "the agent"),
-            ("Scout", "another agent"),
-            ("app", "another agent"),
-        ];
+        let names = [("app-moved", "the new agent"), ("app", "the agent")];
         assert_eq!(
-            without_names(
-                "App-moved is taken by scout; app's application at app- end",
-                &names
-            ),
-            "the new agent is taken by another agent; the agent's application at app- end"
+            without_names("app-moved is taken; app's application at app- end", &names),
+            "the new agent is taken; the agent's application at app- end"
         );
         assert_eq!(without_names("", &names), "");
+        // Only the two agents' own names, as written: ordinary words in a refusal stay.
+        let refusal = "Claude Code isn't signed in on App's Mac.";
+        assert_eq!(without_names(refusal, &names), refusal);
         assert_eq!(without_names("-- -", &names), "-- -");
     }
 
