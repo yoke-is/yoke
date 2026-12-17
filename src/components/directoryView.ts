@@ -144,6 +144,17 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
   );
 }
 
+/** Why the room's people couldn't be read for `project`, with Try again; null when they could. */
+function unread(project: string): HTMLElement | null {
+  const why = failed.get(project);
+  if (why === undefined) return null;
+  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+    failed.delete(project);
+    leaveDirectory();
+    render();
+  }, "link"));
+}
+
 /** Who to ask in the selected project and what they can do: each person, their role there, and
  *  their agents in it under them. */
 export function directoryView(): HTMLElement {
@@ -157,17 +168,16 @@ export function directoryView(): HTMLElement {
   if (key !== undefined) {
     const person = people.find((x) => x.key === key);
     if (person) return personPage(p, person, people);
-    // Still reading the room, or they left it.
+    // Still reading the room, couldn't read it, or they left it.
     return h("main", { class: "form-view directory person-page", "aria-label": `People in ${p.name}` },
-      h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
+      unread(p.id) ?? h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
       h("p", {}, button("All people", () => setMode({ kind: "people" }), "btn")));
   }
-  const why = failed.get(p.id);
   return h(
     "main",
     { class: "form-view directory", "aria-label": `People in ${p.name}` },
     // Without the room's list only the host and their agents show: say so rather than look complete.
-    why ? h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => { leaveDirectory(); render(); }, "link")) : null,
+    unread(p.id),
     ...people.map((x) => personCard(x, p.id)),
   );
 }

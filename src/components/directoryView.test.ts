@@ -151,6 +151,11 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
     app.state.selected = "q";
     await vi.waitFor(() => expect(directoryView().querySelector(".dir-failed")).not.toBeNull());
+    // A person's page says it too, rather than reading for ever.
+    app.state.mode = { kind: "people", person: "id:ana" };
+    expect(directoryView().querySelector(".dir-failed")).not.toBeNull();
+    expect(directoryView().textContent).not.toContain("Reading who's in this project");
+    app.state.mode = { kind: "people" };
     const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
     expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
     membersFail.on = false;
@@ -159,6 +164,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     expect(directoryView().querySelector(".dir-failed")).toBeNull();
   } finally {
     membersFail.on = false;
+    app.state.mode = { kind: "people" };
     app.state.joined = null;
     app.state.selected = "p";
   }

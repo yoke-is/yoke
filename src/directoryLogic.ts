@@ -180,7 +180,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
       // owner recorded, or an owner with neither an account nor a Mac account (an older record)
       // under the host's name; a Mac account's name is its own, as above.
       const mine = joined
-        ? id ? (joined.hostId ? id === joined.hostId : folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
+        ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
         : id ? id === viewer : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
