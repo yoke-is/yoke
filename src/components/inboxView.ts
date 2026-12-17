@@ -3,7 +3,7 @@ import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
-import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
+import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import { turns as turnsOf, type ChatEvent } from "../thread";
@@ -318,7 +318,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
           const row = button([
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
-            h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
+            h("span", { class: "inbox-text" }, withoutOwnName(firstLine(i.text, 160), names(now))),
             i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
@@ -350,7 +350,7 @@ export function inboxView(): HTMLElement {
     "main",
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, markRead),
-    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
+    section("Needs you", "Nothing is waiting on you.", inbox.answer, now, true),
     handsSection(),
     needsYouSection(tasksNeedingYou()),
     dmSection(dms, now),

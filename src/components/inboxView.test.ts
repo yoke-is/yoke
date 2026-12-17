@@ -62,8 +62,8 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const { inboxView } = await import("./inboxView");
   const el = inboxView();
   const found = sections(el);
-  expect(found["Needs your answer"]).toHaveLength(1);
-  expect(found["Needs your answer"][0]).toContain("Deploy now?");
+  expect(found["Needs you"]).toHaveLength(1);
+  expect(found["Needs you"][0]).toContain("Deploy now?");
   expect([found.Mentions, found["New in your threads"]]).toEqual([[], []]);
   // Until the host's name is read, mentions of them can't be found, and the section says so.
   expect(el.textContent).toContain("Mentions show once Yoke knows your name.");
@@ -73,7 +73,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
 
 it("a question opens its card, whose Discuss opens it in the chat", async () => {
   const { inboxView } = await import("./inboxView");
-  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs your answer'] .inbox-item")!.click();
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "ask", item: { project: "p", key: "q1" } });
@@ -250,7 +250,7 @@ it("an agent's message waiting on you carries its review pill, and one without a
     { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
   ]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
 });
@@ -258,7 +258,7 @@ it("an agent's message waiting on you carries its review pill, and one without a
 it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
   chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
 });
@@ -289,7 +289,7 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   expect(blue()).toHaveLength(0);
 });
 
-it("keeps a question waiting on your answer under Needs your answer, not blue, beside a blue mention", async () => {
+it("keeps a question waiting on your answer under Needs you, not blue, beside a blue mention", async () => {
   const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
   const asked: ChatEvent[] = [{ type: "posted", id: "q2", at: Date.now() - 60_000, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@ana ship it?` }, { type: "sent", id: "m2", at: Date.now() - 30_000, text: "@ana thoughts?", to: "p", label: "AD", author: priya }];
   chat.threads = new Map([["p", asked]]);
@@ -297,7 +297,7 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   const { inboxView, mentionCounts } = await import("./inboxView");
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const el = inboxView();
-  expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
+  expect(el.querySelectorAll("section[aria-label='Needs you'] .inbox-item.mentioned")).toHaveLength(0);
   expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
   expect(mentionCount("p")).toBe(1);
 });
@@ -308,7 +308,7 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   const { inboxView, inboxBadge } = await import("./inboxView");
   const el = inboxView();
   const order = [...el.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
-  expect(order.slice(0, 3)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you"]);
+  expect(order.slice(0, 3)).toEqual(["Needs you", "Only you can do", "Tasks that need you"]);
   const rows = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")];
   // A task whose title isn't loaded yet shows its id.
   expect(rows.map((b) => [b.textContent, b.title])).toEqual([["YokeNeeds youApprove the release", "Open in Yoke's Board"], ["YokeNeeds yout-2", "Open in Yoke's Board"]]);
@@ -347,4 +347,15 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toHaveLength(1);
   source.approved();
   expect(sections(inboxView()).Tasks).toEqual([]);
+});
+
+it("doesn't open a question with your own name: the Inbox is yours", async () => {
+  chat.threads = new Map([["p", [...events, { type: "posted", id: "q2", at: 40, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@DROdio, merge PR #12 now?` } as ChatEvent]]]);
+  const { inboxView } = await import("./inboxView");
+  inboxView();
+  // The host's name is read on the first draw.
+  await vi.waitFor(() => expect(inboxView().textContent).toContain("No new mentions of you."));
+  const rows = sections(inboxView())["Needs you"];
+  expect(rows.some((r: string | null) => r?.includes("Merge PR #12 now?"))).toBe(true);
+  expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
 });

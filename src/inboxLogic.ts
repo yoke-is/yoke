@@ -66,6 +66,22 @@ export function mentions(text: string, names: readonly string[]): boolean {
   });
 }
 
+/** `text` without a greeting of the viewer at its start ("@Dan, ", "[A] @Dan: ", "Dan - "): the
+ *  Inbox is the viewer's own, so a line that opens by naming them says nothing. Text that only
+ *  mentions them later, or is nothing but their name, is kept as it is. */
+export function withoutOwnName(text: string, names: readonly string[]): string {
+  for (const n of names) {
+    const name = n.trim();
+    if (!name) continue;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // "@Dan please" or "Dan, please"; a bare "Dan is right" is about them, not to them.
+    const re = new RegExp(`^\\s*(?:\\[[ARCI]\\]\\s*)?(?:@${escaped}(?![\\w-])\\s*[,:—–-]?|${escaped}(?![\\w-])\\s*[,:—–-])\\s+`, "i");
+    const rest = text.replace(re, "");
+    if (rest !== text && rest.trim()) return rest.charAt(0).toUpperCase() + rest.slice(1);
+  }
+  return text;
+}
+
 /** The key of a thread's last event. */
 export function lastKey(events: readonly ChatEvent[]): string {
   return events.length ? eventKey(events[events.length - 1]) : "";

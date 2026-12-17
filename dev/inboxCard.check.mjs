@@ -23,7 +23,7 @@ try {
     app.setMode({ kind: 'inbox' });
   });
 
-  const ask = page.locator("section[aria-label='Needs your answer'] .inbox-item").first();
+  const ask = page.locator("section[aria-label='Needs you'] .inbox-item").first();
   await ask.waitFor();
   await ask.click();
   const card = page.locator('.inbox-card');

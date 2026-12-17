@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn, withoutOwnName } from "./inboxLogic";
 import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -206,4 +206,17 @@ it("names a mention from the project's owner with no name as its Owner, never Ho
   const ev: ChatEvent[] = [{ type: "sent", id: "n2", at: 10, text: "@Sam look", to: "p", label: "AD", author: { name: "", role: "host" } }];
   const inbox = inboxOf([project("p")], new Map([["p", ev]]), sam, ["Sam"], { p: { k: "", n: -1 } });
   expect(inbox.mentions.map((i) => i.who)).toEqual(["Owner"]);
+});
+
+describe("an Inbox line that opens by naming the viewer", () => {
+  const names = ["DROdio"];
+  it("drops the greeting, however it is written", () => {
+    for (const text of ["@DROdio, should the relay keep frames?", "[A] @DROdio should the relay keep frames?", "DROdio: should the relay keep frames?", "drodio — should the relay keep frames?", "  @DROdio\nshould the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe("Should the relay keep frames?");
+  });
+  it("keeps text that is about them, names them later, names someone else, or is only their name", () => {
+    for (const text of ["DROdio is right about the relay.", "Ask @DROdio before merging.", "@DROdios, all of you", "@Ana, should the relay keep frames?", "@DROdio", "Should the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe(text);
+    expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
+  });
 });
