@@ -114,12 +114,12 @@ Neither gives a relay a room key; both are about availability and recovery.
 - **Keys never leave the Mac in the clear.** Room keys, epoch keys, device secrets and invite tokens never appear in a log, a frame body other than a wrap, a ticket, a commit or a report. Device secrets live only in the Keychain item `is.yoke.app.device`.
 - **The relay is untrusted for keys (§3).** Every path that hands over a key is either authenticated by a secret the relay doesn't hold (an invite token, the room key) or checked by a person comparing a code. No chunk may add one that isn't.
 - **The host's app is the only authority** for epochs, chain countersignatures and Admit (D3 in the multiplayer spec).
-- Keep `v2.` rooms and today's single-use invite flow working until chunk 2 migrates them. Existing tests stay green.
-- Each chunk is its own branch and PR from `origin/main`, risk high, hand-reviewed against this spec.
+- Keep `v2.` rooms and today's single-use invite flow working until chunk 2c migrates them. Existing tests stay green.
+- Each chunk is its own branch and PR from `origin/main`, risk as its bead rates it, hand-reviewed against this spec. Chunk 2c, which changes every hosted room's key, and chunks 5a and 5b, which re-make role links and change the key, can lock a host out of its rooms: they are very-high and need the host's approval before merging.
 
 ### Chunk 1: Device key and signature chain
-Implements: K1, K2, K2a, and §11's revocation ordering and hold as logic (the host's dialog is chunk 5)
-Interfaces: produces `device.rs`, which makes, loads and signs with the device key, computes the device id, and builds and checks chain statements, countersignatures and revocations, including `countersign_revocation(statement, confirmed)`, which chunk 5's dialog calls. It countersigns without `confirmed` exactly the two kinds §11 names (the host's own, and a plain self-revocation, with the live subtree worked out from the host's room file) and needs `confirmed` for every other. Consumed by chunks 2–5.
+Implements: K1, K2, K2a, and §11's revocation ordering and hold as logic (the host's dialog is chunk 5b)
+Interfaces: produces `device.rs`, which makes, loads and signs with the device key, computes the device id, and builds and checks chain statements, countersignatures and revocations, including `countersign_revocation(statement, confirmed)`, which chunk 5b's dialog calls. It countersigns without `confirmed` exactly the two kinds §11 names (the host's own, and a plain self-revocation, with the live subtree worked out from the host's room file) and needs `confirmed` for every other. Consumed by chunks 2–5.
 Done when: tests show the following.
 - A device key is made, stored and reloaded through a stub keychain, and a statement is signed and checked.
 - A first-device statement without an Admit or a K4 confirmation is refused, including one with a valid MAC under a key derived from the room key, sent with a `from` set to an admitted member.
@@ -137,7 +137,7 @@ Expected net LOC: about 400.
 
 ### Chunk 1a: Room numbers in the Keychain
 Implements: K2a's rule for a room file older than the Keychain (the per-room number)
-Interfaces: consumes chunk 1. Produces, in `HostChains`, the per-room number kept in the Keychain item `is.yoke.app.device.rooms` (behind a stub keychain in tests), two-phase countersigning, the out-of-step check and crash recovery. Chunk 2 shows its results at launch and in Share; chunks 4 and 5 make the trust changes it counts. Nothing user-facing here.
+Interfaces: consumes chunk 1. Produces, in `HostChains`, the per-room number kept in the Keychain item `is.yoke.app.device.rooms` (behind a stub keychain in tests), two-phase countersigning, the out-of-step check and crash recovery. Chunks 2b and 2c show its results; chunks 4 and 5 make the trust changes it counts. Nothing user-facing here.
 Done when: tests show the following, through a stub keychain.
 - Each trust change K2a lists writes the change and the room's number raised by one in one file write, then raises the Keychain's number to the file's, never lowering it. Nothing that rests on the change is countersigned, wrapped or announced before both are written.
 - A room whose file holds a lower number than the Keychain, or is gone while the Keychain has a number for it, is out of step: `HostChains` signs, countersigns, wraps and seals nothing for it. A file restored to before a Remove, an Admit or a Decline of a device ask counts, though no chain statement came after it.
@@ -148,28 +148,46 @@ Done when: tests show the following, through a stub keychain.
 
 Expected net LOC: about 250 code plus 100 test.
 
-### Chunk 2: Key epochs, signed key rows, migration
-Implements: K5, K6, K6a, K6b, K7, §6 (`room_keys`, `epochs`), §8
-Interfaces: consumes chunks 1 and 1a. Produces v3 sealing in `seal.rs`, `keys: Vec<{epoch, key}>` in `Room`, the relay's `room_keys` and `epochs` tables and their write rules, and the host's key change, which chunks 3–5 call.
+Chunks 2 to 5 are each split into pieces of about 1,000 lines or less, so that each piece can be reviewed in a day. A piece keeps its chunk's number as a prefix (2a, 2b, …), so "chunk 2" still means all of 2a to 2c. The estimates count code and tests together. They are calibrated on chunk 1, which came to about 2.5 times its estimate: 1,024 lines of `device.rs` and 723 of tests, where about 400 were expected.
+
+### Chunk 2a: Relay key tables
+Implements: §6 (`room_keys`, `epochs`)
+Interfaces: produces the relay's `room_keys` and `epochs` tables and their write rules, which 2b reads and writes. TypeScript only, so it can be built beside 2b, which tests against a stub relay.
+Done when: tests show the following.
+- **Relay:** vitest covers the write rules and their deletion on Remove.
+
+Expected net LOC: about 450, TypeScript and vitest.
+
+### Chunk 2b: Key epochs and signed key rows
+Implements: K5, K6, K6a, K6b
+Interfaces: consumes chunks 1 and 1a, and 2a's tables (or a stub relay until 2a lands). Produces v3 sealing in `seal.rs`, `keys: Vec<{epoch, key}>` in `Room`, signed key rows and epoch announcements, the "Waiting for the new room key" state, and chunk 1a's Keychain messages, since 2b's writes are the first that can meet a locked Keychain or a failed write. Every trust change and every signature goes through chunk 1a's `HostChains` (`change`, `open`, `may_act`), never through chunk 1's `admit_device` and the like directly, which would sign at once and skip the room number.
 Done when: tests show the following.
 - **Sealing:** v3 round trips. v2 opens as epoch 0. A relabeled epoch fails to open.
-- **Remove:** it writes rows for every remaining trusted device and none for the removed one. Its confirmation names the members with no enrolled device. It re-makes every live role link's token on the Mac before the rows are stored, an old token gets no key, and a relay that fails to retire the old secrets doesn't stop it.
 - **Offline devices:** a device that was offline during a change opens new frames after reading its row.
 - **Rows:** a row the relay writes, one signed by a device outside the chain or a revoked one, and a chain row whose key doesn't match the host-signed fingerprint are not opened, including a chain row for epoch 0 checked against the host's epoch-0 announcement. No epoch is used without its signed announcement. A new member admitted after a key change gets a row for the current epoch only (K6b).
 - **Old epochs:** live frames under an older epoch are dropped. The host drops guest frames under an older epoch, live or replayed, and answers once per member per epoch. A device that sees an announcement or a frame for a newer epoch stops sending and shows "Waiting for the new room key" until it opens that epoch's row.
+- **Locked Keychain:** a Keychain that locks mid-session stops `may_act` at its next check, as an unreadable one does at launch.
+- **Keychain messages (chunk 1a):** a Keychain that can't be read shows "Unlock your Keychain to keep sharing this project", not the Stop sharing message. A failed Keychain write shows "Couldn't save this change to the Keychain" with Try again.
+
+Expected net LOC: about 1,000.
+
+### Chunk 2c: Key change and migration
+Implements: K7, §8, and chunk 1a's messages
+Interfaces: consumes 2a and 2b. Produces the host's key change, which chunks 3 to 5 call, the migration of `v2.` rooms, and the launch and Share messages for a room out of step with chunk 1a's room number. Its writes go through `HostChains` as 2b's do. This is the piece that can lock a host out of its rooms.
+Done when: tests show the following.
+- **Remove:** it writes rows for every remaining trusted device and none for the removed one. Its confirmation names the members with no enrolled device. It re-makes every live role link's token on the Mac before the rows are stored, an old token gets no key, and a relay that fails to retire the old secrets doesn't stop it.
 - **Migration:**
   - The host's first launch on the new version changes the key in every room it hosts.
   - Until that change is recorded as `migrated`, the host acts on no frame it receives in that room.
   - A change that fails midway resumes at the next launch.
   - Share lists every member with no enrolled device.
-- **Relay:** vitest covers the write rules and their deletion on Remove.
-- **Room numbers (chunk 1a):** at launch a room that is out of step shows "This project's sharing record is older than this Mac's. Stop sharing, then share it again.", and Stop sharing is the only action that works there. Stop sharing deletes the room at the relay, then the room file, then the room's number; removing the project does the same; a number for a room the host no longer lists is dropped at launch. A Keychain that can't be read shows "Unlock your Keychain to keep sharing this project", not the Stop sharing message. A failed Keychain write shows "Couldn't save this change to the Keychain" with Try again.
+- **Room numbers (chunk 1a):** at launch a room that is out of step shows "This project's sharing record is older than this Mac's. Stop sharing, then share it again.", and Stop sharing is the only action that works there. Stop sharing deletes the room at the relay, then the room file, then the room's number; removing the project does the same; a number for a room the host no longer lists is dropped at launch. The Keychain messages are 2b's.
 
-Expected net LOC: about 720.
+Expected net LOC: about 800.
 
-### Chunk 3: Link a device
+### Chunk 3a: Link a device, the exchange
 Implements: K3, the code exchange in §4, the pairing mailbox in §6
-Interfaces: consumes chunks 1 and 2. Produces Join → "I already use Yoke on another Mac" and the old Mac's Confirm.
+Interfaces: consumes chunks 1 and 2. Produces the commit and reveal code exchange, the K3 wrapped hand-over and the relay's pairing mailbox, which 3b's screens drive.
 Done when: tests show the following.
 - Two devices of one user pair. Matching codes lead to a countersigned statement and signed rows for the new device, which gets every epoch key the old device holds (K6b).
 - A relay that swaps one key, or sits in the middle of both sides with nonces of its own, produces different codes.
@@ -179,46 +197,77 @@ Done when: tests show the following.
 - A room the old Mac hosts is not handed over.
 - The mailbox expires.
 
-A recorded run with two macOS users signed in as one Clerk user shows the codes and the second Mac opening the thread.
-Expected net LOC: about 450.
+Expected net LOC: about 800, including about 80 of vitest.
 
-### Chunk 4: Device ask confirmed by the host
-Implements: K4, §11 (pending asks)
-Interfaces: consumes chunks 1 and 2. Produces the `devask` frame (relay and app), the host's list of waiting devices with one row and code field per device, and the device's "The host sees this code".
+### Chunk 3b: Link a device, the screens
+Implements: K3's screens
+Interfaces: consumes 3a. Produces Join → "I already use Yoke on another Mac" and the old Mac's Confirm.
+Done when: tests show the following.
+- Join's "I already use Yoke on another Mac" starts 3a's exchange and shows its code, and the old Mac shows the same code with Confirm. Nothing is handed over before Confirm.
+
+A recorded run with two macOS users signed in as one Clerk user shows the codes and the second Mac opening the thread. An agent can't set up two such users alone, so this run is a person's step, or needs a two-user test harness of its own.
+
+Expected net LOC: about 350.
+
+### Chunk 4a: Device ask, the exchange
+Implements: K4
+Interfaces: consumes chunks 1 and 2. Produces the `devask` frame (relay and app), the host's list of waiting devices with one row and code field per device, the device's "The host sees this code", the signed wrap and the host pin. 4b and 4c build on it.
 Done when: tests show the following.
 - The host's Admit stays disabled until the right code is typed, and a wrong code never shows "Code matches" and wraps nothing.
 - The device accepts nothing before the member confirms.
 - A wrap or host pin that the relay substitutes fails its signature check.
 - A relay answering as the host gets nothing accepted.
+- An admitted device gets a row for the current epoch only (K6b).
+- A `devask` from a removed member is refused.
+- A new host key is pinned this way after the host's key is lost.
+- Until 4c is in, the host's app refuses every `devask` and lists no waiting device, so no ask gets a code field or a nonce before 4c's rule on who may ask can check it; 4a's other tests turn the list on themselves. 4c turns it on in the app.
+
+Expected net LOC: about 1,000.
+
+### Chunk 4b: Device ask, rationing and rows
+Implements: §11 (pending asks)
+Interfaces: consumes 4a. Produces the 3-an-hour count in the room file, the one waiting commit and "busy", both 10-minute timers, and the wrong-row and multi-match rules. Can be built beside 4c.
+Done when: tests show the following.
 - The fourth exchange for a member after 3 mismatches within an hour is refused, even with a new device key each time.
 - With up to 3 answered asks for a member, a code typed into one ask's row admits only that ask; typed into another row it admits nothing. A fake ask doesn't push out the real one. Each wrong typed code counts once toward the cap. A pending ask expires 10 minutes after its commit was answered.
 - A fourth commit for a member within the hour gets no nonce and waits without dropping a pending ask; a fifth gets "busy", so at most one commit, the oldest, waits per member, and it is dropped with "busy" after 10 minutes. A fake commit already waiting when Jane's arrives keeps its place, and Jane's device shows the busy message and can retry. With the host offline, the device's own 10-minute timer shows "The host's Mac didn't answer", and a nonce that arrives after that is dropped.
 - Jane's code typed into the wrong row admits nothing, says which row it belongs to and doesn't count as a mismatch; a code matching no pending ask does.
 - A code that matches more than one of the member's pending asks (its own row's and another's, or two others) admits nothing, counts as a mismatch, and leaves the rows pending.
+- An admitted ask gives its place in the hourly count back: one member enrolls 5 devices in a row without waiting.
+
+Expected net LOC: about 1,000.
+
+### Chunk 4c: Device ask, who may ask
+Implements: K4's rules on who may ask, K2's chain id for a returning member
+Interfaces: consumes 4a, and turns on the waiting-device list that 4a keeps off. Produces "Asked for a device without your Admit" with Decline, the chain id kept per member, and the discard of statements from before a removal or a host reinstall. A Decline of a device ask removes trust, so it is its own kind of change in chunk 1a's count, not the one for declining a revocation, which adds trust: a failed Keychain write lets it through rather than holding it. Can be built beside 4b.
+Done when: tests show the following.
 - A device ask from someone the host never admitted with its own Admit, whose K8 token ask it never answered, and who wasn't in the migration snapshot, isn't listed among the waiting devices, has no code field and gets no nonce, also in a room whose links never changed and for a member still waiting for Admit; it shows under "Asked for a device without your Admit", where Decline drops it. A member the relay reports admitted through a role link after migration isn't added to the set. Pressing Admit on a waiting member adds them, and their next ask lists with a code. A device ask from someone on K7's "Joined after the links changed" list shows only on that row, with no code and no nonce. A removed member who comes back gets no nonce until the host's Admit. Repeated asks from one member, or asks naming no one in the room file, never add a row to "Asked for a device without your Admit".
-- Decline hides a member's row in "Asked for a device without your Admit": asks under the same or a new device key don't bring it back until the host Admits or removes that member, a leave the relay reports included, and the member's own waiting-for-Admit row stays visible throughout.
+- Decline hides a member's row in "Asked for a device without your Admit": asks under the same or a new device key don't bring it back until the host Admits or removes that member, a leave the relay reports included, and the member's own waiting-for-Admit row stays visible throughout. A failed Keychain write doesn't hold a Decline.
 - Two of a member's asks with the same device name show different device-id prefixes, and two members with the same name show their emails.
 - A removed member who comes back and is Admitted has no trusted device until one enrolls: a device from before the removal gets no row and no code until it enrolls again, it can enroll with the same install key, and a chain statement, revocation or countersignature from before the removal, replayed, is discarded by the host and by the re-enrolled device for its earlier chain id, and a K3 hand-over or K4 wrap under another chain id is refused. A Remove then Admit gives the member a different id; a later K4 for a member who still has one keeps it. After a host reinstall, a statement signed before it is discarded the same way, even from a re-enrolled install key. The chain id and a Decline survive a host restart, Admit and Remove each clear a Decline, and a leave the relay reports doesn't.
-- An admitted ask gives its place in the hourly count back: one member enrolls 5 devices in a row without waiting.
-- An admitted device gets a row for the current epoch only (K6b).
-- A `devask` from a removed member is refused.
-- A new host key is pinned this way after the host's key is lost.
 
-Expected net LOC: about 400.
+Expected net LOC: about 1,000.
 
-### Chunk 5: Role links without the key, Remove device
-Implements: K8, K9, §11's revocation dialog
-Interfaces: consumes chunks 1–4. Produces token role links in Share, Settings › Devices, revocation statements, and the host's dialog that confirms a revocation.
+### Chunk 5a: Role links without the key
+Implements: K8
+Interfaces: consumes chunks 1 to 4. Produces token role links in Share, with the relay registration's retry states ("Not active yet", "Couldn't make the new links", the warning that old links still let people in). 5b's key change re-makes these links.
 Done when: tests show the following.
 - A role link carries no `k=`, and a token ask from it is answered without Admit.
 - The host's app refuses an old token after a key change re-made it, even when a stub relay still accepts it.
 - An ask from a Clerk id on the host's removed list waits for Admit.
 - A re-made role link has a new `i=` secret and a new `w=` token. Until the relay has registered the new secret, Share shows the link as "Not active yet" with no copy, and the old secret is not retired; an unreachable relay, a refused registration and a restart mid-retry each end with the new secret registered or "Couldn't make the new links" shown. Someone the old secret let in before the relay retired it gets no key, shows in Share as "Joined after the links changed" from the host's own record, and Remove takes them out. A person who joined through a new link and whose K8 ask the host answered isn't listed that way while their device enrolls. A refused registration leaves the old secret registered and Share warning that old links still let people in.
+
+Expected net LOC: about 1,000.
+
+### Chunk 5b: Remove device
+Implements: K9, §11's revocation dialog
+Interfaces: consumes 5a. Produces Settings › Devices, revocation statements, the host's dialog that confirms a revocation, and calls `countersign_revocation(statement, confirmed)` from chunk 1.
+Done when: tests show the following.
 - A member's signed revocation of their own device leads to a key change. Remove device lists that device's subtree by name and when each was added; it re-signs the devices the person kept and revokes the rest.
 - The host removes any member's device, with the same list, and the key changes.
 - A member's revocation of another device waits for the host's dialog, which shows both devices, when each was added and which device added it. Two devices that revoke each other show in one dialog. For a self-revocation with a live subtree, the dialog lists it, the host picks which to keep and re-signs them itself; for a revocation another device signed, the dialog confirms or declines the kept set as the statement made it; nothing changes until the host confirms, cancelling leaves the chain as it was, and keeping none leaves the member to enroll through K4. The revocation and the re-signatures are stored together or not at all. A restart after they are stored runs the key change at the next launch. The key change wraps to the kept devices.
 - With the host offline, the member's other devices refuse anything the removed device signs while Settings shows "Removing…".
 
-Expected net LOC: about 480.
+Expected net LOC: about 1,250.
 
-Order: 1, then 2, then 3 and 4 in parallel, then 5.
+Order: 1, then 1a. Then 2a and 2b side by side, then 2c. Then 3a and 4a side by side; 3b after 3a, and 4b and 4c side by side after 4a. Then 5a, then 5b.
