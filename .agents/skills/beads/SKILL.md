@@ -78,6 +78,6 @@ Use agent-local planning tools only for the current turn's execution checklist. 
 - Do not create markdown TODO files as the source of truth when Beads is available.
 - Do not use `bd edit`; it opens an interactive editor. Use `bd update` flags instead.
 - Prefer `--json` when parsing `bd` output programmatically.
-- A bead that changes live configuration (Clerk, Cloudflare, the repo's variables) pastes what is deployed now, read without secrets, so its steps start from it: for Yoke, `gh variable list -R yoke-is/yoke` and each relay's sign-in config (`curl -s https://yoke.is/sign-in | grep -o '{"issuer"[^}]*}'`, and the same for `relay-staging.yoke.is`).
+- A bead that changes live configuration (Clerk, Cloudflare, the repo's variables) pastes what is deployed now, read without secrets, so its steps start from it. For Yoke: `gh variable list -R yoke-is/yoke`, and both Clerk instances of each relay as `relay/README.md` (Identity) reads them.
 - If hooks are installed, `bd prime` may already be injected. Run it manually when context is missing.
 - Do not auto-close or mutate tasks unless the work is actually complete.
