@@ -131,20 +131,21 @@ export interface AgentNames {
 
 const UNNAMED: AgentNames = { given: () => null, project: () => null };
 
-/** "Ada, 2 agents in Yoke, an agent in Site": the named ones, then the rest counted per project. */
-function whoOf(list: PlannedAgent[], names: AgentNames): string {
+/** ["Ada", "2 agents in Yoke", "an agent in Site"]: the named ones, then the rest counted per project
+ * (by id, so two projects that share a name keep their own counts). */
+function whoOf(list: PlannedAgent[], names: AgentNames): string[] {
   const named: string[] = [];
-  const counts = new Map<string | null, number>();
+  const counts = new Map<string, number>();
   for (const p of list) {
     const given = names.given(p);
     if (given) named.push(given);
-    else {
-      const where = names.project(p.project);
-      counts.set(where, (counts.get(where) ?? 0) + 1);
-    }
+    else counts.set(p.project, (counts.get(p.project) ?? 0) + 1);
   }
-  const rest = [...counts].map(([where, n]) => `${n === 1 ? "an agent" : `${n} agents`}${where ? ` in ${where}` : ""}`);
-  return [...named, ...rest].join(", ");
+  const rest = [...counts].map(([id, n]) => {
+    const where = names.project(id);
+    return `${n === 1 ? "an agent" : `${n} agents`}${where ? ` in ${where}` : ""}`;
+  });
+  return [...named, ...rest];
 }
 
 /** The banner's lines about the agents on `account`: which switch in place, which a new agent
@@ -153,17 +154,17 @@ export function planLines(plan: PlannedAgent[], account: string, names: AgentNam
   const here = plan.filter((p) => p.account === account);
   const of = (how: PlanHow) => whoOf(here.filter((p) => p.how === how), names);
   const lines: string[] = [];
-  const inPlace = of("in_place");
+  const inPlace = of("in_place").join(", ");
   if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
-  const replaced = of("replaced");
-  if (replaced) lines.push(`A new agent takes over their tickets: ${replaced}.`);
-  const held = of("held");
+  const replaced = of("replaced").join(", ");
+  if (replaced) lines.push(`Replaced by a new agent with the same tickets: ${replaced}.`);
+  const held = of("held").join(", ");
   if (held) lines.push(`Wait for you after a Move back or a failed move: ${held}.`);
-  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role.
+  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role. Each
+  // other item carries its own reason, so a name never reads as staying for no reason.
   const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
-    const list = here.filter((p) => p.how === how);
-    if (!list.length) return [];
-    return how === "concierge" ? ["the Concierge"] : [`${of(how)} (${STAYS[how]})`];
+    if (!here.some((p) => p.how === how)) return [];
+    return how === "concierge" ? ["the Concierge"] : of(how).map((who) => `${who} (${STAYS[how]})`);
   }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
   return lines;

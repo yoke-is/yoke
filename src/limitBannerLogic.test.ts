@@ -156,7 +156,7 @@ describe("planLines", () => {
     ];
     expect(planLines(plan, "a")).toEqual([
       "Switch in place, same conversation: 2 agents.",
-      "A new agent takes over their tickets: an agent.",
+      "Replaced by a new agent with the same tickets: an agent.",
       "Wait for you after a Move back or a failed move: an agent.",
       "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
     ]);
@@ -172,9 +172,20 @@ describe("planLines", () => {
     const lines = planLines(plan, "a", names);
     expect(lines).toEqual([
       "Switch in place, same conversation: Ada, an agent in Yoke, an agent in Site.",
-      "A new agent takes over their tickets: an agent in Site.",
+      "Replaced by a new agent with the same tickets: an agent in Site.",
     ]);
     expect(lines.join(" ")).not.toMatch(/Dragon|ops|eng/);
+  });
+
+  it("gives every agent that stays its own reason, and counts projects by id even when names match", () => {
+    const plan = [agent("cx", "codex"), agent("dx", "codex", "a", "q"), agent("ex", "codex", "a", "r"), agent("sam", "not_yours")];
+    const names = {
+      given: (p: { cook: string }) => (p.cook === "cx" ? "Ada" : null),
+      project: (id: string) => ({ p: "Yoke", q: "Site", r: "Site" })[id] ?? null,
+    };
+    expect(planLines(plan, "a", names)).toEqual([
+      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (someone else’s).",
+    ]);
   });
 });
 

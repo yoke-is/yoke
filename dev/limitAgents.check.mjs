@@ -23,7 +23,7 @@ try {
   await page.screenshot({ path: `${out}/1-usage-agents${tag}.png` });
   if (!tag || tag === '-after') {
     assert.deepEqual(await lines(), [
-      'A new agent takes over their tickets: an agent.',
+      'Replaced by a new agent with the same tickets: an agent.',
       'Stay: the Concierge, 3 agents (someone else’s).',
     ]);
     await open('accounts&limit=93&solo');
