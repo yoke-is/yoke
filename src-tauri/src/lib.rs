@@ -2907,7 +2907,7 @@ async fn accountable_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let choices = accountable::choices(&host, &members);
         Ok(accountable_answer(accountable::set(
             b.store().dir(),
@@ -3107,7 +3107,7 @@ async fn arci_list_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let people = accountable::people(&host, &members);
         arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
         Ok(host)
@@ -7481,6 +7481,24 @@ mod tests {
         }
         groups.retain(|g| !g.is_empty());
         groups
+    }
+
+    #[test]
+    fn who_may_be_picked_is_read_from_the_saved_room_before_it_connects() {
+        // The live view has no members until the room connects; `Rooms::members` falls back to
+        // the saved room, so a pick of a member isn't refused or dropped meanwhile.
+        let live_only = [
+            "view(&id).map(|v| v.members)",
+            "view(id).map(|v| v.members)",
+        ];
+        let src = include_str!("lib.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
+        for pattern in live_only {
+            assert!(
+                !body.contains(pattern),
+                "use rooms.members(..) instead of .{pattern}"
+            );
+        }
     }
 
     #[test]
