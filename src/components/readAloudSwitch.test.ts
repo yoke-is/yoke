@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AI_STATUS_EVENT } from "../aiSettings";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "host" as string } }));
@@ -18,6 +18,7 @@ const flush = async () => {
 };
 
 let status: unknown = ON;
+let notice: { el: HTMLElement; destroy(): void } | null = null;
 let charge: unknown = { status: "ok", balance_units: 1 };
 
 function body(text: string) {
@@ -56,11 +57,18 @@ async function load(naturalSpeech = false) {
   // Project p's chat came on screen, then was drawn again: replies new to a draw are live.
   mod.chatShown("p", false);
   mod.chatShown("p", true);
-  document.body.append((await import("./replyAudioNotice")).replyAudioNotice().el);
+  notice?.destroy();
+  notice = (await import("./replyAudioNotice")).replyAudioNotice();
+  document.body.append(notice.el);
   await (await import("./listenButton")).readStatus();
   await flush();
   return mod;
 }
+
+afterEach(() => {
+  notice?.destroy();
+  notice = null;
+});
 
 beforeEach(async () => {
   (await import("../speech/playback")).setSpeakMode(false);
