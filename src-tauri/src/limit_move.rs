@@ -788,10 +788,13 @@ fn rehire(
     Ok(name)
 }
 
-/// `text` with each whole-word kitchen name in `names` replaced by its plain words, so a reason
-/// quoted from the kitchen doesn't show the banner a name the person never gave.
+/// `text` with each kitchen name in `names` that stands as a word of its own replaced by its plain
+/// words, so a reason quoted from the kitchen doesn't show the banner a name the person never gave.
+/// A path or host that contains the name (`/projects/web`, `web.local`) stays whole. Matching is
+/// exact-case on purpose: agent names are often ordinary words, and the kitchen echoes a name as
+/// it was given.
 fn without_names(text: &str, names: &[(&str, &str)]) -> String {
-    let word = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find(word) {
@@ -799,8 +802,15 @@ fn without_names(text: &str, names: &[(&str, &str)]) -> String {
         rest = &rest[start..];
         let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
         let token = &rest[..end];
-        let plain = names.iter().find(|(n, _)| *n == token).map(|(_, p)| *p);
-        out.push_str(plain.unwrap_or(token));
+        // A sentence's full stop isn't part of the name it follows.
+        let bare = token.trim_end_matches('.');
+        match names.iter().find(|(n, _)| *n == bare) {
+            Some((_, plain)) => {
+                out.push_str(plain);
+                out.push_str(&token[bare.len()..]);
+            }
+            None => out.push_str(token),
+        }
         rest = &rest[token.len()..];
     }
     out.push_str(rest);
@@ -2632,6 +2642,12 @@ mod tests {
         // Only the two agents' own names, as written: ordinary words in a refusal stay.
         let refusal = "Claude Code isn't signed in on App's Mac.";
         assert_eq!(without_names(refusal, &names), refusal);
+        // A folder or host named after the agent is left whole; the name ending a sentence is not.
+        let folder = "There's no folder /Users/x/projects/app on app.local: ask app.";
+        assert_eq!(
+            without_names(folder, &names),
+            "There's no folder /Users/x/projects/app on app.local: ask the agent."
+        );
         assert_eq!(without_names("-- -", &names), "-- -");
     }
 
