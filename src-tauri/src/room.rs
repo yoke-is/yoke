@@ -339,7 +339,30 @@ pub struct Room {
     /// The newest epoch each member was told about, so each hears of it once.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     epoch_told: BTreeMap<String, u64>,
+    /// The room this one replaced when the host moved the project to another relay: its members
+    /// are sent here from there (`Rooms::move_room`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<MovedFrom>,
 }
+
+/// Where a moved project's room was, and whose app moved it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MovedFrom {
+    pub relay: String,
+    pub room: String,
+    /// The host's member id, which `dm` frames from the host's app carry there.
+    pub host: String,
+    /// When it moved, in milliseconds since the epoch.
+    pub at: u64,
+    /// When each person was last sent on, so the relay's day-long backlog isn't filled again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub told: BTreeMap<String, u64>,
+}
+
+/// How long the old room keeps sending members on after a move, in milliseconds.
+pub const MOVED_FORWARD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// How long before someone not yet moved is sent on again: the relay keeps a notice a day.
+pub const MOVED_RESEND_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// One of a room's keys after its first. No Debug: it holds the key.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -349,6 +372,33 @@ pub struct EpochKey {
 }
 
 impl Room {
+    /// This room on `relay` as room `room` under `org`: the same key, members and records, and
+    /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
+    pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
+        let mut r = self.clone();
+        r.moved_from = Some(MovedFrom {
+            relay: self.relay.clone(),
+            room: self.room.clone(),
+            host: host.into(),
+            at,
+            told: BTreeMap::new(),
+        });
+        r.relay = relay.trim_end_matches('/').into();
+        r.room = room.into();
+        r.org = org.into();
+        r.last_seq = 0;
+        r.invites.clear();
+        r.links.clear();
+        r.invited_by.clear();
+        r.key_tokens.clear();
+        r.key_asks.clear();
+        r.join_invites.clear();
+        r.revoked_links.clear();
+        r.snapshots.clear();
+        r.epoch_told.clear();
+        r
+    }
+
     /// The key the host seals with: the newest epoch's.
     pub fn sealing_key(&self) -> Option<RoomKey> {
         match self.keys.iter().max_by_key(|k| k.epoch) {
@@ -997,6 +1047,11 @@ impl HostRoom {
                 .as_bytes(),
         )?;
         std::fs::rename(tmp, &self.path)
+    }
+
+    /// Stop handling anything and saving, and keep the record: another room now writes it.
+    pub(crate) fn retire(&mut self) {
+        self.closed = true;
     }
 
     /// Stop handling anything and forget the record (token and key).
@@ -2439,6 +2494,8 @@ impl HostRoom {
                 }
                 Vec::new()
             }
+            // Only the host's app sends these.
+            Ok(dm::Sealed::Moved { .. }) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
@@ -2525,6 +2582,78 @@ impl HostRoom {
         self.room.links.push(l.clone());
         self.persist();
         Ok((self.link_view(&l, Some(0)), true))
+    }
+
+    /// Who in the old room of a moved project still has to be sent on, and as what: each person
+    /// the old relay lists as let in (members from before the move, and anyone let in since
+    /// through one of its old links) whom the new relay doesn't list as let in yet, and whom the
+    /// host hasn't removed, nor sent on within `MOVED_RESEND_MS` of `now`.
+    pub fn to_forward(&self, old: &[Member], new: &[Member], now: u64) -> Vec<(String, RoomRole)> {
+        let Some(from) = &self.room.moved_from else {
+            return Vec::new();
+        };
+        old.iter()
+            .filter(|m| m.admitted && !m.returning && m.id != from.host)
+            .filter(|m| !self.room.revoked.iter().any(|r| r == &m.id))
+            .filter(|m| !new.iter().any(|n| n.id == m.id && n.admitted))
+            .filter(|m| {
+                from.told
+                    .get(&m.id)
+                    .is_none_or(|&t| now.saturating_sub(t) >= MOVED_RESEND_MS)
+            })
+            .map(|m| (m.id.clone(), m.role))
+            .collect()
+    }
+
+    /// The notices that send `people` on to this room: each a `dm` frame on the old room, sealed
+    /// there, routed to that person alone and holding only their own role's reusable link, made
+    /// here when there is none yet. A link that can't be made fails the whole pass, so every
+    /// notice made is for everyone in `people`: the caller sends them all, then notes them told
+    /// (`told`).
+    pub fn moved_notices(
+        &mut self,
+        people: &[(String, RoomRole)],
+        links: &dyn Links,
+    ) -> Result<Vec<Frame>, String> {
+        let Some(from) = self.room.moved_from.clone() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (id, role) in people {
+            self.link(*role, links)?;
+            let l = self
+                .room
+                .links
+                .iter()
+                .find(|l| l.role == *role)
+                .ok_or("the new room's link wasn't kept")?;
+            let notice = crate::dm::Sealed::Moved {
+                from: from.host.clone(),
+                to: id.clone(),
+                relay: self.room.relay.clone(),
+                room: self.room.room.clone(),
+                secret: l.secret.clone(),
+            };
+            out.push(crate::dm::seal(
+                &self.key,
+                Sender::Host,
+                &from.room,
+                &notice,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The relay has the notices for `people`, sent at `now`: they aren't sent again for
+    /// `MOVED_RESEND_MS`.
+    pub fn told(&mut self, people: &[(String, RoomRole)], now: u64) {
+        let Some(f) = &mut self.room.moved_from else {
+            return;
+        };
+        for (id, _) in people {
+            f.told.insert(id.clone(), now);
+        }
+        self.persist();
     }
 
     /// The host's reusable links, with how many joined through each.
@@ -3879,6 +4008,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         keys: Vec::new(),
         announcement: None,
         epoch_told: BTreeMap::new(),
+        moved_from: None,
     }
 }
 
@@ -8077,5 +8207,181 @@ pub(crate) mod tests {
         assert!(!h.set_requests(listed, 0));
         assert_eq!(h.requests()[0].status, JoinStatus::Open);
         assert!(h.set_requests(Vec::new(), h.answers()));
+    }
+
+    fn listed(id: &str, role: RoomRole, admitted: bool) -> Member {
+        Member {
+            id: id.into(),
+            name: id.into(),
+            admitted,
+            role,
+            ..Member::default()
+        }
+    }
+
+    #[test]
+    fn a_moved_room_sends_on_only_people_let_in_and_not_there_yet() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        assert!(
+            h.to_forward(&[listed("user_a", RoomRole::Owner, true)], &[], 0)
+                .is_empty(),
+            "not moved"
+        );
+        h.room = h.room.moved_to(
+            "https://yoke.is",
+            "fedcba9876543210fedcba9876543210",
+            "org",
+            "user_host",
+            1,
+        );
+        h.room.revoked.push("user_gone".into());
+        let mut back = listed("user_back", RoomRole::Viewer, true);
+        back.returning = true;
+        let old = [
+            listed("user_host", RoomRole::Owner, true),
+            listed("user_a", RoomRole::Owner, true),
+            listed("user_v", RoomRole::Viewer, true),
+            listed("user_wait", RoomRole::Viewer, false),
+            listed("user_gone", RoomRole::Collaborator, true),
+            listed("user_there", RoomRole::Collaborator, true),
+            listed("user_late", RoomRole::Collaborator, true),
+            back,
+        ];
+        let new = [
+            listed("user_there", RoomRole::Collaborator, true),
+            listed("user_late", RoomRole::Collaborator, false),
+        ];
+        assert_eq!(
+            h.to_forward(&old, &new, 5),
+            vec![
+                ("user_a".into(), RoomRole::Owner),
+                ("user_v".into(), RoomRole::Viewer),
+                ("user_late".into(), RoomRole::Collaborator),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_moved_person_gets_only_their_own_roles_link_sealed_to_the_old_room() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let old_room = h.room.room.clone();
+        h.room = h.room.moved_to(
+            "https://yoke.is",
+            "fedcba9876543210fedcba9876543210",
+            "org",
+            "user_host",
+            1,
+        );
+        let links = FakeLinks::default();
+        let people = [
+            ("user_a".to_string(), RoomRole::Owner),
+            ("user_v".to_string(), RoomRole::Viewer),
+        ];
+        let frames = h.moved_notices(&people, &links).unwrap();
+        assert_eq!(
+            h.room.links.len(),
+            2,
+            "one reusable link per role, on the new room"
+        );
+        let secret = |role| {
+            h.room
+                .links
+                .iter()
+                .find(|l| l.role == role)
+                .unwrap()
+                .secret
+                .clone()
+        };
+        for (f, (to, role)) in frames.iter().zip(&people) {
+            assert_eq!(f.to.as_deref(), Some(to.as_str()));
+            let opened = crate::dm::open(
+                &h.key,
+                Sender::Host,
+                &old_room,
+                "user_host",
+                to,
+                f.body.as_deref().unwrap(),
+            )
+            .unwrap();
+            let crate::dm::Sealed::Moved {
+                relay,
+                room,
+                secret: got,
+                ..
+            } = opened
+            else {
+                panic!("not a move notice");
+            };
+            assert_eq!(
+                (relay.as_str(), room.as_str()),
+                ("https://yoke.is", "fedcba9876543210fedcba9876543210")
+            );
+            assert_eq!(got, secret(*role));
+        }
+        // The same links serve the next pass: none made again.
+        h.moved_notices(&people, &links).unwrap();
+        assert_eq!(h.room.links.len(), 2);
+    }
+
+    #[test]
+    fn a_moved_room_keeps_its_key_and_members_and_none_of_the_old_invites() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.joined("user_a", "Ana", None, RoomRole::Owner);
+        h.room.invites.push("old-invite".into());
+        h.room.last_seq = 40;
+        let r = h.room.moved_to(
+            "https://yoke.is/",
+            "fedcba9876543210fedcba9876543210",
+            "org_2",
+            "user_host",
+            7,
+        );
+        assert_eq!(r.key, h.room.key);
+        assert_eq!(r.members, h.room.members);
+        assert_eq!(
+            (r.relay.as_str(), r.org.as_str(), r.last_seq),
+            ("https://yoke.is", "org_2", 0)
+        );
+        assert!(r.invites.is_empty() && r.links.is_empty());
+        let from = r.moved_from.unwrap();
+        assert_eq!(
+            (from.relay, from.room, from.host, from.at),
+            (
+                h.room.relay.clone(),
+                h.room.room.clone(),
+                "user_host".into(),
+                7
+            )
+        );
+    }
+
+    #[test]
+    fn someone_sent_on_is_sent_again_only_after_the_relay_dropped_the_notice() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room = h.room.moved_to(
+            "https://yoke.is",
+            "fedcba9876543210fedcba9876543210",
+            "org",
+            "user_host",
+            1,
+        );
+        let old = [listed("user_a", RoomRole::Owner, true)];
+        let people = h.to_forward(&old, &[], 1_000);
+        assert_eq!(people.len(), 1);
+        h.moved_notices(&people, &FakeLinks::default()).unwrap();
+        // Made but not sent (the relay couldn't be reached): the next pass sends it.
+        assert_eq!(h.to_forward(&old, &[], 1_001).len(), 1);
+        h.told(&people, 1_000);
+        assert!(h
+            .to_forward(&old, &[], 1_000 + MOVED_RESEND_MS - 1)
+            .is_empty());
+        assert_eq!(h.to_forward(&old, &[], 1_000 + MOVED_RESEND_MS).len(), 1);
+        // Kept with the room, so a restart doesn't send again early.
+        let saved = HostRoom::load(d.path(), &h.room.project).unwrap().unwrap();
+        assert!(saved.to_forward(&old, &[], 2_000).is_empty());
     }
 }

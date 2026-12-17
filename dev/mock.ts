@@ -122,6 +122,7 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
@@ -1932,9 +1933,16 @@ mockIPC(async (cmd, args) => {
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
-      const r = { online: !cutOff, cut_off: cutOff, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
+      const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
+    }
+    case "room_move": {
+      const r = rooms.get(a.id) as Record<string, unknown> | undefined;
+      if (!r) throw { kind: "failed", message: "this project has no room" };
+      const moved = { ...r, movable: false };
+      rooms.set(a.id, moved);
+      return moved;
     }
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
