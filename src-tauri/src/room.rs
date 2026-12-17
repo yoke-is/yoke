@@ -75,9 +75,13 @@ pub struct Frame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<bool>,
     /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
-    /// relay keeps them removed, and never admits them, until the host's Admit.
+    /// relay keeps that mark until the host's app admits them; it lets them in meanwhile only
+    /// through a reusable link (`admitted`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returning: Option<bool>,
+    /// A relay `member` frame: the id of the invite or link they redeemed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
 }
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
@@ -1274,10 +1278,39 @@ impl HostRoom {
                 (Some(id), Some(_))
                     if f.returning == Some(true) || self.room.returned.iter().any(|r| r == id) =>
                 {
-                    if let Err(e) = self.refresh(members) {
-                        eprintln!("yoke: checking whether a removed member is back: {e}");
+                    let list = match members.list() {
+                        Ok(list) => list,
+                        Err(e) => {
+                            eprintln!("yoke: checking whether a removed member is back: {e}");
+                            return Vec::new();
+                        }
+                    };
+                    // Back through a reusable link the host still holds for their role: let in, as
+                    // anyone who opens it is. The frame names that link and says the relay let them
+                    // in, and the list read now confirms they're back and in. A single-use invite
+                    // names no link of the host's, so it always waits for the host's Admit.
+                    let by_link = f.returning == Some(true)
+                        && f.admitted == Some(true)
+                        && list.iter().any(|m| {
+                            m.id == *id
+                                && m.returning
+                                && m.admitted
+                                && f.invite.as_deref().is_some_and(|i| {
+                                    self.room
+                                        .links
+                                        .iter()
+                                        .any(|l| l.id == i && l.role == m.role)
+                                })
+                        });
+                    self.merge(list);
+                    if !by_link || !self.room.returned.iter().any(|r| r == id) {
+                        return Vec::new();
                     }
-                    Vec::new()
+                    let (frames, done) = self.admit(id, sous, members);
+                    if let Err(e) = done {
+                        eprintln!("yoke: letting in a removed member back through a link: {e}");
+                    }
+                    frames
                 }
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
@@ -2393,7 +2426,7 @@ impl HostRoom {
     }
 
     /// The relay says someone the host removed redeemed an invite since: they show again, and
-    /// wait for the host's own Admit.
+    /// wait for the host's own Admit, unless a reusable link let them in (see `on_frame`).
     fn came_back(&mut self, id: &str) {
         self.room.revoked.retain(|r| r != id);
         // A removal whose answer was lost left them admitted here: they wait like the rest.
@@ -5982,6 +6015,123 @@ pub(crate) mod tests {
         );
         assert!(out.is_empty(), "no room key on the relay's word");
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    /// The relay's list once a reusable link of `role` let Sam back in after a removal: admitted,
+    /// and still marked until the host's app takes him in.
+    fn sam_back_by_link(role: RoomRole) -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            returning: true,
+            role,
+            ..Default::default()
+        }])
+    }
+
+    /// The relay's frame for that, naming the invite or link `invite` he redeemed.
+    fn sam_back_by_link_frame(role: &str, invite: &str) -> Frame {
+        relay_frame(&SAM_BACK.replace(
+            r#""returning":true"#,
+            &format!(r#""returning":true,"admitted":true,"role":"{role}","invite":"{invite}""#),
+        ))
+    }
+
+    #[test]
+    fn someone_removed_back_through_a_live_link_of_their_role_is_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let back = sam_back_by_link(RoomRole::Collaborator);
+        h.on_frame(sam_back_by_link_frame("collaborator", "l0"), &sous, &back);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+        assert!(h.room.revoked.is_empty() && h.room.returned.is_empty());
+        let out = h.on_frame(
+            send(
+                &h,
+                10,
+                "m1",
+                "c10",
+                serde_json::json!({"text": "back again"}),
+            ),
+            &sous,
+            &back,
+        );
+        assert_ne!(acks(&h, &out), vec![Ack::Waiting]);
+        assert_eq!(
+            sous.sent.borrow().len(),
+            1,
+            "their message reaches the agents"
+        );
+    }
+
+    #[test]
+    fn someone_removed_back_through_a_link_waits_when_the_host_holds_none_of_their_role() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // A Viewer link only: the relay's word that a Collaborator link let him in isn't the host's.
+        h.link(RoomRole::Viewer, &FakeLinks::default()).unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let out = h.on_frame(
+            sam_back_by_link_frame("collaborator", "l0"),
+            &sous,
+            &sam_back_by_link(RoomRole::Collaborator),
+        );
+        assert!(out.is_empty());
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert_eq!(h.room.returned, vec!["m1"]);
+    }
+
+    #[test]
+    fn someone_removed_back_on_an_invite_that_isnt_the_hosts_link_waits_even_if_the_relay_says_admitted(
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // The host holds a live Collaborator link, but the frame names another invite: a
+        // single-use one, which only the host's own Admit may let in.
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let back = sam_back_by_link(RoomRole::Collaborator);
+        for invite in ["00000000000000aa", ""] {
+            let frame = if invite.is_empty() {
+                relay_frame(&SAM_BACK.replace(
+                    r#""returning":true"#,
+                    r#""returning":true,"admitted":true,"role":"collaborator""#,
+                ))
+            } else {
+                sam_back_by_link_frame("collaborator", invite)
+            };
+            assert!(h.on_frame(frame, &sous, &back).is_empty(), "{invite:?}");
+            assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+            assert_eq!(h.room.returned, vec!["m1"]);
+        }
+    }
+
+    #[test]
+    fn a_link_return_frame_on_its_way_before_a_new_removal_doesnt_let_them_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        // The relay no longer lists him: the host removed him again after the frame was sent.
+        let others = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Ada".into(),
+            ..Default::default()
+        }]);
+        let out = h.on_frame(sam_back_by_link_frame("collaborator", "l0"), &sous, &others);
+        assert!(out.is_empty());
+        assert!(!h.room.members.iter().any(|m| m.id == "m1"));
+        assert_eq!(h.room.revoked, vec!["m1"]);
     }
 
     #[test]

@@ -191,6 +191,8 @@ class Board {
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
+  /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
+  private commentsFailed = false;
   private commentsOwed = false;
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
@@ -1202,7 +1204,8 @@ class Board {
     this.filter = model.filter;
     const now = Date.now();
     const working = model.columns.in_progress;
-    model.columns.in_progress = working.filter((b) => keptByStale(this.moved(b), now, this.staleFilter));
+    // Until the comment times arrive, an age is a guess: the filter waits for them.
+    if (!this.readingAges()) model.columns.in_progress = working.filter((b) => keptByStale(this.moved(b), now, this.staleFilter));
     this.staleHidden = working.length - model.columns.in_progress.length;
     this.drawnStale = this.staleKey(known, now);
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
@@ -1288,7 +1291,7 @@ class Board {
 
   /** In-progress cards and which of them the stale filter keeps now. */
   private staleKey(known: Bead[], now: number): string {
-    if (this.staleFilter.key === "any") return "";
+    if (this.staleFilter.key === "any" || this.readingAges()) return "";
     return known.filter((b) => b.status === "in_progress").map((b) => `${b.id}:${keptByStale(this.moved(b), now, this.staleFilter) ? 1 : 0}`).join(",");
   }
 
@@ -1301,6 +1304,11 @@ class Board {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
     }
+  }
+
+  /** No comment times have been read yet for this board, so no age can be told. */
+  private readingAges(): boolean {
+    return !this.room && this.lastCommentsVersion === undefined;
   }
 
   /** The list changed since its comment times were read; a list without a version always has. */
@@ -1326,19 +1334,25 @@ class Board {
     const owed = this.commentsOwed;
     this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
+    if (!got !== this.commentsFailed) {
+      this.commentsFailed = !got;
+      // A read that answers renders below; only a failed first read needs drawing here.
+      if (!got && this.readingAges()) this.render();
+    }
     if (got) {
+      const first = this.readingAges();
       this.lastCommentsVersion = version;
       const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
       const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
       this.lastComments = next;
-      if (!same) this.render();
+      if (!same || first) this.render();
     }
     if (owed && got && this.commentsStale()) void this.readLastComments();
   }
 
   /** The bottom line of an in-progress card: how long since the task last moved. */
   private age(b: Bead): HTMLElement | null {
-    const moved = this.moved(b);
+    const moved = this.readingAges() ? null : this.moved(b);
     if (moved === null) return null;
     const el = h("p", { class: "card-age", "data-moved": String(moved) }, lastUpdateText(Date.now() - moved));
     el.title = new Date(moved).toLocaleString();
@@ -1383,7 +1397,10 @@ class Board {
       unit.addEventListener("change", () => apply("stale-unit"));
       custom.push(amount, unit);
     }
-    return h("div", { class: "board-stale" }, "In progress, not updated in", pick, ...custom);
+    const reading = this.readingAges()
+      ? h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…")
+      : null;
+    return h("div", { class: "board-stale" }, "In progress, not updated in", pick, ...custom, reading);
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
