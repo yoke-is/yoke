@@ -718,6 +718,18 @@ mod task_intake_tests {
         fs::remove_file(replies.join("msg-held_reply.1.md")).unwrap();
         archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
         assert_eq!(active(), ["final", "offline", "other"]);
+
+        // A folder that can't be searched proves nothing about the files in it.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&replies, fs::Permissions::from_mode(0o000)).unwrap();
+        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
+        fs::set_permissions(&replies, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(active(), ["final", "offline", "other"]);
+
+        // Without a replies folder there is no held file left to show.
+        fs::remove_dir_all(&replies).unwrap();
+        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
+        assert_eq!(active(), ["offline", "other"]);
     }
 
     #[test]

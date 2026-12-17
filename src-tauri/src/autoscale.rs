@@ -210,8 +210,11 @@ impl ReviewLoad {
     }
 }
 
+/// A full host may give up a reviewer only when the build that takes its slot could start:
+/// the build hire also needs the same CPU headroom.
 fn can_make_build_room(host: &Host) -> bool {
     host.count >= host.capacity
+        && host.idle >= 35.0
         && host.idle_reviewers > REVIEWER_FLOOR
         && host.pools.iter().any(Pool::needs_builder)
 }
@@ -2442,6 +2445,13 @@ mod tests {
         assert!(pick(&mut state, &[h.clone_for_test()], IDLE).is_none());
 
         h.pools[0].reviews = Some(0);
+        let busy_cpu = h.idle;
+        h.idle = 20.0;
+        assert!(
+            pick(&mut state, &[h.clone_for_test()], IDLE).is_none(),
+            "a build that can't be hired on a busy CPU frees no reviewer"
+        );
+        h.idle = busy_cpu;
         let retire = pick(&mut state, &[h], IDLE).unwrap();
         assert!(retire.reviewer && !retire.hire);
         assert_eq!(retire.name, warm.name);
@@ -2463,6 +2473,23 @@ mod tests {
         let review = pick(&mut state, &[h], 60).unwrap();
         assert!(review.hire && review.reviewer);
         assert_eq!(review.project, "second");
+    }
+
+    #[test]
+    fn a_small_host_keeps_its_warm_pool_below_the_floor() {
+        for (capacity, reviewers) in [(1, 0), (3, 1)] {
+            let mut state = State::default();
+            let mut h = host();
+            h.capacity = capacity;
+            h.count = reviewers;
+            h.reviewers = reviewers;
+            h.pools[0].ready = 0;
+            h.pools[0].reviews = Some(0);
+            assert!(
+                pick(&mut state, &[h], 0).is_none(),
+                "capacity {capacity} leaves half its budget and its last slot to other roles"
+            );
+        }
     }
 
     #[test]
