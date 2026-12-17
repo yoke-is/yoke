@@ -1,0 +1,188 @@
+# Plug-and-play project setup, with tasks synced through the relay: design
+
+Date: 2026-12-17 · Bead: yoke-opw86 · Status: design for review. No code until it is reviewed. It adds a new kind of data sent to Yoke's relay (an encrypted copy of a project's tasks) and a new hosted piece (blob storage), so per AGENTS.md ("No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first") it needs the host's approval before any of it ships.
+
+Code is cited by file and function; line numbers drift.
+
+## 1. What happens today
+
+**Adding a project** (`src/components/addForm.ts`; `add_project` in `src-tauri/src/lib.rs`; `open_named_on` in `src-tauri/src/setup.rs`):
+- The dialog asks only for a name, a host and a folder. It offers no choice about tasks.
+- Setup starts the folder's swarm, saves the project, then runs `ensure_beads` (`setup.rs`).
+- That runs `BD_INIT_SCRIPT` (`src-tauri/src/bridge.rs`). The script calls `bd init --skip-hooks --non-interactive --quiet` only when there is no `.beads` folder, then installs bd's git hooks.
+- It is best effort: a failure is logged and the Board later shows a "Run bd init" button (`src/board.ts`).
+
+**What it can't handle.** A folder whose `.beads` folder has no database never gets one:
+- An exported `issues.jsonl` alone breaks the Board. That is bead yoke-in10n, being fixed separately with `bd init --from-jsonl`.
+- `has_beads` (`bridge.rs`) only checks that the folder exists.
+- There is no way to start from a tracker kept elsewhere. Today that takes Terminal: a `.beads/redirect` file, `bd init --remote`, or `bd init --from-jsonl`. (Bead comment, 2026-12-17.)
+
+**Where the tasks live.** Only in the project folder's `.beads/` on the Mac that holds it:
+- The Board reads them with `bd list --json --all --limit 0` (`beads::list` in `src-tauri/src/beads.rs`), over SSH for a project on another Mac.
+- Only the host writes (`bead_write` and `bead_set_priority` are in `HOST_ONLY` in `lib.rs`). Agents write with `bd` in the folder.
+- Invited people get a sealed snapshot of up to 190 KB every 20 s (`snapshot_with` in `src-tauri/src/room.rs`, `SNAPSHOT_EVERY` in `src-tauri/src/relay.rs`). They never get the database.
+- If that Mac is off, asleep or lost, nobody else has the tasks.
+- The phone's control room reads the Board from the Mac live (`src-tauri/src/control.rs`), so it goes dark with it.
+
+**What the relay can store** (`relay/src/room.ts`):
+- Every store is a Durable Object with SQLite. There is no R2, KV or D1 (`relay/wrangler.toml`).
+- Frames are capped at 256 KiB (`MAX_BODY`) and kept for up to 24 hours (`BACKLOG_MS`).
+- The only long-lived encrypted store is item share snapshots: the `item_shares` table, one sealed body of up to 256 KiB each.
+
+**How the maintainers' tracker syncs.** It syncs between Macs as a Dolt remote in a private GitHub repo (`sync.remote: "git+https://github.com/…"` in `.beads/config.yaml`). That is the setup the host asked to replace. It needs a GitHub repo per project, and GitHub can read every task in it.
+
+## 2. Measurements (bd 1.2.2, on this Mac, in scratch folders)
+
+| What | Result |
+|---|---|
+| Dolt `file://` remote layout | A push writes new files named by content hash (`*.darc` table files and chunk indexes) and rewrites only `manifest`. In a two-push test, the second push left both earlier files byte-identical, added two new files (4.6 KB and 319 B), and changed the 181-byte `manifest`. |
+| A remote path with a space | `bd dolt remote add` and `bd dolt push` work with `file:///…/remote dir`, both unencoded and percent-encoded. |
+| Second Mac from that remote | `bd init --prefix t --remote file://…` cloned it and listed both tasks. |
+| Same bead changed on two Macs | Mac A renamed a bead and pushed. Mac B, which had changed the same bead's priority, ran `bd dolt pull`: "merge conflicts in issues require operator resolution; merge aborted and working set restored", exit 1. B's `bd dolt push` was then refused ("Integrate the remote changes … before pushing again"), exit 1. Different beads merge cleanly. |
+| The maintainers' tracker, two days old | 2,530 tasks and 17,911 Dolt commits (bd commits each write). 1.8 GB on disk, mostly an 846 MB journal. `bd export` is 20 MB of JSONL. |
+| Its first push to an empty `file://` remote | 460 MB in one 483 MB `.darc` file, 18 s. |
+| The same tasks after `bd flatten` (all history squashed into one commit, on an APFS copy) | 17 MB on the remote. |
+| `bd compact --days 1` (squash commits older than a day; `bd compact --help` says it keeps recent commits by cherry-pick and is not the model-based `bd admin compact`) | Not measured. Its dry run says 17,918 → 4,055 commits, but the real run left the commit count unchanged, and a second attempt wasn't possible here. Phase 3 measures it before relying on it. |
+| `bd export` then `bd import` into a fresh tracker | Same task count and ids. Comments, dependencies and timestamps were not checked. |
+
+So a project's tasks are small, while bd's commit history is not and grows with every agent write. And two Macs that change the same bead conflict rather than merge.
+
+## 3. Goals and non-goals
+
+Goals, in order:
+1. **Add project needs no Terminal, whatever the folder holds.** A new project's Board works the moment it is added, and a folder that already has tasks, in any of the forms above, is brought in without data loss.
+2. **The tasks aren't on one Mac only.** An encrypted copy is kept through Yoke's relay, readable only with a key that stays with the owner. If the Mac is lost, the owner restores the tasks on another Mac.
+3. **The owner's second Mac can work on the same project's tasks.** Its agents write to a local clone that syncs with the first, as the maintainers' tracker does through GitHub today, without GitHub.
+
+Non-goals:
+- Giving invited people the database. They keep today's sealed snapshots and asks.
+- Syncing a project's code: git still does that.
+- The phone or web app reading tasks while the Mac is off. The store is designed so a later phase can add that (§10, phase 4), but it is not part of this design's finish line.
+- Projects that live on another Mac over SSH (§10 says why they come later).
+- Hiding from the relay how big a project's tasks are or when they change.
+
+## 4. Threat model
+
+The relay operator, or whoever alters the relay or reads its storage, must not be able to read any task, or change one without a device noticing. They can see:
+- how big the copy is
+- when it changes
+- which Clerk account owns it
+
+They can withhold the copy. The relay also orders writes (T5), so it can do two more things:
+- **Roll a Mac back** to an older copy. A Mac that has synced before refuses this (§7). A freshly restored Mac can't tell. It shows when the copy was last written and by which Mac, so the owner can see a stale one.
+- **Show two Macs different histories.** Each Mac sees a consistent history, but not necessarily the same one. They notice the next time either reads the other's latest write through Link a device (T7) or a manifest the other sealed.
+
+This design accepts both limits rather than add a third party. A device holding the store key (§5, T3) can read everything, as it can today with SSH access to the Mac. A device removed from the owner's set keeps what it already had until the key is rotated (T12).
+
+## 5. Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| T1 | **bd stays local and authoritative on every Mac that works on the project.** Agents and the Board keep running `bd` against the folder's own database. Sync moves Dolt data between Macs; nothing reads tasks from the relay at use time. | Agents need a live database: the cook's next-task step (`pull_next` in `src-tauri/src/preamble.rs`) and `bd update --claim` must be atomic and local. Reading through the relay would make every Board load and every claim depend on the network. |
+| T2 | **The relay holds an encrypted mirror of a Dolt `file://` remote.** Each Mac keeps a staging folder, `~/Library/Application Support/is.yoke.app/task-sync/<store id>/remote/` (a path with a space works, §2), and points the project's bd at it as remote `yoke`. Yoke copies between that folder and the relay. Content-named files are uploaded once each; `manifest` is the one mutable object. | §2 shows a `file://` remote is exactly that: immutable content-named files plus one manifest. Mirroring it keeps Dolt's own clone, pull, push and merge, which already work across Macs through GitHub. No new task format, no new merge logic, and nothing in the relay understands Dolt. |
+| T3 | **One key per project store, held only by the owner.** At setup the Mac makes a random 32-byte store key and keeps it in the Keychain (service `is.yoke.app.tasks`, account = store id). It never goes to the relay in the clear. It reaches the owner's other Macs only by the paths in T7. | Unlike a room key, invited people never need it (they get snapshots), so it can stay with one person. |
+| T4 | **Sealing.** Each file is cut into 4 MiB chunks, sealed as a STREAM-style AEAD: XChaCha20-Poly1305 under `HKDF(store key, "yoke-tasks-file")`. The associated data is `store id ‖ generation ‖ original name ‖ chunk index ‖ last-chunk flag`, so the relay can't reorder, drop, truncate or move chunks without an open failing. Chunks upload as parts and resume by index. Each file's name on the relay is `HMAC(HKDF(store key, "yoke-tasks-name"), original name)`, so Dolt's content hashes aren't visible. | A 483 MB file (§2) can't be sealed in one piece in memory or uploaded in one request. Binding the index and the last-chunk flag is what makes chunking safe. |
+| T5 | **The manifest, and writes through compare-and-swap.** The sealed manifest holds Dolt's manifest, a version number, the SHA-256 of the previous sealed manifest, the time and the writing Mac's name. Its associated data is `store id ‖ generation ‖ "manifest" ‖ version`. A push uploads its new files first, then sets the manifest with `If-Match: <version it pulled>`. If the relay already has a newer version, it refuses with 409. | It is the same atomic step a Dolt remote's manifest gives, made safe for several Macs over an object store. Chaining each manifest to the one before lets a Mac check that what it pulls continues what it last saw. |
+| T6 | **The relay's copy is the truth for the staging folder.** Before every push or pull, and when Yoke starts, Yoke makes the staging folder match the relay exactly: it downloads missing files and writes the relay's manifest over the local one. So `bd dolt push --remote yoke` always pushes onto what the relay has. If the compare-and-swap then fails, or Yoke stops mid-upload, the next round resets staging the same way, pulls and pushes again. Files uploaded by a push that lost are left for the cleanup in T11. | `bd dolt push` writes the staging manifest before the relay accepts anything, so without this the staging folder could run ahead of the relay without anyone seeing it. |
+| T7 | **How another Mac of the owner gets the store key:** (a) "Link a device" from the room-key design (`2026-12-16-device-sealed-room-key-design.md`, K3), with the store key in the same signed hand-over as the room keys. The new Mac's own Yoke writes it to its Keychain. (b) A recovery code: 24 words shown once at setup, which Settings › Tasks can show again on a Mac that has the key. Typing it on a new Mac is the only way before (a) ships, and the only way once every Mac is gone. The host can save it to their 1Password vault, which the 1Password bullet in AGENTS.md will then say. | The second Mac runs Yoke anyway, since the sync loop is Yoke's, so two Yoke apps hand the key over between them. That needs no SSH-side Keychain write, which would put the key in another program's arguments or meet a locked Keychain. |
+| T8 | **A new Mac starts from a shallow clone.** "Add project → From another Mac's tasks" lists the account's stores by project name, which is sealed in the store's metadata so the relay never sees it. After the key arrives (T7), Yoke mirrors the manifest and the files a shallow clone needs. It then clones with history limited to the last 100 commits. `dolt clone --depth` exists; whether bd's `--remote` passes a depth through is checked in phase 2, with a full clone as the fallback. Before cloning, it shows "Last changed <time> on <Mac>" from the sealed manifest. | A full history is 460 MB for a busy two-day tracker (§2); its tasks are 17 MB. The time and Mac line is how the owner spots a stale copy on a fresh Mac (§4). |
+| T9 | **A conflict is shown, never forced.** When `bd dolt pull` fails as in §2 (exit 1, "merge conflicts in issues"), Yoke stops syncing that project and keeps the Mac's own tasks working. The Board says "This Mac and <other Mac> both changed task-x. Sync is paused until one is kept", with Keep this Mac's and Keep <other Mac>'s for each conflicting task. Yoke never uses `bd dolt push --force`. | §2 shows two agents touching the same bead conflict even when they changed different fields. A forced push would silently throw away one Mac's work. Showing it follows "Never hide something a person must act on". How Keep resolves the rows is an implementation question (§11). |
+| T10 | **History is never rewritten on the relay without every Mac caught up, and never automatically.** Settings › Tasks shows the store's use against its quota: 1 GB per store, 5 GB per account. Near the quota, it offers "Start the synced history fresh":<br>1. Every Mac that holds the store must first push everything it has. Yoke shows "Waiting for <Mac> to sync" for each one that hasn't.<br>2. The host may choose "Don't wait for <Mac>". Then that Mac's unsynced changes are kept aside when it next connects, not merged: "Changes made on this Mac before the history was restarted: 3 tasks", each with Apply. Nothing is imported wholesale.<br>3. The Mac that starts it writes a fresh, single-commit history (`bd flatten`'s method, measured at 17 MB for 2,530 tasks) as a new generation.<br>4. Every other Mac re-clones it (T8), with that project's agents held during the swap (T13). | A whole-database export and import onto a re-clone would overwrite rows another Mac changed since and bring back rows it deleted. Waiting for every Mac, or keeping one Mac's late changes aside, is the only way that loses nothing. Rewrites are rare and person-started, because each one costs every Mac a re-clone. |
+| T11 | **Cleanup of unreferenced files.** After each successful compare-and-swap, the Mac that wrote it lists the store's files the new manifest doesn't reference, and asks the relay to delete those more than one hour old. Older generations are deleted once every Mac has moved off them, or after 7 days. | Dolt rewrites table files (conjoin, gc), and a push that loses its compare-and-swap leaves files behind. Without cleanup, use only grows until the quota forces a rewrite. The hour protects a push still uploading. |
+| T12 | **Key rotation.** "Remove this Mac from sync" in Settings › Tasks makes a new store key and writes a new generation sealed under it, the same steps as T10. The new recovery code replaces the old one, and a 1Password copy is replaced too. The removed Mac keeps what it already downloaded. | A lost Mac holds the key. Rotating is the only way to stop it reading what comes later, as K7 does for rooms. |
+| T13 | **A Mac's database is replaced only with the project's agents held.** A re-clone (T10) or a restore over an existing project clones into `.beads.new`. Yoke then holds the project's agents' next tickets, the same way Stop holds them but for one project. It waits up to 60 s for running `bd` commands to finish, swaps the folders, and releases. If a `bd` command is still running at 60 s, it doesn't swap and tries again later. | An agent's `bd update --claim` during a swap would write into a database that is about to disappear. Whether the swarm runtime can hold one project's tickets, or Yoke must pause those agents, is settled in phase 3 (§11). |
+| T14 | **Sync is on by default for a new project when the person is signed in**, once the host approves this design. Existing projects are not enrolled on upgrade. Settings › Tasks lists them with their size and a Sync button. For one with a long history, it offers "Start fresh history first", which is safe because nothing is synced yet: it squashes history on this Mac only before the first push. | The host asked for it to work out of the box. A new project starts with a tiny history, so on by default costs little. An existing busy one would upload hundreds of MB without anyone choosing that. |
+| T15 | **Rooms are unchanged.** Invited people keep the sealed snapshots and host-answered asks. The store and its key never join a room. | Keeps one rule: the owner's Macs hold the database; everyone else sees what the host sends. |
+
+## 6. Add project: the routes
+
+The dialog gains one line under Folder, **Tasks**. It is filled in after the folder is chosen, with what Yoke found and what it will do. Most people see one sentence and press Add. Yoke detects each route itself, on the folder's Mac; it doesn't rely on `has_beads`:
+
+| The folder has | Yoke says | Yoke does on Add |
+|---|---|---|
+| no `.beads` | "A new task list, kept here and synced encrypted through Yoke." | `bd init` (today's script), then creates a store (T2, T3) and pushes. |
+| `.beads` with a working database (`bd list` answers) | "Tasks found: 124. Sync them encrypted through Yoke?" with the size of the first upload. | Off unless the person ticks it (T14). If the database already has a remote, see the next row. |
+| a database with a Dolt remote already (for example `git+https://github.com/…`) | "Tasks sync through <host of the remote>. Keep that" (default) or "Move sync to Yoke". | Keep: no store; the Board works as today. Move: adds the `yoke` remote, pushes, and sets bd's `sync.remote` to it so plain `bd dolt push` and `pull` from agents or hooks go there too. The old remote stays listed, unused, until the person removes it, and Undo sets `sync.remote` back. Yoke never deletes a GitHub repo. |
+| `.beads/redirect` | "Tasks are kept in <target folder>." | Nothing to sync here. If the target folder is itself a Yoke project, its store covers it; otherwise Yoke offers to add that folder. |
+| `.beads/issues.jsonl` with no database | "An exported task list: 87 tasks. Yoke will import it." | `bd init --from-jsonl` (the yoke-in10n fix), then offers sync as for a new project. |
+| `.beads` that bd can't open | "Couldn't read the task list here." with bd's message, paths removed. | Adds the project without touching `.beads`. The Board keeps today's retry. |
+| nothing, and the person chose "From another Mac's tasks" | The list of the account's stores. | Clone into this folder (T8). If the folder has `.beads` already, Yoke refuses and says why rather than merge two lists. |
+
+**What the Tasks line says once a project exists** (also on the Board's header and in Settings › Tasks):
+- "Synced 2 min ago"
+- "Not synced: you're signed out" (Sign in)
+- "Paused while everything is stopped"
+- "Can't reach Yoke's relay; will retry"
+- "Sync paused: two Macs changed the same task" (T9)
+- "Sync is off for this project"
+
+Every state is true at the time it is shown; none says "synced" when the last round failed.
+
+**Lifecycle:**
+- **Forgetting a project** stops its sync and marks its store for deletion in 7 days, logged with Undo; the local `.beads` is untouched, as today.
+- **Signing in as a different Clerk account** on the Mac pauses sync for stores the new account doesn't own ("Synced under another account"), and deletes nothing.
+
+The copy in this section is a draft and gets its own review.
+
+## 7. Sync loop (per project, on each Mac that has the project)
+
+- **Push:** when the database's Dolt manifest changes (the signal the Board cache already uses, `store_key` in `beads.rs`), at most every 20 s:
+  1. Reset the staging folder to the relay's copy (T6).
+  2. Run `bd dolt push --remote yoke`.
+  3. Upload the new files (T4) and set the manifest (T5).
+  4. If the compare-and-swap loses, pull, then push again.
+- **Pull:** every 60 s, Yoke asks the relay for the manifest version (a `GET` with `If-None-Match`, a few hundred bytes). If it moved:
+  1. Download the missing files.
+  2. Check the sealed manifest's previous-manifest hash continues the chain this Mac last saw.
+  3. Run `bd dolt pull --remote yoke`.
+- **Rollback:** each Mac keeps the highest manifest version and hash it has opened, per store. It refuses a lower version or a broken chain: "Yoke's copy of the tasks went back in time; sync is paused". A fresh Mac has none to compare, so T8's "Last changed" line covers it.
+- **Stop:** global Stop pauses both directions; nothing is sent or fetched until Resume. A transfer in flight finishes its current chunk and stops.
+- **Errors:** every failure shows in Settings › Tasks with the time and plain words, and on the Tasks line (§6). bd's exit code decides failure (§2: a refused push and a conflicting pull both exit 1).
+
+## 8. Relay and app changes
+
+**Relay:**
+- A `TaskStore` Durable Object per store. In SQLite it keeps the owner's Clerk id, the generation, the current sealed manifest and its version, file names, sizes and upload times, and use against quota.
+- Files go in a new R2 bucket, `yoke-task-stores`, under `<store id>/<generation>/<name>/<chunk>`. A file can be far bigger than a Durable Object row (§2), and R2 is built for it.
+- Endpoints, all authorized by the owner's Clerk session:
+  - `POST /tasks/stores`, `GET /tasks/stores`
+  - `GET`/`PUT /tasks/stores/:id/files/:name/:chunk`
+  - `GET`/`PUT /tasks/stores/:id/manifest`, with `If-Match`
+  - `DELETE /tasks/stores/:id/files/:name` (T11)
+  - `POST /tasks/stores/:id/generations` (T10, T12)
+  - `DELETE /tasks/stores/:id`
+- Deleting the Clerk account deletes the person's stores, beside the existing Memory purge.
+- New Cloudflare costs: R2 storage and operations. The quotas (T10) cap them.
+
+**App:**
+- `task_sync.rs` (new): the staging folder, sealing (T4), the loop (§7), generations (T10, T12), and the commands for Settings › Tasks. Each command is listed in `stop.rs` and in `HOST_ONLY`, and each thread is started with `stop::spawn`.
+- `setup.rs`: the routes in §6. A check for a working database replaces `has_beads` for setup.
+- `bridge.rs`: the `bd dolt remote add`, `push`, `pull`, `--from-jsonl` and `sync.remote` calls.
+- UI: the Tasks line in `addForm.ts` and on the Board, Settings › Tasks, the conflict banner (T9).
+
+## 9. What AGENTS.md will say, and log and undo
+
+**A new bullet under "What leaves the Mac"** (draft): "**Task sync:** for a project with sync on, Yoke keeps an encrypted copy of the project's task database through the relay: Dolt's data files and manifest, sealed on the Mac with a key that stays with the owner, in Cloudflare R2 and the relay's storage. Sync is on by default for a new project when signed in, and off for existing ones until chosen. The relay sees the store's size, when it changes and the owning account, never a task. The key is in the Mac's Keychain and goes to the owner's other Macs only through Link a device or the recovery code. Stop pauses sync. Turning sync off, or forgetting the project, deletes the copy after 7 days, and Undo before then keeps it. Deleting the account deletes every copy." The 1Password bullet gains: "and, when the host chooses, a project's task-sync recovery code."
+
+**Log and undo:**
+- Each store made, each sync turned on or off, each Move sync to Yoke, each generation, each key rotation and each conflict kept are a line in `task-sync.jsonl`.
+- Turning sync off marks the store for deletion in 7 days. Undo before then turns it back on.
+- Keep this Mac's or Keep the other's is undone by restoring the discarded row from the commit before the resolution.
+- Move sync to Yoke is undone by setting `sync.remote` back.
+
+## 10. Phases (each a bead once this is approved)
+
+1. **Setup routes without sync.** The §6 detection and dialog line, minus the store. This alone fixes the Terminal-only routes and folds in yoke-in10n. Risk medium.
+2. **Store, push and restore.** The relay store, R2, keys, recovery code, push loop with the staging reset, cleanup, Settings › Tasks with its states, AGENTS.md text, and restore onto a new Mac (T8). Risk high: new hosted data.
+3. **Two Macs.** The pull loop, the chain check, the conflict banner (T9), fresh history (T10), rotation (T12), the agent hold (T13). Risk high. It measures `bd compact` first; if that shrinks history safely, T10 may use it instead of a full flatten.
+4. **Readers without Dolt (later, separate design).** A sealed JSONL snapshot beside the store, so the phone and the web app can show the Board while every Mac is off.
+
+Projects on another Mac over SSH are left out of phases 2 and 3. The sync loop and the staging folder would have to run on that Mac, and Yoke has no process of its own there.
+
+## 11. Open questions, with the answer this design takes until review changes it
+
+- **How Keep resolves a conflicting row.** bd's own conflict handling, or `dolt conflicts resolve --ours/--theirs` on the table in `.beads/embeddeddolt`? Phase 3 tries bd first and uses dolt only if bd has no way.
+- **Conflicts on claims.** Agents on two Macs can claim the same bead before either syncs. §2 shows that surfaces as a conflict, which is correct, but it pauses sync. Phase 3 adds a pull right before the cook's next-task step claims, so most of these never happen.
+- **Holding one project's agents (T13).** Does kitchen have a per-project hold, or does Yoke pause the project's agents? Phase 3 picks whichever kitchen supports, and adds neither a new agent-control path nor one outside Stop's.
+- **Default on for new projects (T14).** It is the host's call. This design recommends on, with the disclosure on the Add project screen.
+- **Recovery code format.** 24 BIP-39 words. They are easier to read aloud and type than base32, and the format is familiar from password managers.
