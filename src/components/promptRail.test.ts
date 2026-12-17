@@ -313,16 +313,18 @@ describe("the rail", () => {
       return { r, answer, opened, tick };
     };
 
-    it("keeps its button through a redraw, so a click begun before it still lands, on the newest question", () => {
+    it("opens when a render moves the rail between press and release, on the newest question", () => {
       const { r, answer, opened, tick } = setup();
       const pressed = tick();
       pressed.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      // A render builds a new box for the thread and moves the rail into it; a browser drops the
+      // native click of a press whose element left the page, so the release alone has to open it.
       r.update(prompts.slice(), [answer("second")]);
+      r.el.remove();
+      document.body.append(r.el);
       r.layout();
       expect(tick()).toBe(pressed);
-      expect(pressed.isConnected).toBe(true);
       pressed.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
-      pressed.click();
       expect(opened).toEqual(["second"]);
     });
 
@@ -348,15 +350,20 @@ describe("the rail", () => {
       expect(opened).toEqual([]);
     });
 
-    it("opens on a press that stays put, without also jumping the thread", () => {
-      const { opened, tick } = setup();
+    it("opens once on a press that stays put, without jumping the thread, and from the keyboard", () => {
+      const { r, opened, tick } = setup();
       const t = tick();
       t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
       t.dispatchEvent(new PointerEvent("pointermove", { clientY: 41, bubbles: true }));
+      expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
       t.dispatchEvent(new PointerEvent("pointerup", { clientY: 41, bubbles: true }));
-      t.click();
+      // The browser's own click after that release doesn't open it a second time.
+      t.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
       expect(opened).toEqual(["first"]);
       expect(thread.scrollTop).toBe(0);
+      // Enter or Space: a click with no pointer behind it.
+      t.dispatchEvent(new MouseEvent("click", { detail: 0, bubbles: true }));
+      expect(opened).toEqual(["first", "first"]);
     });
   });
 
