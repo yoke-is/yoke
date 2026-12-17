@@ -294,8 +294,8 @@ describe("leadPendingLine", () => {
   const last = { at: NOW - 600, project: "p", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
 
   it("says a lead move is under way, not done, and nothing for any other result", () => {
-    expect(leadPendingLine({ state: "lead_pending" }, last)).toBe("Yoke is moving the lead agent back to “Main”. Its conversation continues there once it resumes.");
-    expect(leadPendingLine({ state: "lead_pending" }, null)).toBe("Yoke is moving the lead agent to another account. Its conversation continues there once it resumes.");
+    expect(leadPendingLine({ state: "lead_pending" }, last)).toBe("Yoke started moving the lead agent back to “Main”. Its conversation continues there once it resumes.");
+    expect(leadPendingLine({ state: "lead_pending" }, null)).toBe("Yoke started moving the lead agent to another account. Its conversation continues there once it resumes.");
     expect(leadPendingLine({ state: "moved" }, last)).toBeNull();
     expect(leadPendingLine(null, last)).toBeNull();
   });

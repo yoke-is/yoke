@@ -300,26 +300,43 @@ describe("limitBar", () => {
 
 describe("moving the lead back", () => {
   const flush = () => new Promise((r) => setTimeout(r, 0));
+  const said = "Yoke started moving the lead agent back to “Main”. Its conversation continues there once it resumes.";
+  const lead = { at: NOW - 60, project: "p1", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
 
-  it("says the move is under way until the core reports it, instead of nothing", async () => {
+  async function pressMoveBack(log: () => unknown): Promise<void> {
     state.role = "host";
     state.projects = [];
     setLimitAccounts([main, work]);
     state.status.set("p1", { kitchen_id: "k", agents: [] });
-    setLastMove({ at: NOW - 60, project: "p1", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    setLastMove(lead);
     call.mockReset();
-    call.mockImplementation(async (cmd: string) => (cmd === "agent_move_back" ? { state: "lead_pending" } : cmd === "accounts_list" ? [main, work] : null));
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_move_back" ? { state: "lead_pending" } : cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? log() : null));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW * 1000);
     const bar = limitBar(NOW * 1000)!;
     expect(bar.textContent).toContain("Yoke moved the lead agent");
     [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
     await flush();
+    vi.useRealTimers();
+  }
+
+  it("says the move is under way until the core's window for it ends", async () => {
     // The core stops offering the move while the request is pending.
-    setLastMove(null);
-    const said = "Yoke is moving the lead agent back to “Main”. Its conversation continues there once it resumes.";
+    await pressMoveBack(() => ({ last: null, held: [] }));
+    await refreshLimits();
     expect(limitBar(NOW * 1000)!.querySelector(".limit-asked")!.textContent).toBe(said);
     expect(live().textContent).toContain(said);
     // After two of the core's checks it reports a lead that hasn't resumed as a problem instead.
     expect(limitBar((NOW + 121) * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+    expect(limitBar(NOW * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+  });
+
+  it("gives way at once to the core's problem with the lead", async () => {
+    await pressMoveBack(() => ({ last: null, held: [], failures: [{ at: NOW + 5, detail: "Yoke is still waiting for the lead's account change. Check the lead's live screen.", project: "p1", cook: "sous" }] }));
+    await refreshLimits();
+    const bar = limitBar((NOW + 10) * 1000)!;
+    expect(bar.querySelector(".limit-asked")).toBeNull();
+    expect(bar.textContent).toContain("Yoke is still waiting for the lead's account change.");
   });
 });
 
