@@ -455,8 +455,9 @@ let mockStop: {
 const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
-/** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
+/** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
 const mockFrontDesks = new Map<string, string>();
+/** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
