@@ -61,7 +61,7 @@ The redactor is `src-tauri/src/redact.rs`: `spans(text) -> Vec<(Range<usize>, Ki
 
 Names of people Yoke has never heard of (in prose, in a task body) are not detected in v1: finding arbitrary names needs a model. The note says so in the docs page, and the Hide sensitive data checkbox's help text says "emails, phone numbers, addresses, keys, private links and the names of people in this project", not "all personal data".
 
-The corpus for chunk .3 lives in `test-fixtures/stream-redaction.json`: realistic positives for every kind (a Chief share link, hex keys of 24 to 39 characters and every listed prefix among them) and realistic negatives that must pass untouched (bead ids, SHAs short and long, dates, version numbers, `github.com/<org>/<repo>/pull/<n>`, ordinary prose with numbers, Markdown, code identifiers).
+The corpus for chunk .3 lives in `test-fixtures/stream-redaction.json`: realistic positives for every kind (a Chief share link, hex keys of 24 to 39 characters and every listed prefix among them) and realistic negatives that must pass untouched (bead ids, short SHAs of 7 to 12 characters, dates, version numbers, `github.com/<org>/<repo>/pull/<n>`, ordinary prose with numbers, Markdown, code identifiers). Full 40-character SHAs are hidden, as the outbound screen already hides them: accepted over-redaction.
 
 ## 4. A blurred span on the wire, and on screen (D3)
 
