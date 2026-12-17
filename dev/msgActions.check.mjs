@@ -1,4 +1,5 @@
-// Headless check of a chat message's actions: Copy, Reply and the More menu.
+// Headless check of a chat message's actions: Copy, Reply, the Secret link when the host can make
+// one, and the More menu.
 //   python3 scripts/check-ui.py -- node dev/msgActions.check.mjs OUT_DIR [before]
 // Run by hand, like the other dev/*.check.mjs; it is not part of npm test.
 // With "before", only screenshots are taken (for comparing with the code before a change).
@@ -19,7 +20,17 @@ try {
   await box.fill('Ship the onboarding copy today.');
   await box.press('Enter');
   await page.locator('main.chat .msg.me').last().waitFor();
-  for (const [name, sel] of [['reply', 'main.chat .msg:not(.progress):has(> .reply-body)'], ['mine', 'main.chat .msg.me']]) {
+  const rows = [['reply', 'main.chat .msg:not(.progress):has(> .reply-body)'], ['mine', 'main.chat .msg.me']];
+  // Copy, then Reply, then the Secret link when there is one, then the ⋯ menu.
+  const order = async (who, name, secret) => {
+    const kids = await who.evaluate((el) => [...el.children].map((c) => c.className));
+    const copy = kids.findIndex((c) => c.split(' ').includes('copy'));
+    assert.notEqual(copy, -1, `${name}: has a Copy button`);
+    assert.match(kids[copy + 1] ?? '', /message-reply/, `${name}: Reply sits right after Copy (${kids.join(' | ')})`);
+    const expected = secret ? [/message-secret-link/, /msg-menu/] : [/msg-menu/];
+    expected.forEach((re, i) => assert.match(kids[copy + 2 + i] ?? '', re, `${name}: then ${secret ? 'Secret link, then ⋯' : '⋯'} (${kids.join(' | ')})`));
+  };
+  for (const [name, sel] of rows) {
     const msg = page.locator(sel).last();
     await msg.scrollIntoViewIfNeeded();
     await msg.hover();
@@ -28,13 +39,7 @@ try {
     // The sender's buttons sit on the bubble's top edge, so leave room around the message.
     const m = await msg.boundingBox();
     await page.screenshot({ path: `${out}/${name}-toolbar.png`, clip: { x: Math.max(0, m.x - 20), y: Math.max(0, m.y - 24), width: Math.min(m.width + 40, 1280 - Math.max(0, m.x - 20)), height: m.height + 44 } });
-    if (!before) {
-      const kids = await who.evaluate((el) => [...el.children].map((c) => c.className));
-      const copy = kids.findIndex((c) => c.split(' ').includes('copy'));
-      assert.notEqual(copy, -1, `${name}: has a Copy button`);
-      assert.match(kids[copy + 1] ?? '', /message-reply/, `${name}: Reply sits right after Copy (${kids.join(' | ')})`);
-      assert.match(kids[copy + 2] ?? '', /msg-menu/, `${name}: the ⋯ menu follows Reply`);
-    }
+    if (!before) await order(who, name, true);
     await msg.locator('.msg-menu > summary').last().click();
     const items = msg.locator('.msg-menu[open] .items');
     await items.waitFor();
@@ -58,6 +63,18 @@ try {
     await msg.hover();
     await msg.locator(':scope > .who .message-reply').click();
     await page.locator('.ref-slot .reply-quote').waitFor();
+
+    // With no Secret link to offer (a publisher that can't share here), More follows Reply.
+    await page.evaluate(async () => {
+      const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
+      registerSecretItemPublisher({ canShare: () => false, open() {} });
+    });
+    await page.locator('main.chat .message-secret-link').first().waitFor({ state: 'detached' });
+    for (const [name, sel] of rows) {
+      const msg = page.locator(sel).last();
+      await msg.hover();
+      await order(name === 'mine' ? msg.locator('.bubble') : msg.locator(':scope > .who'), `${name} without a Secret link`, false);
+    }
   }
   assert.deepEqual(errors, []);
   console.log(before ? 'screenshots taken' : 'message actions check passed');
