@@ -130,16 +130,17 @@ export const SCENES = {
     },
   },
   'needs-you': {
-    alt: 'The Board tab’s red count, stepping through the tasks that need you',
+    alt: 'The tasks that need you, listed in the Inbox',
     query: 'needs=3',
     steps: [
-      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.build-bar .needs-step' },
-      { text: 'Step through them with Previous and Next, and press Done when you’re finished.', at: ".needs-you-stepper [data-step='next']" },
+      { text: 'This counts the tasks that need you, as the red count beside Chat and Board does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
+      { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
       await page.locator('.build-bar .needs-step').click();
-      await page.locator('.needs-you-stepper').waitFor();
-      return { selector: '.needs-you-stepper', pad: 120 };
+      const tasks = page.locator(".inbox section[aria-label='Tasks that need you']");
+      await tasks.locator('.inbox-item').first().waitFor();
+      return { selector: ".inbox section[aria-label='Tasks that need you']", pad: 40 };
     },
   },
   'swarm-share': {
