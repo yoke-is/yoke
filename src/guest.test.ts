@@ -101,6 +101,14 @@ describe("guest banner", () => {
     app.state.joined = view({ removed: true });
     expect(guestBanner()!.querySelector('[aria-label="Close this notice"]')).toBeNull();
   });
+  it("shows with its Leave even when an older build saved it closed", async () => {
+    stored.set("yoke.dismissed-banners", JSON.stringify({ "guest:r": "The host removed you from this project. Leave it to join another." }));
+    vi.resetModules();
+    ({ guestBanner } = await import("./guest"));
+    app.state.joined = view({ removed: true });
+    expect([...guestBanner()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
+    stored.delete("yoke.dismissed-banners");
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });
