@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { OctagonX } from "lucide";
 import { call, loadProjects, render } from "./app";
-import { button, h } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
@@ -180,7 +180,7 @@ function suspendedPicks(): HTMLElement | null {
 /** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
 export function stopButton(): HTMLElement | null {
   if (!stop.state || stop.state.stopped) return null;
-  const b = button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  const b = focusKeyed(button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act"), "stop-act");
   b.setAttribute("aria-label", "Stop");
   b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
   return b;

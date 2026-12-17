@@ -1,6 +1,6 @@
 # How Yoke ships
 
-Checked 2026-12-14 against main. Each claim names the file it comes from. This is guidance, not proof of what is live.
+Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16. Each claim names the file it comes from. This is guidance, not proof of what is live.
 
 ## Production targets
 
@@ -16,7 +16,14 @@ Checked 2026-12-14 against main. Each claim names the file it comes from. This i
 **Desktop app** (`AGENTS.md` "Releasing", `scripts/release-local.sh`):
 1. Merge a version-bump PR (version in `src-tauri/tauri.conf.json`). Release notes go in `docs/releases/vX.Y.Z.md`.
 2. In a fresh clone of main, on a person's Mac: `APPLE_SIGNING_IDENTITY="Developer ID Application: …" scripts/release-local.sh --notes FILE`. This runs the release gate (`scripts/ci/release-gate.mjs`: docs, yoke.is Features page and changelog must cover the user-visible changes, or each gap gets `--waive KEY=REASON`). Then it builds, signs, notarizes and staples the app and DMG, and writes the update files.
-3. The script prints the files to upload: the DMG (also uploaded as `Yoke.dmg`) and the updater files. Uploading them and publishing the GitHub Release is a separate step. The exact upload commands aren't in the repo: **unknown**.
+3. The script prints the files to upload: the DMG (also uploaded as `Yoke.dmg`) and the updater files (`latest.json`, the `.app.tar.gz` and its `.sig`). Upload them to a draft, the way `release.yml` does, with the tag on the version-bump merge commit and the notes file as the body (as v0.1.23 was). From the fresh clone, with `V=X.Y.Z`, `SHA` the bump's merge commit, and `BUNDLE` the bundle folder the script printed:
+   ```sh
+   gh release create "v$V" -R yoke-is/yoke --draft --target "$SHA" --title "Yoke v$V" --notes-file "docs/releases/v$V.md"
+   cp "$BUNDLE/dmg/Yoke_${V}_aarch64.dmg" /tmp/Yoke.dmg
+   gh release upload "v$V" -R yoke-is/yoke "$BUNDLE/dmg/Yoke_${V}_aarch64.dmg" /tmp/Yoke.dmg "$BUNDLE"/updater/* --clobber
+   gh release view "v$V" -R yoke-is/yoke --json assets -q '.assets[].name'
+   ```
+   The draft must list `Yoke.dmg`, `Yoke_X.Y.Z_aarch64.dmg`, `latest.json`, `Yoke_X.Y.Z_aarch64.app.tar.gz` and its `.sig`, and the uploaded `latest.json` must name version X.Y.Z and that archive. Publishing can't be undone, so a person approves it first; then `gh release edit "v$V" -R yoke-is/yoke --draft=false`. `…/releases/latest/download/latest.json` then serves the new version.
 4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). Whether CI or the local build is the path in use: **unknown** from the repo alone. `AGENTS.md` says releases are cut locally.
 
 **Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, credit accounts). Which of those are live in production: **unknown**. Account deletion is routed in production (`yoke.is/api/account`, 401 without a token) but refuses with 503 until the production Worker has `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`; on 2026-12-14 it had no secrets at all.

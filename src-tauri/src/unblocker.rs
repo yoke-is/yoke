@@ -54,6 +54,10 @@ struct Review {
     cancel_at: u64,
     #[serde(default)]
     retired: Vec<Retired>,
+    /// What the last read of whether work can be handed out said. A read that fails keeps it,
+    /// so a flaky read doesn't change the sweep's evidence and end its backoff.
+    #[serde(default)]
+    assignable: bool,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
     /// saved: generations restart at 0 each launch, so a review loaded at launch has none.
     /// It counts as generation 0 (any Stop since launch supersedes it) and is polled rather
@@ -326,8 +330,15 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let handoff = sweep && port.active() && port.handoff_allowed(p);
-    // A failed read means work can't be handed out this time; the blocked tasks are still reviewed.
-    let assignable = handoff && port.can_assign_work(p).unwrap_or(false);
+    // A failed read keeps the last answer; the blocked tasks are still reviewed.
+    let assignable = handoff
+        && port.can_assign_work(p).unwrap_or_else(|error| {
+            eprintln!(
+                "yoke: couldn't read whether work can be handed out in project {}: {error}",
+                p.id
+            );
+            last.assignable
+        });
     let evidence = if sweep {
         // A sweep is also new when work can be handed out that couldn't before.
         let ready: Vec<&str> = if assignable {
@@ -356,6 +367,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         let review = next.projects.entry(p.id.clone()).or_default();
         review.checked = now;
         review.policy = policy;
+        review.assignable = assignable;
         if blocked.is_empty() && !assignable {
             review.signature = signature;
             review.unchanged = 0;
@@ -389,6 +401,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             cancel_failures: 0,
             cancel_at: 0,
             retired: last.retired.clone(),
+            assignable,
             generation: Some(port.generation()),
             unchanged: if same {
                 last.unchanged.saturating_add(1).min(SWEEP_BACKOFF_STEPS)
@@ -870,6 +883,26 @@ mod tests {
         assert_eq!(port.sent.borrow().len(), 1);
         let text = &port.sent.borrow()[0].1;
         assert!(text.contains("\"id\":\"waiting\""));
+    }
+    #[test]
+    fn a_read_of_whether_work_can_be_handed_out_that_fails_now_and_then_keeps_the_backoff() {
+        let port = blocked_sweep();
+        port.assignment_possible.set(true);
+        let p = project();
+        let mut state = State::default();
+        step(&port, &mut state, &p, 0).unwrap();
+        step(&port, &mut state, &p, 30 * 60_000).unwrap();
+        assert_eq!(port.sent.borrow().len(), 2);
+        // Backing off for an hour: failed reads in between change nothing.
+        for (minute, fails) in [(45, true), (60, false), (75, true)] {
+            port.assignment_fails.set(fails);
+            step(&port, &mut state, &p, minute * 60_000).unwrap();
+            assert_eq!(port.sent.borrow().len(), 2, "minute {minute}");
+        }
+        port.assignment_fails.set(false);
+        step(&port, &mut state, &p, 90 * 60_000).unwrap();
+        assert_eq!(port.sent.borrow().len(), 3, "the backoff's own recheck");
+        assert!(port.sent.borrow()[2].1.contains("Claim atomically"));
     }
     #[test]
     fn unchanged_sweeps_back_off_to_a_bounded_recheck() {

@@ -53,7 +53,7 @@
 .demo-agent-logos .agents .agent { padding: 3px 0; }
 .demo-agent-logos .agent .now { display: none; }
 .demo-agent-logos .agent:first-child .kind { animation: demo-wait 6s steps(1) infinite; }
-@keyframes demo-wait { 0% { color: var(--ok); } 50% { color: var(--warn); } }
+@keyframes demo-wait { 0% { color: var(--ok); } 50% { color: var(--warn-mark); } }
 
 /* Prompt card: the pointer presses 1. Yes, and the card is answered. */
 .demo-prompt-card { --still: -2.8s; }

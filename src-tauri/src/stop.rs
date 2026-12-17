@@ -1151,6 +1151,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_conversation",
     "dm_conversations",
     "dm_read",
+    // Deleting this Mac's copy, and its Undo, send nothing.
+    "dm_forget",
+    "dm_unforget",
     "hands_list",
     "hands_seen",
     "hands_set_done",

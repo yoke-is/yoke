@@ -15,6 +15,7 @@ check() { # name expected actual
 
 rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh "$@" >/dev/null 2>"$tmp/err"; echo $?; }
 said() { grep -q "$1" "$tmp/err" && echo yes || echo no; }
+said_out() { grep -qF -- "$1" "$tmp/out" && echo yes || echo no; }
 
 check "an unknown flag is a usage error" "2 yes" "$(rl --bogus) $(said usage:)"
 check "--test-config without a value is a usage error" "2 yes" "$(rl --test-config) $(said usage:)"
@@ -137,6 +138,13 @@ $staged
 $(steps)
 $(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
+release >/dev/null
+check "the publish steps name the version tauri.conf.json gives" yes "$(said_out "gh release edit v0.1.30 --draft=false")"
+rm -r "$repo/src-tauri/tauri.conf.json"
+release >/dev/null
+check "it prints the publish steps, with the notes it was given and the DMG also as Yoke.dmg" "yes yes yes yes" \
+  "$(said_out "--draft --target BUMP_COMMIT_SHA --title 'Yoke vX.Y.Z' --notes-file $tmp/notes.md") $(said_out "/Yoke.dmg ") $(said_out 'gh release edit vX.Y.Z --draft=false') $([ -e "$repo/src-tauri/target/release/bundle/Yoke.dmg" ] && echo yes)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
 K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0

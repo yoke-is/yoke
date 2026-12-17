@@ -172,7 +172,7 @@ describe("agents panel", () => {
     expect(row(el, "ops").classList.contains("problem")).toBe(false);
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8") + (await import("node:fs")).readFileSync("src/styles.css", "utf8");
     // The toolbar's Concierge mark, the rows and the live view's header share one colour per state.
-    for (const [color, colour] of [["green", "--ok"], ["amber", "--warn"], ["red", "--bad"]]) {
+    for (const [color, colour] of [["green", "--ok"], ["amber", "--warn-mark"], ["red", "--bad"]]) {
       expect(css).toContain(`.agent.mark-${color} .kind, .live-name.mark-${color} .kind, .app-bar .concierge-mark.mark-${color} .kind { color: var(${colour}); }`);
     }
     expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
@@ -640,6 +640,21 @@ describe("agents panel", () => {
     click([...row(agentsPanel(p as never), "app").querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent === "Retire")!);
     expect(row(agentsPanel({ ...p, id: "q" } as never), "app").querySelector(".ask-del")).toBeNull();
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
+  });
+
+  it("shows a front desk that left the swarm as unavailable, not as the working choice", async () => {
+    const { agents } = await import("../agents");
+    const picker = async () => (await panel()).querySelector<HTMLSelectElement>("select[aria-label='Front desk']")!;
+    agents.frontDesks = { p: "app" };
+    let shown = await picker();
+    expect(shown.selectedOptions[0].textContent).toBe("app");
+    expect(shown.selectedOptions[0].disabled).toBe(false);
+    agents.frontDesks = { p: "gone" };
+    shown = await picker();
+    expect(shown.value).toBe("gone");
+    expect(shown.selectedOptions[0].textContent).toBe("gone is unavailable");
+    expect(shown.selectedOptions[0].disabled).toBe(true);
+    expect([...shown.options].some((o) => o.textContent === "gone")).toBe(false);
   });
 });
 
