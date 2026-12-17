@@ -63,7 +63,7 @@
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
-//                       dialog also needs relay=up, and update=none keeps the update toast away
+//                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -120,7 +120,8 @@
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
 //   unreachable         remote hosts are unreachable
-//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   update=ready|error  an update is ready (its prompt opens a second after load), or the
+//                       check fails; default: none is offered, so no prompt covers a shot
 //   updated             the page reloaded after an update (the mock sets it)
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
@@ -328,7 +329,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
-// Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
+// Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
 const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
@@ -1787,7 +1788,7 @@ mockIPC(async (cmd, args) => {
     }
     case "update_schedule":
       // Stands in for the backend's first background check.
-      if (!updated && autoUpdate() && (params.get("update") ?? "ready") === "ready")
+      if (!updated && autoUpdate() && params.get("update") === "ready")
         setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
@@ -1827,7 +1828,7 @@ mockIPC(async (cmd, args) => {
     case "update_check": {
       updateChecks.push(new Date().toISOString());
       await new Promise((r) => setTimeout(r, 1000));
-      const mode = params.get("update") ?? "ready";
+      const mode = params.get("update") ?? "none";
       if (updated || mode === "none") return { kind: "up-to-date" };
       if (mode === "error") return { kind: "error", message: "could not reach the release server" };
       return { kind: "ready", version: "0.2.0" };
