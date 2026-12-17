@@ -6,7 +6,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { cardLines, cardMovedAt, cardTurns, encodeCardChat, movedMessage, unmovedTurns } from "../cardChatLogic";
+import { cardLines, cardMovedAt, cardTurns, encodeCardChat, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
@@ -15,9 +15,10 @@ import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
 
-/** `approved` runs once Approve has recorded the approval, even if the card was closed by then. */
+/** `approved` runs once Approve has recorded the approval, even if the card was closed by then.
+ *  `card` is set on a question asked inside another card's conversation: it opens that one. */
 export type CardSource =
-  | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void }
+  | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void; card?: CardChat }
   | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void };
 
 let open: CardSource | null = null;
@@ -45,16 +46,22 @@ const projectOf = (source: CardSource) => (source.kind === "ask" ? source.item.p
 
 /** Which card a conversation belongs to: the same question or task opens the same one again. */
 export function cardKey(source: CardSource): string {
+  if (source.kind === "ask" && source.card) return source.card.card;
   return source.kind === "ask" ? `ask:${source.item.project}:${source.item.key}` : `task:${source.news.project}:${source.news.id}`;
 }
 
 function cardAbout(source: CardSource): string {
+  if (source.kind === "ask" && source.card) return source.card.about;
   return source.kind === "ask"
     ? `${source.item.who} asks: ${firstLine(source.item.text, 400)}`
     : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
 }
 
-const cardTitle = (source: CardSource) => (source.kind === "ask" ? `${source.item.who}'s question` : source.news.title);
+const cardTitle = (source: CardSource) => (source.kind === "ask" ? (source.card ? source.card.about : `${source.item.who}'s question`) : source.news.title);
+const inOtherCard = (source: CardSource) => source.kind === "ask" && !!source.card;
+
+/** Cards whose conversation is on its way to the main chat: closing and reopening one can't post it twice. */
+const moving = new Set<string>();
 
 export function openInboxCard(source: CardSource) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -65,6 +72,7 @@ export function openInboxCard(source: CardSource) {
   shown = null;
   drawn = "";
   const at = ++opening;
+  if (source.kind === "ask" && source.card) startTalk(source);
   if (source.kind === "task") {
     // Its own blockers aren't loaded here; the Unblock note is what says what the person can do.
     void call<BeadDetail>("bead_show", { id: source.news.project, bead: source.news.id })
@@ -173,14 +181,15 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   const p = project(projectOf(source));
   if (!p || !talk || talk.sending) return false;
   const key = cardKey(source);
-  const lines = cardLines(unmovedTurns(threadTurns(p.id), key));
-  if (!lines.length) return false;
+  const lines = unmovedLines(threadTurns(p.id), key);
+  if (!lines.length || moving.has(key)) return false;
   const at = opening;
   const t = talk;
   t.sending = true;
   t.problem = "";
+  moving.add(key);
   render();
-  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: true }));
+  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: true })).finally(() => moving.delete(key));
   t.sending = false;
   if (!ok) {
     t.problem = chat.sendError.get(p.id) ?? "It wasn't posted to the main chat. Try again.";
@@ -227,10 +236,11 @@ function drawTalk(source: CardSource) {
   const key = cardKey(source);
   const lines = cardLines(cardTurns(turns, key));
   const moved = cardMovedAt(turns, key) !== null;
-  const unmoved = unmovedTurns(turns, key).length > 0;
+  const unmoved = unmovedLines(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
   const lead = p ? chiefLabel(p) : "the project lead";
-  const sig = JSON.stringify([lines, moved, unmoved, waiting, talk.sending, talk.problem, lead]);
+  const inFlight = moving.has(key);
+  const sig = JSON.stringify([lines, moved, unmoved, waiting, talk.sending, talk.problem, lead, inFlight]);
   const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
   button_.disabled = talk.sending;
   if (sig === talk.drawn) return;
@@ -244,8 +254,9 @@ function drawTalk(source: CardSource) {
   list.scrollTop = list.scrollHeight;
   const foot = talk.el.querySelector(".card-chat-foot")!;
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
-    disabled: !unmoved || talk.sending,
-    title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    // While the lead is still answering, a move would leave the answer behind.
+    disabled: !unmoved || waiting || talk.sending || inFlight,
+    title: waiting ? `Waiting for ${lead} to answer first` : moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
@@ -293,18 +304,21 @@ export function inboxCardOverlay(): HTMLElement | null {
   const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk]);
   if (key !== drawn) {
     drawn = key;
-    const approveButton = card?.approve && !done
+    // A question asked inside a card's conversation is answered there, not with Approve.
+    const approveButton = card?.approve && !done && !inOtherCard(source)
       ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
     // Discuss opens the conversation in the card; once it is open, the item's place in the chat
     // or on the Board is a press away.
-    const discuss = talk
+    const discuss = inOtherCard(source)
+      ? null
+      : talk
       ? button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); })
       : button("Discuss", () => startTalk(source));
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.
     const hadFocus = shown.contains(document.activeElement);
     queueMicrotask(() => {
-      if (hadFocus && shown?.isConnected && !shown.contains(document.activeElement)) (approveButton && !approveButton.disabled ? approveButton : discuss).focus({ preventScroll: true });
+      if (hadFocus && shown?.isConnected && !shown.contains(document.activeElement)) (approveButton && !approveButton.disabled ? approveButton : discuss ?? talk?.box)?.focus({ preventScroll: true });
     });
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),

@@ -349,7 +349,7 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toEqual([]);
 });
 
-it("a question the lead asks inside an Inbox card is answered there, not listed again", async () => {
+it("a question the lead asks inside an Inbox card stays listed and opens that card's conversation", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { inboxView } = await import("./inboxView");
   const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
@@ -358,7 +358,17 @@ it("a question the lead asks inside an Inbox card is answered there, not listed 
     { type: "sent", id: "c1", at: 40, text: "What would deploying now break?", to: "p", label: "AD", context },
     { type: "reply", id: "c1", at: 50, file: "h", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nNothing; shall I go ahead?` },
   ]]]);
-  const answer = sections(inboxView())["Needs your answer"];
+  const el = inboxView();
+  const answer = sections(el)["Needs your answer"];
+  // The person's own message in the card came after the card's question, so only the lead's is left.
   expect(answer).toHaveLength(1);
-  expect(answer[0]).toContain("Deploy now?");
+  expect(answer[0]).toContain("shall I go ahead?");
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Needs your answer'] .inbox-item")].find((b) => b.textContent?.includes("shall I go ahead?"))!;
+  row.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  // Not a jump to the main chat, which doesn't show it.
+  source.discuss();
+  expect(showAnswerInChat).not.toHaveBeenCalled();
+  expect(showInChat).not.toHaveBeenCalled();
 });

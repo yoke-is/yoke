@@ -247,6 +247,43 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   closeInboxCard();
 });
 
+it("a question asked inside a card's conversation opens that conversation, answered there rather than with Approve", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const about = { card: "ask:p:q7", about: "vale asks: Shall I merge now?" };
+  const context = encodeCardChat(about);
+  chat.threadTurns.mockReturnValue([
+    { id: "c1", at: 2, text: "What breaks?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
+      replies: [{ at: 3, text: "Nothing. Shall I go ahead?\nRecommendation: go ahead.", isFinal: true, key: "c1#0" }] },
+  ]);
+  const item = { project: "p", projectName: "Yoke", key: "c1", at: 3, who: "AD", text: "Nothing. Shall I go ahead?\nRecommendation: go ahead." };
+  openInboxCard({ kind: "ask", item, card: about, discuss: vi.fn() });
+  const el = inboxCardOverlay()!;
+  expect(el.querySelector(".card-chat textarea")).not.toBeNull();
+  expect([...el.querySelectorAll(".card-chat-line")].map((l) => l.textContent)).toEqual(["DanaWhat breaks?", "ADNothing. Shall I go ahead?\nRecommendation: go ahead."]);
+  expect([...el.querySelectorAll(".inbox-card-actions button")]).toEqual([]);
+  const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
+  box.value = "Yes, go ahead.";
+  el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  expect(chat.sendToLead.mock.calls[0][2]).toBe(context);
+  closeInboxCard();
+});
+
+it("Take it to the main chat waits while the lead is still answering", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  chat.threadTurns.mockReturnValue([
+    { id: "c1", at: 2, text: "Why?", to: "p", label: "AD", answered: false, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q9", about: "x" }), replies: [] },
+  ]);
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q9", at: 1, who: "vale", text: "Merge?" }, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  const move = buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!;
+  expect(move.disabled).toBe(true);
+  expect(move.title).toBe("Waiting for AD to answer first");
+  closeInboxCard();
+});
+
 it("a move that finishes after its card was closed doesn't pull the person into the chat; one that fails says so", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");

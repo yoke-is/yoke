@@ -19,7 +19,7 @@ import { unreadDms, type DmInboxItem } from "../dmLogic";
 import { handsCount, handsSection, handsTaskIds } from "./hands";
 import { needsYouTasks } from "./needsYouTasks";
 import { openInboxCard } from "./inboxCard";
-import { withoutCardOnly } from "../cardChatLogic";
+import { decodeCardChat, type CardChat } from "../cardChatLogic";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -76,11 +76,9 @@ export function currentInbox(now = Date.now()): Inbox {
     Math.floor(now / 3_600_000),
   ]);
   if (memo?.from === from) return memo.inbox;
-  // What was said inside an Inbox card is answered there, not listed again here.
-  const main = new Map([...threads].map(([id, events]) => [id, withoutCardOnly(events)]));
-  const listed = inboxOf(projects, main, chat.viewer, who, read);
+  const listed = inboxOf(projects, threads, chat.viewer, who, read);
   const inbox = withMentionMarks(listed, own.map((p, i) => {
-    const turns = turnsOf([...(main.get(p.id) ?? [])]);
+    const turns = turnsOf([...(threads.get(p.id) ?? [])]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
     return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now) };
   }));
@@ -303,6 +301,13 @@ function open(item: InboxItem, answer: boolean) {
   else showInChat(item.project, item.key);
 }
 
+/** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
+function cardOf(item: InboxItem): CardChat | null {
+  const e = savedThread(item.project)?.find((x) => x.type === "sent" && x.id === item.key);
+  const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
+  return c && !c.moved ? c : null;
+}
+
 function ago(at: number, now: number): string {
   const m = Math.floor((now - at) / 60_000);
   if (m < 1) return "just now";
@@ -325,7 +330,13 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-          ], () => (answer ? openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) }) : open(i, false)), i.mention ? "inbox-item mentioned" : "inbox-item");
+          ], () => {
+            // Said inside an Inbox card: it is answered there, as the main chat doesn't show it.
+            const card = cardOf(i);
+            if (card) openInboxCard({ kind: "ask", item: i, card, discuss: () => {} });
+            else if (answer) openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) });
+            else open(i, false);
+          }, i.mention ? "inbox-item mentioned" : "inbox-item");
           row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))

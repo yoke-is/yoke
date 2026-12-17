@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cardLines, cardMovedAt, cardTurns, decodeCardChat, encodeCardChat, inCardOnly, movedMessage, unmovedTurns, withoutCardOnly } from "./cardChatLogic";
-import type { ChatEvent, Turn } from "./thread";
+import { cardLines, cardMovedAt, cardTurns, decodeCardChat, encodeCardChat, inCardOnly, movedMessage, unmovedLines } from "./cardChatLogic";
+import type { Turn } from "./thread";
 
 const host = { role: "host" as const, name: "Dana" };
 const turn = (id: string, text: string, context?: string, replies: Turn["replies"] = []): Turn =>
@@ -43,37 +43,34 @@ describe("card conversation", () => {
     expect(cardMovedAt([...turns, moved], "task:p1:t2")).toBeNull();
   });
 
-  it("moves only what was said since the last move", () => {
+  it("moves only what was said since the last move, a late answer to an earlier message included", () => {
     const moved = { ...turn("mv", "Taking…", encodeCardChat({ card: "ask:p1:m1", about: "Otter asks", moved: true })), at: 5 };
-    expect(unmovedTurns(turns, "ask:p1:m1").map((t) => t.id)).toEqual(["c1"]);
-    expect(unmovedTurns([...turns, moved], "ask:p1:m1")).toEqual([]);
+    const keys = (t: Turn[]) => unmovedLines(t, "ask:p1:m1").map((l) => l.key);
+    expect(keys(turns)).toEqual(["c1", "c1#1"]);
+    expect(keys([...turns, moved])).toEqual([]);
     const later = { ...turn("c2", "one more thing", ctx), at: 6 };
-    expect(unmovedTurns([...turns, moved, later], "ask:p1:m1").map((t) => t.id)).toEqual(["c2"]);
+    expect(keys([...turns, moved, later])).toEqual(["c2"]);
+    // The lead answered c1 again after the move: that answer goes with the next one.
+    const answeredLate = { ...turns[1], replies: [...turns[1].replies, reply("c1#2", "Also, QA signed off.", { at: 7 })] };
+    expect(keys([turns[0], answeredLate, moved])).toEqual(["c1#2"]);
     // The card still lists all of it.
     expect(cardTurns([...turns, moved, later], "ask:p1:m1").map((t) => t.id)).toEqual(["c1", "c2"]);
   });
 
-  it("leaves a card's messages and their replies out of a thread's events", () => {
-    const events = [
-      { type: "sent", id: "a", at: 1, text: "hi", to: "p1", label: "AD" },
-      { type: "sent", id: "c", at: 2, text: "why?", to: "p1", label: "AD", context: ctx },
-      { type: "reply", id: "c", at: 3, file: "c.md", seq: null, is_final: true, text: "Because?" },
-      { type: "reply", id: "a", at: 4, file: "a.md", seq: null, is_final: true, text: "hello" },
-    ] as ChatEvent[];
-    expect(withoutCardOnly(events).map((e) => `${e.type}:${e.id}`)).toEqual(["sent:a", "reply:a"]);
-  });
-
-  it("shortens a long quote without splitting a character", () => {
-    const long = movedMessage("T", [{ key: "k", who: "Dana", text: "😀".repeat(7000), reply: false }]);
-    expect(long.endsWith("\n\n[Quote shortened]")).toBe(true);
+  it("shortens a long quote to its cap without splitting a character", () => {
+    const long = movedMessage("T", [{ key: "k", at: 1, who: "Dana", text: "😀".repeat(7000), reply: false }]);
+    const quote = long.slice(long.indexOf("\n\n") + 2);
+    expect(quote.endsWith("\n\n[Quote shortened]")).toBe(true);
+    expect(quote.length).toBeLessThanOrEqual(6000);
     expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(long).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   it("lists only that card's messages, with their final replies", () => {
     const lines = cardLines(cardTurns(turns, "ask:p1:m1"));
     expect(lines).toEqual([
-      { key: "c1", who: "Dana", text: "why now?", reply: false },
-      { key: "c1#1", who: "Concierge", text: "Because the release is Friday.", reply: true },
+      { key: "c1", at: 1, who: "Dana", text: "why now?", reply: false },
+      { key: "c1#1", at: 2, who: "Concierge", text: "Because the release is Friday.", reply: true },
     ]);
     expect(movedMessage("Ship it?", lines)).toBe("Taking our discussion of “Ship it?” to the main chat.\n\n**Dana:** why now?\n\n**Concierge:** Because the release is Friday.");
   });
