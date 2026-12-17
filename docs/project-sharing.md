@@ -41,3 +41,5 @@ The other route is a dev build beside the installed app, in the same user (see [
 `two_macs_that_host_join_each_others_projects_through_a_live_relay` (`src-tauri/src/guest.rs`, ignored by default) runs two people as two processes, each with a fresh home folder, data folder and sign-in, through a relay you start. Each hosts a project and joins the other's with the app's own code, and a stand-in swarm answers. It opens no window, so agents can run it. The comment above it has the commands.
 
 Not yet seen working: signing in as the invited person live in this setup, which instance gets the Stop key, and whether one instance's Stop leaves the other running.
+
+The decisions that code and tests cite as `(D9)` and the like are in [multiplayer-decisions.md](multiplayer-decisions.md).
