@@ -217,9 +217,12 @@ impl Rooms {
             _ => None,
         };
         let (start, close) = saved(&self.dir, projects, &self.relay);
-        let entries = std::fs::read_dir(self.dir.join("item-rooms"));
-        let halted = self.halted.load(Ordering::SeqCst);
-        for e in entries.into_iter().flatten().flatten().filter(|_| !halted) {
+        // While stopped this waits for Resume, which runs it again.
+        let entries = match self.halted.load(Ordering::SeqCst) {
+            true => None,
+            false => std::fs::read_dir(self.dir.join("item-rooms")).ok(),
+        };
+        for e in entries.into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Some(project) = name.strip_suffix(".json").map(str::to_string) else {
                 continue;

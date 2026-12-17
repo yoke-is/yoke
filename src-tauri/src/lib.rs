@@ -5246,11 +5246,14 @@ async fn item_share_revoke(
             Some((room, api)) => shares.revoke(&id, &target, &room, &api),
             None => Ok(()),
         };
-        let current = match current? {
+        let current = current.and_then(|current| match current {
             Some((room, api)) => shares.revoke(&id, &target, &room, &api),
             None => Ok(()),
-        };
-        current.and(earlier)
+        });
+        match (current, earlier) {
+            (Err(a), Err(b)) if a != b => Err(format!("{a} {b}")),
+            (current, earlier) => current.and(earlier),
+        }
     })
     .await
 }
