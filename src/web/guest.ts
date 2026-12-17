@@ -173,7 +173,11 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
-    if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) return;
+    if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
+      // An ack this tab already has, from storage, can still be the last one a recovery waited for.
+      if (f.type === 'ack' && await this.save()) this.settle();
+      return;
+    }
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
     if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     if (f.type === 'presence') {
@@ -208,7 +212,7 @@ export class GuestRoom {
     this.hearHost(); this.env.changed();
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
-   * queued message reached the relay. */
+   * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
   private settle() {
     if (this.recovered && !this.stopped && !this.waiting() && !(this.record.outbox ?? []).some(p => !p.ack)) this.env.joined?.(this);
   }
