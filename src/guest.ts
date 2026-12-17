@@ -100,6 +100,8 @@ export async function takeJoinLink() {
     log("refused, this Yoke is already a guest");
     if (!parsed) {
       otherLink = null;
+      leavingFor = false;
+      render();
       return toast(`You're still in ${joinedName()}. Leave it to join another project.`);
     }
     // Kept for after the Leave, so the person doesn't have to find the link again. The name is the
