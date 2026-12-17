@@ -354,12 +354,8 @@ impl Threads {
         let marker = format!("<!-- yoke:helper-reply {} -->", completion.reply_id);
         let answer = raw.as_ref().ok().and_then(|replies| {
             let reply = replies.iter().find(|reply| reply.is_final)?;
-            let (header, body) = reply.text.split_once('\n')?;
-            if header.trim_end_matches('\r') != marker {
-                return None;
-            }
-            let text = crate::reply_review::without_attention_markers(body);
-            (!text.trim().is_empty()).then(|| (reply.file.clone(), body.to_string()))
+            let body = helper_body(&reply.text, &marker)?;
+            Some((reply.file.clone(), body.to_string()))
         });
         let fresh = {
             let _route = lock_route(b, id)?;
@@ -421,6 +417,19 @@ impl Threads {
     }
 }
 
+/// The answer below a helper's reply line, when the file opens with the line for this dispatch
+/// and has something under it. An editor's byte order mark or blank lines before the line are
+/// skipped.
+fn helper_body<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let (header, body) = text.split_once('\n')?;
+    if header.trim_end_matches('\r') != marker {
+        return None;
+    }
+    let text = crate::reply_review::without_attention_markers(body);
+    (!text.trim().is_empty()).then_some(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +448,27 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_helper_answer_is_read_after_a_byte_order_mark_or_blank_lines() {
+        let marker = "<!-- yoke:helper-reply R1 -->";
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 -->\nDone.", marker),
+            Some("Done.")
+        );
+        assert_eq!(
+            helper_body("\u{feff}\n  <!-- yoke:helper-reply R1 -->\r\nDone.", marker),
+            Some("Done.")
+        );
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R2 -->\nReplayed.", marker),
+            None
+        );
+        assert_eq!(helper_body("Done without the line.", marker), None);
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 -->\n  ", marker),
+            None
+        );
+    }
     #[test]
     fn simulated_pickup_is_under_ten_seconds_with_forty_lead_reports_pending() {
         let r = rig();
