@@ -1548,9 +1548,6 @@ mod tests {
         acks_wanted: usize,
     ) -> Vec<Frame> {
         let (tcp, _) = l.accept().unwrap();
-        // An ack that never comes fails the test instead of hanging it.
-        tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(120);
         let mut ws = tungstenite::accept(tcp).unwrap();
         let auth: serde_json::Value =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
@@ -1570,6 +1567,11 @@ mod tests {
                 .unwrap();
         }
         ws.flush().unwrap();
+        // An ack that never comes fails the test instead of hanging it.
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
             match ws.read() {
