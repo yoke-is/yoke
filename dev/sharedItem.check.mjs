@@ -92,7 +92,7 @@ async function pressPost(page, draft) {
 
 async function assertDestination(page, room, item) {
   const target = new URLSearchParams({ room, kind: item.kind, id: item.id });
-  const mac = page.getByRole("link", { name: "Open in Yoke for Mac" });
+  const mac = page.getByRole("link", { name: "Open in app" });
   await mac.waitFor();
   assert.equal(await mac.getAttribute("href"), "yoke://shared-item?" + target);
   const web = page.getByRole("link", { name: "Open in browser" });
@@ -125,13 +125,22 @@ try {
   assert.equal(shell.headers()["referrer-policy"], "no-referrer");
   assert.ok(!(await shell.text()).includes(publicItem.text), "initial HTML has no decrypted item");
   await anonymous.getByText(publicItem.text, { exact: true }).waitFor();
-  assert.equal(await anonymous.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
+  // Yoke for Mac decides whether the reader may open it, so the app button needs no sign-in here.
+  const openApp = anonymous.getByRole("link", { name: "Open in app" });
+  assert.equal(await openApp.getAttribute("href"), "yoke://shared-item?" + new URLSearchParams({ room, kind: publicItem.kind, id: publicItem.id }));
+  assert.ok(await openApp.evaluate((a) => a.closest("header") !== null && !!(a.closest("header").compareDocumentPosition(document.querySelector("article")) & Node.DOCUMENT_POSITION_FOLLOWING)), "Open in app sits at the top, above the message");
   assert.equal(await anonymous.locator("strong").filter({ hasText: "Literal text." }).count(), 0);
   assert.equal(await anonymous.getByText(privateItem.text).count(), 0);
   assert.ok(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits the phone width");
   const directory = process.env.YOKE_SCREENSHOTS || join(tmpdir(), "yoke-shared-item-check");
   await mkdir(directory, { recursive: true });
   await anonymous.screenshot({ path: join(directory, "public.png") });
+  // On a wider screen Open in app sits at the top right, beside the title.
+  await anonymous.setViewportSize({ width: 1100, height: 700 });
+  const [title, button] = await Promise.all([anonymous.locator("h1").boundingBox(), openApp.boundingBox()]);
+  assert.ok(button.x > title.x + title.width - 1 && button.y < title.y + title.height, "Open in app is to the right of the title, on its line");
+  await anonymous.screenshot({ path: join(directory, "public-desktop.png") });
+  await anonymous.setViewportSize({ width: 390, height: 820 });
 
   const signedOut = await pressPost(anonymous, "Count me in");
   await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
@@ -171,12 +180,15 @@ try {
   await assertDestination(memberPage, room, privateItem);
   await memberPage.screenshot({ path: join(directory, "members.png") });
 
-  const publicMember = await (await browserAs(browser, browserGuest)).newPage();
-  await publicMember.goto(publicShare.url.href);
-  await signIn(publicMember, "Open in project");
-  await assertDestination(publicMember, room, updated);
-  assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
-  assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+  // With a browser app, a reader who isn't signed in reaches it by signing in from Open in browser.
+  if (await anonymous.locator("main").getAttribute("data-web-app")) {
+    const publicMember = await (await browserAs(browser, browserGuest)).newPage();
+    await publicMember.goto(publicShare.url.href);
+    await signIn(publicMember, "Open in browser");
+    await assertDestination(publicMember, room, updated);
+    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
+    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+  }
 
   // A member who typed before signing in keeps the draft, read-only, with where to post it.
   const draftMember = await (await browserAs(browser, browserGuest)).newPage();
@@ -205,7 +217,7 @@ try {
   await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
-  assert.equal(await outsider.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
+  assert.equal(await outsider.getByRole("link", { name: "Open in app" }).count(), 0);
   const notMember = await pressPost(outsider, "Can I help?");
   await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
   assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
@@ -216,7 +228,7 @@ try {
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
   await anonymous.reload();
   await anonymous.getByText(older.text).waitFor();
-  assert.equal(await anonymous.getByRole("link", { name: "Open in project" }).count(), 0);
+  assert.equal(await anonymous.getByRole("link", { name: "Open in app" }).count(), 0);
 
   await request(publicShare.path, 204, { method: "DELETE", token: host });
   await request(publicShare.path, 404);

@@ -67,11 +67,25 @@ async function readItem(key, token) {
   else offerReply(key, !!token);
   const target = itemTarget(item);
   if (!target) return;
+  if (token && member !== true) {
+    status.textContent = 'Sign in with a project member account to open this item in Yoke.';
+    return;
+  }
+  // Yoke for Mac is signed in already and opens the item only in a project it has, so a reader who
+  // isn't signed in here goes straight to it too.
+  offerApp(target);
   if (member === true) {
     if (main.dataset.webApp) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
-    linkTo('yoke://shared-item?' + target, 'Open in Yoke for Mac', false);
-  } else if (!token) offerSignIn(key, false);
-  else status.textContent = 'Sign in with a project member account to open this item in Yoke.';
+  } else if (main.dataset.webApp) offerSignIn(key, false);
+}
+
+function offerApp(target) {
+  const link = linkTo('yoke://shared-item?' + target, 'Open in app', false);
+  link.className = 'primary';
+  link.title = 'Open this item in Yoke for Mac';
+  link.addEventListener('click', () => {
+    status.textContent = 'Opening Yoke for Mac. If nothing opens, install Yoke from yoke.is.';
+  });
 }
 
 let signIn = null;
@@ -101,7 +115,7 @@ function signInHref(key) {
 }
 
 function offerSignIn(key, required) {
-  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in project');
+  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in browser');
   link.dataset.signIn = '';
   if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
   else link.addEventListener('click', () => {
@@ -132,7 +146,7 @@ function offerReply(key, signedIn) {
     post.type = 'button';
     post.textContent = 'Post';
     reply.append(box, post);
-    actions.before(reply);
+    content.after(reply);
   }
   reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
 }
