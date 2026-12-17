@@ -263,7 +263,8 @@ impl Redeem for RelayRedeem {
                     // An older room that still checks the host's Clerk organization, or an
                     // account Clerk has locked: either way, a new share is what the host can do.
                     (403, "not_member") => NOT_LET_IN.into(),
-                    (403, "removed") => "The host removed you from this project. Ask them for a new invite.".into(),
+                    // From a relay older than the one that lets a removed person back in on a reusable link.
+                    (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),

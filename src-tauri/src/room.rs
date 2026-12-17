@@ -26,6 +26,8 @@ pub const ROOM_GONE: &str = "the relay no longer has this room";
 pub const HOST: &str = "host";
 /// The `from` of frames the relay writes itself.
 pub const RELAY: &str = "relay";
+/// A reply posted on a shared item's page, which the relay passes on from whoever it signed in.
+const SHARE_REPLY: &str = "share-reply";
 /// Messages remembered for dedupe; a guest resends only its unacked few.
 const DONE_MAX: usize = 1000;
 
@@ -75,9 +77,13 @@ pub struct Frame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<bool>,
     /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
-    /// relay keeps them removed, and never admits them, until the host's Admit.
+    /// relay keeps that mark until the host's app admits them; it lets them in meanwhile only
+    /// through a reusable link (`admitted`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returning: Option<bool>,
+    /// A relay `member` frame: the id of the invite or link they redeemed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
 }
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
@@ -1011,8 +1017,10 @@ impl HostRoom {
     }
 
     /// The first frame on a new socket: the host's Clerk access token and the last `seq` handled.
+    /// `shareReplies` tells the relay this app posts replies from shared item pages, so it takes them.
     pub fn auth(&self, token: &str) -> String {
-        serde_json::json!({"type": "auth", "token": token, "since": self.room.last_seq}).to_string()
+        serde_json::json!({"type": "auth", "token": token, "since": self.room.last_seq, "shareReplies": true})
+            .to_string()
     }
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
@@ -1212,6 +1220,9 @@ impl HostRoom {
                     members,
                 )
             }
+            SHARE_REPLY if from != HOST && from != RELAY && !from.is_empty() => {
+                self.on_share_reply(from, f.body.as_deref().unwrap_or(""), sous, members)
+            }
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
                     self.left(id);
@@ -1223,10 +1234,39 @@ impl HostRoom {
                 (Some(id), Some(_))
                     if f.returning == Some(true) || self.room.returned.iter().any(|r| r == id) =>
                 {
-                    if let Err(e) = self.refresh(members) {
-                        eprintln!("yoke: checking whether a removed member is back: {e}");
+                    let list = match members.list() {
+                        Ok(list) => list,
+                        Err(e) => {
+                            eprintln!("yoke: checking whether a removed member is back: {e}");
+                            return Vec::new();
+                        }
+                    };
+                    // Back through a reusable link the host still holds for their role: let in, as
+                    // anyone who opens it is. The frame names that link and says the relay let them
+                    // in, and the list read now confirms they're back and in. A single-use invite
+                    // names no link of the host's, so it always waits for the host's Admit.
+                    let by_link = f.returning == Some(true)
+                        && f.admitted == Some(true)
+                        && list.iter().any(|m| {
+                            m.id == *id
+                                && m.returning
+                                && m.admitted
+                                && f.invite.as_deref().is_some_and(|i| {
+                                    self.room
+                                        .links
+                                        .iter()
+                                        .any(|l| l.id == i && l.role == m.role)
+                                })
+                        });
+                    self.merge(list);
+                    if !by_link || !self.room.returned.iter().any(|r| r == id) {
+                        return Vec::new();
                     }
-                    Vec::new()
+                    let (frames, done) = self.admit(id, sous, members);
+                    if let Err(e) = done {
+                        eprintln!("yoke: letting in a removed member back through a link: {e}");
+                    }
+                    frames
                 }
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
@@ -1282,6 +1322,85 @@ impl HostRoom {
                 Some(told.into_iter().collect())
             }
         }
+    }
+
+    /// A reply posted on the page of one of this Mac's shared items. It is sealed with that link's
+    /// key, not the room's, so it goes into the chat only once it opens with the key of a live link
+    /// in this room, from the person the relay signed in: the host as the host, a member as their
+    /// own Send would, Hold and Admit included. The page has no socket to read an answer on, so none
+    /// is sent; a repeat of one already taken is dropped.
+    fn on_share_reply(
+        &mut self,
+        from: &str,
+        body: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        #[derive(Deserialize)]
+        struct Posted {
+            share: String,
+            id: String,
+            sealed: String,
+        }
+        let valid = |id: &str| {
+            (16..=32).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        let Some(posted) = serde_json::from_str::<Posted>(body)
+            .ok()
+            .filter(|p| valid(&p.id))
+        else {
+            eprintln!("yoke: a reply from a shared item page wasn't one");
+            return Vec::new();
+        };
+        let Some((target, text)) = crate::item_shares::open_reply(
+            &self.store_dir,
+            &self.room.room,
+            &posted.share,
+            &posted.sealed,
+        ) else {
+            eprintln!("yoke: a reply from a shared item page didn't open with a live link's key");
+            return Vec::new();
+        };
+        // Apart from the ids of the person's own Sends from their Yoke.
+        let id = format!("share-reply-{}", posted.id);
+        let taken = |h: &Self| {
+            h.room.done.iter().any(|d| d.member == from && d.id == id)
+                || h.room.held.iter().any(|h| h.member == from && h.id == id)
+        };
+        if taken(self) {
+            return Vec::new();
+        }
+        let context = target.reply_context();
+        if self.me.as_deref() == Some(from) {
+            let author = Author {
+                name: sous.host_name(),
+                ..Author::default()
+            };
+            match sous.send(&text, Some(&context), &author) {
+                Ok(Event::Sent { id: message, .. }) => {
+                    self.finish(from, &id, Ack::Sent { message });
+                }
+                Ok(_) => eprintln!("yoke: posting the host's reply from a shared item page: unexpected thread event"),
+                Err(e) => eprintln!("yoke: posting the host's reply from a shared item page: {e}"),
+            }
+            return Vec::new();
+        }
+        let msg = GuestSend {
+            text,
+            context: Some(context),
+            canvas: None,
+            cook: None,
+            _id: None,
+            _to: None,
+            _role: None,
+            _author: None,
+        };
+        // Only what was kept matters: an answer's frame would reach nobody waiting for it.
+        self.take_send(from, &id, msg, sous, members);
+        Vec::new()
     }
 
     fn on_send(
@@ -1381,6 +1500,19 @@ impl HostRoom {
                 )]
             }
         };
+        self.take_send(member, &id, msg, sous, members)
+    }
+
+    /// A member's message, opened: to the agents now, or held for Admit or the host's Hold.
+    fn take_send(
+        &mut self,
+        member: &str,
+        id: &str,
+        msg: GuestSend,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        let id = id.to_string();
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -2343,7 +2475,7 @@ impl HostRoom {
     }
 
     /// The relay says someone the host removed redeemed an invite since: they show again, and
-    /// wait for the host's own Admit.
+    /// wait for the host's own Admit, unless a reusable link let them in (see `on_frame`).
     fn came_back(&mut self, id: &str) {
         self.room.revoked.retain(|r| r != id);
         // A removal whose answer was lost left them admitted here: they wait like the rest.
@@ -3890,6 +4022,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
+        /// The context each `send` got, in order.
+        pub contexts: RefCell<Vec<Option<String>>>,
         /// What `send_to` got: the agent, the text and who sent it.
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
@@ -3965,10 +4099,16 @@ pub(crate) mod tests {
                 author: author.clone(),
             })
         }
-        fn send(&self, text: &str, _: Option<&str>, author: &Author) -> Result<Event, String> {
+        fn send(
+            &self,
+            text: &str,
+            context: Option<&str>,
+            author: &Author,
+        ) -> Result<Event, String> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(e);
             }
+            self.contexts.borrow_mut().push(context.map(str::to_string));
             let n = self.sent.borrow().len();
             self.sent.borrow_mut().push((text.into(), author.clone()));
             Ok(Event::Sent {
@@ -4781,6 +4921,185 @@ pub(crate) mod tests {
         h.library_unicast = true;
         assert_eq!(h.key.epoch(), 1);
         (h, first)
+    }
+
+    /// A reply posted on the page of the live link `share`, as the relay passes it on from `from`.
+    fn share_reply(seq: u64, from: &str, share: &str, id: &str, key: &[u8], text: &str) -> Frame {
+        let sealed = crate::item_shares::seal_reply(key, &serde_json::json!({ "text": text }));
+        Frame {
+            v: 1,
+            seq: Some(seq),
+            from: Some(from.into()),
+            kind: SHARE_REPLY.into(),
+            body: Some(
+                serde_json::json!({ "share": share, "id": id, "sealed": sealed }).to_string(),
+            ),
+            ..Frame::default()
+        }
+    }
+
+    fn shared_task(dir: &Path, share: &str) -> Vec<u8> {
+        crate::item_shares::live_link(
+            dir,
+            "r1",
+            share,
+            crate::item_shares::Target {
+                kind: crate::item_shares::Kind::Task,
+                id: "demo-1".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn the_host_tells_the_relay_it_posts_replies_from_shared_item_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth: serde_json::Value =
+            serde_json::from_str(&host_room(dir.path()).auth("tok")).unwrap();
+        assert_eq!(auth["shareReplies"], true);
+        assert_eq!(auth["type"], "auth");
+    }
+
+    #[test]
+    fn a_members_reply_from_a_shared_item_page_goes_into_the_chat_once_as_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(dir.path(), &sous);
+        let share = "a".repeat(32);
+        let key = shared_task(dir.path(), &share);
+        let out = h.on_frame(
+            share_reply(5, "m1", &share, "reply-0000000001", &key, "Looks good"),
+            &sous,
+            &sam(),
+        );
+        assert!(out.is_empty(), "{out:?}");
+        let sent = sous.sent.borrow().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Looks good");
+        assert_eq!(sent[0].1, Author::guest("m1", "Sam"));
+        assert_eq!(
+            sous.contexts.borrow()[0].as_deref(),
+            Some("Reply on the shared task demo-1")
+        );
+        assert_eq!(h.room.last_seq, 5);
+        // The same reply again, as a retried post or after a restart: taken once.
+        h.on_frame(
+            share_reply(6, "m1", &share, "reply-0000000001", &key, "Looks good"),
+            &sous,
+            &sam(),
+        );
+        let mut h = HostRoom::load(dir.path(), "P").unwrap().unwrap();
+        h.on_frame(
+            share_reply(7, "m1", &share, "reply-0000000001", &key, "Looks good"),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_from_a_shared_item_page_needs_a_live_link_here_and_someone_who_may_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(dir.path(), &sous);
+        let share = "a".repeat(32);
+        let key = shared_task(dir.path(), &share);
+        let stranger = crate::item_shares::live_link(
+            dir.path(),
+            "f".repeat(32).as_str(),
+            &"b".repeat(32),
+            crate::item_shares::Target {
+                kind: crate::item_shares::Kind::Task,
+                id: "demo-1".into(),
+            },
+        );
+        // Sealed with another room's link, or naming a link this Mac doesn't have.
+        h.on_frame(
+            share_reply(1, "m1", &share, "reply-0000000001", &stranger, "x"),
+            &sous,
+            &sam(),
+        );
+        h.on_frame(
+            share_reply(2, "m1", &"c".repeat(32), "reply-0000000002", &key, "x"),
+            &sous,
+            &sam(),
+        );
+        // Someone the host hasn't admitted waits for Admit; a Viewer is refused.
+        h.on_frame(
+            share_reply(3, "m2", &share, "reply-0000000003", &key, "let me in"),
+            &sous,
+            &sam(),
+        );
+        assert!(h
+            .room
+            .held
+            .iter()
+            .any(|x| x.member == "m2" && x.text == "let me in"));
+        let viewer = FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            role: RoomRole::Viewer,
+            ..Default::default()
+        }]);
+        h.refresh(&viewer).unwrap();
+        h.on_frame(
+            share_reply(4, "m1", &share, "reply-0000000004", &key, "x"),
+            &sous,
+            &viewer,
+        );
+        assert!(sous.sent.borrow().is_empty());
+        // Waiting for the host's Approve, as every room does, a member's reply is held like their
+        // other messages.
+        h.refresh(&sam()).unwrap();
+        h.room.auto_approve = false;
+        h.on_frame(
+            share_reply(5, "m1", &share, "reply-0000000005", &key, "held"),
+            &sous,
+            &sam(),
+        );
+        assert!(sous.sent.borrow().is_empty());
+        assert!(h
+            .room
+            .held
+            .iter()
+            .any(|x| x.member == "m1" && x.text == "held"));
+    }
+
+    #[test]
+    fn the_hosts_own_reply_from_a_shared_item_page_goes_into_the_chat_as_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(dir.path());
+        // As a new room asks: the host's own words aren't held for anyone's Approve.
+        h.room.auto_approve = false;
+        let hello = Frame {
+            v: 1,
+            seq: Some(0),
+            kind: "hello".into(),
+            member: Some("user_host".into()),
+            ..Frame::default()
+        };
+        h.on_frame(hello, &sous, &sam());
+        let share = "a".repeat(32);
+        let key = shared_task(dir.path(), &share);
+        h.on_frame(
+            share_reply(1, "user_host", &share, "reply-0000000001", &key, "Mine"),
+            &sous,
+            &sam(),
+        );
+        h.on_frame(
+            share_reply(2, "user_host", &share, "reply-0000000001", &key, "Mine"),
+            &sous,
+            &sam(),
+        );
+        let sent = sous.sent.borrow().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1.role, Role::Host);
+        assert_eq!(sent[0].1.name, "Dan");
+        assert_eq!(
+            sous.contexts.borrow()[0].as_deref(),
+            Some("Reply on the shared task demo-1")
+        );
     }
 
     #[test]
@@ -5912,6 +6231,123 @@ pub(crate) mod tests {
         );
         assert!(out.is_empty(), "no room key on the relay's word");
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    /// The relay's list once a reusable link of `role` let Sam back in after a removal: admitted,
+    /// and still marked until the host's app takes him in.
+    fn sam_back_by_link(role: RoomRole) -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            returning: true,
+            role,
+            ..Default::default()
+        }])
+    }
+
+    /// The relay's frame for that, naming the invite or link `invite` he redeemed.
+    fn sam_back_by_link_frame(role: &str, invite: &str) -> Frame {
+        relay_frame(&SAM_BACK.replace(
+            r#""returning":true"#,
+            &format!(r#""returning":true,"admitted":true,"role":"{role}","invite":"{invite}""#),
+        ))
+    }
+
+    #[test]
+    fn someone_removed_back_through_a_live_link_of_their_role_is_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let back = sam_back_by_link(RoomRole::Collaborator);
+        h.on_frame(sam_back_by_link_frame("collaborator", "l0"), &sous, &back);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+        assert!(h.room.revoked.is_empty() && h.room.returned.is_empty());
+        let out = h.on_frame(
+            send(
+                &h,
+                10,
+                "m1",
+                "c10",
+                serde_json::json!({"text": "back again"}),
+            ),
+            &sous,
+            &back,
+        );
+        assert_ne!(acks(&h, &out), vec![Ack::Waiting]);
+        assert_eq!(
+            sous.sent.borrow().len(),
+            1,
+            "their message reaches the agents"
+        );
+    }
+
+    #[test]
+    fn someone_removed_back_through_a_link_waits_when_the_host_holds_none_of_their_role() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // A Viewer link only: the relay's word that a Collaborator link let him in isn't the host's.
+        h.link(RoomRole::Viewer, &FakeLinks::default()).unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let out = h.on_frame(
+            sam_back_by_link_frame("collaborator", "l0"),
+            &sous,
+            &sam_back_by_link(RoomRole::Collaborator),
+        );
+        assert!(out.is_empty());
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert_eq!(h.room.returned, vec!["m1"]);
+    }
+
+    #[test]
+    fn someone_removed_back_on_an_invite_that_isnt_the_hosts_link_waits_even_if_the_relay_says_admitted(
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // The host holds a live Collaborator link, but the frame names another invite: a
+        // single-use one, which only the host's own Admit may let in.
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let back = sam_back_by_link(RoomRole::Collaborator);
+        for invite in ["00000000000000aa", ""] {
+            let frame = if invite.is_empty() {
+                relay_frame(&SAM_BACK.replace(
+                    r#""returning":true"#,
+                    r#""returning":true,"admitted":true,"role":"collaborator""#,
+                ))
+            } else {
+                sam_back_by_link_frame("collaborator", invite)
+            };
+            assert!(h.on_frame(frame, &sous, &back).is_empty(), "{invite:?}");
+            assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+            assert_eq!(h.room.returned, vec!["m1"]);
+        }
+    }
+
+    #[test]
+    fn a_link_return_frame_on_its_way_before_a_new_removal_doesnt_let_them_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        // The relay no longer lists him: the host removed him again after the frame was sent.
+        let others = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Ada".into(),
+            ..Default::default()
+        }]);
+        let out = h.on_frame(sam_back_by_link_frame("collaborator", "l0"), &sous, &others);
+        assert!(out.is_empty());
+        assert!(!h.room.members.iter().any(|m| m.id == "m1"));
+        assert_eq!(h.room.revoked, vec!["m1"]);
     }
 
     #[test]

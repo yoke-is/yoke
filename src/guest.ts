@@ -16,7 +16,7 @@ import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, viewerIn, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
@@ -25,6 +25,9 @@ import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
 import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
+import { confirmDialog } from "./components/confirmDialog";
+import { icon } from "./components/icons";
+import { LogOut } from "lucide";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -438,8 +441,29 @@ export function guestBanner(p?: Project): HTMLElement | null {
   const slot = `guest:${v.room}`;
   // All clear: the next notice in this room shows, even one closed before.
   if (!why) forgetBanner(slot);
-  if (!why || isClosed(slot, why)) return null;
-  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), closeControl(slot, why, "Close this notice"));
+  // A close saved by an older build that let it be closed doesn't hide the way out.
+  if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
+  // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
+  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
+  if (out) (out as HTMLButtonElement).disabled = leavePending;
+  // Shut out, the notice is the way out, so it stays until they leave.
+  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
+}
+
+/** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
+export function guestLeaveButton(p: Project): HTMLElement | null {
+  const v = state.joined;
+  if (!v || !isGuestIn(p.id) || v.room !== p.id) return null;
+  const label = `Leave ${p.name}`;
+  const go = () => void leaveRoom(p.id);
+  const b = withContext(
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: "You'd need a new invite to come back.", yes: "Leave project", from: b, act: go })), "trash leave"),
+    controlContext("Leave this project"),
+  );
+  (b as HTMLButtonElement).disabled = leavePending;
+  b.setAttribute("aria-label", label);
+  b.setAttribute("title", label);
+  return b;
 }
 
 let leaving = false;

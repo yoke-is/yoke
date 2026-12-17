@@ -50,23 +50,78 @@ afterEach(() => {
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
+describe("the sidebar's Leave", () => {
+  const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "k" }, chief: "" };
+  it("asks before a guest still in the project leaves", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ admitted: true, host_online: true });
+    const b = guestLeaveButton(rocket as never)!;
+    document.body.append(b);
+    expect(b.getAttribute("aria-label")).toBe("Leave Rocket");
+    b.click();
+    expect(document.querySelector("dialog")?.textContent).toContain("Leave Rocket?");
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", expect.anything());
+  });
+  it("leaves at once when the host already removed the guest", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ removed: true });
+    app.state.selected = "r";
+    app.call.mockResolvedValue(null);
+    guestLeaveButton(rocket as never)!.click();
+    expect(document.querySelector("dialog")).toBeNull();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
+  });
+  it("isn't there for a project the guest didn't join", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ admitted: true });
+    expect(guestLeaveButton({ ...rocket, id: "other" } as never)).toBeNull();
+  });
+});
+
 describe("guest banner", () => {
   it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
+    const said = () => guestBanner()?.querySelector("span")?.textContent;
     app.state.joined = view({ removed: true, deleted: true });
-    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(said()).toBe("The host stopped sharing this project. Leave it to join another.");
     app.state.joined = view({ removed: true });
-    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    expect(said()).toBe("The host removed you from this project. Leave it to join another.");
     app.state.joined = view({ removed: true, left_org: true });
-    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
+    expect(said()).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
+  });
+  it("offers Leave inside the notice once the guest is shut out, and only then", () => {
+    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].map((b) => b.textContent).filter((t) => t === "Leave project");
+    for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
+      app.state.joined = view(out);
+      expect([out, leave()]).toEqual([out, ["Leave project"]]);
+    }
+    app.state.joined = view({ admitted: true, host_online: false });
+    expect(leave()).toEqual([]);
+  });
+  it("can't be closed while it is the guest's way out", () => {
+    app.state.joined = view({ removed: true });
+    expect(guestBanner()!.querySelector('[aria-label="Close this notice"]')).toBeNull();
+  });
+  it("shows with its Leave even when an older build saved it closed", async () => {
+    stored.set("yoke.dismissed-banners", JSON.stringify({ "guest:r": "The host removed you from this project. Leave it to join another." }));
+    vi.resetModules();
+    ({ guestBanner } = await import("./guest"));
+    app.state.joined = view({ removed: true });
+    expect([...guestBanner()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
+    stored.delete("yoke.dismissed-banners");
   });
   it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
     app.state.joined = view({ other_account: true, connected: false });
     expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another.");
     // Removed, or the room gone, is what holds whatever else is set.
+    // Shut out, the banner also offers Leave project: compare the message on its own.
+    const message = () => guestBanner()?.querySelector("span")?.textContent;
+    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].some((b) => b.textContent === "Leave project");
     app.state.joined = view({ other_account: true, removed: true });
-    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    expect(message()).toBe("The host removed you from this project. Leave it to join another.");
+    expect(leave()).toBe(true);
     app.state.joined = view({ other_account: true, removed: true, deleted: true });
-    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(message()).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(leave()).toBe(true);
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
