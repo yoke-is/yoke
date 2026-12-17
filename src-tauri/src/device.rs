@@ -266,6 +266,9 @@ pub enum Counted {
         revoked: Vec<String>,
         kept: Vec<String>,
     },
+    /// The host declined a revocation of `target`: the member's devices that refused it on that
+    /// revocation's word take its statements again.
+    Decline { target: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,15 +298,6 @@ impl Countersign {
     }
 }
 
-/// How a member's first device came to be trusted: there is no other way (K2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FirstDevice {
-    /// The host pressed Admit on the device's key ask.
-    Admit,
-    /// The host typed the code the member read out, and it matched (K4).
-    CodeConfirmed,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     WrongRoom,
@@ -324,6 +318,8 @@ pub enum Refusal {
     /// The host can't change the kept set of a revocation another device signed.
     KeptSetIsTheStatements,
     NotPending,
+    /// A key that doesn't decode, which no device has.
+    BadKey,
     /// The host declined this revocation; delivered again, it changes nothing.
     Declined,
 }
@@ -334,7 +330,8 @@ pub struct Record {
     pub name: String,
     pub added_by: Option<String>,
     pub added_at: u64,
-    /// The host's number for when it stored the addition.
+    /// The host's number for when it stored the addition. This and `revoked` order things within
+    /// the generation they were stored in; `rekey` doesn't renumber them.
     pub stored: u64,
     pub countersigned: bool,
     /// Arrived after its signer's revocation, which is waiting for the host: "Added after
@@ -494,15 +491,14 @@ impl HostChains {
         self.members.get(member).map(|m| m.chain.as_str())
     }
 
-    /// Trust `device` as one of `member`'s, on the host's Admit or a confirmed K4 code: the
-    /// only way a device enters a chain without a trusted device signing it.
+    /// Trust `device` as one of `member`'s. Call it only on the host's Admit or a confirmed K4
+    /// code: the only ways a device enters a chain without a trusted device signing it (K2).
     pub fn admit_device(
         &mut self,
         host: &DeviceKey,
         member: &str,
         device: DevicePublic,
         name: &str,
-        _how: FirstDevice,
         now: u64,
     ) -> Countersign {
         let stored = self.number();
@@ -582,6 +578,9 @@ impl HostChains {
             }
         }
         if let Claim::Add { device, .. } = &s.body.claim {
+            if device.id().is_empty() {
+                return Err(Refusal::BadKey);
+            }
             if mc.devices.contains_key(&device.id()) {
                 return Err(Refusal::AlreadyInChain);
             }
@@ -803,6 +802,10 @@ impl HostChains {
                 r.revoked = Some(number);
             }
         }
+        // Another device's revocation of one of these has nothing left to decide.
+        mc.pending.retain(|p| {
+            !matches!(&p.statement.body.claim, Claim::Revoke { target, .. } if revoked.contains(target))
+        });
         let counted = Counted::Revoke {
             revoked,
             kept: stays,
@@ -829,8 +832,19 @@ impl HostChains {
             .position(|p| p.statement.hash() == hash)
             .ok_or(Refusal::NotPending)?;
         let p = mc.pending.remove(at);
-        mc.declined.insert(hash);
-        let mut out = Vec::new();
+        mc.declined.insert(hash.clone());
+        let Claim::Revoke { target, .. } = &p.statement.body.claim else {
+            unreachable!("only revocations wait");
+        };
+        let declined = Counted::Decline {
+            target: target.clone(),
+        };
+        let mut out = vec![Accepted::Countersigned(self.countersign(
+            host,
+            &s.body.member,
+            Some(hash),
+            declined,
+        ))];
         for h in p.held {
             if let Claim::Add { device, .. } = &h.body.claim {
                 let mc = self.members.get_mut(&s.body.member).expect("checked");
@@ -935,6 +949,7 @@ impl MemberView {
             self.generation = b.generation;
             self.trusted.clear();
             self.revoked.clear();
+            self.refused.clear();
         }
         match &b.counted {
             Counted::Add { device, .. } => {
@@ -949,19 +964,21 @@ impl MemberView {
                     self.revoked.insert(id.clone());
                 }
             }
+            Counted::Decline { target } => {
+                self.refused.remove(target);
+            }
         }
         Ok(())
     }
 
     /// A revocation one of this member's trusted devices signed: it holds here at once.
     pub fn note_revocation(&mut self, s: &Statement) -> bool {
-        let (Some(signer), Claim::Revoke { target, .. }) = (s.signer_id(), &s.body.claim) else {
+        let (Some(signer), Claim::Revoke { target, keep, .. }) = (s.signer_id(), &s.body.claim)
+        else {
             return false;
         };
-        if let Claim::Revoke { keep, .. } = &s.body.claim {
-            if signer == target && !keep.is_empty() {
-                return false;
-            }
+        if signer == target && !keep.is_empty() {
+            return false;
         }
         let ok = s.body.room == self.room
             && s.body.member == self.member
