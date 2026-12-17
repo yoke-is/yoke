@@ -4,6 +4,13 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isUnreachable, problemDetail, type Project, type UiError } from "../logic";
 import { codeRuns } from "./codeSnippet";
+import { reviewNotice } from "../chat";
+
+/** Messages held for reply review, in any project; shown apart from the last action's result. */
+export function reviewLine(): HTMLElement | null {
+  const held = reviewNotice();
+  return held ? h("p", { class: "notice review-notice", role: "status" }, held) : null;
+}
 
 /** The last action's result; shown in whichever view is open. */
 export function noticeLine(): HTMLElement | null {
