@@ -424,7 +424,7 @@ input, select { font: inherit; color: inherit; }
 .agent-chat-preview > span:not(.chip) { flex: 1 1 5ch; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
 .agent-chat-preview > span:first-child { flex-grow: 9999; }
 /* Pills keep to the row's height and type. The ones that open something are white. */
-.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label, .review-badge, .chip), .agent-chat > summary .chip.bead-pill.task-id-pill { flex-wrap: nowrap; height: 18px; padding: 0 4px; border-radius: var(--radius-chip); font: inherit; line-height: 16px; white-space: nowrap; }
+.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label, .review-badge, .chip), .agent-chat > summary :is(.chip.bead-pill.task-id-pill, .chip.msg-pill) { flex-wrap: nowrap; height: 18px; min-height: 0; padding: 0 4px; border-radius: var(--radius-chip); font: inherit; line-height: 16px; white-space: nowrap; }
 .agent-chat > summary :is(.chat-agent-pill, .agent-activity-label) { border: 1px solid #d9d8d3; background: none; }
 .agent-chat-log .chip:not(:hover), .agent-chat-log .chip.bead-pill.task-id-pill:not(:hover) { background: var(--white); }
 .agent-chat > summary :is(.chip, .pill-open):focus-visible { outline-offset: -2px; }
@@ -928,6 +928,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .markdown-table th { font-weight: 600; background: var(--side); }
 /* Shared identity pills keep the badges inside the same padded outline on every surface. */
 .chip.bead-pill.task-id-pill { display: inline-flex; flex-wrap: wrap; max-width: 100%; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; cursor: pointer; }
+/* A message pill is the same box as a task or epic pill beside it. Both are as tall as a pill holding a
+   priority badge (10.5px type, 2px padding, 1px border, inside the pill's 4px padding), with or without one.
+   Element-qualified so it outranks each surface's generic .chip rule. */
+.chip.bead-pill.task-id-pill, :is(button, span).chip.msg-pill { min-height: 24.5px; }
+:is(button, span).chip.msg-pill { display: inline-flex; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; }
 .chip.bead-pill.task-id-pill::before { content: none; }
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
