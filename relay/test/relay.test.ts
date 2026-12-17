@@ -1811,6 +1811,47 @@ describe("sockets", () => {
     });
   });
 
+  it("wakes a room with a full backlog reading only a few rows", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { storage } = state;
+      const forward = (frame: Msg) => (relay as unknown as { forward(frame: Msg): void }).forward(frame);
+      for (let i = 0; i < DM_BACKLOG_MAX; i++) forward({ v: 1, from: "u", type: "dm", body: "", to: "user_x" });
+      for (let i = 0; i < 50; i++) forward({ v: 1, from: "u", type: "event", body: "" });
+      // Each wake from hibernation builds the object again, and each frame or alarm then reads its meta.
+      let read = 0;
+      const real = storage.sql;
+      const sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = real.exec<T>(query, ...params);
+          const rows = cursor.toArray();
+          read += cursor.rowsRead;
+          return Object.assign(rows[Symbol.iterator](), { toArray: () => rows, one: () => rows[0], rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten }) as unknown as SqlStorageCursor<T>;
+        },
+      };
+      Object.defineProperty(storage, "sql", { value: sql, configurable: true });
+      try {
+        const woken = new Room(state, env as never) as unknown as { meta(k: string): string | undefined; forward(frame: Msg): void };
+        for (let i = 0; i < 5; i++) woken.meta("owner");
+        woken.forward({ v: 1, from: "u", type: "dm", body: "", to: "user_x" });
+      } finally {
+        delete (storage as { sql?: unknown }).sql;
+      }
+      expect(read).toBeLessThan(20);
+    });
+  });
+
+  it("tells a missing table or column from other errors", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room) => {
+      const has = (q: string) => (relay as unknown as { has(q: string): boolean }).has(q);
+      expect(has("SELECT owner FROM nowhere LIMIT 0")).toBe(false);
+      expect(has("SELECT absent FROM meta LIMIT 0")).toBe(false);
+      expect(has("SELECT v FROM meta LIMIT 0")).toBe(true);
+      expect(() => has("SELEC v FROM meta")).toThrow();
+    });
+  });
+
   it("backfills counts and trims an oversized backlog from an older room", async () => {
     const { room } = await createRoom();
     await runInDurableObject(stub(room), (_: Room, state) => {
