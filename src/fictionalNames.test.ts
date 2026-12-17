@@ -36,7 +36,11 @@ describe("public test data", () => {
     expect(FORBIDDEN.every((w) => w.length > 3)).toBe(true);
   });
 
-  it.each(FORBIDDEN)("never names %s", (word) => {
-    expect(mentions(word)).toEqual([]);
+  // Titles and failure messages go into public CI logs, so they name the list entry by index and
+  // mask the name in any path they list.
+  it.each(FORBIDDEN)("never names forbidden name #%#", (word) => {
+    expect(expect.getState().currentTestName?.toLowerCase().includes(word)).toBe(false);
+    const masked = mentions(word).map((f) => f.replace(new RegExp(word, "gi"), "<name>"));
+    expect(masked).toEqual([]);
   });
 });
