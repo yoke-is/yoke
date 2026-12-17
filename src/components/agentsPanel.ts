@@ -145,7 +145,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const status = !opened && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
-  // The mark takes the project square's colours, its task bead's state included.
+  // The mark takes the project square's colours, its task bead's state included; a borrowed task's
+  // state comes from the panel's board, so another Mac's square can stay a calmer colour.
   const { color, why } = markColor(p, a, borrowed && task ? task : undefined);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
