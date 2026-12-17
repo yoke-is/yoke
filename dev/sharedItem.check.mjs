@@ -214,10 +214,12 @@ try {
   await outsider.getByText(updated.text).waitFor();
   await pressPost(outsider, "Can I help?");
   await signIn(outsider, "Sign up");
-  await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
+  // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
+  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a project member, so it can't open this item in the browser.").waitFor();
+  await outsider.getByRole("link", { name: "Open in app" }).waitFor();
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
-  assert.equal(await outsider.getByRole("link", { name: "Open in app" }).count(), 0);
+  assert.equal(await outsider.getByRole("link", { name: "Open in browser" }).count(), 0);
   const notMember = await pressPost(outsider, "Can I help?");
   await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
   assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");

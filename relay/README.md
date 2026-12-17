@@ -179,8 +179,8 @@ renders the snapshot's title and text as text. The shape is `{kind, id?, title, 
 where `kind` is `message`, `task`, or `epic`. The optional canonical item id enables
 opening the item in an existing project. Open in app, at the top of the page beside the title,
 hands `yoke://shared-item?room&kind&id` to Yoke for Mac for any reader who can see the item: the
-app is signed in already and opens it only in a project it has. A reader signed in on the page
-with an account that isn't a member isn't offered it. Open in browser, when `WEB_JOIN_RELAY`
+app is signed in with its own account and opens it only in a project it has, whoever is signed
+in on the page. Open in browser, when `WEB_JOIN_RELAY`
 gives a browser app, is offered to signed-in members, and to a reader who isn't signed in as a
 sign-in first. The handoff carries only the room, kind and item id.
 The snapshot sent to the relay is `sealed`: unpadded base64url of

@@ -81,7 +81,10 @@ it("puts Open in app at the top right, beside the title and above the message, o
   // The reply box sits under the message, not in the header.
   expect(document.querySelector(".reply")!.previousElementSibling).toBe(document.querySelector("article"));
   app.click();
-  expect(status()).toContain("Opening Yoke for Mac");
+  expect(status()).toBe("Opening in Yoke for Mac…");
+  // Yoke for Mac taking focus clears the note.
+  window.dispatchEvent(new Event("blur"));
+  expect(status()).toBe("");
 });
 
 it("a signed-in member's click on Open in app opens the item in the app", async () => {
@@ -98,18 +101,28 @@ it("a signed-in member's click on Open in app opens the item in the app", async 
   // Nothing stops the browser following it: the yoke:// address hands this item to Yoke for Mac.
   expect(click.defaultPrevented).toBe(false);
   expect(app.getAttribute("href")).toBe("yoke://shared-item?" + target);
-  expect(status()).toContain("Opening Yoke for Mac");
+  expect(status()).toBe("Opening in Yoke for Mac…");
   expect(link("Open in browser")!.getAttribute("href")).toBe(WEB + "/#" + target);
   expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app", "Open in browser"]);
 });
 
-it("a reader signed in with an account that isn't a member isn't offered the app", async () => {
+it("a reader signed in here with an account that isn't a member still gets the app, which checks its own account", async () => {
   answers = [(t) => (t ? notMember() : new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })), notMember];
   await open();
   await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
   signIn(link("Open in browser")!);
-  await vi.waitFor(() => expect(status()).toBe("Sign in with a project member account to open this item in Yoke."));
-  expect(link("Open in app")).toBeUndefined();
+  await vi.waitFor(() => expect(status()).toBe("This account isn't a project member, so it can't open this item in the browser."));
+  expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app"]);
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + target);
+});
+
+it("without a browser app, a signed-in member gets only Open in app", async () => {
+  answers = [membersOnly, member];
+  await open("");
+  await vi.waitFor(() => expect(link("Sign in to Yoke")).toBeDefined());
+  signIn(link("Sign in to Yoke")!);
+  await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+  expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app"]);
 });
 
 it("without a browser app, a reader who isn't signed in gets only Open in app", async () => {

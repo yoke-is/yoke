@@ -67,16 +67,13 @@ async function readItem(key, token) {
   else offerReply(key, !!token);
   const target = itemTarget(item);
   if (!target) return;
-  if (token && member !== true) {
-    status.textContent = 'Sign in with a project member account to open this item in Yoke.';
-    return;
-  }
-  // Yoke for Mac is signed in already and opens the item only in a project it has, so a reader who
-  // isn't signed in here goes straight to it too.
+  // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
+  // whoever is signed in on this page, or no one, it goes straight there.
   offerApp(target);
-  if (member === true) {
-    if (main.dataset.webApp) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
-  } else if (main.dataset.webApp) offerSignIn(key, false);
+  if (!main.dataset.webApp) return;
+  if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
+  else if (!token) offerSignIn(key, false);
+  else status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
 }
 
 function offerApp(target) {
@@ -84,7 +81,10 @@ function offerApp(target) {
   link.className = 'primary';
   link.title = 'Open this item in Yoke for Mac';
   link.addEventListener('click', () => {
-    status.textContent = 'Opening Yoke for Mac. If nothing opens, install Yoke from yoke.is.';
+    const opening = 'Opening in Yoke for Mac…';
+    status.textContent = opening;
+    // The app taking focus is the only sign it opened; the note goes then.
+    window.addEventListener('blur', () => { if (status.textContent === opening) status.textContent = ''; }, { once: true });
   });
 }
 
