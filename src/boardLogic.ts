@@ -132,7 +132,8 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     const note = UNBLOCK.exec(texts[at])![1].trim();
     const fields = NEEDS_YOU_FIELDS.exec(note);
     const action = fields?.[3].trim() ?? note;
-    const structured = needsYou(b) ? fields : null;
+    // Agents write the three fields on any blocked task, not only one that needs the person.
+    const structured = fields;
     const prose = note.replace(/```[\s\S]*?```|`[^`]*`/g, "");
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // A one-click request starts with "approve". A later matching comment hides the
