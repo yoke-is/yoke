@@ -148,6 +148,7 @@ mod tests {
                     author: Author::default(),
                     ticket: None,
                     group_id: None,
+                    unwatched: false,
                 },
                 Event::Reply {
                     id: "m1".into(),

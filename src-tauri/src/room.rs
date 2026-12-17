@@ -4248,6 +4248,7 @@ pub(crate) mod tests {
             Ok(Event::Sent {
                 ticket: None,
                 group_id: None,
+                unwatched: false,
                 id: format!("T{n}"),
                 at: 0,
                 text: text.into(),
@@ -4296,6 +4297,7 @@ pub(crate) mod tests {
                 author: author.clone(),
                 ticket: None,
                 group_id: None,
+                unwatched: false,
             })
         }
     }
@@ -4780,6 +4782,7 @@ pub(crate) mod tests {
             author: Author::default(),
             ticket: Some("t1".into()),
             group_id: None,
+            unwatched: false,
         };
         let Some(Event::Sent { ticket, text, .. }) = fit_event(e) else {
             panic!("expected the message")
@@ -6787,6 +6790,7 @@ pub(crate) mod tests {
         let sent = |text: String| Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: "U".into(),
             at: 2,
             text,

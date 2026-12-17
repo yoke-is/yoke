@@ -2303,6 +2303,7 @@ async fn chat_send(
     steer: Option<bool>,
     group_id: Option<String>,
     sketches: Option<Vec<String>>,
+    unwatched: Option<bool>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2333,6 +2334,10 @@ async fn chat_send(
         let to = b.store().get_project(&to)?;
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        }
+        // Yoke's own setup message for a switch the host turned, to the lead.
+        if unwatched == Some(true) {
+            return Ok(Some(t.send_setup_from_host(b, &id, &to, &text)?));
         }
         // Naming the Concierge ("sous") skips the front desk and goes to the lead.
         let intake = cook.as_deref() != Some("sous");
@@ -7189,6 +7194,7 @@ mod tests {
         let events = vec![crate::chat::Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),

@@ -177,6 +177,11 @@ pub enum Event {
         /// The message this recipient's send belongs to when the host addressed several agents.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group_id: Option<String>,
+        /// Yoke's own setup message, sent for the host by a switch they turned: Yoke doesn't
+        /// watch whether it is picked up, so an agent that is paused leaves no note asking the
+        /// person to act. Its ticket waits in the agent's queue until the agent takes it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unwatched: bool,
     },
     /// One reply file's text, for message `id`.
     Reply {
@@ -895,6 +900,7 @@ impl Threads {
             None,
             &[],
             false,
+            false,
         )
     }
 
@@ -919,6 +925,7 @@ impl Threads {
             None,
             &[],
             true,
+            false,
         )
     }
 
@@ -946,6 +953,7 @@ impl Threads {
             None,
             &[],
             true,
+            false,
         )
     }
 
@@ -977,6 +985,32 @@ impl Threads {
             group_id,
             sketches,
             intake,
+            false,
+        )
+    }
+
+    /// Yoke's own setup message to `to`'s Concierge for the host, after they turned a switch:
+    /// sent as theirs, but not watched for pickup (`Event::Sent`'s `unwatched`).
+    pub(crate) fn send_setup_from_host(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+    ) -> Result<Event> {
+        let author = bridge.host_author();
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            None,
+            &author,
+            None,
+            &[],
+            false,
+            true,
         )
     }
 
@@ -1148,6 +1182,7 @@ impl Threads {
         group_id: Option<String>,
         sketches: &[String],
         intake: bool,
+        unwatched: bool,
     ) -> Result<Event> {
         let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
             bridge
@@ -1194,6 +1229,7 @@ impl Threads {
             },
             ticket: None,
             group_id: group_id.clone(),
+            unwatched,
         };
         let sent = if let Some(desk) = desk.as_deref() {
             if text.trim().is_empty() {
@@ -1239,6 +1275,7 @@ impl Threads {
                 front_desk::forget_route(bridge, &id);
                 let sent = self.send_ticket(
                     bridge, thread, to, None, text, context, author, group_id, sketches, false,
+                    unwatched,
                 )?;
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
@@ -2017,6 +2054,8 @@ struct Asked {
     ticket: Option<String>,
     /// The connected session it went to, which has no ticket.
     session: Option<String>,
+    /// Polled for its reply, but not looked up for pickup.
+    unwatched: bool,
 }
 
 impl OpenIndex {
@@ -2048,13 +2087,19 @@ impl OpenIndex {
                 self.answered.insert(id.clone());
             }
             Event::Sent {
-                id, at, to, ticket, ..
+                id,
+                at,
+                to,
+                ticket,
+                unwatched,
+                ..
             } => self.asked.push(Asked {
                 id: id.clone(),
                 at: *at,
                 to: to.clone(),
                 ticket: ticket.clone(),
                 session: None,
+                unwatched: *unwatched,
             }),
             Event::AgentChat {
                 id,
@@ -2069,6 +2114,7 @@ impl OpenIndex {
                 to: to.project.clone(),
                 ticket: None,
                 session: to.session.then(|| to.name.clone()),
+                unwatched: false,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -2268,6 +2314,7 @@ mod tests {
         Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -2390,6 +2437,7 @@ mod tests {
         let e = Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: "A".into(),
             at: 1,
             text: "hi".into(),
@@ -2629,6 +2677,38 @@ mod tests {
         assert_eq!(
             open_messages(&after, now_ms()),
             vec![(second.clone(), p.id)]
+        );
+    }
+
+    #[test]
+    fn a_setup_message_tickets_the_lead_as_the_hosts_and_stays_unwatched_once_saved() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let e = t
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on")
+            .unwrap();
+        let Event::Sent {
+            id,
+            unwatched: true,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(author.role, Role::Host);
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(&tickets[0][4], "sous");
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(reopened.load(&p.id).unwrap(), vec![e.clone()]);
+        assert_eq!(
+            reopened.open_messages(&p.id).unwrap(),
+            vec![(id.clone(), p.id.clone())]
         );
     }
 
@@ -3868,6 +3948,7 @@ exit 5
                 Event::Sent {
                     ticket: None,
                     group_id: None,
+                    unwatched: false,
                     id: "01PICS".into(),
                     at: 2,
                     text: format!(
@@ -4240,6 +4321,7 @@ exit 5
         let msg = |id: &str, at: u64, role: Role| Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -4296,6 +4378,7 @@ exit 5
             &[Event::Sent {
                 ticket: None,
                 group_id: None,
+                unwatched: false,
                 id: id.clone(),
                 at: now_ms(),
                 text: "Rename the relay".into(),
@@ -4336,6 +4419,7 @@ exit 5
             &[Event::Sent {
                 ticket: None,
                 group_id: None,
+                unwatched: false,
                 id: "01BADCOOK".into(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -4367,6 +4451,7 @@ exit 5
             &[Event::Sent {
                 ticket: None,
                 group_id: None,
+                unwatched: false,
                 id: id.clone(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -4404,6 +4489,7 @@ exit 5
         let send = |id: &str, to: &str| Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at: now_ms(),
             text: "q".into(),

@@ -509,9 +509,11 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
   return true;
 }
 
-/** A ticket to the project's own Concierge, whatever the text @-mentions. */
-export function tellConcierge(p: Project, text: string): Promise<boolean> {
-  return sendTo(p, p.id, text, undefined, "sous");
+/** A ticket to the project's own Concierge, whatever the text @-mentions. An `unwatched` one is
+ *  Yoke's own setup message for a switch the host turned: a paused Concierge leaves no "Not
+ *  picked up" note for it in Needs your answer, and it waits in the Concierge's queue. */
+export function tellConcierge(p: Project, text: string, unwatched = false): Promise<boolean> {
+  return sendTo(p, p.id, text, undefined, "sous", false, [], unwatched);
 }
 
 const cancelling = new Set<string>();
@@ -631,9 +633,9 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   return failures.length < targets.length;
 }
 
-async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[] }) {
-  const { context, cook, steer, groupId, sketches } = options;
-  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}) });
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean }) {
+  const { context, cook, steer, groupId, sketches, unwatched } = options;
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}) });
   // A guest's message waits in the room's outbox until the host has it.
   if (e) {
     // A poll may already have read the delivery before its command returned.
@@ -647,10 +649,10 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   if (to !== p.id) refreshProject(to);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = []): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches });
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched });
     return true;
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);

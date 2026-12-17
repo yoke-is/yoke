@@ -64,6 +64,7 @@ impl OpenIndex {
                 // One look early, so that the second can fall on the five minutes.
                 let age = now.saturating_sub(m.at);
                 (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
+                    && !m.unwatched
                     && !self.answered.contains(&m.id)
                     && !self.settled.contains(&m.id)
             })
@@ -631,6 +632,15 @@ mod tests {
         }
 
         fn message_to(&self, to: &Project, id: &str, ticket: &str) {
+            self.sent_to(to, id, ticket, false);
+        }
+
+        /// Yoke's own setup message `id` for a switch the host turned, held as `ticket`.
+        fn setup(&self, id: &str, ticket: &str) {
+            self.sent_to(&self.project, id, ticket, true);
+        }
+
+        fn sent_to(&self, to: &Project, id: &str, ticket: &str, unwatched: bool) {
             self.add(Event::Sent {
                 id: id.into(),
                 at: self.sent,
@@ -642,6 +652,7 @@ mod tests {
                 author: Author::default(),
                 ticket: Some(ticket.into()),
                 group_id: None,
+                unwatched,
             });
         }
 
@@ -759,6 +770,7 @@ mod tests {
             author: Author::default(),
             ticket: Some("t1".into()),
             group_id: None,
+            unwatched: false,
         });
         s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
         s.look(270);
@@ -1056,6 +1068,18 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_message_to_a_paused_agent_asks_nothing_of_the_person_and_waits_for_its_reply() {
+        let s = Swarm::on(LOCAL);
+        s.setup("m1", "t1");
+        s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
+        s.looks(270, 900);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        assert_eq!(s.status_reads(), 0, "its pickup is never looked up");
+        let open = s.threads.open_messages(&s.project.id).unwrap();
+        assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+    }
+
+    #[test]
     fn a_message_a_paused_agent_dropped_is_never_said_to_be_picked_up() {
         // Its ticket was over before the note, so the agent running again proves nothing.
         let mut s = Swarm::on(LOCAL);
@@ -1170,6 +1194,7 @@ mod tests {
                 },
                 ticket: Some("t1".into()),
                 group_id: None,
+                unwatched: false,
             });
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             s.looks(270, 330);
@@ -1442,6 +1467,7 @@ mod tests {
             author: Author::default(),
             ticket: None,
             group_id: None,
+            unwatched: false,
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
