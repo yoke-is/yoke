@@ -167,10 +167,11 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped; a "Yoke › Page" breadcrumb on every other page */
+/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped; a "Yoke › Page" (or "Yoke › Project › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .app-bar .breadcrumb-back { cursor: pointer; }
+.app-bar .breadcrumb-project { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
 .app-bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
@@ -365,6 +366,13 @@ input, select { font: inherit; color: inherit; }
 .msg .who .member-avatar { align-self: center; color: var(--ink); font-size: 10px; }
 .msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
+.person-pill-wrap { position: relative; display: inline-flex; }
+.person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
+.person-pill:hover, .person-pill[aria-expanded="true"] { background: var(--side); }
+.person-card { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; display: flex; gap: 10px; align-items: center; min-width: 200px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--white); box-shadow: 0 6px 20px rgba(0, 0, 0, .12); }
+.person-card .member-avatar, .msg .who .person-card .member-avatar { width: 40px; height: 40px; font-size: 15px; }
+.person-card > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.person-card .muted, .msg .who .person-card .muted { font-size: 12px; white-space: nowrap; }
 .review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1098,3 +1106,21 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .hands-list ol { padding-left: 20px; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
+/* Reactions: chips under a message, and the toolbar's picker (reactions.ts). */
+.msg .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.msg.me:has(> .reactions) { flex-wrap: wrap; }
+.msg.me > .reactions { flex-basis: 100%; justify-content: flex-end; }
+.msg .reaction-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--white); color: var(--ink); font: 12px/1.5 var(--text); cursor: pointer; }
+.msg .reaction-chip:hover:not(:disabled) { background: var(--side); }
+.msg .reaction-chip[aria-pressed="true"] { border-color: var(--ink); background: var(--side); }
+.msg .reaction-chip:disabled { cursor: default; }
+.msg .reaction-chip .reaction-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.msg .reaction-add { position: relative; align-self: center; }
+.msg .reaction-add > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .reaction-add > summary::-webkit-details-marker { display: none; }
+.msg .reaction-add > summary::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reaction-icon) center / contain no-repeat; mask: var(--reaction-icon) center / contain no-repeat; }
+.msg .reaction-add > summary:hover { color: var(--ink); background: var(--side); }
+.msg:hover > .who .reaction-add > summary, .msg .reaction-add > summary:focus-visible, .msg .reaction-add[open] > summary { opacity: 1; }
+.msg .reaction-picker { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; display: flex; gap: 2px; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
+.msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
+.msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }

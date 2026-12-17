@@ -1,5 +1,5 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
+import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, onSpeakPicked, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
 import { setMode } from "../app";
 import { isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
@@ -39,8 +39,11 @@ onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
-  if (active) { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+  if (active) { blockedByAi = false; since = Date.now(); watch(); }
 });
+// Stop or Escape holds until a person selects Speak; the composer turning Speak off and on
+// again when it is rebuilt doesn't lift it.
+onSpeakPicked(() => { blockedByStop = false; });
 
 onSpeakEligibility(active => {
   if (!active) queue.length = 0;

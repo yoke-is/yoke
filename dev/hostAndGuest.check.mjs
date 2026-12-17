@@ -58,7 +58,7 @@ try {
   const sharing = page.getByRole('dialog', { name: 'Share the Launch project' });
   await sharing.getByRole('button', { name: 'Copy invite link' }).waitFor();
   await sharing.getByRole('button', { name: 'Close', exact: true }).click();
-  assert.equal(await page.getByRole('button', { name: 'Add agent', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: 'Add agents', exact: true }).isDisabled(), true);
   assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name: 'Terminal', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Deploy', exact: true }).click();
   await page.locator('main').getByText('Deploy settings for this project are on the host’s Mac.').waitFor();

@@ -70,37 +70,42 @@ export function toolbar(): HTMLElement {
     !guest || owner ? h("span", { class: "bar-acts" },
       state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
         browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
-      action(BotPlus, "Add agent", "add-agent", () => openDialog("bots", p.id), "Add an agent to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
     ) : null,
     browserGuest ? null : withStop(),
   );
   return bar;
 }
 
-/** The name of a top-level page shown with a "Yoke › Page" breadcrumb instead of the project's bar. */
-function pageName(): string | null {
+/** A top-level page shown with a breadcrumb instead of the project's bar: its name, and the project
+ *  it shows when it shows one project's people, items or memories. */
+function pageName(): { page: string; project: Project | null } | null {
+  const p = selectedProject() ?? null;
   switch (state.mode.kind) {
-    case "settings": return "Settings";
-    case "add": return "Add project";
-    case "inbox": return "Inbox";
-    case "people": return "People";
+    case "settings": return { page: "Settings", project: null };
+    case "add": return { page: "Add project", project: null };
+    case "inbox": return { page: "Inbox", project: null };
+    case "people": return { page: "People", project: p };
   }
-  if (!selectedProject()) return null;
-  if (state.view === "library") return "Library";
-  if (state.view === "memory" && !guestHere()) return "Memory";
+  if (!p) return null;
+  if (state.view === "library") return { page: "Library", project: p };
+  if (state.view === "memory" && !guestHere()) return { page: "Memory", project: p };
   return null;
 }
 
-/** The bar of a top-level page: "Yoke › Page", whose Yoke goes back to the project's Chat or Board,
- *  then Here/Away and the emergency Stop on the right. */
-function crumbBar(page: string, availability: HTMLElement | null): HTMLElement {
+/** The bar of a top-level page: "Yoke › Page", or "Yoke › Project › Page" for a page about one
+ *  project, whose Yoke goes back to the project's Chat or Board, then Here/Away and the emergency
+ *  Stop on the right. */
+function crumbBar({ page, project }: { page: string; project: Project | null }, availability: HTMLElement | null): HTMLElement {
   const home = () => {
     if (state.mode.kind === "view") setView(lastBuildView());
     else setMode({ kind: "view" });
   };
   const back = withContext(button("Yoke", home, "breadcrumb-back"), controlContext(`Return from ${page} to Yoke`));
+  const sep = () => h("span", { "aria-hidden": "true" }, " › ");
   return h("header", { class: "app-bar" }, h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" },
-    back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
+    back, sep(), project ? h("span", { class: "breadcrumb-project", title: project.name }, project.name) : null, project ? sep() : null,
+    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
   ), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
 }
 

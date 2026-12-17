@@ -147,7 +147,7 @@ export function dialogOverlay(): HTMLElement | null {
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agent", addAgentForm(p)));
+  return (botsEl ??= modal("Add agents", addAgentForm(p)));
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));

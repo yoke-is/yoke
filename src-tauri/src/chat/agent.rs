@@ -84,18 +84,56 @@ struct Route {
     cook: String,
 }
 
-fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
+/// Whether `name` is an agent of `source`: an ASCII roster name of the project's Concierge, a
+/// swarm agent, or a connected session. An error is only ever "couldn't read the roster".
+pub(super) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<Member> {
     // These names enter the preamble as identity, so reject syntax and invisible
     // characters rather than silently rewriting a claimed sender's name.
-    if request.from.is_empty()
-        || request.from.len() > NAME_MAX
-        || !request
-            .from
+    if name.is_empty()
+        || name.len() > NAME_MAX
+        || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
     {
-        return Err(invalid("agent sender must be a roster name"));
+        return Ok(Member::BadName);
     }
+    if name == chief(source) {
+        return Ok(Member::Agent);
+    }
+    // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
+    // agent that shares a session's name still has its answer in the chat; the session has a copy.
+    if crate::session_members::connected(bridge.store(), &source.id, name) {
+        return Ok(Member::Session);
+    }
+    Ok(
+        if bridge.status(source)?.agents.iter().any(|a| a.name == name) {
+            Member::Agent
+        } else {
+            Member::Stranger
+        },
+    )
+}
+
+/// What `member` found a claimed sender name to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Member {
+    Agent,
+    Session,
+    BadName,
+    Stranger,
+}
+
+fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
+    let session = match member(bridge, source, &request.from)? {
+        Member::Agent => false,
+        Member::Session => true,
+        Member::BadName => return Err(invalid("agent sender must be a roster name")),
+        Member::Stranger => {
+            return Err(invalid(
+                "agent sender is not in this project's roster or connected to it",
+            ))
+        }
+    };
     let connected =
         |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
     let peer = |name: &str, project: &str, session: bool| AgentPeer {
@@ -104,21 +142,6 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
         mac: None,
         session,
     };
-    // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
-    // agent that shares a session's name still has its answer in the chat; the session has a copy.
-    let session = request.from != chief(source) && connected(&request.from);
-    if request.from != chief(source)
-        && !session
-        && !bridge
-            .status(source)?
-            .agents
-            .iter()
-            .any(|a| a.name == request.from)
-    {
-        return Err(invalid(
-            "agent sender is not in this project's roster or connected to it",
-        ));
-    }
     let from = peer(&request.from, &source.id, session);
     let text = request.text.trim();
     let rest = text
@@ -1586,6 +1609,26 @@ mod tests {
             "{events:?}"
         );
         assert!(tickets(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_sender_is_rejected_only_by_its_name_and_an_unread_roster_is_an_error() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let of = |name: &str| member(&rig.bridge, &source, name).unwrap();
+        assert_eq!(of("eng1"), Member::Agent);
+        assert_eq!(of(chief(&source)), Member::Agent);
+        assert_eq!(of("Dragon"), Member::Session);
+        assert_eq!(of("mallory"), Member::Stranger);
+        assert_eq!(of(""), Member::BadName);
+        assert_eq!(of("a:b"), Member::BadName);
+        // A roster that can't be read is "couldn't check", never a stranger.
+        let broken = crate::bridge::tests::Rig::with_status("not a status");
+        let source = pair(&broken);
+        assert!(member(&broken.bridge, &source, "eng1").is_err());
     }
 
     #[test]

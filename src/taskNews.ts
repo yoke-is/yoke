@@ -14,7 +14,8 @@ export interface TaskNews {
 }
 
 const KEY = "yoke.inbox.tasks";
-/** The most kept: news of projects since removed is never pruned, so the oldest goes. */
+/** The most kept. News of a project since removed is never pruned by a read of its tasks, so past
+ *  the cap it goes first, before the oldest news of projects still here. */
 const MOST = 200;
 
 type Store = Pick<Storage, "getItem" | "setItem">;
@@ -44,8 +45,14 @@ export function readTaskNews(store: Store | undefined = globalThis.localStorage)
   return list;
 }
 
-function save(all: TaskNews[], store: Store | undefined): boolean {
-  const list = all.slice(0, MOST);
+function save(all: TaskNews[], store: Store | undefined, live?: ReadonlySet<string>): boolean {
+  let list = all;
+  if (list.length > MOST && live) {
+    const room = Math.max(0, MOST - list.filter((n) => live.has(n.project)).length);
+    let gone = 0;
+    list = list.filter((n) => live.has(n.project) || gone++ < room);
+  }
+  list = list.slice(0, MOST);
   const before = readTaskNews(store);
   if (list.length === before.length && list.every((n, i) => n === before[i])) return false;
   store?.setItem(KEY, JSON.stringify(list));
@@ -53,12 +60,13 @@ function save(all: TaskNews[], store: Store | undefined): boolean {
 }
 
 /** Keep what the host was just told in `project`; a task's newer change replaces its older one.
+ *  `live` names the projects still in Yoke, whose news outlasts a removed project's at the cap.
  *  True when the news changed. */
-export function addTaskNews(project: string, told: readonly { change: Pick<TaskChange, "id" | "title" | "to">; why: TaskNews["why"] }[], now: number, store: Store | undefined = globalThis.localStorage): boolean {
+export function addTaskNews(project: string, told: readonly { change: Pick<TaskChange, "id" | "title" | "to">; why: TaskNews["why"] }[], now: number, store: Store | undefined = globalThis.localStorage, live?: ReadonlySet<string>): boolean {
   if (!told.length) return false;
   const fresh = told.map(({ change, why }) => ({ project, id: change.id, title: change.title, to: change.to, why, at: now }));
   const replaced = new Set(fresh.map((n) => n.id));
-  return save([...fresh, ...readTaskNews(store).filter((n) => n.project !== project || !replaced.has(n.id))], store);
+  return save([...fresh, ...readTaskNews(store).filter((n) => n.project !== project || !replaced.has(n.id))], store, live);
 }
 
 /** Drop `project`'s news that no longer holds: its task is gone from `beads`, or isn't blocked or

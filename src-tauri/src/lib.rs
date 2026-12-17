@@ -138,6 +138,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_note_save",
     "deploy_merged_count",
     "site_deploy_state",
@@ -199,6 +200,8 @@ const HOST_ONLY: &[&str] = &[
     "sketch_draft",
     "chat_cancel",
     "chat_record",
+    // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
+    "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_image",
     "chat_agent_action",
@@ -1347,6 +1350,17 @@ async fn deploy_note_save(
     .await
 }
 
+/// Just the project's deployment note, while the Deploy tab waits for the Concierge to write it:
+/// none of `deploy_inspect`'s GitHub reads.
+#[tauri::command]
+async fn deploy_note_read(b: State<'_, Bridge>, id: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::note(b, &p))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery> {
     blocking(&b, move |b| {
@@ -2346,6 +2360,23 @@ fn steer_refusal(
         return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
     }
     None
+}
+
+/// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
+#[tauri::command]
+async fn chat_react(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    target: String,
+    emoji: String,
+    on: bool,
+) -> R<Event> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(t.react(&id, &target, &emoji, on, b.host_author())?)
+    })
+    .await
 }
 
 /// Record a line of an @-bot exchange in project `id`'s thread. Only the
@@ -6058,6 +6089,7 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,
@@ -6141,6 +6173,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_react,
             chat_agent_action,
             beads_list,
             bead_show,
