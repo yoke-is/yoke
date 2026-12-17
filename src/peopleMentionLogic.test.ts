@@ -53,7 +53,65 @@ describe("personMentions with punctuated names", () => {
   });
 });
 
+describe("personMentions with names outside the Latin alphabet", () => {
+  it("keeps every letter of a name, dropping only accents from Latin ones", () => {
+    expect(handles([{ name: "李雷" }, { name: "Łukasz Nowak" }, { name: "प्रिया शर्मा" }, { name: "Ольга Иванова" }, { name: "Zoë" }])).toEqual([
+      ["李雷", "李雷"],
+      ["Łukasz", "Łukasz Nowak"],
+      ["Łukasz-Nowak", "Łukasz Nowak"],
+      ["प्रिया", "प्रिया शर्मा"],
+      ["प्रिया-शर्मा", "प्रिया शर्मा"],
+      ["Ольга", "Ольга Иванова"],
+      ["Ольга-Иванова", "Ольга Иванова"],
+      ["Zoe", "Zoë"],
+    ]);
+  });
+
+  it("leaves out letters no one script owns, as the Hawaiian ʻokina", () => {
+    expect(handles([{ name: "ʻOlina Kahale" }, { name: "Iolani ʻAukai" }])).toEqual([
+      ["Olina", "ʻOlina Kahale"],
+      ["Olina-Kahale", "ʻOlina Kahale"],
+      ["Iolani", "Iolani ʻAukai"],
+      ["Iolani-Aukai", "Iolani ʻAukai"],
+    ]);
+    expect(mentionsAny("ask @ʻOlina now", ["Olina"])).toBe(true);
+    expect(mentionsAny("ask @Olina now", ["Olina"])).toBe(true);
+    expect(mentionsAny("@Iolani-ʻAukai", ["Iolani-Aukai"])).toBe(true);
+  });
+
+  it("joins a Chinese or Korean name across its space, and splits a word where its script changes", () => {
+    expect(handles([{ name: "李 雷" }, { name: "김 민수" }, { name: "Annaさん" }])).toEqual([
+      ["李雷", "李 雷"],
+      ["김민수", "김 민수"],
+      ["Anna", "Annaさん"],
+      ["Anna-さん", "Annaさん"],
+    ]);
+    expect(handles([{ name: "\u0645\u06cc\u200c\u0646\u0627" }])).toEqual([["\u0645\u06cc\u200c\u0646\u0627", "\u0645\u06cc\u200c\u0646\u0627"]]);
+    expect(mentionsAny("@\u0645\u06cc\u200c\u0646\u0627 look", ["\u0645\u06cc\u200c\u0646\u0627"])).toBe(true);
+  });
+});
+
 describe("mentionsAny", () => {
+  it("finds a handle in any script", () => {
+    expect(mentionsAny("Can @李雷 look?", ["李雷"])).toBe(true);
+    expect(mentionsAny("Ask @ольга.", ["Ольга"])).toBe(true);
+    expect(mentionsAny("Ask @Łukasz-Nowak.", ["Łukasz", "Łukasz-Nowak"])).toBe(true);
+    expect(mentionsAny("@Lukasz, look", ["Łukasz"])).toBe(true);
+    expect(mentionsAny("@Zoë!", ["Zoe"])).toBe(true);
+    expect(mentionsAny("hi @田中-さくら, look", ["田中-さくら"])).toBe(true);
+    expect(mentionsAny("@李-Lei", ["李-Lei"])).toBe(true);
+    expect(mentionsAny("спроси @Mark-а", ["Mark", "Mark-Smith"])).toBe(true);
+    expect(mentionsAny("@田中-さくら", ["田中", "田中-さくら"])).toBe(true);
+  });
+
+  it("reaches every person by their whole name when their names mix scripts", () => {
+    const people = [{ name: "田中 さくら" }, { name: "田中 ゆき" }, { name: "李 Lei" }, { name: "あい子" }];
+    for (const m of personMentions("p", people, [])) {
+      expect(mentionsAny(`ping @${m.handle} please`, [m.handle]), m.handle).toBe(true);
+    }
+    expect(handles(people).map(([h]) => h)).toEqual(["田中-さくら", "田中-ゆき", "李-Lei", "あい", "あい-子"]);
+  });
+
   it("finds a handle written outside code, in any case", () => {
     expect(mentionsAny("Can @mark look?", ["Mark", "Mark-Smith"])).toBe(true);
     expect(mentionsAny("Ask @Mark-Smith.", ["Mark", "Mark-Smith"])).toBe(true);

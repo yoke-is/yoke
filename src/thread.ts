@@ -265,13 +265,93 @@ export function mentionables(projects: Project[], here?: Project): Mentionable[]
   return out;
 }
 
-// A handle ends in a word character, so "@AP." and "@AP," mean AP.
 export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 
-const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
+// A handle is letters (with their marks), digits and underscores in any script, joined by "." or
+// "-". It ends in one of those, so "@AP." and "@AP," mean AP.
+// Zero-width joiners (U+200C, U+200D) belong inside some Persian and Indic names.
+const HANDLE = String.raw`[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.\u200C\u200D-]*[\p{L}\p{M}\p{N}_])?`;
+const MENTION = new RegExp(String.raw`(^|\s)@(${HANDLE})`, "gu");
+const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})([.,:;!?]*(?=\s|$)|[，。：；！？、]+)`, "u");
+
+// Scripts whose letters a handle keeps together. A letter in none of them belongs to "other".
+const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Armenian", "Georgian", "Hebrew", "Arabic", "Thaana", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Thai", "Lao", "Tibetan", "Myanmar", "Khmer", "Ethiopic", "Hangul", "Hiragana", "Katakana", "Han"]
+  .map((name) => new RegExp(String.raw`\p{scx=${name}}`, "u"));
+const inScript = (script: RegExp | null, c: string) => (script ? script.test(c) : !SCRIPTS.some((r) => r.test(c)));
+/** Letters that belong to no one script, such as the Hawaiian ʻokina: a handle leaves them out
+ *  ("ʻOlina" is @Olina), and a mention reads past them. */
+const SHARED_LETTER = /(?=[\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
+const shared = (c: string) => SHARED_LETTER.test(c) && !SCRIPTS.some((r) => r.test(c));
+
+/** `word` up to where its letters change script, without a trailing "." or "-". Chinese and
+ *  Japanese put no space after a name and Korean adds particles to it, so "@AP帮我看看" is AP,
+ *  "@chefさん" chef and "@AP에게" AP. A "." or "-" may join runs in different scripts
+ *  ("@田中-さくら", "@李-Lei"), as whole-name handles do. */
+function oneScript(word: string): string {
+  return handleIn(word)[0];
+}
+
+/** `oneScript(word)`, then, longest first, the handles it holds that end where a "." or "-" led
+ *  into another script: "@AP-у" (a Russian case ending) can mean AP. */
+function handleIn(word: string): string[] {
+  let script: RegExp | null | undefined;
+  let before: RegExp | null | undefined;
+  let beforeEnd = 0;
+  const cuts: number[] = [];
+  let at = 0;
+  let end = 0;
+  for (const c of word) {
+    if (/\p{L}/u.test(c) && !shared(c)) {
+      if (script === undefined) {
+        script = SCRIPTS.find((r) => r.test(c)) ?? null;
+        if (before !== undefined && before !== script) cuts.push(beforeEnd);
+      } else if (!inScript(script, c)) break;
+    }
+    at += c.length;
+    if (c === "." || c === "-") {
+      if (script !== undefined) [before, beforeEnd] = [script, end];
+      script = undefined;
+    } else end = at;
+  }
+  return [end, ...cuts.reverse()].map((cut) => word.slice(0, cut));
+}
+
+/** `word` cut where its letters change script, the pieces joined by "-", so it reads whole as a
+ *  handle ("あい子" is あい-子). */
+export function scriptRuns(word: string): string {
+  const runs: string[] = [];
+  for (let rest = word; rest; ) {
+    const run = oneScript(rest) || rest;
+    runs.push(run);
+    rest = rest.slice(run.length).replace(/^[.-]+/, "");
+  }
+  return runs.join("-");
+}
+
+const FOLDED: Record<string, string> = { ł: "l", ø: "o", đ: "d", ς: "σ" };
+
+/** What two handles are compared by: case and Latin accents aside, so "@Zoë" and "@zoe" are the
+ *  same handle, as are "@Łukasz" and "@Lukasz". Greek's final sigma is a sigma, so "@ΟΔΥΣ"
+ *  still completes Οδυσσευς. */
+export function mentionKey(handle: string): string {
+  return withoutShared(handle).normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/[łøđς]/g, (c) => FOLDED[c]);
+}
+
+/** `text` without letters that belong to no one script. */
+export function withoutShared(text: string): string {
+  return Array.from(text).filter((c) => !shared(c)).join("");
+}
+
+/** Each @handle written in `text`, where it starts (at its "@") and as written. */
+function mentionsIn(text: string, knows?: (key: string) => boolean): { at: number; handle: string }[] {
+  return Array.from(text.matchAll(MENTION), (m) => {
+    const handles = handleIn(m[2]);
+    return { at: m.index! + m[1].length, handle: (knows && handles.find((h) => knows(mentionKey(h)))) || handles[0] };
+  }).filter((m) => m.handle);
+}
 
 export function leadingMention(text: string): RegExpMatchArray | null {
-  return /^\s*@(\w(?:[\w.-]*\w)?)([.,:;!?]*)(?=\s|$)/.exec(text);
+  return LEADING_MENTION.exec(text);
 }
 
 /**
@@ -282,15 +362,16 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
   const known = mentionables(projects, here);
   const leadMatch = leadingMention(text);
   const lead = leadMatch?.[1].toLowerCase();
-  if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
+  if (!lead || !known.some((k) => mentionKey(k.handle) === mentionKey(lead))) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
     const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
     if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length - leadMatch![2].length).trim() };
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
-  for (const handle of authoredMentions(text)) {
-    const hit = known.find((k) => k.handle.toLowerCase() === handle);
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const handle of authoredMentions(text, (k) => keys.has(k))) {
+    const hit = known.find((k) => mentionKey(k.handle) === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
@@ -302,10 +383,10 @@ type CooksFor = (project: Project) => readonly Cook[];
 /** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
 export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
   const known: RecipientMention[] = mentionables(projects, here);
-  const seen = new Set(known.map(({ handle }) => handle.toLowerCase()));
+  const seen = new Set(known.map(({ handle }) => mentionKey(handle)));
   for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
     for (const cook of cooksFor(project)) {
-      const key = cook.name.toLowerCase();
+      const key = mentionKey(cook.name);
       if (seen.has(key)) continue;
       seen.add(key);
       known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
@@ -331,17 +412,18 @@ function mentionSource(text: string): string {
   ).join("");
 }
 
-/** The recipient handles written outside code and quoted lines. */
-export function authoredMentions(text: string): string[] {
-  return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
+/** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
+ *  mention could mean more than one handle, `knows` picks the longest it knows. */
+export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
-  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
-  const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
+  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
+  const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
   if (!first || (first.cook && first.project !== here.id)) {
     // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
@@ -352,7 +434,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   const seen = new Set<string>();
   // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
-  for (const handle of authoredMentions(text)) {
+  for (const handle of authoredMentions(text, (k) => known.has(k) || allAgents.includes(k))) {
     const recipient = known.get(handle);
     const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
     for (const { project, cook, label } of reached) {
@@ -386,25 +468,25 @@ export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] 
 
 /** The "@partial" word the caret is in, if any. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([\w.-]*)$/.exec(mentionSource(text).slice(0, caret));
+  const m = /(^|\s)@([\p{L}\p{M}\p{N}_.\u200C\u200D-]*)$/u.exec(mentionSource(text).slice(0, caret));
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
 export function completions(query: string, known: Mentionable[]): Mentionable[] {
-  const q = query.toLowerCase();
-  return known.filter((k) => k.handle.toLowerCase().startsWith(q));
+  const q = mentionKey(query);
+  return known.filter((k) => mentionKey(k.handle).startsWith(q));
 }
 
 /** Text split into plain runs and known @-mentions, for display. */
 export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  for (const m of mentionSource(text).matchAll(MENTION)) {
-    if (!known.some((k) => k.handle.toLowerCase() === m[2].toLowerCase())) continue;
-    const start = m.index! + m[1].length;
-    if (start > last) out.push({ text: text.slice(last, start), mention: false });
-    out.push({ text: `@${m[2]}`, mention: true });
-    last = start + m[2].length + 1;
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const { at, handle } of mentionsIn(mentionSource(text), (k) => keys.has(k))) {
+    if (!keys.has(mentionKey(handle))) continue;
+    if (at > last) out.push({ text: text.slice(last, at), mention: false });
+    out.push({ text: `@${handle}`, mention: true });
+    last = at + handle.length + 1;
   }
   if (last < text.length) out.push({ text: text.slice(last), mention: false });
   return out;

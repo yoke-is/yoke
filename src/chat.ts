@@ -22,7 +22,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, authoredMentions, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -323,8 +323,8 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const groups = agentGroups(p);
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
-    const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase())) && !groups.some((h) => mentioned.has(h))) {
+    const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
+    if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
