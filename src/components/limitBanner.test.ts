@@ -1,8 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
-import { beginAccountsRead } from "../accounts";
-import { agents } from "../agents";
-import { keepingFocus } from "../dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ role: "host" as string, loaded: false, status: new Map<string, unknown>(), projects: [] as { id: string; name?: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
@@ -12,8 +9,28 @@ const stop = vi.hoisted(() => ({ state: null as { stopped: boolean } | null }));
 vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMode, state }));
 vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
-const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner");
-const { resetClosedBanners } = await import("./bannerClose");
+type Modules = typeof import("./limitBanner") & typeof import("./bannerClose") & typeof import("../accounts") & typeof import("../dom") & { agents: typeof import("../agents").agents };
+let limitBar: Modules["limitBar"], refreshLimits: Modules["refreshLimits"], setLastMove: Modules["setLastMove"], setLimitAccounts: Modules["setLimitAccounts"];
+let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], resetClosedBanners: Modules["resetClosedBanners"];
+let beginAccountsRead: Modules["beginAccountsRead"], keepingFocus: Modules["keepingFocus"], agents: Modules["agents"];
+
+// limitBanner and bannerClose keep their state in module variables, so each test loads them anew
+// on an empty page and storage: no test depends on what an earlier one left behind.
+beforeEach(async () => {
+  vi.useRealTimers();
+  vi.resetModules();
+  document.body.replaceChildren();
+  localStorage.clear();
+  Object.assign(state, { role: "host", loaded: false, projects: [] });
+  state.status.clear();
+  stop.state = null;
+  for (const mock of [call, setMode, focusSettingsSection]) mock.mockReset();
+  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner"));
+  ({ resetClosedBanners } = await import("./bannerClose"));
+  ({ beginAccountsRead } = await import("../accounts"));
+  ({ keepingFocus } = await import("../dom"));
+  ({ agents } = await import("../agents"));
+});
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
