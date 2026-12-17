@@ -134,7 +134,7 @@ it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("ou
   closeInboxCard();
 });
 
-it("a task blocked anew after an approval the Concierge missed gets its approval posted again", async () => {
+it("a task blocked anew with the same ask, after an approval the Concierge missed, gets its approval posted again", async () => {
   let current = detail;
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? current : cmd === "bead_write" ? "DROdio" : null));
   chat.tellConcierge.mockResolvedValueOnce(false);
@@ -144,9 +144,9 @@ it("a task blocked anew after an approval the Concierge missed gets its approval
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
   expect(await approve(source)).toBe(true);
   closeInboxCard();
-  current = { ...detail, comments: [...detail.comments, { author: "vale", text: "Unblock: approve the hotfix deploy.\n", created_at: "2026-12-17T11:00:00Z" }] as BeadDetail["comments"] };
+  current = { ...detail, comments: [...detail.comments, { author: "vale", text: "Unblock: approve merging the release PR.\n", created_at: "2026-12-17T11:00:00Z" }] as BeadDetail["comments"] };
   openInboxCard(source);
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve the hotfix deploy."));
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
   expect(await approve(source)).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(2);
   closeInboxCard();

@@ -67,12 +67,14 @@ export function askCard(text: string): InboxCard {
   }
   const needs = rest.find((s) => s.endsWith("?")) ?? rest[0] ?? "";
   if (!why) why = rest.find((s) => s !== needs && !s.endsWith("?")) ?? "";
+  // Say why Approve is missing: what the card leaves out is in the message.
+  const pictured = IMAGE.test(text) ? " It has a picture the card can't show: Discuss it to see it." : "";
   return {
-    needs: plain(needs) || "An answer from you.",
+    needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
-    recommend: plain(recommend) || "No recommendation was given. Discuss it to decide.",
+    recommend: recommends > 1 ? "More than one recommendation. Discuss it to pick one." : plain(recommend) || "No recommendation was given. Discuss it to decide.",
     approve: single && (!!recommend || ASKS_APPROVAL.test(needs)),
-    recommended: !!recommend,
+    recommended: !!recommend && recommends === 1,
   };
 }
 
