@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -544,9 +544,27 @@ describe("the label filter", () => {
     expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
   });
 
+  it("keeps an open epic without the label out of the lanes, though its labelled tasks stay", () => {
+    const m = buildBoard(beads, null, "site");
+    expect(ids(m)).toEqual(["e-1.2"]);
+  });
+
   it("narrows an epic filter further rather than replacing it", () => {
     expect(ids(buildBoard(beads, "e-1", "site"))).toEqual(["e-1.2"]);
     expect(ids(buildBoard(beads, null, null))).toEqual(["e-1", "e-1.1", "e-1.2", "t-3", "t-4"]);
+  });
+});
+
+describe("laneSummary", () => {
+  const epic = (id: string) => bead(id, { issue_type: "epic" });
+  it("counts tasks, names epics apart with units, and caps tasks only", () => {
+    expect(laneSummary([bead("a"), bead("b")])).toEqual({ shown: [bead("a"), bead("b")], hidden: 0, count: "2" });
+    expect(laneSummary([epic("e")]).count).toBe("0 tasks · 1 epic");
+    expect(laneSummary([epic("e"), epic("f"), bead("a")]).count).toBe("1 task · 2 epics");
+    const capped = laneSummary([epic("e"), bead("a"), bead("b"), bead("c")], 2);
+    expect(capped.shown.map((b) => b.id)).toEqual(["e", "a", "b"]);
+    expect(capped.hidden).toBe(1);
+    expect(laneSummary([]).count).toBe("0");
   });
 });
 

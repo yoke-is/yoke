@@ -32,6 +32,7 @@ import {
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  laneSummary,
   summarizeEpic,
   blockedWhy,
   needsYou,
@@ -1190,12 +1191,7 @@ class Board {
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
             const all = model.columns[key];
-            // Tasks are counted and capped, as on the project light; an open epic always shows.
-            const epics = all.filter(isEpic);
-            const tasks = all.filter((b) => !isEpic(b));
-            const shownTasks = key === "done" ? tasks.slice(0, DONE_SHOWN) : tasks;
-            const shown = [...epics, ...shownTasks];
-            const count = `${tasks.length}${epics.length ? ` · ${epics.length} ${epics.length === 1 ? "epic" : "epics"}` : ""}`;
+            const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
@@ -1204,7 +1200,7 @@ class Board {
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
-                tasks.length > shownTasks.length ? h("p", { class: "more" }, `${tasks.length - shownTasks.length} more done`) : null,
+                hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
                 all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );

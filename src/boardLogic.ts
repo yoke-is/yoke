@@ -444,6 +444,29 @@ export function plainLabels(b: Bead): string[] {
   return b.labels.filter((label, i) => i !== shown && !/^risk:(low|medium|high|very-high)$/.test(label));
 }
 
+export interface LaneSummary {
+  /** What the lane draws: its open epics, then its tasks up to the cap. */
+  shown: Bead[];
+  /** Tasks past the cap. */
+  hidden: number;
+  /** The header's count: tasks, as on the project light, with any epics named apart. */
+  count: string;
+}
+
+/** One lane's cards, cap and count. `cap` limits tasks only; an open epic always shows. */
+export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
+  const epics = lane.filter(isEpic);
+  const tasks = lane.filter((b) => !isEpic(b));
+  const shownTasks = tasks.slice(0, cap);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  return {
+    // buildBoard already puts epics first; this keeps them out of the cap.
+    shown: [...epics, ...shownTasks],
+    hidden: tasks.length - shownTasks.length,
+    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+  };
+}
+
 /** Clicking an epic filters to it; clicking it again shows everything. */
 export function toggleFilter(current: string | null, epicId: string): string | null {
   return current === epicId ? null : epicId;
