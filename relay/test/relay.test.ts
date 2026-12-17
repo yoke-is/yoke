@@ -1833,12 +1833,29 @@ describe("sockets", () => {
       };
       Object.defineProperty(storage, "sql", { value: sql, configurable: true });
       try {
-        const woken = new Room(state, env as never) as unknown as { meta(k: string): string | undefined };
+        const woken = new Room(state, env as never) as unknown as { meta(k: string): string | undefined; forward(frame: Msg): void };
         for (let i = 0; i < 5; i++) woken.meta("owner");
+        woken.forward({ v: 1, from: "u", type: "dm", body: "", to: "user_x" });
       } finally {
         delete (storage as { sql?: unknown }).sql;
       }
       expect(read).toBeLessThan(20);
+    });
+  });
+
+  it("upgrades a room again once the upgrade's code has changed", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (_: Room, state) => {
+      const { sql } = state.storage;
+      const mark = sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'schema'").one().v;
+      sql.exec("DROP TABLE epochs");
+      new Room(state, env as never);
+      expect(sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'epochs'").toArray()).toEqual([]);
+      // A relay whose upgrade() differs wrote another mark.
+      sql.exec("UPDATE meta SET v = 'older' WHERE k = 'schema'");
+      new Room(state, env as never);
+      expect(sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'epochs'").toArray()).toHaveLength(1);
+      expect(sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'schema'").one().v).toBe(mark);
     });
   });
 

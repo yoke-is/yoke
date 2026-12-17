@@ -56,9 +56,6 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 /** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
 export const DM_BACKLOG_MAX = 500;
-/** The schema upgrade() brings a room to. Raise it with every change there, so each room upgrades once
- *  instead of on every wake from hibernation. */
-const SCHEMA = "1";
 /** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
 function backlogClass(type: string): number {
   return type === "yjs" ? 1 : type === DM ? 2 : 0;
@@ -201,7 +198,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
-    if (!this.exists() || this.meta("schema") === SCHEMA) return;
+    if (!this.exists() || this.meta("schema") === schemaMark()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const added: [string, string, string][] = [
       ["invites", "role", `TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}'`],
@@ -235,7 +232,7 @@ export class Room extends DurableObject<RoomEnv> {
       // Rooms whose counts began before direct messages had a class of their own.
       this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
     }
-    this.setMeta("schema", SCHEMA);
+    this.setMeta("schema", schemaMark());
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
@@ -266,8 +263,9 @@ export class Room extends DurableObject<RoomEnv> {
     try {
       this.sql.exec("SELECT 1 FROM meta LIMIT 0");
       return (this.made = true);
-    } catch {
-      return false;
+    } catch (e) {
+      if (e instanceof Error && /no such table/i.test(e.message)) return false;
+      throw e;
     }
   }
 
@@ -300,7 +298,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${EPOCHS_TABLE};
     `);
     this.initBacklog();
-    this.setMeta("schema", SCHEMA);
+    this.setMeta("schema", schemaMark());
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -1222,6 +1220,19 @@ export class Room extends DurableObject<RoomEnv> {
       // Already closed.
     }
   }
+}
+
+let mark: string | undefined;
+/** What upgrade() brings a room to: a hash of its code and the tables it makes, so a room upgrades
+ *  once, not on every wake from hibernation, and again only when that code changes. */
+function schemaMark(): string {
+  if (mark !== undefined) return mark;
+  const proto = Room.prototype as unknown as Record<string, () => void>;
+  const text = [proto.upgrade, proto.initBacklog].map(String).join("\n") + ITEM_SHARES_TABLE + JOIN_REQUESTS_TABLE + ROOM_KEYS_TABLE + EPOCHS_TABLE;
+  // FNV-1a: a change anywhere changes the mark.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (mark = (h >>> 0).toString(16));
 }
 
 /** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its
