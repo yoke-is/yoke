@@ -125,3 +125,21 @@ it("counts a bold question as a question", () => {
   expect(card.approve).toBe(false);
   expect(card.needs).toMatch(/More than one answer/);
 });
+
+it("reads ordinary lines as prose, quoted questions as questions, and globs whole", () => {
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nQ3 revenue is flat. Shall I cut the plan? I recommend cutting it to the team tier.`).approve).toBe(true);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nI, for one, would ship. Shall I ship it? I recommend shipping tonight.`).approve).toBe(true);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nThe flag is ready (shall I turn it on?) I recommend turning it on for staff.`).approve).toBe(true);
+  const glob = askCard(`${NEEDS_ANSWER_MARKER}\nShall I lint src/**/*.ts too? I recommend linting every file.`);
+  expect(glob.needs).toBe("Shall I lint src/**/*.ts too?");
+  expect(glob.approve).toBe(true);
+});
+
+it("names no recommendation when the agent's names nothing", () => {
+  for (const vague of ["I recommend approving.", "I recommend going ahead.", "This is my recommendation."]) {
+    const card = askCard(`${NEEDS_ANSWER_MARKER}\nShall I buy it? ${vague}`);
+    expect(card.approve).toBe(false);
+    expect(card.recommended).toBe(false);
+    expect(card.recommend).toMatch(/No recommendation was given/);
+  }
+});

@@ -18,16 +18,21 @@ const LABEL = /^[ \t>*_-]*(?:\*\*)?([A-Za-z][A-Za-z ']{1,30}?)(?:\*\*)?[ \t]*:(?
 const WHY = /^(?:why|the blocker|blocker|blocked|blocked because|because|context|reason)$/i;
 const RECOMMEND = /^(?:recommendation|recommended|my recommendation|i recommend|proposed fix|suggestion|suggested)$/i;
 const ASKS_APPROVAL = /\b(?:approve|approval|go ahead|ok to|okay to|shall i|should i|can i|may i|green light)\b/i;
-/** A numbered or lettered item ("1.", "2)", "A)", "(b)", "**C:**", "Option D", "Q1", "❓"): the message asks more
+/** A numbered or lettered item ("1.", "2)", "A)", "(b)", "**C:**", "Option D", "Q1 -", "❓"): the message asks more
  *  than one thing. A mark is followed by a space, so "10:30" and "2.0" are no items. */
-const LIST_ITEM = /^(?:[-*>]\s*)*(?:❓|(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):](?=\s|\*\*|__|$)|[A-Z],\s|option\s+[A-Za-z0-9]\b|q\d{1,2}\b))/iu;
+const LIST_ITEM = /^(?:[-*>]\s*)*(?:❓|(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):](?=\s|\*\*|__|$)|option\s+[A-Za-z0-9]\b|q\d{1,2}(?=\s*[-:.)–—*]|$)))/iu;
+/** An option written "A, …" or "**B, …**": a capital letter alone, so "I, for one" and "a, b" are no options. */
+const LETTER_OPTION = /^(?:[-*>]\s*)*(?:\*\*)?[A-HJ-Z],\s/;
+/** A sentence that asks: its last mark is a question mark, perhaps inside quotes or brackets. */
+const QUESTION = /[?？][)"'”’»\]]*$/;
 /** A recommendation that names nothing to do: "This is my recommendation.", "I recommend yes." */
-const EMPTY_RECOMMEND = /^(?:(?:this|that|here)(?:\s+is|'s|’s)\s+(?:my|our)\s+recommendation|(?:i|we)\s+recommend(?:\s+\S+)?|my\s+recommendation(?:\s+is(?:\s+\S+)?)?)[\s.!:]*$/i;
+const EMPTY_RECOMMEND = /^(?:(?:this|that|here)(?:\s+is|'s|’s)\s+(?:my|our)\s+recommendation|(?:(?:i|we)\s+recommend|my\s+recommendation(?:\s+is)?)(?:\s+(?:yes|no|it|this|that|so|ok|okay|approving|doing\s+so|going\s+ahead|proceeding))?)[\s.!:]*$/i;
 const IMAGE = /!\[[^\]]*\]\([^)]*\)|<img\b/i;
 
-/** Sentences of a line of prose: a stop ends one only before a space, so "v1.2" and "a.json" stay whole. */
+/** Sentences of a line of prose: a stop, perhaps inside quotes or brackets, ends one only before a space,
+ *  so "v1.2" and "a.json" stay whole. */
 function sentences(text: string): string[] {
-  return text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  return text.split(/(?<=[.!?？][)"'”’»\]]*)\s+/).map((s) => s.trim()).filter(Boolean);
 }
 
 const plain = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -42,18 +47,18 @@ export function askCard(text: string): InboxCard {
   for (const raw of body.split(/\n/)) {
     const line = raw.trim();
     if (!line || /^#+\s/.test(line)) continue;
-    list ||= LIST_ITEM.test(line);
+    list ||= LIST_ITEM.test(line) || LETTER_OPTION.test(line);
     const label = LABEL.exec(line);
     if (label && WHY.test(label[1].trim())) { why ||= plain(label[2]); continue; }
     if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); recommends++; continue; }
-    // Without bold marks, so a bold question still ends in "?".
-    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/\*\*/g, "")));
+    // Without paired bold marks, so a bold question still ends in "?" and "src/**/*.ts" stays whole.
+    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")));
   }
   const recommending = prose.filter((s) => /\brecommend/i.test(s));
   recommends += recommending.length;
   if (!recommend) recommend = recommending[0] ?? "";
   const rest = prose.filter((s) => s !== recommend);
-  const questions = prose.filter((s) => s.endsWith("?")).length;
+  const questions = prose.filter((s) => QUESTION.test(s)).length;
   // Approve answers one ask the card shows in full: never a list of asks, more than one question or
   // recommendation, or options in pictures the card leaves out.
   const several = list || questions > 1;
@@ -68,17 +73,18 @@ export function askCard(text: string): InboxCard {
       recommended: false,
     };
   }
-  const needs = rest.find((s) => s.endsWith("?")) ?? rest[0] ?? "";
-  if (!why) why = rest.find((s) => s !== needs && !s.endsWith("?")) ?? "";
+  const needs = rest.find((s) => QUESTION.test(s)) ?? rest[0] ?? "";
+  if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
+  const empty = EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
   const pictured = IMAGE.test(text) ? " It has a picture the card can't show. Discuss it to see it." : "";
   return {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
-    recommend: recommends > 1 ? "More than one recommendation. Discuss it to pick one." : plain(recommend) || "No recommendation was given. Discuss it to decide.",
+    recommend: recommends > 1 ? "More than one recommendation. Discuss it to pick one." : (!empty && plain(recommend)) || "No recommendation was given. Discuss it to decide.",
     // Approve answers a question the card shows, and names the recommendation it approves.
-    approve: single && plain(needs).endsWith("?") && !EMPTY_RECOMMEND.test(plain(recommend)) && (!!recommend || ASKS_APPROVAL.test(needs)),
-    recommended: !!recommend && recommends === 1,
+    approve: single && QUESTION.test(plain(needs)) && !empty && (!!recommend || ASKS_APPROVAL.test(needs)),
+    recommended: !!recommend && !empty && recommends === 1,
   };
 }
 
