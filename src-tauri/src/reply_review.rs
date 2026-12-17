@@ -910,6 +910,10 @@ mod failure_tests {
         assert!(threads.load(&asker.id).unwrap().iter().any(|event| {
             matches!(event, Event::Reply { id: parent, text, .. } if parent == &id && text.contains("The build is still running."))
         }));
+        // The chat shows the edit in place of exactly this reply, not a guess at one.
+        assert!(threads.load(&asker.id).unwrap().iter().any(|event| {
+            matches!(event, Event::Reply { text, .. } if text.ends_with(&format!("\n\n<!-- yoke:reviews {id}.md -->")))
+        }));
     }
     #[test]
     fn an_expired_check_without_a_reviewer_gets_one_quiet_notice() {

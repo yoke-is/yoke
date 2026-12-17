@@ -19,12 +19,14 @@ import {
 } from "./inviteEmail";
 
 const LIBRARY_REPLY = "library-reply";
+/** One person's sealed message to one other admitted person in the project, the host included. */
+const DM = "dm";
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
-const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
+const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
 // The owner's phone asks the host to act; it never speaks for the host.
 const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
@@ -81,7 +83,7 @@ export interface Frame {
   from: string;
   type: FrameType | "member";
   body: string;
-  /** Relay-only destination of the host's ephemeral Library reply. */
+  /** Relay-only destination of the host's ephemeral Library reply, or of a direct message. */
   to?: string;
   /** Which of the owner's devices sent it; stamped by the relay, absent on a guest's frame. */
   device?: "host" | "remote";
@@ -531,7 +533,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!n) return error("no_member", 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
-        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
+        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
         m[1],
       );
       // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -851,7 +853,12 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+  }
+
+  /** The host, or an invited person the host has admitted: who may be sent a direct message. */
+  private admitted(member: string): boolean {
+    return member === this.meta("owner") || this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length > 0;
   }
 
   private replay(ws: WebSocket, att: Attachment) {
@@ -925,12 +932,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    const to = type === LIBRARY_REPLY ? msg.to : undefined;
+    const to = type === LIBRARY_REPLY || type === DM ? msg.to : undefined;
     if (type === LIBRARY_REPLY) {
       if (att.role !== "host") return this.reject(ws, "host_only");
       if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
         return this.reject(ws, "bad_library_reply");
       }
+    }
+    if (type === DM && att.admitted && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
+      return this.reject(ws, "bad_dm");
     }
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
@@ -1053,13 +1063,15 @@ function post(ws: WebSocket, text: string) {
 
 /**
  * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
- * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only.
+ * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only. A frame
+ * with `to` (a Library reply, a direct message) reaches that member's Mac alone, never the phone.
  * `ask` and `notify` reach the host's own phone and no guest. The host and its phone are one
  * member, told apart by device.
  */
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
   if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;

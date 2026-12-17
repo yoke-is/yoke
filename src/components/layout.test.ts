@@ -224,6 +224,18 @@ describe("resizing and drag-to-chat", () => {
 });
 
 describe("sidebar", () => {
+  it("keeps People open on the project picked, as Library and Memory stay open", async () => {
+    const { sidebar } = await import("./sidebar");
+    app.state.mode = { kind: "people" };
+    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    expect(app.select).toHaveBeenCalledWith("p");
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+    app.state.mode = { kind: "view" };
+    vi.mocked(app.setMode).mockClear();
+    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    expect(app.setMode).not.toHaveBeenCalled();
+  });
+
   it("has a boxed + beside Projects instead of Add project at the bottom, and Lucide icons", async () => {
     const el = (await import("./sidebar")).sidebar();
     expect(withText(el, "Add project")).toBeUndefined();
@@ -297,13 +309,13 @@ describe("toolbar", () => {
   });
 
   it.each([
-    ["settings", "board", "Settings"],
-    ["inbox", "chat", "Inbox"],
-    ["people", "chat", "People"],
-    ["add", "chat", "Add project"],
-    ["view", "library", "Library"],
-    ["view", "memory", "Memory"],
-  ])("puts a Yoke › Page breadcrumb with Here/Away and Stop on every top-level page (%s %s)", async (mode, view, name) => {
+    ["settings", "board", "Settings", ""],
+    ["inbox", "chat", "Inbox", ""],
+    ["people", "chat", "People", "Yoke › "],
+    ["add", "chat", "Add project", ""],
+    ["view", "library", "Library", "Yoke › "],
+    ["view", "memory", "Memory", "Yoke › "],
+  ])("puts a Yoke › Page breadcrumb with Here/Away and Stop on every top-level page (%s %s), naming the project a page shows", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     app.state.mode = { kind: mode };
@@ -311,7 +323,7 @@ describe("toolbar", () => {
     try {
       const bar = (await import("./toolbar")).toolbar();
       const crumb = bar.querySelector('nav[aria-label="Breadcrumb"]')!;
-      expect(crumb.textContent).toBe(`Yoke › ${name}`);
+      expect(crumb.textContent).toBe(`Yoke › ${project}${name}`);
       expect(crumb.querySelector('[role="heading"][aria-level="1"][aria-current="page"]')?.textContent).toBe(name);
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
@@ -413,7 +425,7 @@ describe("toolbar", () => {
     app.state.view = "library";
     try {
       const bar = (await import("./toolbar")).toolbar();
-      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Library");
+      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Yoke › Library");
       expect(bar.querySelectorAll(".view-toggle button")).toHaveLength(0);
     } finally { app.state.view = "chat"; }
   });
