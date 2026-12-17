@@ -2967,12 +2967,7 @@ async fn project_accountable_set(
         let host = b.host_author().name;
         let members = rooms.members(&id);
         let choices = accountable::choices(&host, &members);
-        let before = accountable::project_accountable(
-            &accountable::saved(b.store().dir(), &id)?,
-            &host,
-            &choices,
-        );
-        accountable::set_project(
+        let changed = accountable::set_project(
             b.store().dir(),
             &id,
             &name,
@@ -2983,9 +2978,18 @@ async fn project_accountable_set(
             &choices,
             version,
         )?;
-        let mut view = project_accountable_view(b, &rooms, &id)?;
-        view["before"] = serde_json::json!(before);
-        Ok(view)
+        // Before, after and the count all from the change itself, under one lock, so an Undo
+        // never puts back someone over a change made in between.
+        let shown = |pick: Option<arci_lists::Entry>| {
+            let pick = pick.map(|e| (accountable::PROJECT.to_string(), e));
+            accountable::project_accountable(&pick.into_iter().collect(), &host, &choices)
+        };
+        Ok(serde_json::json!({
+            "now": shown(changed.after),
+            "choices": choices,
+            "version": changed.version,
+            "before": shown(changed.before),
+        }))
     })
     .await
 }

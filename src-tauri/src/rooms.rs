@@ -482,7 +482,7 @@ impl Rooms {
     }
 
     /// The project's room members: the open room's, or before it connects the saved room's, so
-    /// who was picked from among them still reads as picked. None for a closed room.
+    /// who was picked from among them still reads as picked. Empty for a closed room.
     pub fn members(&self, project: &str) -> Vec<Member> {
         match self.live(project) {
             Some((room, _, _)) => {
