@@ -84,6 +84,9 @@ check tipmerge '[ $code -eq 2 ] && grep -q "history is cut" <<<"$out"' "a shallo
 d=$(repo author); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; git -C "$d" add -A
 git -C "$d" -c user.email="dev@$name.example" -c user.name=T commit -q -m "plain"
 run "$d"; check author '[ $code -eq 1 ] && grep -q "in its author" <<<"$out" && ! grep -q "message" <<<"$out"' "author and committer fields are checked"
+d=$(repo committer); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; git -C "$d" add -A
+GIT_COMMITTER_EMAIL="ci@$name.example" git -C "$d" -c user.email=t@example.com -c user.name=T commit -q -m "plain"
+run "$d"; check committer '[ $code -eq 1 ] && grep -q "in its author" <<<"$out"' "a committer-only hit is caught too"
 
 d=$(repo badrange); out=$(cd "$d" && bash "$script" main nosuchref 2>&1); code=$?
 check badrange '[ $code -eq 2 ]' "an unreadable range exits 2, not 0"
