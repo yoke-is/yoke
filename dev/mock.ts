@@ -406,7 +406,7 @@ async function beadsVersion(): Promise<string> {
   return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
-  { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
+  { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic", created_at: "2026-12-15T17:04:00Z", created_by: "sous", description: "msg-01M9MAJBPEPKKS6V7RJBGMYF47. Talk to the composer instead of typing." },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
   { id: "yoke-7k2.4", title: "Detect when speech starts and stops", status: "in_progress", issue_type: "task", parent: "yoke-7k2", assignee: "eng1", labels: ["voice", "size:S", "risk:low"], description: "Ana (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): stop recording when she stops talking." },
   { id: "yoke-7k2.5", title: "Ask for microphone access on first use", status: "open", issue_type: "task", parent: "yoke-7k2", labels: ["blocked", "risk:high"], dependencies: [{ depends_on_id: "yoke-7k2.4", type: "blocks" }], description: "Waiting on yoke-7k2.4. Review yoke-is/yoke#48 and set YOKE_CLERK_ISSUER in clerk.json." },
