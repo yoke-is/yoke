@@ -583,26 +583,32 @@ it("with no account named in either token, a fresh one isn't taken for the one s
   tab.close();
 });
 
-it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh token from its Clerk session", async () => {
+/** Open the sign-in tab's finished page on its own `window`, so each test's tab is apart, with a Clerk
+ *  session whose getToken gives `tokens` in turn. Returns the item tab's end of the channel. */
+async function signInTab(channel: string, tokens: (string | null)[]) {
   // Typed here: the page module is Worker code, which the app's own type check doesn't read.
   const { sharedItemSignIn } = await vi.importActual<{
     sharedItemSignIn: (env: Record<string, string>, channel: string, complete: boolean) => Response;
   }>("../relay/src/sharedItemPage");
   const page = await sharedItemSignIn(
     { DEPLOY_LOGIN_ORIGIN: "https://relay.yoke.test", CLERK_ISSUER: "https://clerk.yoke.test", CLERK_PUBLISHABLE_KEY: "pk_test" },
-    SHARE, true,
+    channel, true,
   ).text();
   document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(page)![1];
   const script = [...page.matchAll(/<script type="module"[^>]*>([\s\S]*?)<\/script>/g)].at(-1)![1];
-  const tokens = ["first", "second", "third", null];
   const getToken = vi.fn(async (_options?: unknown) => tokens.shift());
-  vi.stubGlobal("Clerk", { load: async () => {}, session: { getToken } });
-  const item = new BroadcastChannel("yoke-item-share:" + SHARE);
+  const tab = Object.assign(new EventTarget(), { Clerk: { load: async () => {}, session: { getToken } } });
+  const item = new BroadcastChannel("yoke-item-share:" + channel);
   const heard: unknown[] = [];
   item.addEventListener("message", (event) => heard.push(event.data));
-  new Function(script)();
-  window.dispatchEvent(new Event("load"));
+  new Function("window", script)(tab);
+  tab.dispatchEvent(new Event("load"));
   await vi.waitFor(() => expect(heard).toEqual([{ token: "first" }]));
+  return { tab, item, heard, getToken };
+}
+
+it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh token from its Clerk session", async () => {
+  const { tab, item, heard, getToken } = await signInTab(SHARE, ["first", "second", "third", null]);
   // Before the item tab took the session, an ask gets nothing.
   item.postMessage({ ask: "early" });
   await new Promise((r) => setTimeout(r, 20));
@@ -622,10 +628,32 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "three", fresh: null }));
   // Kept in the back/forward cache it may come back, so it doesn't say it closed; closing does.
   const hidden = (persisted: boolean) => Object.assign(new Event("pagehide"), { persisted });
-  window.dispatchEvent(hidden(true));
+  tab.dispatchEvent(hidden(true));
   await new Promise((r) => setTimeout(r, 20));
   expect(heard.at(-1)).toEqual({ ask: "three", fresh: null });
-  window.dispatchEvent(hidden(false));
+  tab.dispatchEvent(hidden(false));
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ gone: true }));
   item.close();
+});
+
+it("the sign-in tab asks only a reader who can reply to keep it open", async () => {
+  const { item } = await signInTab(ROOM, ["first"]);
+  item.postMessage({ done: { links: [], note: "This account isn't a project member, so it can't open this item in the browser." } });
+  await vi.waitFor(() => expect(document.querySelector("h1")!.textContent).toBe("Signed in"));
+  expect(document.querySelector('[role="status"]')!.textContent).toBe("This account isn't a project member, so it can't open this item in the browser.");
+  item.close();
+});
+
+it("a reader who isn't a member tells the sign-in tab they can't reply here", async () => {
+  answers = [(t) => (t ? notMember() : new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })), notMember, json({ status: "none" })];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const id = /^\/s\/auth\/([0-9a-f]{32})$/.exec(link("Open in browser")!.getAttribute("href")!)![1];
+  const tab = new BroadcastChannel("yoke-item-share:" + id);
+  const handoff: { reply?: unknown }[] = [];
+  tab.addEventListener("message", (event) => event.data?.done && handoff.push(event.data.done));
+  tab.postMessage({ token: sessionToken(60) });
+  await vi.waitFor(() => expect(handoff).toHaveLength(1));
+  expect(handoff[0].reply).toBe(false);
+  tab.close();
 });
