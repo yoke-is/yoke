@@ -183,6 +183,8 @@ function sealedItem(value: unknown): value is string {
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
   private seq: number;
+  /** The room's tables are known to exist: only destroy() removes them. */
+  private made = false;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -196,6 +198,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
+    // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
+    // asked of itself, never of pragma_table_info or sqlite_master, which are read whole.
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const added: [string, string, string][] = [
@@ -208,8 +212,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [t, col, type] of added) {
-      const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
-      if (!cols.some((c) => c.name === col)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
+      if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
@@ -217,8 +220,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
-    const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
-    if (table && !/\byjs\b/.test(table.sql)) {
+    const table = this.has("SELECT 1 FROM frames LIMIT 0");
+    if (table && !this.has("SELECT yjs FROM frames LIMIT 0")) {
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
         this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
@@ -227,14 +230,29 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
-      // Rooms whose counts began before direct messages had a class of their own.
-      this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      // Rooms whose counts began before direct messages had a class of their own. Counted only then:
+      // the count reads every stored direct message.
+      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 2").toArray().length) {
+        this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      }
+    }
+  }
+
+  /** Whether a statement that names a table or column runs: false when either is missing. */
+  private has(query: string): boolean {
+    try {
+      this.sql.exec(query);
+      return true;
+    } catch (e) {
+      if (e instanceof Error && /no such (?:table|column)/i.test(e.message)) return false;
+      throw e;
     }
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
   private initBacklog() {
-    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'frames_count_insert'").toArray().length) return;
+    // The counts table and its triggers are made together.
+    if (this.has("SELECT 1 FROM frame_counts LIMIT 0")) return;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(`
         CREATE INDEX IF NOT EXISTS frames_by_time ON frames (ts);
@@ -254,7 +272,10 @@ export class Room extends DurableObject<RoomEnv> {
 
   // A probe for a room that doesn't exist must not create storage, so the schema is made only by init().
   private exists(): boolean {
-    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length > 0;
+    // Asked of the table itself, which reads no row: sqlite_master is scanned whole, and meta() asks
+    // this on every call.
+    if (this.made) return true;
+    return (this.made = this.has("SELECT 1 FROM meta LIMIT 0"));
   }
 
   private meta(k: string): string | undefined {
@@ -755,6 +776,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    this.made = false;
     this.seq = 0;
     return new Response(null, { status: 204 });
   }

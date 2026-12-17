@@ -5242,10 +5242,16 @@ async fn item_share_revoke(
 ) -> R<()> {
     let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
-        let Some((room, api)) = r.item_share_room(&id, false, &|| false)? else {
-            return Ok(());
+        let current = r.item_share_room(&id, false, &|| false);
+        let earlier = match r.earlier_item_share_room(&id) {
+            Some((room, api)) => shares.revoke(&id, &target, &room, &api),
+            None => Ok(()),
         };
-        shares.revoke(&id, &target, &room, &api)
+        let current = current.and_then(|current| match current {
+            Some((room, api)) => shares.revoke(&id, &target, &room, &api),
+            None => Ok(()),
+        });
+        current.and(earlier)
     })
     .await
 }
