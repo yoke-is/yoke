@@ -130,12 +130,26 @@ window.addEventListener('load', async () => {
     const channel = new BroadcastChannel('yoke-item-share:${channel}');
     let answered = false;
     let late;
-    channel.addEventListener('message', (event) => {
+    channel.addEventListener('message', async (event) => {
+      // Kept open after the hand-off, this tab gives the item tab a fresh session token each time it
+      // asks, so a reply written minutes later still posts. Clerk renews the session here.
+      const ask = event.data?.ask;
+      if (answered && typeof ask === 'string' && ask.length <= 64) {
+        let fresh = null;
+        try {
+          fresh = (await window.Clerk.session?.getToken({ skipCache: true })) || null;
+        } catch {}
+        channel.postMessage({ ask, fresh });
+        return;
+      }
       const done = event.data?.done;
       if (!done || typeof done !== 'object' || answered) return;
       answered = true;
       clearTimeout(late);
-      channel.close();
+      // A page kept in the back/forward cache may come back and answer again, so only a real close says so.
+      window.addEventListener('pagehide', (hidden) => {
+        if (!hidden.persisted) channel.postMessage({ gone: true });
+      });
       document.querySelector('h1').textContent = 'Signed in';
       const nav = document.querySelector('nav');
       for (const link of destinations(done, webApp)) {
@@ -147,6 +161,8 @@ window.addEventListener('load', async () => {
       }
       const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
       status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
+      // This tab keeps a member who can reply there signed in.
+      if (done.reply === true) status.textContent += ' Keep this tab open while you reply.';
     });
     channel.postMessage({ token });
     status.textContent = 'Signed in. Opening the shared item…';
