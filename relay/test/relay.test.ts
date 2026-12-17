@@ -9,6 +9,7 @@ import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
+import { MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -2967,5 +2968,178 @@ describe("a 4 MB request body", () => {
     // Nothing was made from it: the room still has no invites.
     const invites = await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken });
     expect(((await invites.json()) as Msg).invites ?? []).toEqual([]);
+  });
+});
+
+describe("room keys and epochs", () => {
+  const device = (n: number) => `dev${String(n).padStart(19, "0")}`;
+  const row = (epoch: number, member: string, dev: string, wrapped = "W".repeat(124)) =>
+    ({ epoch, member, device: dev, wrapped, signer: "S".repeat(43), signature: "G".repeat(86) });
+  const put = (r: Room_, tok: string, rows: unknown) => call(`/api/rooms/${r.room}/keys`, { method: "PUT", token: tok, body: { rows } });
+  const read = async (r: Room_, tok: string, query = "") => {
+    const res = await call(`/api/rooms/${r.room}/keys${query}`, { method: "GET", token: tok });
+    return { status: res.status, rows: res.ok ? ((await res.json()) as Msg).rows as Msg[] : null };
+  };
+  const what = (rows: Msg[] | null) => rows?.map((x) => `${x.epoch} ${x.member} ${x.device} ${x.host ? "host" : "own"} ${x.wrapped.slice(0, 1)}`);
+
+  it("the host writes rows for itself and admitted members; each member reads only their own", async () => {
+    const r = await createRoom();
+    const ada = await guest(r), ben = await guest(r, { name: "Ben" });
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1)), row(1, ada.member, device(2)), row(1, ben.member, device(3)), row(1, r.host, device(4))])).status).toBe(204);
+    expect(what((await read(r, ada.token)).rows)).toEqual([`1 ${ada.member} ${device(1)} host W`, `1 ${ada.member} ${device(2)} host W`]);
+    expect(what((await read(r, ada.token, `?device=${device(2)}`)).rows)).toEqual([`1 ${ada.member} ${device(2)} host W`]);
+    expect((await read(r, ada.token, `?member=${ben.member}`)).status).toBe(403);
+    expect((await read(r, ada.token, `?device=${device(3)}`)).rows).toEqual([]);
+    expect((await read(r, r.hostToken)).rows!.length).toBe(4);
+    expect(what((await read(r, r.hostToken, `?member=${ben.member}`)).rows)).toEqual([`1 ${ben.member} ${device(3)} host W`]);
+    const [stored] = (await read(r, ada.token, `?device=${device(1)}`)).rows!;
+    expect(stored).toMatchObject({ signer: "S".repeat(43), signature: "G".repeat(86), wrapped: "W".repeat(124) });
+    expect(typeof stored.created).toBe("number");
+  });
+
+  it("a member writes rows only for their own member id, and never over the host's", async () => {
+    const r = await createRoom();
+    const ada = await guest(r), ben = await guest(r, { name: "Ben" });
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1))])).status).toBe(204);
+    // A hand-over from Ada's old Mac to a new one (K3): hers to write, and hers to write again.
+    expect((await put(r, ada.token, [row(1, ada.member, device(2))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(1, ada.member, device(2), "X".repeat(124))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(1, ben.member, device(3))])).status).toBe(403);
+    // A row the host wrote stays the host's, and a refused write changes nothing it carried.
+    const held = await put(r, ada.token, [row(2, ada.member, device(2)), row(1, ada.member, device(1), "X".repeat(124))]);
+    expect(held.status).toBe(409);
+    expect(((await held.json()) as Msg).error).toBe("row_held");
+    expect(what((await read(r, ada.token)).rows)).toEqual([`1 ${ada.member} ${device(1)} host W`, `1 ${ada.member} ${device(2)} own X`]);
+    expect((await read(r, ben.token)).rows).toEqual([]);
+    // The host may replace any row, a member's own included.
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(2))])).status).toBe(204);
+    expect(what((await read(r, ada.token, `?device=${device(2)}`)).rows)).toEqual([`1 ${ada.member} ${device(2)} host W`]);
+  });
+
+  it("is closed to anyone the host hasn't admitted, and the host writes no rows for them", async () => {
+    const r = await createRoom();
+    const waiting = await guest(r, { admit: false });
+    const stranger = await token(seat(r.org, "Eve"));
+    for (const tok of [waiting.token, stranger]) {
+      expect((await read(r, tok)).status).toBe(403);
+      expect((await put(r, tok, [row(1, waiting.member, device(1))])).status).toBe(403);
+      expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: tok })).status).toBe(403);
+    }
+    expect((await call(`/api/rooms/${r.room}/keys`, { method: "GET" })).status).toBe(401);
+    const refused = await put(r, r.hostToken, [row(1, waiting.member, device(1))]);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as Msg).error).toBe("no_member");
+    expect((await read(r, r.hostToken)).rows).toEqual([]);
+  });
+
+  it("refuses a malformed write whole", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const good = row(1, ada.member, device(1));
+    for (const rows of [
+      [],
+      [{ ...good, epoch: -1 }], [{ ...good, epoch: 2 ** 31 }], [{ ...good, epoch: 1.5 }], [{ ...good, epoch: "1" }],
+      [{ ...good, device: "short" }], [{ ...good, member: "org_1" }], [{ ...good, wrapped: "W".repeat(1025) }],
+      [{ ...good, signature: "not base64url!" }], [{ ...good, extra: 1 }], [good, { ...good }],
+      Array.from({ length: 101 }, (_, i) => row(i, ada.member, device(1))),
+      [good, { ...good, device: device(2), signer: "" }],
+    ]) {
+      expect((await put(r, r.hostToken, rows)).status).toBe(400);
+    }
+    expect((await call(`/api/rooms/${r.room}/keys`, { method: "PUT", token: r.hostToken, body: { rows: [good], more: 1 } })).status).toBe(400);
+    expect((await read(r, r.hostToken, `?device=bad`)).status).toBe(400);
+    expect((await read(r, r.hostToken)).rows).toEqual([]);
+    expect((await call(`/api/rooms/${r.room}/keys`, { method: "POST", token: r.hostToken, body: { rows: [good] } })).status).toBe(405);
+  });
+
+  it("keeps a member's own rows and the room's rows within their limits", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    for (let b = 0; b < MEMBER_ROWS_MAX / ROWS_PER_WRITE; b++) {
+      const rows = Array.from({ length: ROWS_PER_WRITE }, (_, i) => row(b * ROWS_PER_WRITE + i, ada.member, device(1)));
+      expect((await put(r, ada.token, rows)).status).toBe(204);
+    }
+    const over = await put(r, ada.token, [row(MEMBER_ROWS_MAX, ada.member, device(1)), row(MEMBER_ROWS_MAX + 1, ada.member, device(1))]);
+    expect(over.status).toBe(409);
+    expect(((await over.json()) as Msg).error).toBe("too_many_rows");
+    expect((await read(r, ada.token)).rows!.length).toBe(MEMBER_ROWS_MAX);
+    // The host's rows don't count toward hers, but the room's own limit holds for the host too.
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      for (let i = 0; i < ROOM_ROWS_MAX - MEMBER_ROWS_MAX - 1; i++) {
+        state.storage.sql.exec("INSERT INTO room_keys VALUES (?, ?, ?, 'W', 'S', 'G', 0, 1)", i, r.host, device(9));
+      }
+    });
+    expect((await put(r, r.hostToken, [row(0, ada.member, device(2))])).status).toBe(204);
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(2))])).status).toBe(409);
+  });
+
+  it("forgets a removed member's rows, and only theirs", async () => {
+    const r = await createRoom();
+    const ada = await guest(r), ben = await guest(r, { name: "Ben" });
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1)), row(1, ben.member, device(2))])).status).toBe(204);
+    expect((await put(r, ada.token, [row(1, ada.member, device(3))])).status).toBe(204);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect(what((await read(r, r.hostToken)).rows)).toEqual([`1 ${ben.member} ${device(2)} host W`]);
+    expect((await read(r, ada.token)).status).toBe(403);
+    // Let back in by the host, they start with nothing.
+    expect((await redeem(r.room, await invite(r), ada.token)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}/admit`, { token: r.hostToken })).status).toBe(204);
+    expect((await read(r, ada.token)).rows).toEqual([]);
+  });
+
+  it("a member removed while Clerk answers for their write gets no row", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    await ageCache(r.room, ada.member);
+    const release = holdClerk(ada.member);
+    const asked = lookupOf(ada.member);
+    const writing = put(r, ada.token, [row(1, ada.member, device(1))]);
+    try {
+      await asked;
+      expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    } finally {
+      release();
+    }
+    expect((await writing).status).toBe(403);
+    expect((await read(r, r.hostToken)).rows).toEqual([]);
+  });
+
+  it("keeps the host's epoch announcements, each once, for every admitted member to read", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const announce = (tok: string, epoch: number | string, body: unknown) =>
+      call(`/api/rooms/${r.room}/epochs/${epoch}`, { method: "PUT", token: tok, body });
+    expect((await announce(r.hostToken, 1, { announcement: "A1" })).status).toBe(201);
+    expect((await announce(r.hostToken, 1, { announcement: "A1" })).status).toBe(204);
+    const taken = await announce(r.hostToken, 1, { announcement: "B1" });
+    expect(taken.status).toBe(409);
+    expect(((await taken.json()) as Msg).error).toBe("epoch_taken");
+    expect((await announce(r.hostToken, 0, { announcement: "A0" })).status).toBe(201);
+    expect((await announce(ada.token, 2, { announcement: "A2" })).status).toBe(403);
+    for (const body of [{}, { announcement: "" }, { announcement: "x y" }, { announcement: "A".repeat(4097) }, { announcement: "A2", more: 1 }]) {
+      expect((await announce(r.hostToken, 2, body)).status).toBe(400);
+    }
+    expect((await announce(r.hostToken, 2 ** 31, { announcement: "A2" })).status).toBe(400);
+    expect((await announce(r.hostToken, "x", { announcement: "A2" })).status).toBe(404);
+    expect((await call(`/api/rooms/${r.room}/epochs/1`, { method: "GET", token: r.hostToken })).status).toBe(405);
+    const list = await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: ada.token });
+    expect(((await list.json()) as Msg).epochs).toEqual([{ epoch: 0, announcement: "A0" }, { epoch: 1, announcement: "A1" }]);
+  });
+
+  it("isn't in a control room", async () => {
+    const control = await createControlRoom();
+    expect((await call(`/api/rooms/${control.room}/keys`, { method: "GET", token: control.hostToken })).status).toBe(404);
+    expect((await call(`/api/rooms/${control.room}/epochs/1`, { method: "PUT", token: control.hostToken, body: { announcement: "A" } })).status).toBe(404);
+  });
+
+  it("is added to a room an older relay made", async () => {
+    const r = await createRoom();
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      state.storage.sql.exec("DROP TABLE room_keys");
+      state.storage.sql.exec("DROP TABLE epochs");
+    });
+    await runInDurableObject(stub(r.room), (relay: Room) => (relay as unknown as { upgrade(): void }).upgrade());
+    expect((await read(r, r.hostToken)).rows).toEqual([]);
+    expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
   });
 });
