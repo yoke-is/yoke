@@ -350,6 +350,16 @@ describe("the rail", () => {
       expect(opened).toEqual([]);
     });
 
+    it("isn't opened by a right-click or a Control-click", () => {
+      const { opened, tick } = setup();
+      const t = tick();
+      for (const init of [{ button: 2 }, { button: 0, ctrlKey: true }]) {
+        t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true, ...init }));
+        t.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true, ...init }));
+      }
+      expect(opened).toEqual([]);
+    });
+
     it("opens once on a press that stays put, without jumping the thread, and from the keyboard", () => {
       const { r, opened, tick } = setup();
       const t = tick();

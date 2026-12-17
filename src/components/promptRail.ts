@@ -209,6 +209,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const target = e.target as Element;
     if (target.closest(".rail-back")) return;
     const tick = target.closest<HTMLButtonElement>(".rail-answer");
+    // Only a plain primary press opens a tick: a right- or Control-click is for the context menu.
+    if (tick && (e.button !== 0 || e.ctrlKey)) return;
     drag = { y0: e.clientY, moved: false, tick };
     // A tick takes the pointer only once it drags. Until then a release off the rail never reaches
     // the rail, so the window ends the press; the rail's own handler runs first for one on it.
