@@ -448,8 +448,9 @@ pub(crate) fn name_taken_by(
         }))
 }
 
-/// The project's agents, or when its swarm can't be read, every agent Yoke keeps a name for there:
-/// renaming works while a swarm is unreachable, and still keeps clear of every name it knows.
+/// The project's agents, or when its swarm can't be read, every agent Yoke keeps a display name for
+/// there: renaming works while a swarm is unreachable and keeps clear of the names Yoke has. An
+/// agent with no display name isn't known then, so its kitchen name isn't checked.
 fn roster_for_rename(
     b: &KitchenBridge,
     project: &Project,
@@ -482,7 +483,7 @@ pub fn rename(b: &KitchenBridge, project: &Project, cook: &str, alias: &str) -> 
             return Err(BridgeError::Invalid(name_taken_text(wanted)));
         }
     }
-    set_alias(b.store(), &project.id, cook, alias)
+    set_alias(b.store(), &project.id, cook, wanted)
 }
 
 /// Name `project`'s Concierge `chief` (blank goes back to "Concierge"), refusing a name someone
