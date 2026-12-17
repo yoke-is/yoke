@@ -20,7 +20,7 @@ A message gets one such note. It closes when the message is answered, cancelled 
 
 ## Connected sessions
 
-A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agent**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
+A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agents**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
 
 After **Connect**, choose **Claude Code** or **Codex** and copy the setup command. To find it again, open the session's **More** menu in the Agents panel and choose **Setup command**.
 
