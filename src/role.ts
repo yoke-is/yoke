@@ -28,6 +28,17 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
+/** Whether the host removed this guest, stopped sharing, or no longer lets their account in: only leaving is left. */
+export function shutOut(v: GuestView): boolean {
+  return !!(v.deleted || v.left_org || v.removed);
+}
+
+/** Whether `id` is the joined project and this guest is shut out of it. */
+export function guestShutOut(id: Id): boolean {
+  const v = state.joined;
+  return !!v && v.room === id && isGuestIn(id) && shutOut(v);
+}
+
 /** Who the viewer is in project `id`: its host, an admitted Owner, or else the room role the host
  *  gave (an Owner not yet admitted counts as a Collaborator). */
 export function accessIn(id: Id): Access {
