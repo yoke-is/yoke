@@ -60,7 +60,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch --quiet --no-tags --filter=blob:none origin "$BASE" "$HEAD_SHA"
+          # Both in full (main's whole history is about 18 MB): the check refuses a cut range.
+          git fetch --quiet --no-tags origin "$BASE" "$HEAD_SHA"
           bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
       - id: classify
         env:

@@ -21,10 +21,10 @@ d=$(repo clean); git -C "$d" checkout -q -b pr; echo "Hooli" >"$d/a.txt"; commit
 run "$d"; check clean '[ $code -eq 0 ] && grep -q "ok: no forbidden name in 1 commit" <<<"$out"' "a clean branch passes"
 
 d=$(repo content); git -C "$d" checkout -q -b pr; echo "about $upper here" >"$d/a.txt"; commit "$d" "notes"
-run "$d"; check content '[ $code -eq 1 ] && grep -q "adds forbidden name #1 in its content" <<<"$out" && ! grep -qiF "$name" <<<"$out"' "an added line is caught in any case, and the output never prints the name"
+run "$d"; check content '[ $code -eq 1 ] && grep -q "adds a forbidden name in its content" <<<"$out" && ! grep -qiF "$name" <<<"$out"' "an added line is caught in any case, and the output never prints the name"
 
 d=$(repo removed); git -C "$d" checkout -q -b pr; echo "$name" >"$d/a.txt"; commit "$d" "one"; echo clean >"$d/a.txt"; commit "$d" "two"
-run "$d"; check removed '[ $code -eq 1 ] && [ $(grep -c "adds forbidden name" <<<"$out") -eq 1 ]' "a name a later commit removes is still in the branch's history"
+run "$d"; check removed '[ $code -eq 1 ] && [ $(grep -c "adds a forbidden name" <<<"$out") -eq 1 ]' "a name a later commit removes is still in the branch's history"
 
 d=$(repo message); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; commit "$d" "fix for $name"
 run "$d"; check message '[ $code -eq 1 ] && grep -q "in its message" <<<"$out"' "a commit message is checked"
@@ -39,10 +39,32 @@ run "$d"; check binary '[ $code -eq 1 ] && grep -q "in its content" <<<"$out"' "
 d=$(repo merged); git -C "$d" checkout -q -b old; echo "$name" >"$d/old.txt"; commit "$d" "old history"
 git -C "$d" checkout -q main; git -C "$d" checkout -q -b pr; echo y >"$d/b.txt"; commit "$d" "work"
 git -C "$d" -c user.email=t@example.com -c user.name=T merge -q --no-edit old
-run "$d"; check merged '[ $code -eq 1 ] && grep -q "adds forbidden name" <<<"$out"' "old history merged into a branch is caught"
+run "$d"; check merged '[ $code -eq 1 ] && grep -q "adds a forbidden name" <<<"$out"' "old history merged into a branch is caught"
 
 d=$(repo onmain); echo "$name" >"$d/a.txt"; commit "$d" "already on main"; git -C "$d" checkout -q -b pr; echo z >"$d/b.txt"; commit "$d" "clean work"
 run "$d"; check onmain '[ $code -eq 0 ]' "commits already on the base aren't the branch's to answer for"
+
+# A hit early in a big diff: a matcher that stops reading must not leave its feeder to die of a
+# closed pipe and turn the hit into a pass.
+d=$(repo large); git -C "$d" checkout -q -b pr
+{ echo "$name"; /usr/bin/python3 -c 'print(("filler line " * 8 + "\n") * 60000, end="")'; } >"$d/big.txt"; commit "$d" "big"
+run "$d"; check large '[ $code -eq 1 ] && grep -q "in its content" <<<"$out"' "a name at the top of a multi-MB diff is caught"
+
+# An added line whose text starts with "++ " is drawn as "+++ ...", like a file header.
+d=$(repo plusplus); git -C "$d" checkout -q -b pr; printf '++ %s\n' "$name" >"$d/a.txt"; commit "$d" "pp"
+run "$d"; check plusplus '[ $code -eq 1 ] && grep -q "in its content" <<<"$out"' "an added line that starts with ++ is checked"
+
+# A list saved with Windows line endings must still match.
+d=$(repo crlf); cp -R "$root/scripts" "$d/scripts"; printf 'zz top\r\n%s\r\n' "$(grep -v '^#' "$root/scripts/ci/forbidden-names.txt" | grep -m1 .)" >"$d/scripts/ci/forbidden-names.txt"
+git -C "$d" checkout -q -b pr; echo "$name" >"$d/a.txt"; commit "$d" "crlf"
+out=$(cd "$d" && bash "$d/scripts/ci/forbidden-names.sh" main HEAD 2>&1); code=$?
+check crlf '[ $code -eq 1 ]' "a list with CRLF line endings still matches"
+
+# A shallow clone has no common history to compare: exit 2, never a pass on a cut range.
+d=$(repo deep); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; commit "$d" "one"; echo y >"$d/a.txt"; commit "$d" "two"
+git clone -q --depth 1 --no-local --branch pr "file://$d" "$tmp/shallow" 2>/dev/null
+out=$(cd "$tmp/shallow" && git fetch -q --depth 1 origin main 2>&1 && bash "$script" FETCH_HEAD HEAD 2>&1); code=$?
+check shallow '[ $code -eq 2 ] && grep -q "fetch both in full" <<<"$out"' "cut history exits 2"
 
 d=$(repo badrange); out=$(cd "$d" && bash "$script" main nosuchref 2>&1); code=$?
 check badrange '[ $code -eq 2 ]' "an unreadable range exits 2, not 0"

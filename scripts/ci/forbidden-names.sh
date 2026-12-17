@@ -5,35 +5,35 @@
 # through it, for example by merging an old main into the branch. src/fictionalNames.test.ts only
 # reads the tip's text files.
 #   bash scripts/ci/forbidden-names.sh BASE HEAD
-# Its output names the commit and where the name is, never the name itself: CI logs are public.
-set -uo pipefail
+# Both commits need their whole history: in a shallow clone it exits 2 rather than check a cut range.
+# Its output names the commit and where a name is, never the name itself: CI logs are public.
+set -u
 [ $# -eq 2 ] || { echo "usage: forbidden-names.sh BASE HEAD" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-range="$1..$2"
-git rev-list "$range" >/dev/null 2>&1 || { echo "forbidden-names: can't read the commits $range" >&2; exit 2; }
-names=()
-while IFS= read -r line; do
-  case "$line" in '#'*|'') continue ;; esac
-  names+=("${line// /}")
-done <"$here/forbidden-names.txt"
-[ ${#names[@]} -gt 0 ] || { echo "forbidden-names: the list is empty" >&2; exit 2; }
+git merge-base "$1" "$2" >/dev/null 2>&1 \
+  || { echo "forbidden-names: no common history for $1 and $2: fetch both in full" >&2; exit 2; }
+commits=$(git rev-list "$1..$2") || { echo "forbidden-names: can't list $1..$2" >&2; exit 2; }
+patterns=$(mktemp); trap 'rm -f "$patterns"' EXIT
+grep -v '^#' "$here/forbidden-names.txt" | tr -d '[:blank:]\r' | grep . >"$patterns"
+[ -s "$patterns" ] || { echo "forbidden-names: the list is empty" >&2; exit 2; }
+# grep without -q reads all its input, so the command feeding it never dies of a closed pipe.
+has() { grep -aiF -f "$patterns" >/dev/null; }
 found=0
-for i in "${!names[@]}"; do
-  w=${names[$i]}; n=$((i + 1))
-  for c in $(git rev-list "$range"); do
-    where=()
-    git log -1 --format=%B "$c" | grep -qiF -- "$w" && where+=(message)
-    git diff-tree --no-commit-id -r -m --root --name-only "$c" | grep -qiF -- "$w" && where+=(path)
-    git diff-tree --no-commit-id -r -m --root -p --text --no-ext-diff --no-textconv -U0 "$c" \
-      | grep -a '^+' | grep -av '^+++ ' | grep -aqiF -- "$w" && where+=(content)
-    if [ ${#where[@]} -gt 0 ]; then
-      echo "commit ${c:0:12} adds forbidden name #$n in its ${where[*]}"
-      found=1
-    fi
-  done
+for c in $commits; do
+  where=()
+  git log -1 --format=%B "$c" | has && where+=(message)
+  git diff-tree --no-commit-id -r -m --root --name-only "$c" | has && where+=(path)
+  # Every added line, file headers included: a path hit shows here too, which is harmless.
+  git diff-tree --no-commit-id -r -m --root -p --text --no-ext-diff --no-textconv -U0 "$c" \
+    | grep -a '^+' | has && where+=(content)
+  if [ ${#where[@]} -gt 0 ]; then
+    echo "commit ${c:0:12} adds a forbidden name in its ${where[*]}"
+    found=1
+  fi
 done
 if [ $found -eq 1 ]; then
-  echo "Remove it from these commits (rebase the branch onto main and drop or rewrite them), then push again."
+  echo "Remove it from these commits (rebase onto main and drop or rewrite them), then push again."
+  echo "A merge commit is checked against each parent, so merging in a branch that still holds a name flags the merge too."
   exit 1
 fi
-echo "ok: no forbidden name in $(git rev-list --count "$range") commit(s)"
+echo "ok: no forbidden name in $(printf '%s' "$commits" | grep -c .) commit(s)"
