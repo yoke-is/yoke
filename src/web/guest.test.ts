@@ -340,9 +340,22 @@ it('reports a finished join as settled only once the key has come and every queu
   const ack = { status: 'sent', message: 'm1' };
   // Another tab stored this ack first, so this tab's copy of the frame is a replay.
   await store.updateRoom('A', g.record, record => { record.outbox![0].ack = ack; record.last_seq = 2; });
-  await g.onFrame({ type: 'ack', from: 'h', body: seal(key, 'host', 'ack', room, queued.id, new TextEncoder().encode(JSON.stringify({ id: queued.id, ack }))), seq: 2 });
-  expect(joined).toHaveBeenCalledWith(g);
+  const ackFrame = { type: 'ack', from: 'h', body: seal(key, 'host', 'ack', room, queued.id, new TextEncoder().encode(JSON.stringify({ id: queued.id, ack }))), seq: 2 };
+  await g.onFrame(ackFrame);
+  expect(joined).toHaveBeenCalledTimes(1); expect(joined).toHaveBeenCalledWith(g);
   g.stop();
+
+  // This tab read that ack from storage before its own copy of the frame came.
+  const synced = vi.fn();
+  const again = new GuestRoom(store, 'A', { room: 'c'.repeat(32), relay, key: encode(key), name: 'A', secret: 'invite', outbox: [queued] }, { ...env, joined: synced });
+  await store.write('A', again.record); await again.connect();
+  await again.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  await store.updateRoom('A', again.record, record => { record.outbox![0].ack = ack; record.last_seq = 2; });
+  await again.flush();
+  expect(again.record.last_seq).toBe(2); expect(synced).not.toHaveBeenCalled();
+  await again.onFrame(ackFrame);
+  expect(synced).toHaveBeenCalledTimes(1);
+  again.stop();
 
   const waiting = vi.fn();
   const token = encode(new Uint8Array(32).fill(7));
