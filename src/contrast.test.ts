@@ -114,6 +114,14 @@ describe("text contrast", () => {
     });
   }
 
+  it("a text colour given as var(--x, fallback) reads on white, as the variable or its fallback", () => {
+    // `color: var(--warn, #e07b00)` drew a 3:1 status orange as text.
+    const weak = [...css.matchAll(/(?:^|[;{\s])color:\s*(var\(--[\w-]+,\s*#[0-9a-f]{6}\))/gim)]
+      .map(([, value]) => value)
+      .filter((value) => contrast(value, "var(--white)") < 4.5);
+    expect(weak).toEqual([]);
+  });
+
   it("amber is never a text colour: it is 1.8:1 on white", () => {
     expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);

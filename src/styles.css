@@ -382,7 +382,6 @@ input, select { font: inherit; color: inherit; }
 .dm-who, .dm-status { font-size: 12px; }
 .dm-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; text-align: left; }
 .dm-line.mine .dm-text { background: rgba(21, 20, 15, .04); }
-.dm-status.pending { color: var(--warn, #e07b00); }
 .dm-compose { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 14px; background: var(--white); }
 .dm-notice { margin: 0; }
 .dm-box { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
