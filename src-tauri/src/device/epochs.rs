@@ -108,6 +108,10 @@ impl KeyRow {
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or("not a device key")?;
+        // A low-order key gives every party the same shared secret (`wrap_device` refuses it too).
+        if kx == [0u8; 32] {
+            return Err("that key can't be used".into());
+        }
         let body = RowBody {
             room: room.into(),
             epoch: key.epoch(),
@@ -219,6 +223,7 @@ impl HostChains {
 /// The rows a key change made, and the devices it couldn't wrap the key to (a key no device
 /// has): a change with any missed isn't complete, and the caller says so.
 #[derive(Debug, Default)]
+#[must_use = "a key change with missed devices isn't complete"]
 pub struct Rows {
     pub rows: Vec<KeyRow>,
     /// (member, device id).
@@ -244,7 +249,9 @@ pub enum RowRefusal {
 /// Why a device didn't open a frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unread {
-    /// Under an epoch newer than any key this device holds: it waits for that epoch's row.
+    /// Under an epoch newer than any key this device holds. The label is unauthenticated, so
+    /// this changes nothing here: the caller reads the room's announcements from the relay, and a
+    /// signed one for that epoch is what makes this device wait for its row.
     Newer(u64),
     /// Under an older epoch, past the cutoff its successor's announcement gives (or with no
     /// place in the room's order): a live frame under an old key.

@@ -399,9 +399,11 @@ pub struct GuestRoom {
     connected: bool,
     host_seen: Option<Instant>,
     problem: Option<String>,
-    /// The host sealed under an epoch newer than this guest's key: it sends nothing until it
-    /// has that epoch's key (K6a).
-    newer: Option<u64>,
+    /// The host sealed under an epoch newer than this guest's key, in the frame at this seq: it
+    /// sends nothing until it has that epoch's key (K6a).
+    newer: Option<(u64, Option<u64>)>,
+    /// The seq of the frame being handled, while it is.
+    handling: Option<u64>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
     /// Canvas parts from the host, until the window takes them.
@@ -657,6 +659,7 @@ impl GuestRoom {
             host_seen: None,
             problem: None,
             newer: None,
+            handling: None,
             closed: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
@@ -1024,12 +1027,16 @@ impl GuestRoom {
                     if self.problem.as_deref() == Some(crate::seal::UPDATE_REQUIRED) {
                         self.problem = None;
                     }
-                    // The host still seals under this guest's key: a newer epoch only a frame's
-                    // unauthenticated label named was the relay's word, not the host's.
-                    if self.newer.take().is_some()
-                        && self.problem.as_deref() == Some(crate::device::epochs::WAITING)
-                    {
-                        self.problem = None;
+                    // A stored frame the host sealed under this guest's key after the one labeled
+                    // newer: that label was the relay's word, not the host's. A replay of an older
+                    // frame, or one with no place in the order, doesn't count.
+                    let after =
+                        |at: Option<u64>| self.handling.is_some_and(|s| at.is_none_or(|a| s > a));
+                    if self.newer.is_some_and(|(_, at)| after(at)) {
+                        self.newer = None;
+                        if self.problem.as_deref() == Some(crate::device::epochs::WAITING) {
+                            self.problem = None;
+                        }
                     }
                     Some((id, v))
                 }
@@ -1193,7 +1200,9 @@ impl GuestRoom {
             if epoch > self.key.epoch() {
                 // Kept unread for the same reason, until the new key's row is opened. Only a label
                 // until a body opens: a frame the host seals under this guest's key clears it.
-                self.newer = Some(self.newer.unwrap_or(0).max(epoch));
+                if self.newer.is_none_or(|(e, _)| epoch >= e) {
+                    self.newer = Some((epoch, f.seq));
+                }
                 self.problem = Some(crate::device::epochs::WAITING.into());
                 return;
             }
@@ -1208,6 +1217,7 @@ impl GuestRoom {
             self.problem = Some(crate::seal::UPDATE_REQUIRED.into());
             return;
         }
+        self.handling = f.seq;
         match f.kind.as_str() {
             "presence" if crate::library_room::is_library(&body) => {
                 self.host_seen = Some(now);
@@ -2706,11 +2716,26 @@ pub(crate) mod tests {
         // What was queued before waits in the outbox; nothing goes under the old key.
         assert!(g.outgoing(&HashSet::new()).is_empty());
         assert_eq!(g.j.outbox.len(), 1);
-        // The epoch in a body is only a label until it opens: once the host is heard sealing
-        // under this guest's key, a label the relay forged stops holding it up.
+        // The epoch in a body is only a label until it opens. A replay of an older frame, or one
+        // with no place in the order, doesn't settle it.
+        let key = RoomKey::decode(&h.room.key).unwrap();
+        let beads = |seq: u64, id: &str| Frame {
+            kind: "beads".into(),
+            from: Some(HOST.into()),
+            seq: Some(seq),
+            body: Some(key.seal(Sender::Host, "beads", ROOM, id, b"{}")),
+            ..Default::default()
+        };
+        g.j.last_seq = 5;
+        g.on_frame(beads(9, "b0"), Instant::now());
         let mut beat = h.presence();
         beat.from = Some(HOST.into());
         g.on_frame(beat, Instant::now());
+        assert_eq!(g.problem.as_deref(), Some(crate::device::epochs::WAITING));
+        assert!(g.queue("still", None).is_err());
+        // Once the host is heard sealing under this guest's key after that frame, a label the
+        // relay forged stops holding it up.
+        g.on_frame(beads(11, "b1"), Instant::now());
         assert!(g.problem.is_none());
         g.queue("after", None).unwrap();
         assert!(!g.outgoing(&HashSet::new()).is_empty());
