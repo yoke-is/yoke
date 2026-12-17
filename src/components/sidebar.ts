@@ -85,7 +85,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), drawer ? null : sideToggle(rail)),
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -102,7 +102,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),
-    browserGuest ? null : commandPaletteButton(beforeCommand),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.

@@ -273,12 +273,13 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("opens Memory from its row just above Search, and leaves it out for a guest", async () => {
+  it("opens Memory from its row at the foot of the sidebar, and leaves it out for a guest", async () => {
     const { sidebar } = await import("./sidebar");
     try {
       app.state.mode = { kind: "settings" };
       const memory = withText(sidebar(), "Memory")!;
-      expect([memory.nextElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Search⌘K", null]);
+      // Search moved up beside the logo; Memory sits right after Library.
+      expect([memory.previousElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Library", null]);
       expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
       memory.click();
       expect([app.state.mode, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "memory"]);
