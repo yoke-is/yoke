@@ -4,8 +4,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Session = { name: string; by: string; at: number };
 let connected: Session[] = [];
 let refuse: string | null = null;
-const call = vi.fn(async (cmd: string, args: { name?: string } = {}) => {
-  if (cmd === "session_helper_path") return "/Applications/Ada's Yoke.app/Contents/MacOS/yoke-session";
+let unreachable = false;
+let stopped = false;
+const call = vi.fn(async (cmd: string, args: { name?: string; project?: string } = {}) => {
+  if (cmd === "session_launch") {
+    if (unreachable) throw { kind: "failed", message: "checking the connection to studio: timed out" };
+    if (stopped) throw { kind: "invalid", message: "Everything is stopped. Resume, then open the setup command again: it checks the connection to studio." };
+    const launch = `'/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session' --project '${args.project}' --name '${args.name}'`;
+    return args.project === "p" ? launch : `ssh -T -o BatchMode=yes -- studio.local '${launch.replaceAll("'", "'\\''")}'`;
+  }
   if (cmd === "session_connect") {
     if (refuse) throw { kind: "invalid", message: refuse };
     connected = [...connected, { name: args.name!, by: "Me", at: 1 }];
@@ -31,6 +38,8 @@ describe("connected sessions", () => {
     vi.clearAllMocks();
     connected = [];
     refuse = null;
+    unreachable = false;
+    stopped = false;
     app.state.role = "host";
     app.state.joined = null;
     document.body.replaceChildren();
@@ -53,19 +62,19 @@ describe("connected sessions", () => {
     form.requestSubmit();
     await settle();
     expect(call).toHaveBeenCalledWith("session_connect", { id: "p", name: "Dragon" });
-    expect(call).toHaveBeenCalledWith("session_helper_path", { project: "p" });
+    expect(call).toHaveBeenCalledWith("session_launch", { project: "p", name: "Dragon" });
     expect(form.querySelector(".hire-status")!.textContent).toContain("Connected Dragon.");
     const lines = () => [...form.querySelectorAll("code")].map((el) => el.textContent);
     const helper = "/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session";
     expect(lines()).toEqual([`claude mcp add --transport stdio 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`]);
     const help = () => form.querySelector(".session-setup .help")!.textContent;
-    expect(help()).toBe("Run this in the session’s working folder on this Mac, under the project’s macOS account. Then restart the client.");
+    expect(help()).toBe("Run this in the session’s working folder on this Mac. Then restart the client.");
     const client = form.querySelector("select")!;
     client.value = "codex";
     client.dispatchEvent(new Event("change"));
     const command = `codex mcp add 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`;
     expect(lines()).toEqual([command]);
-    expect(help()).toBe("Run this on this Mac, under the project’s macOS account. Codex saves it for that account, so every Codex session there can use it as Dragon. Then restart Codex.");
+    expect(help()).toBe("Run this on this Mac, under your macOS account. Codex saves it for that account, so every Codex session there can use it as Dragon. Then restart Codex.");
     form.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click();
     await settle();
     expect(copy).toHaveBeenCalledWith(command);
@@ -80,7 +89,7 @@ describe("connected sessions", () => {
   it("shows the setup again from an existing session and names the remote Mac", async () => {
     connected = [{ name: "Dragon", by: "Me", at: 1 }];
     const { sessionGroup, sessionSetup } = await load();
-    const remote = { ...p, kitchen: { host: "studio", name: "yoke" } };
+    const remote = { ...p, id: "r", kitchen: { host: "studio", name: "yoke" } };
     const open = vi.fn();
     sessionGroup(remote, open);
     await settle();
@@ -88,9 +97,37 @@ describe("connected sessions", () => {
     press(sessionGroup(remote, open)!, "Setup command");
     expect(open).toHaveBeenCalledWith("Dragon");
     const setup = sessionSetup(remote, "Dragon");
-    expect(setup.textContent).toContain("on studio");
-    expect(setup.querySelector("code")!.textContent).toContain("'/Applications/Yoke.app/Contents/MacOS/yoke-session'");
-    expect(call.mock.calls.some(([cmd]) => cmd === "session_helper_path")).toBe(false);
+    await settle();
+    // Run here, the helper on studio keeps the session's inbox where Yoke reads it.
+    expect(call).toHaveBeenCalledWith("session_launch", { project: "r", name: "Dragon" });
+    expect(setup.querySelector(".help")!.textContent).toBe("Run this in the session’s working folder on this Mac. The session reaches the project on studio through Yoke’s SSH connection. Then restart the client.");
+    expect(setup.querySelector("code")!.textContent).toMatch(/^claude mcp add --transport stdio 'yoke-r-dragon' -- ssh -T -o BatchMode=yes -- studio\.local '/);
+    expect(setup.textContent).toContain("If Yoke is installed elsewhere on studio, replace the app path");
+  });
+
+  it("says when the project's Mac can't be reached for the command", async () => {
+    unreachable = true;
+    const { sessionSetup } = await load();
+    const setup = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
+    await settle();
+    expect(setup.querySelector("code")).toBeNull();
+    expect(setup.textContent).toContain("Yoke couldn’t reach studio, so it can’t make the setup command yet.");
+    expect(setup.textContent).not.toContain("timed out");
+  });
+
+  it("says why when the command is refused for another reason, such as Stop", async () => {
+    stopped = true;
+    const { sessionSetup } = await load();
+    // Whatever a rejection holds, the panel leaves its waiting line.
+    call.mockRejectedValueOnce("not an error object");
+    const odd = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
+    await settle();
+    expect(odd.textContent).toContain("Yoke couldn’t reach studio");
+    const setup = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
+    await settle();
+    expect(setup.querySelector("code")).toBeNull();
+    expect(setup.textContent).toContain("Everything is stopped. Resume, then open the setup command again");
+    expect(setup.textContent).not.toContain("couldn’t reach");
   });
 
   it("shows why a name was refused and keeps what was typed", async () => {

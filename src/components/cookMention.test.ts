@@ -86,7 +86,7 @@ describe("@ a cook", () => {
       m.chat.threads.set("p", [line("h1", "host"), line("g1", "guest")] as never);
       return m.draw();
     };
-    const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
+    const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
     expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
@@ -106,7 +106,7 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     let el = m.draw();
     expect(el.querySelector(".working")!.textContent).toMatch(/^Waiting for Builder, who is busy, /);
-    expect(el.querySelector(".bubble .mention")!.textContent).toBe("@codex-1");
+    expect(el.querySelector(".bubble :is(.mention, .agent-pill)")!.textContent).toBe("@codex-1");
     m.chat.threads.set("p", [
       { type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
       { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Fixed in yoke-42." },

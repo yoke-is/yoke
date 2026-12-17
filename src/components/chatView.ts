@@ -15,12 +15,15 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h, type Child } from "../dom";
+import { personKey } from "../directoryLogic";
+import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { conciergeName } from "../agentLogic";
+import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
+import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
 import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
@@ -168,9 +171,34 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
 
-/** A mention of one of the project's people: their face and the @name they were mentioned by. */
-function personMentionPill(m: PersonMention, written: string): HTMLElement {
-  return h("span", { class: "mention person-mention", title: m.label }, memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null), written);
+/** A mention of one of the project's people: their face and the @name they were mentioned by.
+ *  In a project this Mac runs, it opens their page in People. */
+function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
+  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  if (isGuestIn(p.id)) return h("span", { class: "mention person-mention", title: m.label }, face, written);
+  const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
+  const pill = button([face, written], () => openPerson(p.id, key), "mention person-mention");
+  pill.setAttribute("title", m.label);
+  return pill;
+}
+
+/** The pill of the project's agent named by `written` (its @name), or null when no agent has it.
+ *  A name in another case finds the agent when only one has it, and the pill shows its own name. */
+function agentMentionPill(p: Project, written: string): HTMLElement | null {
+  const status = state.status.get(p.id);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  // Each name it goes by, its runtime name and the name shown for it, with the agent it is.
+  const names = roster.flatMap((a): [string, string][] => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]);
+  const typed = written.slice(1);
+  let name: string | undefined = names.find(([n]) => n === typed)?.[0];
+  if (!name) {
+    const loose = names.filter(([n]) => n.toLowerCase() === typed.toLowerCase());
+    if (new Set(loose.map(([, agent]) => agent)).size !== 1) return null;
+    name = loose[0][0];
+  }
+  const said = `@${name}`;
+  const [run] = agentRuns(p, [said]);
+  return run instanceof HTMLElement && run.dataset.said === said ? run : null;
 }
 
 type TurnGroup = [Turn, ...Turn[]];
@@ -720,7 +748,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         const written = handles[Number(part)];
         const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
         const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-        return [person ? personMentionPill(person, written) : h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+        if (person) return [personMentionPill(p, person, written)];
+        // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+        const agent = group ? undefined : agentMentionPill(p, written);
+        return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
       }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));
@@ -1083,6 +1114,8 @@ function facts(p: Project): HTMLElement {
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
+      h("dt", {}, "Accountable"),
+      h("dd", {}, projectAccountableHost(p)),
     ),
     factsContext(p, label),
   );

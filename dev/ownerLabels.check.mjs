@@ -43,7 +43,7 @@ try {
       assert.doesNotMatch(await page.locator('body').textContent(), /\bhost, \d/);
     }
     await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-    const card = page.locator('.board-view .card').first();
+    const card = page.locator('.board-view .card:not(.epic-card)').first();
     await card.waitFor({ timeout: 15000 });
     await card.click();
     const chip = page.locator('.drawer .accountable-label .task-people-picker .arci-person');

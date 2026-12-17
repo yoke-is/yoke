@@ -423,6 +423,7 @@ impl Threads {
                     is_final: true,
                     request_hash: None,
                     resend_of: None,
+                    thread: None,
                     activity: Some(kind),
                     observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
                         .then_some(!source_lifecycle),

@@ -74,6 +74,20 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   return "backlog";
 }
 
+/** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
+ *  step, an access the agents lack, or work whose merge waits on the host. The claim command's
+ *  own list is `PULL_SKIPS` in src-tauri/src/preamble.rs; a test keeps the two the same. */
+export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high"];
+
+/** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
+ *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
+ *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
+ *  later date, which the Board's tasks don't carry, so such a task still counts here. */
+export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
+  return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
+    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
+}
+
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
  *  epic's status comes from its tasks. The same rule refuses the write in the backend. */
 export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string | null {
@@ -114,7 +128,7 @@ export interface UnblockPlan {
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
-const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
+export const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
 const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
@@ -219,7 +233,8 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
 /**
  * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
  * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
- * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
+ * once any task is under way or done; else Backlog, with no tasks or none started, whatever the
+ * epic's own status says.
  */
 export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
   const own = columnOf(epic, byId);
@@ -228,7 +243,7 @@ export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Co
   if (needsYou(epic)) return "blocked";
   if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
   if (own === "blocked" || kids.includes("blocked")) return "blocked";
-  if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
+  if (kids.includes("in_progress") || kids.includes("done")) return "in_progress";
   return "backlog";
 }
 
@@ -351,9 +366,10 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
- * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children; with a label too, only those of them carrying the label.
+ * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
+ * The columns hold the tasks and each open epic, in the column its tasks put it in (epicColumn)
+ * and at the top in the left's order. A closed epic is in neither, so it can't crowd Done. With
+ * an epic filter, the columns hold only that epic's children; with a label, only beads carrying it.
  */
 export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
@@ -365,16 +381,25 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
+  // Open epics come first in a lane, in the order the left shows them (an open P0's epic first).
+  const place = new Map(epics.map((e, i) => [e.epic.id, i]));
+  const epicsFirst = (tasks: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) => {
+    const pa = place.get(a.id) ?? Infinity;
+    const pb = place.get(b.id) ?? Infinity;
+    if (pa !== Infinity || pb !== Infinity) return pa === pb ? 0 : pa < pb ? -1 : 1;
+    return tasks(a, b);
+  };
   for (const b of all) {
-    if (isEpic(b)) continue;
+    // Exactly the epics on the left go in a lane: open ones, and none while filtering to one.
+    if (isEpic(b) && (filter || !place.has(b.id))) continue;
     if (filter && b.parent !== filter) continue;
     if (label !== null && !b.labels.includes(label)) continue;
-    columns[columnOf(b, byId)].push(b);
+    columns[statusColumn(b, all, byId)].push(b);
   }
-  columns.backlog.sort(byPriorityThenAge);
-  columns.blocked.sort(byPriorityThenAge);
-  columns.in_progress.sort(byPriorityThenAge);
-  columns.done.sort(byRecentlyClosed);
+  columns.backlog.sort(epicsFirst(byPriorityThenAge));
+  columns.blocked.sort(epicsFirst(byPriorityThenAge));
+  columns.in_progress.sort(epicsFirst(byPriorityThenAge));
+  columns.done.sort(epicsFirst(byRecentlyClosed));
   return { epics, columns, filter };
 }
 
@@ -385,8 +410,9 @@ export const NEEDS_YOU = "needs-you";
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
+  const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
   const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -430,6 +456,29 @@ function sizeCode(label: string): string | null {
 export function plainLabels(b: Bead): string[] {
   const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
   return b.labels.filter((label, i) => i !== shown && !/^risk:(low|medium|high|very-high)$/.test(label));
+}
+
+export interface LaneSummary {
+  /** What the lane draws: its open epics, then its tasks up to the cap. */
+  shown: Bead[];
+  /** Tasks past the cap. */
+  hidden: number;
+  /** The header's count: tasks, as on the project light, with any epics named apart. */
+  count: string;
+}
+
+/** One lane's cards, cap and count. `cap` limits tasks only; an open epic always shows. */
+export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
+  const epics = lane.filter(isEpic);
+  const tasks = lane.filter((b) => !isEpic(b));
+  const shownTasks = tasks.slice(0, cap);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  return {
+    // buildBoard already puts epics first; this keeps them out of the cap.
+    shown: [...epics, ...shownTasks],
+    hidden: tasks.length - shownTasks.length,
+    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+  };
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */

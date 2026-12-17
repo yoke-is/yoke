@@ -147,6 +147,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-graphics",
     "NSBitmapImageRep",
+    "NSEvent",
     "NSGraphicsContext",
     "NSImage",
     "NSImageRep",

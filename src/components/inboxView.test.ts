@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { HOST, NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
+import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
@@ -25,7 +25,10 @@ const needs = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
 const handles = vi.hoisted(() => ({ own: [] as string[] }));
-vi.mock("./chatView", () => ({ showInChat, ownHandles: () => handles.own }));
+const showAnswerInChat = vi.hoisted(() => vi.fn());
+vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own }));
+const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
+vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 
@@ -49,6 +52,8 @@ beforeEach(() => {
   board.landOn.mockReset();
   board.openBead.mockReset();
   showInChat.mockReset();
+  showAnswerInChat.mockReset();
+  card.openInboxCard.mockReset();
 });
 
 const sections = (el: HTMLElement) => Object.fromEntries([...el.querySelectorAll("section")].map((s) => [s.getAttribute("aria-label"), [...s.querySelectorAll(".inbox-item")].map((b) => b.textContent)]));
@@ -66,12 +71,23 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(inboxView().textContent).toContain("No new mentions of you.");
 });
 
+it("a question opens its card, whose Discuss opens it in the chat", async () => {
+  const { inboxView } = await import("./inboxView");
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs your answer'] .inbox-item")!.click();
+  expect(app.setMode).not.toHaveBeenCalled();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { project: "p", key: "q1" } });
+  source.discuss();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ key: "q1" }));
+});
+
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 1 } } }));
-  const { inboxView, inboxBadge } = await import("./inboxView");
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el)["New in your threads"]).toHaveLength(1);
-  expect(inboxBadge()).toBe(2);
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([2, 2]);
   el.querySelector<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")!.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
@@ -79,7 +95,18 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
   el = inboxView();
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(sections(inboxView())["New in your threads"]).toHaveLength(0);
-  expect(inboxBadge()).toBe(1);
+  // The question still waits on an answer, but it has been seen: counted, no longer unread.
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([1, 0]);
+});
+
+it("a new question alone turns the pill red and enables Mark all read, which marks it seen", async () => {
+  // Read up to the reply, so the question after it is the only new item.
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const markRead = () => [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
+  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 1, false]);
+  markRead().click();
+  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 0, true]);
 });
 
 it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {
@@ -169,7 +196,7 @@ it("a project whose agents were only hired or retired has no agent conversation 
   expect(hasAgentTalk("p")).toBe(false);
 });
 
-it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened on its Board", async () => {
+it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }, { change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }], Date.now());
   // Another Mac's project isn't this inbox's.
@@ -183,6 +210,13 @@ it("a task you're Accountable or Informed for that was blocked or done waits und
   expect(inboxBadge()).toBe(3);
   app.state.view = "chat";
   el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  // A blocked task opens its card first; Discuss there opens it on its Board.
+  expect(app.setMode).not.toHaveBeenCalled();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "task", news: { id: "t1", to: "blocked" } });
+  // Opening the card isn't acting on it: the task stays listed until approved or opened on the Board.
+  expect(sections(inboxView()).Tasks).toHaveLength(2);
+  source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
   expect(board.landOn).toHaveBeenCalledWith("t1", false);
@@ -302,4 +336,15 @@ it("counts a task once when a Hands item already stands for it, listing it there
   expect(rows).toEqual(["YokeNeeds yout-2"]);
   // The question waiting on an answer, the Hands item and t-2: as many as the Board's two tasks plus the question.
   expect(inboxBadge()).toBe(3);
+});
+
+it("a blocked task leaves Tasks once its card's Approve records the approval", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView } = await import("./inboxView");
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(sections(inboxView()).Tasks).toHaveLength(1);
+  source.approved();
+  expect(sections(inboxView()).Tasks).toEqual([]);
 });

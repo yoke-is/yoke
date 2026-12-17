@@ -104,6 +104,9 @@
 .proj .mono.red { background: var(--bad); }
 .proj .mono.amber { background: var(--warn-mark); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
+/* Leaving is a guest's only control on the row, so it shows without a hover. */
+.projects li > .trash.leave { opacity: 1; }
+.projects li:has(> .trash.leave) > .proj { padding-right: 30px; }
 .rename { display: grid; gap: 4px; padding: 2px 0; }
 .live-view .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .live-view .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }
@@ -164,3 +167,6 @@
 .remote-access-guide pre { min-width: 0; overflow-x: auto; white-space: pre; font-size: 11px; }
 .remote-access-guide .remote-reference { font-size: 11px; text-align: left; }
 .remote-access-guide .remote-reference-status:empty { margin: 0; }
+/* With more than one person's agents in a project, each person's name heads their agents. */
+.agents > .owner-head { margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 11.5px; font-weight: 600; color: var(--muted); list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }

@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -749,7 +749,7 @@ describe("invites", () => {
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
   });
 
-  it("someone the host removed comes back only when the host admits them, never on a link alone", async () => {
+  it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {
     const r = await createRoom();
     const host = await authed(r.room, r.hostToken);
     const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
@@ -759,27 +759,50 @@ describe("invites", () => {
     expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
     expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
     expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    // The link they hold lets them back in at once, as it does anyone who opens it.
     const again = await redeem(r.room, link.secret, tok);
-    expect(again.status).toBe(403);
-    expect(await again.json()).toEqual({ error: "removed" });
-    // Others still get in through it.
-    expect((await redeem(r.room, link.secret, await token(seat(r.org, "Bo")))).status).toBe(201);
-    // A new invite lets them ask to come back: they wait for the host, marked as returning.
+    expect(again.status).toBe(201);
+    expect(await again.json()).toMatchObject({ member: ada, admitted: true });
+    // Ada's join, then Ada back: the host is told she's back, and that the link let her in.
+    const told = [await host.next(), await host.next()];
+    expect(told[0]).toMatchObject({ type: "member", member: ada, admitted: true });
+    expect(told[0]).not.toHaveProperty("returning");
+    expect(told[1]).toMatchObject({ type: "member", member: ada, admitted: true, returning: true, invite: link.id });
+    // Marked until the host's app takes her in, so a host that missed the frame still hears.
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: true });
+    const c = await authed(r.room, tok);
+    expect(c.hello).toMatchObject({ admitted: true });
+    c.ws.close();
+    // Opening the link again before the host's app takes her in (another Mac, a retry) keeps her in.
+    expect(await (await redeem(r.room, link.secret, tok)).json()).toMatchObject({ admitted: true });
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: true });
+    const again2 = await authed(r.room, tok);
+    expect(again2.hello).toMatchObject({ admitted: true });
+    again2.ws.close();
+    expect((await call(`/api/rooms/${r.room}/members/${ada}/admit`, { method: "POST", token: r.hostToken })).status).toBe(204);
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
+  });
+
+  it("someone the host removed waits for Admit on a single-use invite, and a revoked link doesn't let them back", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    const list = async () => ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg).members as Msg[];
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    // An invite meant for one person still waits for the host, marked as returning.
     const back = await redeem(r.room, await invite(r), tok);
     expect(back.status).toBe(201);
     expect(await back.json()).toMatchObject({ admitted: false });
-    // Ada's join, Bo's, then Ada asking to come back.
-    const told = [await host.next(), await host.next(), await host.next()];
-    expect(told[0]).toMatchObject({ type: "member", member: ada, admitted: true });
-    expect(told[0]).not.toHaveProperty("returning");
-    expect(told[2]).toMatchObject({ type: "member", member: ada, returning: true });
-    expect(told[2]).not.toHaveProperty("admitted");
     expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
-    // Still removed until the host says otherwise: a reusable link doesn't let them in.
-    expect((await redeem(r.room, link.secret, tok)).status).toBe(403);
-    expect((await call(`/api/rooms/${r.room}/members/${ada}/admit`, { method: "POST", token: r.hostToken })).status).toBe(204);
-    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
-    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    // The host keeps them out by revoking the link.
+    expect((await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const refused = await redeem(r.room, link.secret, tok);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "invite_used_or_unknown" });
+    expect((await list()).find((m) => m.id === ada)).toBeUndefined();
   });
 
   it("someone who leaves while waiting, just before the host's Remove lands, is still removed", async () => {
@@ -792,18 +815,18 @@ describe("invites", () => {
     // Their row went with the leave; the Remove still counts.
     const remove = await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken });
     expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member" }]);
-    const refused = await redeem(r.room, link.secret, tok);
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: "removed" });
-    // Nor does the room's socket let them in on their old sign-in.
+    // The room's socket doesn't let them in on their old sign-in.
     const c = await connect(r.room);
     c.send({ type: "auth", token: tok });
     expect(await c.closed).toBe(4001);
-    // A new invite still lets them wait for Admit, marked as returning, and the link stays shut.
+    // A new invite lets them wait for Admit, marked as returning.
     expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
-    expect((await redeem(r.room, link.secret, tok)).status).toBe(403);
+    // The reusable link lets them in, still marked, so the host's app hears they're back.
+    expect(await (await redeem(r.room, link.secret, tok)).json()).toMatchObject({ admitted: true });
+    const after = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(after.members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: true, returning: true });
   });
 
   it("someone removed who leaves while waiting to come back is still removed", async () => {
@@ -815,10 +838,7 @@ describe("invites", () => {
     expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
     expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
-    const refused = await redeem(r.room, link.secret, tok);
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: "removed" });
-    // A new invite still lets them wait, marked as returning.
+    // A new invite lets them wait, marked as returning.
     expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
@@ -1808,6 +1828,47 @@ describe("sockets", () => {
       fresh.forward({ v: 1, from: "u", type: "yjs", body: "after restart" });
       expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 1").one())
         .toEqual({ oldest: BACKLOG_MAX + 3, n: YJS_BACKLOG_MAX - 1 });
+    });
+  });
+
+  it("wakes a room with a full backlog reading only a few rows", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { storage } = state;
+      const forward = (frame: Msg) => (relay as unknown as { forward(frame: Msg): void }).forward(frame);
+      for (let i = 0; i < DM_BACKLOG_MAX; i++) forward({ v: 1, from: "u", type: "dm", body: "", to: "user_x" });
+      for (let i = 0; i < 50; i++) forward({ v: 1, from: "u", type: "event", body: "" });
+      // Each wake from hibernation builds the object again, and each frame or alarm then reads its meta.
+      let read = 0;
+      const real = storage.sql;
+      const sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = real.exec<T>(query, ...params);
+          const rows = cursor.toArray();
+          read += cursor.rowsRead;
+          return Object.assign(rows[Symbol.iterator](), { toArray: () => rows, one: () => rows[0], rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten }) as unknown as SqlStorageCursor<T>;
+        },
+      };
+      Object.defineProperty(storage, "sql", { value: sql, configurable: true });
+      try {
+        const woken = new Room(state, env as never) as unknown as { meta(k: string): string | undefined; forward(frame: Msg): void };
+        for (let i = 0; i < 5; i++) woken.meta("owner");
+        woken.forward({ v: 1, from: "u", type: "dm", body: "", to: "user_x" });
+      } finally {
+        delete (storage as { sql?: unknown }).sql;
+      }
+      expect(read).toBeLessThan(20);
+    });
+  });
+
+  it("tells a missing table or column from other errors", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room) => {
+      const has = (q: string) => (relay as unknown as { has(q: string): boolean }).has(q);
+      expect(has("SELECT owner FROM nowhere LIMIT 0")).toBe(false);
+      expect(has("SELECT absent FROM meta LIMIT 0")).toBe(false);
+      expect(has("SELECT v FROM meta LIMIT 0")).toBe(true);
+      expect(() => has("SELEC v FROM meta")).toThrow();
     });
   });
 
@@ -3199,5 +3260,348 @@ describe("room keys and epochs", () => {
     await runInDurableObject(stub(r.room), (relay: Room) => (relay as unknown as { upgrade(): void }).upgrade());
     expect((await read(r, r.hostToken)).rows).toEqual([]);
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
+  });
+});
+
+describe("asking to join a project from a shared item", () => {
+  const share = "d".repeat(32);
+  async function project() {
+    const org = newOrg(), host = seat(org, "Owner", "org:admin"), hostToken = await token(host);
+    const made = await call("/api/rooms", { token: hostToken, body: { org, guest_scope: "project" }, from: `198.18.9.${++ip % 250}` });
+    expect(made.status).toBe(201);
+    const r = { room: (await made.json() as Msg).room as string, org, host, hostToken };
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    return r;
+  }
+  // A fresh client address per ask keeps the real per-address limit out of the way.
+  const ask = (r: Room_, tok?: string, method = "POST", item = share) =>
+    call(`/api/rooms/${r.room}/shares/${item}/join`, { method, token: tok, from: `198.18.10.${++ip % 250}` });
+  const requests = async (r: Room_) => {
+    const res = await call(`/api/rooms/${r.room}/join-requests`, { method: "GET", token: r.hostToken });
+    expect(res.status).toBe(200);
+    return (await res.json() as Msg).requests as Msg[];
+  };
+  const mark = (r: Room_, member: string, status: string, tok = r.hostToken) =>
+    call(`/api/rooms/${r.room}/join-requests/${member}`, { method: "PATCH", token: tok, body: { status } });
+  const stranger = async (name = "Sam") => {
+    const member = seat(newOrg(), name);
+    return { member, token: await token(member) };
+  };
+
+  it("records one request per signed-in account, named by Clerk, for the host alone to read", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r)).status).toBe(401);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "none" });
+    const asked = await ask(r, sam.token);
+    expect(asked.status).toBe(201);
+    expect(await asked.json()).toEqual({ status: "requested" });
+    expect((await ask(r, sam.token)).status).toBe(200);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([
+      expect.objectContaining({ member: sam.member, name: "Sam Lovelace", email: "sam@example.com", share, status: "open", returning: false }),
+    ]);
+    expect((await call(`/api/rooms/${r.room}/join-requests`, { method: "GET", token: sam.token })).status).toBe(403);
+    expect((await mark(r, sam.member, "dismissed", sam.token)).status).toBe(403);
+  });
+
+  it("takes the ask from the shared item page's browser session, on this relay's sign-in origin only", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const origin = "https://relay-staging.yoke.is";
+    const session = async (azp = origin) =>
+      new SignJWT({ sid: "sess_jointest", azp })
+        .setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(sam.member)
+        .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await signingKey);
+    const page = async (method: string, at = origin, azp = origin) =>
+      SELF.fetch(`${at}/api/rooms/${r.room}/shares/${share}/join`, {
+        method, headers: { authorization: `Bearer ${await session(azp)}`, "cf-connecting-ip": `198.18.11.${++ip % 250}` },
+      });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await (await page("GET")).json()).toEqual({ status: "none" });
+    // A session made for another site, or sent to another address, isn't taken.
+    expect((await page("POST", origin, BASE)).status).toBe(401);
+    expect((await page("POST", BASE)).status).toBe(401);
+    expect(await requests(r)).toEqual([]);
+    const asked = await page("POST");
+    expect(asked.status).toBe(201);
+    expect(await (await page("GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, name: "Sam Lovelace", share, status: "open" })]);
+    warn.mockRestore();
+  });
+
+  it("is not an invite: asking adds no member, opens no socket and reads no members-only item", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const secret = "e".repeat(32);
+    expect((await call(`/api/rooms/${r.room}/shares/${secret}`, { token: r.hostToken, body: { visibility: "members", sealed: "B".repeat(40) } })).status).toBe(201);
+    expect((await ask(r, sam.token)).status).toBe(201);
+    const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
+    expect((await list.json() as Msg).members).toEqual([]);
+    expect((await call(`/api/rooms/${r.room}/shares/${secret}`, { method: "GET", token: sam.token })).status).toBe(403);
+    const socket = await connect(r.room);
+    socket.send({ type: "auth", token: sam.token });
+    expect(await socket.closed).toBe(4001);
+  });
+
+  it("needs a live share: an unknown or revoked one takes no request", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token, "POST", "f".repeat(32))).status).toBe(404);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await ask(r, sam.token)).status).toBe(404);
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("tells the host and members apart from strangers", async () => {
+    const r = await project();
+    expect((await ask(r, r.hostToken)).status).toBe(409);
+    const ada = await stranger("Ada");
+    expect((await redeem(r.room, await invite(r), ada.token)).status).toBe(201);
+    expect(await (await ask(r, ada.token, "GET")).json()).toEqual({ status: "waiting" });
+    expect((await ask(r, ada.token)).status).toBe(409);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}/admit`, { token: r.hostToken })).status).toBe(204);
+    expect(await (await ask(r, ada.token, "GET")).json()).toEqual({ status: "member" });
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("a dismissed request stays dismissed when asked again, never says so, and comes back on undo", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "dismissed")).status).toBe(204);
+    expect((await ask(r, sam.token)).status).toBe(200);
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, status: "dismissed" })]);
+    expect((await mark(r, sam.member, "open")).status).toBe(204);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, status: "open" })]);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+    expect((await mark(r, sam.member, "admitted")).status).toBe(400);
+    expect((await mark(r, seat(newOrg(), "Nobody"), "open")).status).toBe(404);
+  });
+
+  it("ends when the requester joins through an invite", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+    expect((await redeem(r.room, await invite(r, "viewer"), sam.token)).status).toBe(201);
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("holds at most JOIN_REQUESTS_MAX open requests; an existing one can still ask again", async () => {
+    const r = await project();
+    const first = await stranger("First");
+    expect((await ask(r, first.token)).status).toBe(201);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 1; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, ?, 'open', ?)", `user_fill${i}`, share, Date.now());
+    });
+    const late = await stranger("Late");
+    const refused = await ask(r, late.token);
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "requests_full" });
+    expect((await ask(r, first.token)).status).toBe(200);
+    expect((await mark(r, first.member, "dismissed")).status).toBe(204);
+    expect((await ask(r, late.token)).status).toBe(201);
+  });
+
+  it("in a team room, only the team's people may ask", async () => {
+    const r = await createRoom();
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    const outsider = await stranger();
+    expect((await ask(r, outsider.token)).status).toBe(403);
+    const teammate = await token(seat(r.org, "Tess"));
+    expect((await ask(r, teammate)).status).toBe(201);
+  });
+
+  it("reads where someone stands without asking Clerk", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const before = clerk.calls;
+    expect(await (await ask(r, sam.token, "GET")).json()).toEqual({ status: "none" });
+    expect(clerk.calls).toBe(before);
+  });
+
+  it("reopening a request counts against the cap like a new ask", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    expect((await mark(r, sam.member, "dismissed")).status).toBe(204);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 0; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, ?, 'open', ?)", `user_fill${i}`, share, Date.now());
+    });
+    const refused = await mark(r, sam.member, "open");
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "requests_full" });
+    expect((await mark(r, "user_fill0", "open")).status).toBe(204);
+    expect((await mark(r, sam.member, "invited")).status).toBe(204);
+  });
+
+  it("refreshes the asker's name on a second ask, marks someone the host removed, and refuses a bad answer", async () => {
+    const r = await project();
+    const own = newOrg(), id = seat(own, "Sam"), jwt = await token(id);
+    expect((await ask(r, jwt)).status).toBe(201);
+    clerk.orgs.get(own)!.get(id)!.first = "Samuel";
+    expect((await ask(r, jwt)).status).toBe(200);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, name: "Samuel Lovelace", returning: false })]);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      state.storage.sql.exec("INSERT INTO removed (id) VALUES (?)", id);
+    });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, returning: true })]);
+    const garbled = await SELF.fetch(`${BASE}/api/rooms/${r.room}/join-requests/${id}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" }, body: "{not json",
+    });
+    expect(garbled.status).toBe(400);
+    expect((await mark(r, id, "")).status).toBe(400);
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: id, status: "open" })]);
+  });
+
+  it("limits asks per address before the room is reached", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const limit = vi.fn(async () => ({ success: false }));
+    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit } };
+    const refused = await worker.fetch(new Request(`${BASE}/api/rooms/${r.room}/shares/${share}/join`, {
+      method: "POST", headers: { authorization: `Bearer ${sam.token}`, "cf-connecting-ip": "198.18.9.1" },
+    }), limited);
+    expect(refused.status).toBe(429);
+    expect(limit.mock.calls).toEqual([[{ key: "join:198.18.9.1" }]]);
+    expect(await requests(r)).toEqual([]);
+    const read = await worker.fetch(new Request(`${BASE}/api/rooms/${r.room}/shares/${share}/join`, {
+      headers: { authorization: `Bearer ${sam.token}` },
+    }), limited);
+    expect(read.status).toBe(200);
+    expect(limit).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets requests left untouched past INVITE_KEEP_MS", async () => {
+    const r = await project();
+    const sam = await stranger();
+    expect((await ask(r, sam.token)).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (room: Room, state) => {
+      state.storage.sql.exec("UPDATE join_requests SET created = ?", Date.now() - INVITE_KEEP_MS - 1);
+      await room.alarm();
+    });
+    expect(await requests(r)).toEqual([]);
+  });
+});
+
+describe("replying from a shared item page", () => {
+  const share = "e".repeat(32);
+  const sealedReply = "C".repeat(60);
+  const reply = (r: Room_, tok?: string, body: unknown = { id: "reply-0000000001", sealed: sealedReply }, item = share) =>
+    call(`/api/rooms/${r.room}/shares/${item}/reply`, { token: tok, body });
+  async function shared(visibility: "anyone" | "members" = "anyone") {
+    const r = await createRoom();
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, sealed: "A".repeat(40) } })).status).toBe(201);
+    return r;
+  }
+  /** A socket signed in, past what the room replays to it. The host's is an app that reads page replies,
+   *  unless `older`. */
+  async function live(r: Room_, tok: string, older = false) {
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: tok, ...(tok === r.hostToken && !older && { shareReplies: true }) });
+    expect((await c.next()).type).toBe("hello");
+    for (;;) {
+      try { await c.next(300); } catch { return c; }
+    }
+  }
+
+  it("passes an admitted member's sealed reply to the host's app alone, from the member Clerk signed in", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    const bo = await guest(r, { name: "Bo" });
+    const host = await live(r, r.hostToken);
+    const other = await live(r, bo.token);
+    const posted = await reply(r, ada.token);
+    expect(posted.status).toBe(202);
+    expect(posted.headers.get("cache-control")).toBe("no-store");
+    const frame = await host.next();
+    expect(frame).toMatchObject({ type: "share-reply", from: ada.member });
+    expect(frame.device).toBeUndefined();
+    expect(JSON.parse(frame.body as string)).toEqual({ share, id: "reply-0000000001", sealed: sealedReply });
+    await other.quiet();
+    // The host's own reply from the page reaches its app too.
+    expect((await reply(r, r.hostToken, { id: "reply-0000000002", sealed: sealedReply })).status).toBe(202);
+    expect(await host.next()).toMatchObject({ type: "share-reply", from: r.host });
+
+    // The shared item page signs in with a browser session on the relay's own origin.
+    const origin = "https://relay-staging.yoke.is";
+    const session = async (azp: string) => `Bearer ${await new SignJWT({ sid: "sess_replytest", azp })
+      .setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(ada.member)
+      .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await signingKey)}`;
+    const browser = async (azp: string, at = origin) => SELF.fetch(`${at}/api/rooms/${r.room}/shares/${share}/reply`, {
+      method: "POST", headers: { authorization: await session(azp), "content-type": "application/json" },
+      body: JSON.stringify({ id: "reply-0000000003", sealed: sealedReply }),
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await browser(origin)).status).toBe(202);
+    expect(await host.next()).toMatchObject({ type: "share-reply", from: ada.member });
+    expect((await browser(BASE)).status).toBe(401);
+    expect((await browser(origin, BASE)).status).toBe(401);
+    warn.mockRestore();
+    await host.quiet();
+  });
+
+  it("refuses anyone who can't post in the project, and a reply to a link that isn't live", async () => {
+    const r = await shared();
+    const waiting = await guest(r, { admit: false });
+    const viewer = await guest(r, { name: "Vi", access: "viewer" });
+    const outsider = await token(seat(newOrg(), "Sam"));
+    expect((await reply(r)).status).toBe(401);
+    expect((await reply(r, outsider)).status).toBe(403);
+    expect((await reply(r, waiting.token)).status).toBe(403);
+    const refused = await reply(r, viewer.token);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "viewer" });
+    const ada = await guest(r);
+    expect((await reply(r, ada.token, undefined, "f".repeat(32))).status).toBe(404);
+    for (const body of [{ id: "x", sealed: sealedReply }, { id: "reply-0000000001", sealed: "not base64!" }, { id: "reply-0000000001", sealed: sealedReply, text: "plain" }, { id: "reply-0000000001", sealed: "C".repeat(13_000) }]) {
+      expect((await reply(r, ada.token, body)).status).toBe(400);
+    }
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await reply(r, ada.token)).status).toBe(404);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+  });
+
+  it("is refused in a room the host's app has never opened, such as one kept only for links", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    const refused = await reply(r, ada.token);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: "no_host_app" });
+    expect((await reply(r, r.hostToken)).status).toBe(409);
+    // The host's phone isn't the host's app: it can't post a reply in the chat.
+    const phone = await connect(r.room);
+    phone.send({ type: "auth", token: r.hostToken, device: "remote" });
+    expect((await phone.next()).type).toBe("hello");
+    expect((await reply(r, ada.token)).status).toBe(409);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+    // A host app that doesn't post page replies doesn't count either.
+    const older = await live(r, r.hostToken, true);
+    expect((await reply(r, ada.token)).status).toBe(409);
+    older.ws.close();
+    const host = await live(r, r.hostToken);
+    expect((await reply(r, ada.token)).status).toBe(202);
+    // It stays marked while the host's app is away: the reply waits for it.
+    host.ws.close();
+    await live(r, ada.token);
+    expect((await reply(r, ada.token, { id: "reply-0000000009", sealed: sealedReply })).status).toBe(202);
+  });
+
+  it("can't be sent over a socket, by a member or the host, so only the checked route makes one", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    for (const tok of [ada.token, r.hostToken]) {
+      const socket = await live(r, tok);
+      socket.send({ type: "share-reply", body: JSON.stringify({ share, id: "reply-0000000001", sealed: sealedReply }) });
+      expect(await socket.next()).toMatchObject({ type: "error", error: "relay_only" });
+    }
   });
 });

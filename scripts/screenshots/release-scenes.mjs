@@ -133,7 +133,7 @@ export const SCENES = {
     alt: 'The tasks that need you, listed in the Inbox',
     query: 'needs=3',
     steps: [
-      { text: 'This counts the tasks that need you. Click it to open your Inbox.', at: '.build-bar .needs-step' },
+      { text: 'The red count beside Chat and Board opens your Inbox, which counts the tasks that need you here.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
       { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
@@ -353,7 +353,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'board');
-      await page.locator('main.board .card').first().click();
+      await page.locator('main.board .card:not(.epic-card)').first().click();
       // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
       await page.locator('.drawer .task-assignee .assignee-pick').waitFor();
       return { selector: '.drawer .task-assignee', pad: 120 };

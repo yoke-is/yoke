@@ -1,12 +1,12 @@
 import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
-import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
+import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Inbox, Library, MessageCircle, Plus, Users } from "lucide";
-import { inboxBadge, mentionCounts, unreadCount } from "./inboxView";
+import { Bell, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
 import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
@@ -15,13 +15,17 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { isGuestIn } from "../role";
-import { openBrowserRoom } from "../guest";
+import { featuresIn, isGuestIn } from "../role";
+import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
+import { setSideCollapsed, sideCollapsed } from "./panes";
 
 type Navigate = (go: () => void) => void;
 
-export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void): HTMLElement {
+/** The sidebar, or folded to only its icons, each with its count; the labels stay for screen readers.
+ *  A `drawer` (a narrow guest window's) never folds. */
+export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void, drawer = false): HTMLElement {
+  const rail = !drawer && sideCollapsed();
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -30,7 +34,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
     const li = withContext(h("li", {}), projectContext(p, current));
-    if (state.mode.kind === "rename" && state.mode.id === p.id) {
+    if (!rail && state.mode.kind === "rename" && state.mode.id === p.id) {
       li.append(cachedForm(`rename:${p.id}`, () => renameForm(p)));
     } else {
       const light = lightOf(p);
@@ -42,7 +46,9 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       }
       const unread = unreadCount(p.id, "chat");
       const mentioned = mentions.get(p.id) ?? 0;
-      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
+      const dot = unread || mentioned ? h("span", { class: mentioned ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
+      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else {
           // People follows the picked project, as Library and Memory do.
@@ -58,8 +64,9 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
       // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
-      row.setAttribute("title", [p.name, shareLabel(p.id)].filter(Boolean).join(". "));
-      if (!isGuestIn(p.id)) {
+      const counts = rail ? [unread ? `${unread} new` : "", mentioned ? `${mentioned} mentioning you` : ""].filter(Boolean).join(", ") : "";
+      row.setAttribute("title", [p.name, counts, shareLabel(p.id)].filter(Boolean).join(". "));
+      if (!rail && !isGuestIn(p.id)) {
         row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
@@ -67,16 +74,20 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
         li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted.${preview}`, "Forget", () => removeProject(p)));
+      } else if (!rail) {
+        // Leaving is the guest's own, from any of the project's views.
+        const leave = guestLeaveButton(p);
+        if (leave) li.append(leave);
       }
     }
     list.append(li);
   }
-  return h(
+  const nav = h(
     "nav",
-    { class: "side", "aria-label": "Projects" },
-    img(logoUrl, "lockup", "Yoke"),
+    { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), drawer ? null : sideToggle(rail)),
     // What waits on you comes first, above the projects.
-    inboxRow(navigate),
+    inboxRow(navigate, rail),
     guestDmRow(navigate),
     h(
       "div",
@@ -94,13 +105,35 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     browserGuest ? null : commandPaletteButton(beforeCommand),
     accountMenu(),
   );
+  // Folded, each row's hidden label is its tooltip.
+  if (rail) for (const b of nav.querySelectorAll<HTMLElement>("button")) {
+    const label = b.querySelector(".label")?.textContent;
+    if (label && !b.title) b.title = label;
+  }
+  return nav;
+}
+
+/** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
+function sideToggle(rail: boolean): HTMLElement {
+  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+    // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
+    if (state.mode.kind === "rename") state.mode = { kind: "view" };
+    setSideCollapsed(!rail);
+    render();
+    document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
+  }, "side-toggle");
+}
+
+/** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
+function label(text: string): HTMLElement {
+  return h("span", { class: "label" }, text);
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
 function libraryRow(navigate: Navigate): HTMLElement | null {
   const p = selectedProject();
-  if (!p) return null;
-  const row = button([icon(Library), "Library"], () => navigate(() => {
+  if (!p || !featuresIn(p.id).library) return null;
+  const row = button([icon(Library), label("Library")], () => navigate(() => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");
   }), "add");
@@ -111,8 +144,8 @@ function libraryRow(navigate: Navigate): HTMLElement | null {
 /** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
 function memoryRow(): HTMLElement | null {
   const p = selectedProject();
-  if (!p || isGuestIn(p.id)) return null;
-  const row = button([icon(MemoryIcon), "Memory"], () => {
+  if (!p || !featuresIn(p.id).memory) return null;
+  const row = button([icon(MemoryIcon), label("Memory")], () => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("memory");
   }, "add");
@@ -120,12 +153,17 @@ function memoryRow(): HTMLElement | null {
   return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
 }
 
-/** Opens your inbox across every project, with how many items wait there. The host's: a guest's
- *  one room is its chat. */
-function inboxRow(navigate: Navigate): HTMLElement | null {
+/** Opens your inbox across every project, with how many items wait there: a red pill while any of
+ *  them is unread, white once all have been seen. The host's: a guest's one room is its chat. */
+function inboxRow(navigate: Navigate, rail: boolean): HTMLElement | null {
   if (state.role === "guest") return null;
   const n = inboxBadge();
-  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
+  const unread = n ? inboxUnreadCount() : 0;
+  const badge = n
+    ? h("span", { class: unread ? "inbox-badge unread" : "inbox-badge", "aria-label": `${n} waiting, ${unread ? `${unread} unread` : "all seen"}` }, String(n))
+    : null;
+  // Folded to icons, the Inbox is a bell with its count on it.
+  const row = button([icon(rail ? Bell : Inbox), label("Inbox"), badge], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
 }
@@ -137,7 +175,7 @@ function guestDmRow(navigate: Navigate): HTMLElement | null {
   const pick = guestDmPick(dmLists);
   if (!pick) return null;
   const n = pick.unread;
-  const row = button([icon(MessageCircle), "Direct messages", n ? h("span", { class: "inbox-badge", "aria-label": `${n} unread` }, String(n)) : null], () => navigate(() => {
+  const row = button([icon(MessageCircle), label("Direct messages"), n ? h("span", { class: "inbox-badge", "aria-label": `${n} unread` }, String(n)) : null], () => navigate(() => {
     setMode({ kind: "view" });
     select(pick.project);
     openDm(pick.project, pick.with);
@@ -145,10 +183,11 @@ function guestDmRow(navigate: Navigate): HTMLElement | null {
   return withContext(row, controlContext("Open your direct messages with people in this project"));
 }
 
-/** Opens who's who: each person in the host's projects, what they can do, and their agents. */
+/** Opens who's who: each person in the project, what they can do, and their agents. A Mac that only
+ *  joined has it where its role there includes People. */
 function peopleRow(navigate: Navigate): HTMLElement | null {
-  if (state.role === "guest") return null;
-  const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
+  if (state.role === "guest" && !featuresIn(state.selected).people) return null;
+  const row = button([icon(Users), label("People")], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
 }

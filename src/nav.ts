@@ -9,6 +9,7 @@ const history = new NavHistory();
 /** Where the window is now, or null while there's nothing to come back to (no project yet, renaming). */
 function here(): Place | null {
   const mode = state.mode.kind;
+  if (state.mode.kind === "people" && state.mode.person !== undefined) return { project: state.selected, mode: "people", view: state.view, task: null, person: state.mode.person };
   if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
@@ -30,7 +31,7 @@ export function goBack(): boolean {
   if (place.mode !== "view") {
     // A full-window screen opens over the project it was opened from.
     if (place.project && state.selected !== place.project) select(place.project);
-    setMode({ kind: place.mode });
+    setMode(place.mode === "people" && place.person !== undefined ? { kind: "people", person: place.person } : { kind: place.mode });
     return true;
   }
   const project = place.project!;

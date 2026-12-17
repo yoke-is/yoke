@@ -26,6 +26,11 @@ export function clampWidth(pane: Pane, px: number, lo = LIMITS[pane][0]): number
 const widths: Record<Pane, number> = { ...DEFAULTS };
 const shown: Record<Pane, number> = { ...DEFAULTS };
 
+/** The width of the sidebar folded to its icons. */
+export const RAIL = 56;
+/** Whether the person folded the sidebar to its icons; it keeps its width for when it opens. */
+let collapsed = false;
+
 /** Whether the agents panel is on screen; without it the sidebar has the spare width to itself. */
 let panelShown = true;
 /** The pane the person resized last keeps its width; the other gives way first. Until then the sidebar gives way. */
@@ -35,7 +40,9 @@ let lead: Pane = "panel";
 function fit() {
   const spare = window.innerWidth - READABLE_MAIN;
   const floor = (p: Pane) => Math.min(widths[p], PANE_FLOOR);
-  if (!panelShown) {
+  if (collapsed) {
+    shown.panel = panelShown ? Math.max(floor("panel"), Math.min(widths.panel, spare - RAIL)) : widths.panel;
+  } else if (!panelShown) {
     shown.side = Math.max(floor("side"), Math.min(widths.side, spare));
     shown.panel = widths.panel;
   } else {
@@ -43,7 +50,17 @@ function fit() {
     shown[lead] = Math.max(floor(lead), Math.min(widths[lead], spare - floor(other)));
     shown[other] = Math.max(floor(other), Math.min(widths[other], spare - shown[lead]));
   }
-  for (const p of ["side", "panel"] as Pane[]) document.documentElement.style.setProperty(`--${p}-w`, `${shown[p]}px`);
+  for (const p of ["side", "panel"] as Pane[]) document.documentElement.style.setProperty(`--${p}-w`, `${p === "side" && collapsed ? RAIL : shown[p]}px`);
+}
+
+/** Whether the sidebar shows only its icons. */
+export const sideCollapsed = () => collapsed;
+
+/** Fold the sidebar to its icons or open it again, and remember that for this window. */
+export function setSideCollapsed(on: boolean) {
+  collapsed = on;
+  save();
+  fit();
 }
 
 /** Tell the panes whether this render shows the agents panel. */
@@ -56,7 +73,7 @@ let listening = false;
 
 /** Read this window's saved widths and apply them. */
 export function loadPanes() {
-  let saved: Partial<Record<Pane, number>> = {};
+  let saved: Partial<Record<Pane, number>> & { collapsed?: boolean } = {};
   try {
     saved = JSON.parse(localStorage.getItem(key()) ?? "{}");
   } catch {
@@ -64,6 +81,7 @@ export function loadPanes() {
   }
   // A width saved in a small window may be below the usual minimum, down to PANE_FLOOR.
   for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p], PANE_FLOOR);
+  collapsed = saved.collapsed === true;
   lead = "panel";
   fit();
   if (!listening) window.addEventListener("resize", fit);
@@ -82,7 +100,7 @@ function setWidth(pane: Pane, px: number) {
   widths[pane] = shown[pane];
 }
 
-const save = () => localStorage.setItem(key(), JSON.stringify(widths));
+const save = () => localStorage.setItem(key(), JSON.stringify(collapsed ? { ...widths, collapsed } : widths));
 
 /** The drag handle on a pane's inner edge. The sidebar grows to the right, the panel to the left. */
 export function paneHandle(pane: Pane): HTMLElement {

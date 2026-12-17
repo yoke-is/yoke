@@ -55,6 +55,20 @@ command per block; flag such a step where an in-app button would do.
    called and find their remaining callers. When the last caller goes away, name what does
    the work now or explain why it can be retired. The old Read aloud menu, for example,
    loaded saved voice and speed and refreshed the Mac voice list.
+7. **A click's action runs for that click only.** When a press starts something that
+   publishes, sends or spends and a sign-in can interrupt it, the sign-in's continuation
+   may finish minutes later. Gate the side effect itself, not only its last step (a
+   clipboard copy), on that press's own attempt still being current, so finishing a
+   sign-in never acts without a fresh press. Test it with the continuation run later:
+   capture the callback the sign-in stub receives and call it after the test has moved
+   on. A stub that calls it at once hides the bug.
+8. **A route is tested with its real caller's credential.** A relay route accepts only
+   the credentials it verifies: the desktop app's OAuth token (`verifyToken`), a web page's
+   Clerk session for the sign-in origin (`verifyPreviewSession`), a link's own secret. Its
+   tests call it the way the client that will use it signs in, not with whatever token
+   the test helpers make by default. When a route is built ahead of its client (a later
+   change adds the web page that calls it), the change names that client's credential and
+   tests it, or a green suite can hide a route every real call is refused by.
 
 ## Checks
 

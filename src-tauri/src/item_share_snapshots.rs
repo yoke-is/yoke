@@ -138,19 +138,25 @@ impl Publisher {
                 continue;
             }
             // An item-only room may never have a websocket, and refreshing must never create one.
-            let Ok(Some((room, api))) = self.rooms.item_share_room(&project, false, may_send)
-            else {
-                continue;
-            };
+            let rooms: Vec<_> = self
+                .rooms
+                .item_share_room(&project, false, may_send)
+                .ok()
+                .flatten()
+                .into_iter()
+                .chain(self.rooms.earlier_item_share_room(&project))
+                .collect();
             for (target, snapshot) in snapshots {
-                if !may_send() {
-                    return;
+                for (room, api) in &rooms {
+                    if !may_send() {
+                        return;
+                    }
+                    // `Shares` compares against the last confirmed plaintext before making a
+                    // request. Failure keeps that value so a later pass can retry the snapshot.
+                    let _ = self
+                        .shares
+                        .refresh(&project, &target, &snapshot, room, api, may_send);
                 }
-                // `Shares` compares against the last confirmed plaintext before making a request.
-                // Failure keeps that value so a later pass can retry the changed snapshot.
-                let _ = self
-                    .shares
-                    .refresh(&project, &target, &snapshot, &room, &api, may_send);
             }
         }
     }

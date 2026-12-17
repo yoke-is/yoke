@@ -47,6 +47,7 @@
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite              the Join form starts with an invite link
+//   itemsapart          secret links go to a room apart from the members (first shared on the test server)
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
@@ -61,7 +62,7 @@
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
-//                       dialog also needs relay=up, and update=none keeps the update toast away
+//                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -89,6 +90,7 @@
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
+//   removed             the host removed the guest (mode=guest) from the room; it is still on screen
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
@@ -104,6 +106,7 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
+//   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -117,7 +120,8 @@
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
 //   unreachable         remote hosts are unreachable
-//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   update=ready|error  an update is ready (its prompt opens a second after load), or the
+//                       check fails; default: none is offered, so no prompt covers a shot
 //   updated             the page reloaded after an update (the mock sets it)
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
@@ -217,6 +221,11 @@ if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], 
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+if (params.has("members") && params.has("requests"))
+  (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
+    { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
+    { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
+  ];
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
@@ -320,7 +329,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
-// Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
+// Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
 const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
@@ -483,6 +492,9 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** The mock project's own Accountable person, as `accountable.rs` keeps it. */
+let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
+let projectAccountableVersion = 0;
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
@@ -506,6 +518,7 @@ let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : n
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
+const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
@@ -597,7 +610,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed"), left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1084,6 +1097,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -1619,6 +1633,12 @@ mockIPC(async (cmd, args) => {
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
+    // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
+    case "bead_activity": {
+      const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
+      const ids = (args as { beads?: string[] }).beads ?? [];
+      return Object.fromEntries(ids.map((id, i) => [id, new Date(Date.now() - ages[i % ages.length]).toISOString()]));
+    }
     case "canvas_load":
       return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     // Edit the stored scene in devtools while a room is open to see it taken in.
@@ -1677,8 +1697,14 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
-    case "session_helper_path":
-      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
+    case "session_launch": {
+      // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
+      const { project, name } = args as { project: string; name: string };
+      const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+      const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
+      const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
+      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
+    }
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
@@ -1699,6 +1725,16 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "project_accountable":
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion };
+    case "project_accountable_set": {
+      const { name, member, version } = args as { name: string; member: string | null; version: number };
+      if (version !== projectAccountableVersion) throw { kind: "invalid", message: "Someone changed who is Accountable since" };
+      const before = projectAccountable;
+      projectAccountable = member ? { name, id: member, chosen: true } : { name: "Me", chosen: false };
+      projectAccountableVersion += 1;
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion, before };
+    }
     case "room_task_changes":
       return [
         { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
@@ -1708,6 +1744,7 @@ mockIPC(async (cmd, args) => {
     case "room_accountable":
       return guestIn(a.id) ? {
         host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }],
+        project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
       } : null;
@@ -1765,7 +1802,7 @@ mockIPC(async (cmd, args) => {
     }
     case "update_schedule":
       // Stands in for the backend's first background check.
-      if (!updated && autoUpdate() && (params.get("update") ?? "ready") === "ready")
+      if (!updated && autoUpdate() && params.get("update") === "ready")
         setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
@@ -1805,7 +1842,7 @@ mockIPC(async (cmd, args) => {
     case "update_check": {
       updateChecks.push(new Date().toISOString());
       await new Promise((r) => setTimeout(r, 1000));
-      const mode = params.get("update") ?? "ready";
+      const mode = params.get("update") ?? "none";
       if (updated || mode === "none") return { kind: "up-to-date" };
       if (mode === "error") return { kind: "error", message: "could not reach the release server" };
       return { kind: "ready", version: "0.2.0" };
@@ -1816,8 +1853,11 @@ mockIPC(async (cmd, args) => {
       setTimeout(() => location.replace(next), 300);
       return null;
     }
-    case "room_view":
-      return rooms.get(a.id) ?? null;
+    case "room_view": {
+      // The app leaves dismissed requests out of the view.
+      const r = rooms.get(a.id) as { requests?: { status: string }[] } | undefined;
+      return r ? { ...r, requests: r.requests?.filter((q) => q.status !== "dismissed") } : null;
+    }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
     case "dm_conversations":
     case "dm_conversation":
@@ -1976,6 +2016,16 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
+    case "room_join_request": {
+      // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
+      const r = rooms.get(a.id) as { requests?: { member: string; status: string }[] } | undefined;
+      const x = r?.requests?.find((q) => q.member === a.member);
+      if (!r || !x) throw { kind: "failed", message: "That request to join is gone: they may have joined already." };
+      if (a.act === "admit") x.status = "invited";
+      if (a.act === "reopen" || a.act === "uninvite") x.status = "open";
+      if (a.act === "dismiss") x.status = "dismissed";
+      return a.act === "admit" ? { how: "emailed", invite: "inv-mock" } : null;
+    }
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
       // Admit lets a waiting member in; Remove takes them out.

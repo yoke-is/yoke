@@ -8,8 +8,8 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
-import { admittedOwner, guestHere } from "./role";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -31,6 +31,7 @@ import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
+import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -48,7 +49,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle, showPanel } from "./components/panes";
+import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
@@ -170,7 +171,7 @@ function draw(top: HTMLElement[]) {
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
-  else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
+  else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
   else if (!p)
     main = h(
       "main",
@@ -193,6 +194,14 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "memory" && !guest) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
+  // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
+  if (p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
+    const notice = guestBanner(p);
+    // Below Build's bar, where Chat has it.
+    const bar = main.querySelector(":scope > .build-bar");
+    if (notice && bar) bar.after(notice);
+    else if (notice) main.prepend(notice);
+  }
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The log and the task take turns when both are requested. The task is laid over the normal view.
@@ -224,7 +233,7 @@ function draw(top: HTMLElement[]) {
     // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
-  }, dismissGuestProjects) : sidebar();
+  }, dismissGuestProjects, true) : sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = side ? null : panel;
@@ -251,12 +260,12 @@ function draw(top: HTMLElement[]) {
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
-    compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
+    compact || sideCollapsed() ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
-    allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   const frame = dialog?.parentElement;

@@ -436,7 +436,7 @@ describe("a composer that listens only while on the page (yoke-1x6)", () => {
     await show(true);
     return { vc, calls, show };
   }
-  const ptt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Meta" }));
+  const ptt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Fn", code: "Fn" }));
 
   it("pauses Speak while it is off the page (the Board), and listens again back on Chat", async () => {
     const { vc, calls, show } = await onPage("speak");
