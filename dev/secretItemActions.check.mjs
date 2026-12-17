@@ -63,7 +63,7 @@ try {
     assert.ok(copy.x + copy.width > bubble.x + bubble.width, 'Copy keeps the outer corner without a publisher');
     await page.screenshot({
       path: join(output, 'sent-message-no-publisher.png'),
-      clip: { x: Math.max(0, bubble.x - 16), y: Math.max(0, bubble.y - 24), width: Math.min(width - bubble.x + 16, bubble.width + 32), height: bubble.height + 40 },
+      clip: { x: Math.max(0, bubble.x - 16), y: Math.max(0, bubble.y - 24), width: Math.min(width - bubble.x + 16, bubble.width + 32), height: Math.min(height - Math.max(0, bubble.y - 24), bubble.height + 40) },
     });
   }
 
