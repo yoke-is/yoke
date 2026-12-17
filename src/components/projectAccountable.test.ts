@@ -125,3 +125,29 @@ describe("a read that answers after a change", () => {
     expect(projectAccountableHost(p).querySelector("select")!.value).toBe("id:m1");
   });
 });
+
+describe("Undo after someone else's change", () => {
+  it("is gone once a read shows a newer change", async () => {
+    forgetProjectAccountable();
+    call.mockClear();
+    now = { name: "Dan", chosen: false };
+    version = 0;
+    projectAccountableHost(p);
+    await settle();
+    const select = projectAccountableHost(p).querySelector("select")!;
+    select.value = "id:m1";
+    select.dispatchEvent(new Event("change"));
+    await settle();
+    expect([...projectAccountableHost(p).querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(true);
+    // Sam is renamed meanwhile, which the core counts as a change.
+    now = { name: "Samuel", id: "m1", chosen: true };
+    version = 2;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    projectAccountableHost(p);
+    await settle();
+    vi.restoreAllMocks();
+    const row = projectAccountableHost(p);
+    expect([...row.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(false);
+    expect(call).not.toHaveBeenCalledWith("project_accountable_set", expect.objectContaining({ version: 2 }));
+  });
+});

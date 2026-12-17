@@ -27,7 +27,7 @@ const problems = new Map<string, string>();
 /** Why the last change was refused; it stays until the next change. */
 const refusals = new Map<string, string>();
 /** After a change: who it was before, offered back with Undo. */
-const undos = new Map<string, ProjectAccountable>();
+const undos = new Map<string, { before: ProjectAccountable; version: number }>();
 const busy = new Set<string>();
 /** Bumped by each change, so a read that started before one never puts back what it replaced. */
 const changes = new Map<string, number>();
@@ -44,6 +44,8 @@ async function read(id: string) {
     const cached = views.get(id);
     if (cached && ((changes.get(id) ?? 0) !== startedAfter || cached.view.version > view.version)) return;
     views.set(id, { view, at: Date.now() });
+    // Changed since by anyone else (a rename too): Undo would no longer put back what the host saw.
+    if ((undos.get(id)?.version ?? Infinity) < view.version) undos.delete(id);
     problems.delete(id);
   } catch (e) {
     // Refused before the swarm is ready: the app redraws once it is, and that reads again.
@@ -56,19 +58,22 @@ async function read(id: string) {
   render();
 }
 
-async function change(id: string, name: string, member: string | null, undo: boolean) {
+/** Change who is Accountable; an Undo sends the count of the change it undoes, so it is refused
+ *  after any change since. */
+async function change(id: string, name: string, member: string | null, undoOf?: number) {
+  const undo = undoOf !== undefined;
   const seen = views.get(id);
   if (!seen || busy.has(id)) return;
   busy.add(id);
   changes.set(id, (changes.get(id) ?? 0) + 1);
   render();
   try {
-    const view = await call<ProjectAccountableView>("project_accountable_set", { id, name, member, version: seen.view.version });
+    const view = await call<ProjectAccountableView>("project_accountable_set", { id, name, member, version: undoOf ?? seen.view.version });
     views.set(id, { view, at: Date.now() });
     refusals.delete(id);
     const before = view.before;
     if (undo || !before || currentKey(before) === currentKey(view.now)) undos.delete(id);
-    else undos.set(id, before);
+    else undos.set(id, { before, version: view.version });
   } catch (e) {
     refusals.set(id, said(e, "Couldn't change who is Accountable."));
     undos.delete(id);
@@ -103,11 +108,11 @@ export function projectAccountableHost(p: Project): HTMLElement {
     const choice = view.choices.find((c) => choiceKey(c) === select.value);
     if (!choice) return;
     const { name, member } = changeArgs(choice);
-    void change(p.id, name, member, false);
+    void change(p.id, name, member);
   });
   const was = undos.get(p.id);
   const undo = was
-    ? button("Undo", () => void (was.chosen ? change(p.id, was.name, was.id ?? null, true) : change(p.id, "", null, true)), "link")
+    ? button("Undo", () => void (was.before.chosen ? change(p.id, was.before.name, was.before.id ?? null, was.version) : change(p.id, "", null, was.version)), "link")
     : null;
   return h(
     "span",
