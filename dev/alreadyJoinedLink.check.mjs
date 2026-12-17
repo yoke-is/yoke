@@ -1,5 +1,6 @@
 // python3 scripts/check-ui.py --base origin/main -- node dev/alreadyJoinedLink.check.mjs
-// Opening the invite link of a project this Mac already joined opens it and says so.
+// Opening the invite link of a project this Mac already joined opens it and says so; one for another
+// project, while still in the joined one, says which to leave and offers Leave.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,25 @@ try {
   if (tag !== 'before') {
     assert.ok(name, 'the joined project is listed');
     await page.locator('.toast').filter({ hasText: `You're already in ${name}. Yoke opened it.` }).waitFor({ timeout: 3000 });
+  }
+  // An invite to another project while this Mac is still in the joined one.
+  const other = await browser.newPage({ viewport: { width: 1100, height: 720 } });
+  await other.goto(`${process.env.YOKE_MOCK_URL}?joined=1&signedin=1&silent=1&update=none`);
+  await other.locator('html[data-mock-ready]').waitFor();
+  await other.evaluate(async () => {
+    const internals = window.__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    internals.invoke = (cmd, args, opts) => cmd === 'take_join_link'
+      ? Promise.resolve(`yoke://join/harbor-two/owner/${'b'.repeat(32)}#k=key&i=secret`)
+      : invoke(cmd, args, opts);
+    const { takeJoinLink } = await import('/src/guest.ts');
+    await takeJoinLink();
+  });
+  await other.waitForTimeout(300);
+  await other.screenshot({ path: join(out, `other-invite-${tag}.png`) });
+  if (tag !== 'before') {
+    await other.locator('.toast').filter({ hasText: "You're still in" }).waitFor({ timeout: 3000 });
+    await other.getByRole('button', { name: /^Leave / }).waitFor({ timeout: 3000 });
   }
   console.log(`shots in ${out}`);
 } finally {

@@ -23,7 +23,7 @@ import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from ".
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
-import { inviteRoom } from "./invitePath";
+import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
@@ -79,12 +79,14 @@ export async function takeJoinLink() {
   if (!link) return;
   const [head] = link.trim().split("#", 1);
   const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
-  const room = inviteRoom(path.replace(/\/+$/, ""))?.toLowerCase();
+  const parsed = parseInvitePath(path.replace(/\/+$/, ""));
+  const room = parsed?.room.toLowerCase();
   // Eight characters identify the room in logs without being redacted as a key.
   const prefix = room?.slice(0, 8) ?? "?";
   const log = (what: string) => void call("log_ui", { line: `invite link for room ${prefix}: ${what}` }).catch(() => {});
   const joined = state.role === "fresh" ? undefined : state.joined?.room;
   if (joined && room === joined.toLowerCase()) {
+    otherLink = null;
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
@@ -96,8 +98,12 @@ export async function takeJoinLink() {
   }
   if (joined) {
     log("refused, this Yoke is already a guest");
-    return toast(`Leave ${joinedName()} before joining another project.`);
+    // Kept for after the Leave, so the person doesn't have to find the link again.
+    otherLink = { link, name: parsed?.project || "the new project" };
+    if (state.role === "host") setMode({ kind: "add" });
+    return toast(`You're still in ${joinedName()}. Leave it to join ${otherLink.name}.`);
   }
+  otherLink = null;
   log("put in the Join form");
   linkField().value = link;
   invited = true;
@@ -299,6 +305,12 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
  *  which comes first when an invite opened the screen. */
 export function addOrJoin(own: HTMLElement): HTMLElement[] {
+  if (state.joined && otherLink) {
+    const room = state.joined.room;
+    const leave = button(leavePending ? "Leaving…" : `Leave ${joinedName()}`, () => void leaveRoom(room), "btn primary");
+    leave.disabled = leavePending;
+    return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
+  }
   if (state.joined) return [own, h("div", { class: "add-form" }, h("h2", {}, "Join with a link"), h("p", { class: "note" }, `You can be in one shared project at a time. Leave ${joinedName()} to join another.`))];
   if (!state.relayUp && !invited) return [own];
   const join = joinForm(() => void showJoined());
@@ -416,6 +428,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
 
 let leaving = false;
 let leavePending = false;
+/** An invite to another project, opened while this Yoke was still in one. */
+let otherLink: { link: string; name: string } | null = null;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
@@ -469,6 +483,14 @@ async function leaveRoom(room: string) {
     forgetGuestRoom(room);
     if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
     await loadProjects();
+    if (otherLink) {
+      // The invite that came while this Yoke was still in the other project: its Join form, filled in.
+      linkField().value = otherLink.link;
+      otherLink = null;
+      invited = true;
+      joinError = null;
+      setMode({ kind: "add" });
+    }
   } catch (e) {
     toast((e as UiError).message);
   } finally {
