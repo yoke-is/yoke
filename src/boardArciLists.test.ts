@@ -1,11 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { optionTexts, selectPerson, selectedPeople } from "./boardPeopleTestHelpers";
+import { optionTexts, selectPerson, selectedPeople, shownPeople } from "./boardPeopleTestHelpers";
 import type { ArciEntry } from "./arciPeople";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
-vi.mock("./app", () => ({ state: { relayUp: true } }));
+vi.mock("./app", () => ({
+  state: { relayUp: true },
+  call: vi.fn(async (cmd: string, args?: { photo?: string }) => (cmd === "person_photo" && args?.photo === "https://img.example/ana" ? "data:image/png;base64,QU5B" : null)),
+  render: vi.fn(),
+}));
 
 const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
@@ -40,7 +44,7 @@ async function setup(guest = false, fail = false, informed: ArciEntry[] = [], is
   const consulted = () => list("consulted")!.querySelector<HTMLInputElement>('input[aria-label="Consulted"]');
   const consultedNames = () => selectedPeople(list("consulted"));
   const informedAdd = () => list("informed")!.querySelector<HTMLSelectElement>("select.arci-add")!;
-  const informedNames = () => [...list("informed")!.querySelectorAll(".arci-chip")].map((chip) => chip.firstChild?.textContent);
+  const informedNames = () => [...list("informed")!.querySelectorAll(".arci-chip")].map((chip) => (chip as HTMLElement).dataset.label);
   const rename = async (id: string, name: string) => {
     const old = roomMembers.find((m) => m.id === id)?.name;
     if (old) (member_names[id] ??= []).push(old);
@@ -124,7 +128,7 @@ it("a guest's board, which doesn't hold the lists, shows neither row", async () 
 
 it("tells two people with one name apart in Consulted and Informed, and saves the one picked", async () => {
   const namesakes = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "owner" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "collaborator" }, { id: "user_2x3333", name: "sam", admitted: true, role: "collaborator" }];
-  const { call, consulted, consultedNames, informedAdd, informedNames } = await setup(false, false, [], "task", namesakes);
+  const { call, consulted, consultedNames, informedAdd, informedNames, list } = await setup(false, false, [], "task", namesakes);
   const offered = ["Sam (Owner)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
   expect(optionTexts(consulted()).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
   expect([...informedAdd().options].map((o) => o.textContent).filter((t) => t!.toLowerCase().startsWith("sam"))).toEqual(offered);
@@ -138,10 +142,43 @@ it("tells two people with one name apart in Consulted and Informed, and saves th
   add.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "user_2x1111", name: "Sam" }] }));
   await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Owner)"]));
+  // Their pills say which Sam each is, beside the face, not only in the tooltip.
+  expect(shownPeople(list("consulted"))).toEqual(["fern", "Sam (Collaborator, …2222)"]);
+  expect(shownPeople(list("informed"))).toEqual(["Sam (Owner)"]);
 });
 
 it("tells a saved person who left apart from a member who has their name", async () => {
   const people = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "collaborator" }];
-  const { informedNames } = await setup(false, false, [{ id: "user_2x9999", name: "Sam" }, { id: "user_2x1111", name: "Sam" }], "task", people);
+  const { informedNames, list } = await setup(false, false, [{ id: "user_2x9999", name: "Sam" }, { id: "user_2x1111", name: "Sam" }], "task", people);
   await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (left)", "Sam (Collaborator)"]));
+  expect(shownPeople(list("informed"))).toEqual(["Sam (left)", "Sam (Collaborator)"]);
+});
+
+it("shows each person as a pill with their face and name, and its x removes only that person", async () => {
+  const withPhoto = [{ ...members[0], photo: "https://img.example/ana" }, members[1], members[2]];
+  const { call, consulted, consultedNames, list, el } = await setup(false, false, [], "task", withPhoto as typeof members);
+  selectPerson(consulted(), "Ana");
+  await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Ana"]));
+  // Ana's photo is read once, then drawn at the next redraw.
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(list("consulted")!.querySelector(".arci-chip img")?.getAttribute("src")).toBe("data:image/png;base64,QU5B"));
+  const pills = [...list("consulted")!.querySelectorAll<HTMLElement>(".arci-chip")];
+  expect(shownPeople(list("consulted"))).toEqual(["fern", "Ana"]);
+  expect(pills.map((pill) => pill.querySelector(".member-avatar") !== null)).toEqual([true, true]);
+  expect(pills[0].querySelector(".member-avatar")!.textContent).toBe("F");
+
+  pills[1].querySelector<HTMLButtonElement>(".arci-remove")!.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern"] }));
+  await vi.waitFor(() => expect(el.textContent).toContain("Removed from Consulted."));
+  expect(consultedNames()).toEqual(["fern"]);
+});
+
+it("draws the Informed list as the same pills, whose x removes that person", async () => {
+  const { call, informedNames, list } = await setup(false, false, ["Cy", "DROdio"]);
+  const pills = [...list("informed")!.querySelectorAll<HTMLElement>(".arci-chip.person-pill-chip")];
+  expect(pills.map((pill) => pill.querySelector(".arci-person")!.textContent)).toEqual(["Cy", "DROdio"]);
+  expect(pills.every((pill) => pill.querySelector(".member-avatar"))).toBe(true);
+  pills[0].querySelector<HTMLButtonElement>('button[aria-label="Remove Cy from Informed"]')!.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["DROdio"] }));
+  await vi.waitFor(() => expect(informedNames()).toEqual(["DROdio"]));
 });

@@ -53,7 +53,7 @@ try {
     assert.ok(box, 'the guest task drawer is visible');
     await page.screenshot({ path: `${out}/guest-accountable-${tag}.png`, clip: box });
     if (check) {
-      assert.match(await chip.textContent(), /\(project owner\)$/);
+      assert.match(await page.locator('.drawer .accountable-label .task-people-picker .arci-chip').getAttribute('data-label'), /\(project owner\)$/);
       assert.deepEqual(errors, []);
     }
     await page.close();

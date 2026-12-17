@@ -6,7 +6,7 @@
 import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
-import { restorePeopleSuggestions, taskPeoplePicker } from "./components/taskPeoplePicker";
+import { personPill, restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -187,7 +187,7 @@ class Board {
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
-  private people: { host: string; hostId?: string; members: Member[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
+  private people: { host: string; hostId?: string; hostPhoto?: (() => string | null) | null; members: (Member & { photo?: string | null })[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable (a member by id with their name, the
    *  host by name); the rest use the default. */
   private accountable: Record<string, ArciEntry> = {};
@@ -456,16 +456,17 @@ class Board {
   private async loadPeople() {
     const gen = this.accountableGen;
     const lgen = this.listGen;
-    const [host, room, relayUp, chosen, lists, hostId] = await Promise.all([
+    const [host, room, relayUp, chosen, lists, hostId, hostPhoto] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
       this.room ? null : this.call<Record<string, ArciEntry> | null>("accountable_list", { id: this.project.id }).catch(() => null),
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
       this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
+      this.room ? null : import("./profile").then((m) => m.ownPhoto, () => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
-    this.people = { host: typeof host === "string" ? host : "", hostId, members, memberNames: room?.member_names, canInvite: relayUp };
+    this.people = { host: typeof host === "string" ? host : "", hostId, hostPhoto, members, memberNames: room?.member_names, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
@@ -512,6 +513,21 @@ class Board {
     this.reread();
   }
 
+  /** Who a people field's pill shows for `entry`: their name, or `shown` when the label must tell
+   *  them from a namesake or say they left, and their photo when this board knows it (the host's
+   *  own, or a member's found by id or by a name no one else has). */
+  private faceOf(entry: ArciEntry, shown?: string): PersonFace | undefined {
+    const name = arciName(entry).trim();
+    if (!name) return undefined;
+    const p = this.people;
+    if (!p) return { name, shown };
+    const id = typeof entry === "string" ? undefined : entry.id;
+    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.() };
+    const named = p.members.filter((m) => m.admitted && m.name.trim().toLowerCase() === name.toLowerCase());
+    const member = id ? p.members.find((m) => m.id === id) : named.length === 1 ? named[0] : undefined;
+    return { name, shown, photo: member?.photo };
+  }
+
   private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
     const p = this.people;
     const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
@@ -529,7 +545,7 @@ class Board {
     const key = `assignee-pick:${b.id}`;
     const pick = taskPeoplePicker({
       key, label: "Responsible", inputClass: "assignee-pick",
-      names: current ? [current] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
+      names: current ? [current] : [], faces: current ? [this.faceOf(current)] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
       chipTitle: worker ? workerLine([worker]) : undefined,
     });
     if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
@@ -574,6 +590,8 @@ class Board {
     const pick = taskPeoplePicker({
       key, label: "Accountable", inputClass: "accountable-pick",
       names: [selected === undefined ? defaultOption : label(selected)],
+      // A default's source ("asked in chat") stays in the tooltip; a namesake's role stays shown.
+      faces: [selected === undefined ? (unsure ? undefined : this.faceOf(fallback.name)) : this.faceOf(selected, label(selected))],
       choices: choices.map((entry) => ({ name: label(entry), pick: () => void this.makeAccountable(b, entry) })),
       // Removing a manual choice restores the inherited default.
       remove: selected ? () => void this.makeAccountable(b, "") : undefined,
@@ -1942,17 +1960,13 @@ class Board {
         const key = `consulted-pick:${b.id}`;
         const pick = taskPeoplePicker({
           key, label: title, inputClass: "consulted-pick", names: labels, busy,
+          faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
           choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
           remove: (_, index) => remove(index),
         });
         return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
       }
-      const chips = labels.map((n, i) => {
-        const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
-        x.disabled = busy;
-        x.addEventListener("click", () => remove(i));
-        return h("span", { class: "arci-chip" }, n, x);
-      });
+      const chips = labels.map((n, i) => personPill({ label: n, face: this.faceOf(selected[i] ?? names[i], n), field: title, busy, remove: () => remove(i) }));
       const add = left.length
         ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;
