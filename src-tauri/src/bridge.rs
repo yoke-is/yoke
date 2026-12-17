@@ -143,6 +143,29 @@ pub struct AgentState {
     /// usual login, and from a kitchen too old to say.
     #[serde(default, rename(deserialize = "account"), skip_serializing)]
     pub kitchen_account: Option<String>,
+    /// Present only when Kitchen supports an in-place lead account cutover.
+    #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
+    pub(crate) lead_cutover: Option<LeadCutover>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct LeadCutover {
+    pub(crate) account: Option<String>,
+    pub(crate) moving: bool,
+}
+
+fn lead_cutover_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<LeadCutover>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+impl AgentState {
+    pub(crate) fn lead_cutover(&self) -> Option<&LeadCutover> {
+        self.lead_cutover
+            .as_ref()
+            .filter(|_| self.name == "sous" && self.role == "sous")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2793,7 +2816,13 @@ fn parse_usage(
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"]
+            let account =
+                if a["name"] == "sous" && a["role"] == "sous" && a["lead_cutover"].is_object() {
+                    &a["lead_cutover"]["account"]
+                } else {
+                    &a["account"]
+                };
+            let account = account
                 .as_str()
                 .map(|name| saved.get(name).cloned().unwrap_or_else(|| name.into()));
             (account, a["rate_limits"].clone())

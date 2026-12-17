@@ -302,6 +302,7 @@ describe("movedLine", () => {
     expect(movedLine({ ...last, renamed: "eng-moved" }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit. A new agent continues its work there.");
     // A running agent moved at the switch threshold: its account hadn't hit the limit yet.
     expect(movedLine({ ...last, at_percent: 91 }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” reached 91% of its limit.");
+    expect(movedLine({ ...last, cook: "sous", at_percent: 90 }, NOW, names)).toBe("Yoke moved the lead agent from “Main” to “Work” when “Main” reached 90% of its limit.");
   });
 });
 
