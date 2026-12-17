@@ -27,6 +27,17 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
+/** Whether the host removed this guest, stopped sharing, or no longer lets their account in: only leaving is left. */
+export function shutOut(v: GuestView): boolean {
+  return !!(v.deleted || v.left_org || v.removed);
+}
+
+/** Whether `id` is the joined project and this guest is shut out of it. */
+export function guestShutOut(id: Id): boolean {
+  const v = state.joined;
+  return !!v && v.room === id && isGuestIn(id) && shutOut(v);
+}
+
 /** The projects this Mac hosts, without the one it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 

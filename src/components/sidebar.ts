@@ -17,7 +17,7 @@ import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 import { isGuestIn } from "../role";
-import { openBrowserRoom } from "../guest";
+import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 
@@ -75,6 +75,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
         li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted.${preview}`, "Forget", () => removeProject(p)));
+      } else if (!rail) {
+        // Leaving is the guest's own, from any of the project's views.
+        const leave = guestLeaveButton(p);
+        if (leave) li.append(leave);
       }
     }
     list.append(li);

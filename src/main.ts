@@ -8,7 +8,7 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { admittedOwner, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -194,6 +194,14 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "memory" && !guest) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
+  // Chat has the guest's notice above its thread; every other view of the project shows it on top, Leave included.
+  if (p && guest && state.mode.kind === "view" && !main.classList.contains("chat")) {
+    const notice = guestBanner(p);
+    // Below Build's bar, where Chat has it.
+    const bar = main.querySelector(":scope > .build-bar");
+    if (notice && bar) bar.after(notice);
+    else if (notice) main.prepend(notice);
+  }
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The log and the task take turns when both are requested. The task is laid over the normal view.
