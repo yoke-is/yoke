@@ -392,9 +392,7 @@ pub struct HandoffFailure {
     pub at: i64,
     pub detail: String,
     /// Which agent the failure is about, so the banner can name it as the person knows it.
-    #[serde(default)]
     pub project: String,
-    #[serde(default)]
     pub cook: String,
 }
 

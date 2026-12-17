@@ -335,26 +335,28 @@ describe("a failed move", () => {
   it("announces a logged handoff failure once even when no agent is paused", async () => {
     state.role = "host";
     state.status.clear();
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
     call.mockReset();
     const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    const line = `2 agents in Yoke: ${detail}`;
     call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : {
       last: null, held: [],
       failures: [
-        { at: NOW - 60, detail },
-        { at: NOW - 120, detail },
-        { at: NOW - 24 * 3600 - 1, detail: "An older handoff failed." },
+        { at: NOW - 60, detail, project: "p1", cook: "eng" },
+        { at: NOW - 120, detail, project: "p1", cook: "qa" },
+        { at: NOW - 24 * 3600 - 1, detail: "An older handoff failed.", project: "p1", cook: "web" },
       ],
     });
     await refreshLimits();
     const bar = limitBar(NOW * 1000)!;
     expect(bar.className).toBe("limit-bar limit-danger");
-    expect([...bar.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([detail]);
-    expect(live().textContent).toBe(detail);
+    expect([...bar.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([line]);
+    expect(live().textContent).toBe(line);
     setLimitAccounts([reading(80)]);
     const withUsage = limitBar(NOW * 1000)!;
     expect(chip(withUsage).classList.contains("limit-info")).toBe(true);
     expect(details(withUsage).hidden).toBe(true);
-    expect(withUsage.querySelector(".limit-problem")?.textContent).toBe(detail);
+    expect(withUsage.querySelector(".limit-problem")?.textContent).toBe(line);
     expect(limitBar((NOW + 24 * 3600) * 1000)).toBeNull();
     expect(live().textContent).toBe("");
     call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
@@ -393,6 +395,7 @@ describe("a failed move", () => {
     state.role = "host";
     const now = Date.now();
     const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
     setLimitAccounts([main, work]);
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     call.mockReset();
@@ -400,12 +403,12 @@ describe("a failed move", () => {
       if (cmd === "agent_move_paused") {
         throw { kind: "failed", message: `command failed: Yoke couldn't move the agent: The ticket handover needs attention. ${detail}` };
       }
-      return cmd === "accounts_list" ? [main, work] : { last: null, held: [], failures: [{ at: Math.floor(now / 1000), detail }] };
+      return cmd === "accounts_list" ? [main, work] : { last: null, held: [], failures: [{ at: Math.floor(now / 1000), detail, project: "p1", cook: "eng" }] };
     });
     try {
       limitBar(now)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
       await flush();
-      expect([...limitBar(now)!.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([detail]);
+      expect([...limitBar(now)!.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([`An agent in Yoke: ${detail}`]);
     } finally {
       state.status.clear();
       call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
