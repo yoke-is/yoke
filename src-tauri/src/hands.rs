@@ -528,11 +528,9 @@ fn sync_tasks_at(
                 .filter(|s| seen.as_ref() == Some(&s.seen))
                 .cloned();
             // Reading the review record also keeps it from aging out of `reply-reviews`; one
-            // that is gone sends the task through a full read again.
-            let kept = match kept {
-                Some(kept) if crate::reply_review::settled(bridge, &kept.hash)? => Some(kept),
-                _ => None,
-            };
+            // that is gone or can't be read sends the task through a full read again.
+            let kept = kept
+                .filter(|kept| crate::reply_review::decided(bridge, &kept.hash).unwrap_or(false));
             if let Some(kept) = kept {
                 if kept.urgent {
                     warnings.push((
@@ -598,7 +596,9 @@ fn sync_tasks_at(
                         },
                     ));
                 }
-                if let Some(seen) = seen {
+                // Only a verdict is final: a review that ran out of time can still get a late one.
+                let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
+                if let (Some(seen), true) = (seen, decided) {
                     let hash = hash.clone();
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
                     settled.insert(remembered, Settled { seen, hash, urgent });
@@ -934,6 +934,44 @@ mod task_intake_tests {
         list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
         assert_eq!(reads(), 5, "a changed task is read");
+    }
+
+    #[test]
+    fn a_late_verdict_on_a_review_that_ran_out_of_time_reaches_the_list() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":1});
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!([task]).to_string(),
+        )
+        .unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        let record = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut review: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+        // Out of time, with its one retry spent: settled, with no verdict.
+        review["at"] = 1.into();
+        review["retried"] = true.into();
+        review["sent"] = true.into();
+        fs::write(&record, review.to_string()).unwrap();
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert!(read(&rig.bridge).unwrap().items.is_empty());
+
+        let hash = record.file_stem().unwrap().to_str().unwrap();
+        review["verdict"] = serde_json::json!({"review_id":review["id"],"candidate_hash":hash,"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}});
+        fs::write(&record, review.to_string()).unwrap();
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert!(
+            swept.items.len() == 1 && swept.items[0].active,
+            "a verdict that lands late still puts the task on the list"
+        );
     }
 
     #[test]
