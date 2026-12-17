@@ -9,7 +9,7 @@ import { call, loadProjects, onRender, refreshProject, selectedProject, setMode,
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
-import { admittedOwner, guestHere } from "./role";
+import { admittedOwner, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -194,8 +194,8 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "memory" && !guest) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
-  // Chat has the guest's notice above its thread; every other view of the project shows it on top, Leave included.
-  if (p && guest && state.mode.kind === "view" && !main.classList.contains("chat")) {
+  // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
+  if (p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
     const notice = guestBanner(p);
     // Below Build's bar, where Chat has it.
     const bar = main.querySelector(":scope > .build-bar");

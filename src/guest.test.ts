@@ -97,6 +97,10 @@ describe("guest banner", () => {
     app.state.joined = view({ admitted: true, host_online: false });
     expect(leave()).toEqual([]);
   });
+  it("can't be closed while it is the guest's way out", () => {
+    app.state.joined = view({ removed: true });
+    expect(guestBanner()!.querySelector('[aria-label="Close this notice"]')).toBeNull();
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });

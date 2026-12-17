@@ -106,6 +106,7 @@
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
 /* Leaving is a guest's only control on the row, so it shows without a hover. */
 .projects li > .trash.leave { opacity: 1; }
+.projects li:has(> .trash.leave) > .proj { padding-right: 30px; }
 .rename { display: grid; gap: 4px; padding: 2px 0; }
 .live-view .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .live-view .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }

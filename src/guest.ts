@@ -411,7 +411,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
   const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
   if (out) (out as HTMLButtonElement).disabled = leavePending;
-  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, closeControl(slot, why, "Close this notice"));
+  // Shut out, the notice is the way out, so it stays until they leave.
+  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
 }
 
 /** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
