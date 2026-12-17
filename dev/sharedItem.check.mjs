@@ -79,6 +79,17 @@ async function signIn(page, label = "Sign in to Yoke") {
   }
 }
 
+const JOIN = "Join this project to take part";
+
+/** Post never sends for a non-member: it opens the join prompt, and the draft stays in the box. */
+async function pressPost(page, draft) {
+  await page.getByRole("textbox", { name: "Reply" }).fill(draft);
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  const prompt = page.getByRole("dialog", { name: JOIN });
+  await prompt.waitFor();
+  return prompt;
+}
+
 async function assertDestination(page, room, item) {
   const target = new URLSearchParams({ room, kind: item.kind, id: item.id });
   const mac = page.getByRole("link", { name: "Open in Yoke for Mac" });
@@ -122,6 +133,18 @@ try {
   await mkdir(directory, { recursive: true });
   await anonymous.screenshot({ path: join(directory, "public.png") });
 
+  const signedOut = await pressPost(anonymous, "Count me in");
+  await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
+  const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
+  const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
+  assert.match(await signUp.getAttribute("href"), /^\/s\/auth\/[0-9a-f]{32}$/);
+  assert.equal(await logIn.getAttribute("href"), await signUp.getAttribute("href"));
+  assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
+  await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
+  await signedOut.getByRole("button", { name: "Not now" }).click();
+  await signedOut.waitFor({ state: "hidden" });
+  assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).inputValue(), "Count me in");
+
   const updated = { ...publicItem, text: "Updated fixture task snapshot." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(updated) } });
   await anonymous.reload();
@@ -140,6 +163,7 @@ try {
   await publicMember.goto(publicShare.url.href);
   await signIn(publicMember, "Open in project");
   await assertDestination(publicMember, room, updated);
+  assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "a member opens the project to post");
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
   await outsider.goto(privateShare.url.href);
@@ -150,10 +174,17 @@ try {
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
   await outsider.screenshot({ path: join(directory, "not-member.png") });
   await outsider.goto(publicShare.url.href);
-  await signIn(outsider, "Open in project");
+  await outsider.getByText(updated.text).waitFor();
+  await pressPost(outsider, "Can I help?");
+  await signIn(outsider, "Sign up");
   await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
   await outsider.getByText(updated.text).waitFor();
   assert.equal(await outsider.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
+  const notMember = await pressPost(outsider, "Can I help?");
+  await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
+  assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
+  await outsider.screenshot({ path: join(directory, "join-not-member.png") });
+  await notMember.getByRole("button", { name: "Not now" }).click();
 
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
@@ -166,12 +197,13 @@ try {
   await anonymous.reload();
   await anonymous.getByText("This shared item is unavailable.", { exact: false }).waitFor();
   assert.equal(await anonymous.getByText(updated.text).count(), 0);
+  assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).count(), 0, "nothing to reply to");
   await anonymous.screenshot({ path: join(directory, "revoked.png") });
   await request(privateShare.path, 204, { method: "DELETE", token: host });
   await request(privateShare.path, 404, { token: browserGuest });
   await memberPage.reload();
   await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
-  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, public fallback, older snapshot, both links revoked.");
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), public fallback, older snapshot, both links revoked.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();
