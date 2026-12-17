@@ -243,6 +243,28 @@ pub fn forget(dir: &Path, project: &str, cook: &str) -> Result<()> {
     record(dir, project, cook, None, "Yoke (new agent)", false, false)
 }
 
+/// A removed project's agents lose their settings, so a project added again under its id
+/// starts with none. Each is logged, as any change is.
+pub fn forget_project(dir: &Path, project: &str) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let cooks: Vec<String> = read(dir)?
+        .get(project)
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+    for cook in cooks {
+        record(
+            dir,
+            project,
+            &cook,
+            None,
+            "Yoke (project removed)",
+            false,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
 fn checked(mut s: Setting) -> Result<Setting> {
     let bad = |why: &str| Err(BridgeError::Invalid(why.to_string()));
     let mut kept: Vec<Person> = Vec::new();
@@ -416,6 +438,20 @@ mod tests {
             Decision::Go(Approved::Yolo)
         );
         forget(d.path(), "P", "dragon").unwrap();
+        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        // A removed project's agents lose theirs too.
+        set(
+            d.path(),
+            &host,
+            "P",
+            "dragon",
+            at(Autonomy::Yolo),
+            "Dan",
+            true,
+            2,
+        )
+        .unwrap();
+        forget_project(d.path(), "P").unwrap();
         assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
         assert_eq!(view(d.path(), &host, "P", "dragon").unwrap().chosen, None);
     }
