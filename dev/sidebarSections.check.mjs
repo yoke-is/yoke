@@ -23,6 +23,15 @@ const start = { k: 'sent|ask', n: 0 };
 const read = Object.fromEntries(projects.flatMap(({ id }) => [[id, start], [`${id}#agents`, start]]));
 
 const measure = () => {
+  // The name's text (in .name-text, or the first text of .name) as drawn: line boxes, clipped where an ellipsis hides the rest.
+  const nameNode = (name) => name.querySelector('.name-text') ?? name.firstChild;
+  const nameText = (name) => nameNode(name).textContent;
+  const lines = (name) => {
+    const node = nameNode(name), text = document.createRange();
+    text.selectNodeContents(node);
+    const clip = node.nodeType === 1 && getComputedStyle(node).overflowX === 'hidden' ? node.getBoundingClientRect() : null;
+    return [...text.getClientRects()].map((r) => clip ? new DOMRect(r.left, r.top, Math.max(0, Math.min(r.right, clip.right) - r.left), r.height) : r).filter((r) => r.width > 0);
+  };
   const side = document.querySelector('nav.side'), box = (el) => el.getBoundingClientRect();
   const edge = box(side), list = box(side.querySelector('.side-lists, .projects')), projects = box(side.querySelector('.projects'));
   const inView = (el) => box(el).top >= list.top - 1 && box(el).bottom <= list.bottom + 1;
@@ -39,11 +48,16 @@ const measure = () => {
     // A project's name, wrapped or not, never runs under its share badge.
     nameOverBadge: [...side.querySelectorAll('.projects > li')].flatMap((li) => {
       const badge = li.querySelector(':scope > .alloc-badge'), name = li.querySelector('.proj .name');
-      if (!badge || !name) return [];
-      const b = box(badge), text = document.createRange();
-      text.selectNodeContents(name.firstChild);
-      return [...text.getClientRects()].some((r) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom) ? [name.firstChild.textContent] : [];
+      if (!badge || !name || !box(badge).width) return [];
+      const b = box(badge);
+      return lines(name).some((r) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom) ? [nameText(name)] : [];
     }),
+    // Each name stays on one line, never broken inside a word.
+    nameWrapped: [...side.querySelectorAll('.proj .name')].filter((name) => new Set(lines(name).map((r) => Math.round(r.top))).size > 1).map(nameText),
+    // A name cut short still shows in full in its row's tooltip.
+    cutWithoutTooltip: [...side.querySelectorAll('.proj .name-text')]
+      .filter((name) => name.scrollWidth > name.clientWidth && !name.closest('.proj').title.startsWith(name.textContent))
+      .map((name) => name.textContent),
   };
 };
 
@@ -82,6 +96,8 @@ try {
       assert.deepEqual(at.outside, [], 'every row and count stays inside the sidebar');
       assert.deepEqual(at.cut, [], 'every count shows whole');
       assert.deepEqual(at.nameOverBadge, [], 'no project name runs under its share badge');
+      assert.deepEqual(at.nameWrapped, [], 'every project name stays on one line');
+      assert.deepEqual(at.cutWithoutTooltip, [], 'a name cut short shows in full in its tooltip');
       assert(at.accountInView, 'the rows below the lists stay on screen');
     }
     assert.equal(first.projectsRoom, alone.projectsRoom, 'projects keep the room they have without agent conversations');
