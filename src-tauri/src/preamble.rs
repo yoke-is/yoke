@@ -399,7 +399,7 @@ pub fn pull_next() -> String {
     );
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
-{ROOM_OK} || {{ echo 'So no task was claimed now.'; exit 0; }}; \
+{ROOM_OK} || {{ echo 'No task was claimed: the room check refused.'; exit 0; }}; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -425,19 +425,20 @@ done; echo 'Nothing in the work order to take.' )"
 macro_rules! awk {
     () => {
         "NR == 1 && /^[0-9]+$/ { mem = $1; got = 1 } \
-/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); idle += $7 } } \
+/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); if ($7 ~ /^[0-9.]+$/) { k++; idle += $7 } } } \
 END { busy = 100 - idle / 2; \
-if (!got) why = \"couldn\\047t read free memory (sysctl kern.memorystatus_level gave no number)\"; \
+if (!got) lost = \"free memory (sysctl kern.memorystatus_level gave no number)\"; \
 else if (mem < 25) why = \"memory \" mem \"% free, needs 25%\"; \
-if (n != 3) cpu = \"couldn\\047t read the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
-else if (busy >= 85) cpu = sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
-if (cpu != \"\") why = why (why == \"\" ? \"\" : \"; \") cpu; \
-if (why == \"\") exit 0; \
-if (!got || n != 3) print \"Couldn\\047t tell whether this Mac has room: \" why \". \
-A sandbox can refuse sysctl and top; run this with full access.\"; \
-else print \"No room: \" why \".\"; exit 1 }"
+if (n != 3) cpu = \"the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
+else if (k != 2) cpu = \"the CPU (top\\047s idle share was not a number)\"; \
+else if (busy >= 85) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
+if (cpu != \"\") lost = lost (lost == \"\" ? \"\" : \"; \") cpu; \
+if (why != \"\") { print \"No room: \" why (lost == \"\" ? \"\" : \"; couldn\\047t read \" lost) \".\"; exit 1 } \
+if (lost != \"\") { print \"Couldn\\047t tell whether this Mac has room: couldn\\047t read \" lost \". \
+A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
     };
 }
+
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
@@ -1230,13 +1231,57 @@ mod tests {
         assert_eq!(
             room_says(""),
             "Couldn't tell whether this Mac has room: couldn't read free memory \
-(sysctl kern.memorystatus_level gave no number); couldn't read the CPU (top gave 0 of its 3 samples). \
+(sysctl kern.memorystatus_level gave no number); the CPU (top gave 0 of its 3 samples). \
 A sandbox can refuse sysctl and top; run this with full access.\n"
         );
         assert_eq!(
             room_says(&readings("69", &["80", "60"])),
             "Couldn't tell whether this Mac has room: couldn't read the CPU (top gave 2 of its 3 samples). \
 A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    #[test]
+    fn a_reading_over_its_limit_is_no_room_even_when_another_is_missing() {
+        assert_eq!(
+            room_says(&readings("24", &["80", "60"])),
+            "No room: memory 24% free, needs 25%; couldn't read the CPU (top gave 2 of its 3 samples).\n"
+        );
+        // A changed top whose idle share isn't a number is unread, not a CPU at 100%.
+        assert_eq!(
+            room_says(&readings("69", &["80", "n/a", "n/a"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top's idle share was not a number). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    /// The check as an agent runs it: through `sh -c`, inside its single quotes.
+    #[test]
+    fn the_room_check_speaks_and_exits_through_the_shell() {
+        let run = |sysctl: &str, idle: &str| {
+            let o = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "sysctl() {{ {sysctl}; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; {ROOM_OK}"
+                ))
+                .output()
+                .unwrap();
+            (o.status.code(), String::from_utf8(o.stdout).unwrap())
+        };
+        assert_eq!(run("echo 80", "90.0%"), (Some(0), String::new()));
+        assert_eq!(
+            run("echo 80", "5.0%"),
+            (
+                Some(1),
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\n".into()
+            )
+        );
+        let (code, out) = run("return 1", "90.0%");
+        assert_eq!(code, Some(1));
+        assert!(
+            out.starts_with("Couldn't tell whether this Mac has room: couldn't read free memory"),
+            "{out}"
         );
     }
 
@@ -1576,7 +1621,7 @@ kitchen() {{ {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(
-                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nSo no task was claimed now."
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: the room check refused."
             ),
             "{out}"
         );
