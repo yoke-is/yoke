@@ -75,6 +75,8 @@ export interface Turn {
   label: string;
   replies: ReplyPart[];
   answered: boolean;
+  /** A front desk handoff has an outcome. The desk is no longer working this turn. */
+  handedOff?: boolean;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
   /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
@@ -171,8 +173,14 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final });
-    t.answered ||= e.is_final;
+    const receipt = "<!-- yoke:front-desk-receipt -->";
+    if (!e.is_final && e.text.startsWith(receipt)) {
+      t.handedOff = true;
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(receipt.length), isFinal: false, note: true });
+    } else {
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final });
+      t.answered ||= e.is_final;
+    }
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
