@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const members = [
@@ -46,7 +47,7 @@ async function composerOn() {
   const draw = () => document.body.replaceChildren(composer(p as never));
   app.render.mockImplementation(draw);
   draw();
-  const text = document.querySelector("textarea")!;
+  const text = document.querySelector<TextBox>(".vc-text")!;
   const type = async (value: string) => {
     // The first look asks who is in the project; the answer draws again.
     for (let i = 0; i < 2; i++) {

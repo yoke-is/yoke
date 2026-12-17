@@ -13,7 +13,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&photos&calm&silent&relay=up`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const text = page.locator('.vc-box textarea');
+  const text = page.locator('.vc-box .vc-text');
   await text.waitFor();
   await page.waitForTimeout(1500);
   await text.click();

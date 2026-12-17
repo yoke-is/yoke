@@ -14,6 +14,7 @@ import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import type { TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
@@ -106,7 +107,7 @@ interface Built {
   /** Says whose words are in the box while a project switch settles. */
   note: HTMLElement;
   vc: VoiceComposer;
-  text: HTMLTextAreaElement;
+  text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
@@ -204,7 +205,7 @@ function showPastes(b: Built) {
   );
 }
 
-/** Put `words` where the caret was last in the box (a textarea keeps it while unfocused), caret after them. */
+/** Put `words` where the caret was last in the box (it keeps it while unfocused), caret after them. */
 function insertAtCaret(b: Built, words: string) {
   const from = b.text.selectionStart ?? b.text.value.length;
   const to = b.text.selectionEnd ?? from;
@@ -531,7 +532,7 @@ function build(): Built {
   chat.onRoomConversation = (id) => {
     if (current?.id === id) vc.controller.noteRoomConversation();
   };
-  const text = vc.el.querySelector("textarea")!;
+  const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
   box.prepend(list);

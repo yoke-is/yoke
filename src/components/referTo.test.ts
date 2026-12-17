@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const app = {
@@ -30,7 +31,7 @@ async function load() {
   const { referTo } = await import("./composer");
   // Showing the chat draws it, as main.ts does.
   app.setView.mockImplementation(() => void document.body.replaceChildren(chatView(p as never)));
-  const box = () => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = () => document.querySelector<TextBox>(".composer-wrap .vc-text")!;
   /** The task the message is about, as its pill over the words shows it. */
   const pill = () => document.querySelector(".composer-wrap .vc-box .ref-chip .bead-pill")?.textContent ?? null;
   return { chatView, referTo, box, pill };

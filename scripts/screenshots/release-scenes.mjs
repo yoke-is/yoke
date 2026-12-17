@@ -323,7 +323,7 @@ export const SCENES = {
       const first = page.locator('main.library .lib-item').first();
       await first.waitFor();
       await first.getByRole('button', { name: /^Add .* to the chat$/ }).click();
-      const box = page.locator('.composer-wrap textarea');
+      const box = page.locator('.composer-wrap .vc-text');
       await box.waitFor();
       await box.press('End');
       await box.pressSequentially('Use this for the landing page.');
@@ -340,7 +340,7 @@ export const SCENES = {
       { text: 'Open it to read the text, or copy it.', at: '.composer-wrap .paste-pill .paste-open' },
     ],
     run: async ({ page }) => {
-      const box = page.locator('.composer-wrap textarea');
+      const box = page.locator('.composer-wrap .vc-text');
       await box.waitFor();
       await box.click();
       await box.fill('Can you turn these notes into tasks?');
@@ -374,7 +374,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const box = page.locator('.composer-wrap textarea');
+      const box = page.locator('.composer-wrap .vc-text');
       await box.waitFor();
       await box.click();
       await box.fill('@app Use the brand colours from the style guide, not the defaults.');
@@ -418,10 +418,10 @@ export const SCENES = {
     alt: 'A screenshot taken with Command-Shift-2, attached to the message box',
     steps: [
       { text: 'Press ⌘⇧2 in any app and drag out part of the screen.', at: '.composer-wrap .attach-tile' },
-      { text: 'The screenshot lands in this project’s message box.', at: '.composer-wrap textarea' },
+      { text: 'The screenshot lands in this project’s message box.', at: '.composer-wrap .vc-text' },
     ],
     run: async ({ page }) => {
-      await page.locator('.composer-wrap textarea').waitFor();
+      await page.locator('.composer-wrap .vc-text').waitFor();
       await page.evaluate(() => window.__captureAnywhere());
       await page.locator('.composer-wrap .attach-thumb').waitFor();
       return { selector: '.composer-wrap', pad: 24 };
@@ -537,7 +537,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      const box = page.locator('.composer-wrap textarea');
+      const box = page.locator('.composer-wrap .vc-text');
       await box.waitFor();
       await box.click();
       await box.fill('@mock rerun the flaky test');
@@ -560,8 +560,8 @@ export const SCENES = {
       const box = page.locator('.composer-wrap');
       await box.locator('.attach-tile').nth(1).waitFor();
       await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
-      await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
-      await box.locator('textarea').press('Enter');
+      await box.locator('.vc-text').fill('Here is the review deck and what I see on screen.');
+      await box.locator('.vc-text').press('Enter');
       const sent = page.locator('main.chat .msg.me').last();
       await sent.locator('.attach-strip.sent .attach-tile').nth(1).waitFor({ timeout: 10000 });
       for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
@@ -658,8 +658,8 @@ export const SCENES = {
       const box = page.locator('.composer-wrap');
       await box.locator('.attach-tile').nth(1).waitFor();
       await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
-      await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
-      await box.locator('textarea').press('Enter');
+      await box.locator('.vc-text').fill('Here is the review deck and what I see on screen.');
+      await box.locator('.vc-text').press('Enter');
       const sent = page.locator('main.chat .msg.me').last();
       const tile = sent.locator('.attach-strip.sent .attach-tile').first();
       await tile.waitFor({ timeout: 10000 });
@@ -852,7 +852,7 @@ export const SCENES = {
       // can't run it out before the picture. An earlier countdown ends when the recording speaks again.
       await page.evaluate(() => {
         new MutationObserver((_, seen) => {
-          if (!document.querySelector('.composer-wrap textarea')?.value.includes('like the old portrait')) return;
+          if (!document.querySelector('.composer-wrap .vc-text')?.value.includes('like the old portrait')) return;
           if (!document.querySelector('.vc-listen[data-tone="counting"] .vc-hint kbd')) return;
           document.documentElement.dataset.clockHeld = '';
           const now = Date.now();
@@ -863,7 +863,7 @@ export const SCENES = {
       await page.locator('.vc [data-mode="speak"]').click();
       await page.locator('html[data-clock-held] .vc-listen[data-tone="counting"] .vc-hint kbd').waitFor({ timeout: 40000 });
       // The mock's recording is a line from a novel; show a request instead.
-      await page.locator('.composer-wrap textarea').evaluate((el) => { el.value = 'Ship the new landing page today.'; });
+      await page.locator('.composer-wrap .vc-text').evaluate((el) => { el.value = 'Ship the new landing page today.'; });
       return { selector: '.composer-wrap', pad: 24 };
     },
   },

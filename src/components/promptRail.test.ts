@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
 import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+import { textBox } from "../voice/textBox";
 
 describe("dot placement", () => {
   it("places each prompt by its share of the thread, on a rail the view's height", () => {
@@ -269,6 +270,19 @@ describe("the rail", () => {
     const empty = document.createElement("textarea");
     document.body.append(empty);
     key(empty);
+    expect(thread.scrollTop).toBe(400 - 16);
+  });
+
+  it("treats the chat box as a field: Option+arrow steps when it is empty and moves its caret when it isn't", () => {
+    mount();
+    const key = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+    const box = textBox({ label: "Message", className: "vc-text" });
+    document.body.append(box);
+    box.value = "one\ntwo";
+    key(box);
+    expect(thread.scrollTop).toBe(0);
+    box.value = "";
+    key(box);
     expect(thread.scrollTop).toBe(400 - 16);
   });
 

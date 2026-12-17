@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
@@ -87,12 +88,12 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const asCollaborator = await open();
-    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask one agent");
+    expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
@@ -129,7 +130,7 @@ describe("@ a cook", () => {
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
     document.body.append(wrap);
-    const text = wrap.querySelector("textarea")!;
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
     const press = (words: string, init: KeyboardEventInit) => {
       text.value = words;
       text.dispatchEvent(new Event("input"));
@@ -301,7 +302,7 @@ describe("@ a cook", () => {
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
     document.body.append(wrap);
-    const text = wrap.querySelector("textarea")!;
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
     text.value = "@c";
     text.selectionStart = text.selectionEnd = 2;
     text.dispatchEvent(new Event("input"));

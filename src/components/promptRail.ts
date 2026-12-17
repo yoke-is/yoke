@@ -110,8 +110,10 @@ document.addEventListener("keydown", (e) => {
   if (!active?.thread.isConnected) return;
   // Text being typed keeps Option+arrow for moving the caret; an empty field has none to move.
   const t = e.target;
-  if (e.isComposing || (t instanceof HTMLElement && t.isContentEditable) || t instanceof HTMLSelectElement) return;
-  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement) && t.value) return;
+  // The chat box answers with `value` as a textarea does.
+  const box = t instanceof HTMLElement && t.matches(".vc-text");
+  if (e.isComposing || (t instanceof HTMLElement && t.isContentEditable && !box) || t instanceof HTMLSelectElement) return;
+  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement || box) && (t as HTMLTextAreaElement).value) return;
   e.preventDefault();
   active.step(e.key === "ArrowUp" ? -1 : 1);
 });

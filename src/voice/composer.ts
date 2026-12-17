@@ -15,6 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
+import { runNodes, textBox } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -129,7 +130,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   heldEl.hidden = true;
 
   const box = el("div", "vc-box");
-  const text = el("textarea", "vc-text", { rows: "2", "aria-label": "Message" });
+  const text = textBox({ label: "Message", className: "vc-text", marks: opts.marks });
   text.placeholder = opts.placeholder ?? "Message";
   const row = el("div", "vc-row");
   const modes = el("div", "vc-modes", { role: "group", "aria-label": "Input mode" });
@@ -153,7 +154,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   tools.append(...(opts.tools ?? []));
   row.append(modes, toggle, spacer, tools, sendBtn);
   // The words still being transcribed, drawn after the draft's last character: a layer over the
-  // textarea with the same font and wrapping holds an invisible copy of the draft, then the words.
+  // box with the same font and wrapping holds an invisible copy of the draft, then the words.
   const field = el("div", "vc-field");
   const ghost = el("div", "vc-ghost", { "aria-hidden": "true" });
   const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
@@ -177,33 +178,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     ghost.scrollTop = text.scrollTop;
   };
 
-  // The layer's copy of the draft keeps the box's exact words, so a pill sits over its typed name.
+  // The layer's copy of the draft is drawn as the box draws it (code in its own font), so the
+  // live words start where the draft ends.
   let drawnMarks = "";
   const drawDraft = () => {
-    const runs = opts.marks?.(text.value) ?? [];
+    const runs = opts.marks?.(text.value) ?? [{ text: text.value }];
     const key = JSON.stringify(runs);
     if (ghostDraft.textContent === text.value && key === drawnMarks) return;
     drawnMarks = key;
-    // A textarea draws all its words in one colour, so with code in the draft this layer draws
-    // every word and the box keeps only its caret and selection.
-    field.classList.toggle("vc-coded", runs.some((r) => r.mark === "code" || r.mark === "tick"));
-    if (!runs.some((r) => r.mark)) {
-      ghostDraft.textContent = text.value;
-      return;
-    }
-    // A span's backticks and its code share one code background.
-    const nodes: (Node | string)[] = [];
-    let code: HTMLElement | null = null;
-    for (const r of runs) {
-      if (r.mark === "code" || r.mark === "tick") {
-        code ??= nodes[nodes.push(el("span", "vc-code")) - 1] as HTMLElement;
-        code.append(r.mark === "tick" ? Object.assign(el("span", "vc-tick"), { textContent: r.text }) : r.text);
-        continue;
-      }
-      code = null;
-      nodes.push(r.mark === "pill" ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text);
-    }
-    ghostDraft.replaceChildren(...nodes);
+    ghostDraft.replaceChildren(...runNodes(runs));
   };
 
   /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */
@@ -214,14 +197,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     for (const run of opts.marks(text.value)) {
       const end = start + run.text.length;
       if (run.mark === "pill" && start < caret && caret <= end) {
-        const before = text.value;
-        text.setSelectionRange(start, end);
-        // Through the editing command where there is one, so Undo brings the name back.
-        document.execCommand?.("delete");
-        if (text.value === before) {
-          text.setRangeText("", start, end, "start");
-          text.dispatchEvent(new Event("input", { bubbles: true }));
-        }
+        // An edit of the box's own, so Undo brings the name back.
+        text.setRangeText("", start, end, "start");
         return true;
       }
       start = end;
@@ -427,7 +404,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       disabled = d;
       render(controller.view());
     },
-    refresh: () => (drawDraft(), render(controller.view())),
+    refresh: () => (text.redraw(), drawDraft(), render(controller.view())),
     refreshFront() {
       if (!onScreen()) controller.pttAbandon();
       controller.setBackground(!inFront());
