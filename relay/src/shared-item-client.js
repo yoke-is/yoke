@@ -172,9 +172,10 @@ async function requestToJoin() {
   }
   // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
-    const read = await readStanding(asker.token);
-    if (read?.standing === 'member' || read?.standing === 'waiting') asker.standing = read.standing;
-    return standingNote() || 'This account is already listed in the project. Open this item in Yoke once the owner lets you in.';
+    const token = asker.token;
+    const read = await readStanding(token);
+    if (read && asker.token === token) asker.standing = read.standing;
+    return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
   }
   if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
   if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
