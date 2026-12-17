@@ -266,7 +266,8 @@ describe("limitBar", () => {
   it("offers Move back for the latest move, on its own bar or under another banner, once per press", () => {
     state.role = "host";
     call.mockReset();
-    call.mockResolvedValue({ state: "moved" });
+    // The core answers accounts_list with a list, which the refresh after the press reads.
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(50)] : cmd === "agent_move_plan" ? [] : { state: "moved" }));
     setLimitAccounts([reading(50)]);
     setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
     const bar = limitBar(NOW * 1000)!;

@@ -839,19 +839,154 @@ fn cooks_of(project: &str, st: KitchenStatus) -> impl Iterator<Item = Cook> + '_
     st.agents
         .into_iter()
         .filter(|a| a.role != "sous")
-        .map(|a| Cook {
-            project: project.to_string(),
-            running: matches!(a.state.as_str(), "idle" | "busy"),
-            name: a.name,
-            backend: a.backend,
-            account: a.account,
-            paused: a.paused,
-            active: a.active,
-            owner: a.owner.map(|o| Who {
-                name: o.name,
-                user_id: o.user_id,
-            }),
+        .map(|a| cook_of(project, a))
+}
+
+fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
+    Cook {
+        project: project.to_string(),
+        running: matches!(a.state.as_str(), "idle" | "busy"),
+        name: a.name,
+        backend: a.backend,
+        account: a.account,
+        paused: a.paused,
+        active: a.active,
+        owner: a.owner.map(|o| Who {
+            name: o.name,
+            user_id: o.user_id,
+        }),
+    }
+}
+
+/// How a move would treat one agent, or why it stays where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanHow {
+    /// The swarm runtime switches its account and the same conversation continues.
+    InPlace,
+    /// A replacement starts on the new account and takes over its tickets.
+    Replaced,
+    /// A failed move or a Move back: the watcher leaves it until the person presses Move paused
+    /// agents once it has paused on its limit.
+    Held,
+    Concierge,
+    Codex,
+    NotYours,
+    /// It runs on an account Yoke hasn't saved, so Yoke can't read how full it is.
+    Unsaved,
+    /// Neither running nor paused on a limit.
+    NotRunning,
+}
+
+/// One agent in [`move_plan`]: where it runs, and [`PlanHow`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Planned {
+    pub project: String,
+    pub cook: String,
+    /// The account it runs on, as Settings → Accounts names it by id.
+    pub account: String,
+    pub how: PlanHow,
+}
+
+/// An agent as [`classify`] needs it: the planner's view plus what only the plan asks.
+pub struct PlanInput {
+    pub cook: Cook,
+    pub concierge: bool,
+    /// Idle with no ticket and nothing queued.
+    pub idle: bool,
+    /// Its kitchen has `kitchen move`.
+    pub in_place: bool,
+}
+
+/// What [`move_next`] would do with each agent, by the same rules: the Concierge, Codex agents,
+/// someone else's agents and agents on an account Yoke hasn't saved never move; a held agent
+/// waits for the person. A movable agent switches in place when its kitchen can and it is
+/// paused or idle, and is otherwise replaced, as [`Live::apply`] does. With `proactive` off a
+/// running agent moves only once it pauses on its limit, so it too switches in place.
+pub fn classify(
+    agents: &[PlanInput],
+    saved: &BTreeSet<String>,
+    me: Option<&Who>,
+    held: &BTreeSet<(String, String)>,
+    proactive: bool,
+) -> Vec<Planned> {
+    agents
+        .iter()
+        .map(|p| {
+            let c = &p.cook;
+            let backend = c.backend.as_deref().unwrap_or("claude");
+            let account = c
+                .account
+                .clone()
+                .unwrap_or_else(|| accounts::default_id(backend));
+            let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
+            let how = if p.concierge {
+                PlanHow::Concierge
+            } else if backend != "claude" {
+                PlanHow::Codex
+            } else if !me.is_some_and(|me| c.owner.as_ref().is_some_and(|o| same_person(o, me))) {
+                PlanHow::NotYours
+            } else if !saved.contains(&account) {
+                PlanHow::Unsaved
+            } else if !c.running && !limit_paused {
+                PlanHow::NotRunning
+            } else if held.contains(&(c.project.clone(), c.name.clone())) {
+                PlanHow::Held
+            } else if p.in_place && (limit_paused || p.idle || !proactive) {
+                PlanHow::InPlace
+            } else {
+                PlanHow::Replaced
+            };
+            Planned {
+                project: c.project.clone(),
+                cook: c.name.clone(),
+                account,
+                how,
+            }
         })
+        .collect()
+}
+
+/// [`classify`] for this Mac's projects, read now.
+pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
+    let store = b.store();
+    let mut agents = Vec::new();
+    for p in store
+        .load_projects()?
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.is_local())
+    {
+        let Ok(mut st) = b.status(p) else {
+            continue;
+        };
+        crate::hired_on::stamp(store, p, &mut st)?;
+        crate::owners::stamp(store, &p.id, &mut st, || None)?;
+        let in_place = b
+            .kitchen_of(p)
+            .is_ok_and(|k| has_kitchen_move(b, &k.host, &k.name));
+        for a in st.agents {
+            let concierge = a.role == "sous";
+            let idle = a.state == "idle" && a.active.is_none() && a.queued == Some(0);
+            agents.push(PlanInput {
+                cook: cook_of(&p.id, a),
+                concierge,
+                idle,
+                in_place,
+            });
+        }
+    }
+    let saved = accounts::list(store, &b.cook_usage())?
+        .into_iter()
+        .map(|a| a.account.id)
+        .collect();
+    Ok(classify(
+        &agents,
+        &saved,
+        crate::owners::current(b).as_ref(),
+        &held_agents(store)?,
+        b.config().switch_at().is_some(),
+    ))
 }
 
 /// Moves agents through the kitchens and records on this Mac.
@@ -1274,6 +1409,104 @@ mod tests {
     }
 
     const SPEND: &str = "rate_limit: You've hit your monthly spend limit";
+
+    #[test]
+    fn the_plan_says_how_each_agent_would_move_or_why_it_stays() {
+        let input = |cook: Cook, concierge, idle, in_place| PlanInput {
+            cook,
+            concierge,
+            idle,
+            in_place,
+        };
+        let other = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        let codex = Cook {
+            backend: Some("codex".into()),
+            ..cook("cx", None, None, Some(me()))
+        };
+        let stopped = Cook {
+            running: false,
+            ..cook("gone", None, None, Some(me()))
+        };
+        let agents = [
+            input(cook("lead", None, None, Some(me())), true, false, true),
+            input(codex, false, false, true),
+            input(cook("theirs", None, None, Some(other)), false, false, true),
+            input(cook("nobody", None, None, None), false, false, true),
+            input(
+                cook("stray", Some("unsaved"), None, Some(me())),
+                false,
+                false,
+                true,
+            ),
+            input(cook("back", None, None, Some(me())), false, false, true),
+            input(stopped, false, false, true),
+            input(
+                cook("paused", None, Some(SPEND), Some(me())),
+                false,
+                false,
+                true,
+            ),
+            input(cook("calm", None, None, Some(me())), false, true, true),
+            input(cook("busy", None, None, Some(me())), false, false, true),
+            input(
+                cook("old", None, Some(SPEND), Some(me())),
+                false,
+                false,
+                false,
+            ),
+        ];
+        let saved = ["claude-default".to_string(), "w".to_string()].into();
+        let held = [("p".to_string(), "back".to_string())].into();
+        let plan = classify(&agents, &saved, Some(&me()), &held, true);
+        let got: Vec<_> = plan.iter().map(|p| (p.cook.as_str(), p.how)).collect();
+        use PlanHow::*;
+        assert_eq!(
+            got,
+            [
+                ("lead", Concierge),
+                ("cx", Codex),
+                ("theirs", NotYours),
+                ("nobody", NotYours),
+                ("stray", Unsaved),
+                ("back", Held),
+                ("gone", NotRunning),
+                ("paused", InPlace),
+                ("calm", InPlace),
+                // A busy agent is replaced even where the runtime can switch in place.
+                ("busy", Replaced),
+                ("old", Replaced),
+            ]
+        );
+        assert_eq!(plan[1].account, "codex-default");
+        assert_eq!(plan[4].account, "unsaved");
+        // With proactive moves off, a running agent moves only once it pauses on its limit, so it
+        // switches in place where the swarm can; where it can't, it is still replaced.
+        let named = |names: &[&str]| -> Vec<PlanInput> {
+            agents
+                .iter()
+                .filter(|a| names.contains(&a.cook.name.as_str()))
+                .map(|a| PlanInput {
+                    cook: a.cook.clone(),
+                    ..*a
+                })
+                .collect()
+        };
+        // Neither the watcher nor the button moves an agent that isn't running, held or not.
+        let gone_held = [("p".to_string(), "gone".to_string())].into();
+        assert_eq!(
+            classify(&named(&["gone"]), &saved, Some(&me()), &gone_held, true)[0].how,
+            NotRunning
+        );
+        let off = classify(&named(&["busy", "old"]), &saved, Some(&me()), &held, false);
+        let got: Vec<_> = off.iter().map(|p| (p.cook.as_str(), p.how)).collect();
+        assert_eq!(got, [("busy", InPlace), ("old", Replaced)]);
+        assert!(classify(&agents[7..8], &saved, None, &held, true)
+            .iter()
+            .all(|p| p.how == NotYours));
+    }
 
     #[test]
     fn only_limit_errors_count_as_limit_pauses() {

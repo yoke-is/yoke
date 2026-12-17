@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
+import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -135,6 +135,33 @@ describe("limitBanner", () => {
     expect(limitBanner([stale], NOW)).toBeNull();
     const b = limitBanner([acct("a", "Main", [["5h", 82]]), acct("b", "Work", [["5h", 93]], { provider: "codex" })], NOW)!;
     expect(b.text).toMatch(/^Codex account “Work” is at 93% of its 5-hour limit/);
+  });
+});
+
+describe("planLines", () => {
+  const agent = (cook: string, how: PlannedAgent["how"], account = "a", project = "p"): PlannedAgent => ({ project, cook, account, how });
+
+  it("names the account the plan would move agents off only when it names somewhere to go", () => {
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW)!.moveFrom).toBe("a");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", null)], NOW)!.moveFrom).toBe("a");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]])], NOW)!.moveFrom).toBeUndefined();
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW, 90, true)!.moveFrom).toBeUndefined();
+  });
+
+  it("says which agents on that account switch in place, are replaced, wait for the person, or stay and why", () => {
+    const plan = [
+      agent("app", "in_place"), agent("qa", "in_place"), agent("api", "replaced"), agent("back", "held"),
+      agent("lead", "concierge"), agent("cx", "codex", "a"), agent("sam", "not_yours"), agent("old", "not_running"),
+      agent("elsewhere", "in_place", "b"),
+    ];
+    expect(planLines(plan, "a")).toEqual([
+      "Switch in place, same conversation: app, qa.",
+      "A new agent takes over their tickets: api.",
+      "Wait for you after a Move back or a failed move: back.",
+      "Stay: the Concierge, cx (Codex), sam (someone else’s), old (not running).",
+    ]);
+    expect(planLines(plan, "z")).toEqual([]);
+    expect(planLines([agent("eng", "replaced")], "a", (p) => `${p.cook} in ${p.project}`)).toEqual(["A new agent takes over their tickets: eng in p."]);
   });
 });
 

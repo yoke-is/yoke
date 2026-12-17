@@ -1083,6 +1083,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
+    ("agent_move_plan", "read which agents can move"),
     ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
