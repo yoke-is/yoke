@@ -399,11 +399,13 @@ pub struct GuestRoom {
     connected: bool,
     host_seen: Option<Instant>,
     problem: Option<String>,
-    /// The host sealed under an epoch newer than this guest's key, in the frame at this seq: it
-    /// sends nothing until it has that epoch's key (K6a).
+    /// A host frame came under an epoch newer than this guest's key, at this seq: it sends
+    /// nothing until it has that epoch's key (K6a). The label and the seq are the relay's to
+    /// write, so a relay can hold this guest here or let it out early. That is availability only
+    /// (the host still drops what it sends under an old key), and it lasts until the guest checks
+    /// the host's signed announcements, as `device::epochs::DeviceKeys` does, once it has a
+    /// pinned host key.
     newer: Option<(u64, Option<u64>)>,
-    /// The seq of the frame being handled, while it is.
-    handling: Option<u64>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
     /// Canvas parts from the host, until the window takes them.
@@ -659,7 +661,6 @@ impl GuestRoom {
             host_seen: None,
             problem: None,
             newer: None,
-            handling: None,
             closed: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
@@ -1016,10 +1017,12 @@ impl GuestRoom {
         }
     }
 
+    /// `seq` is the frame's place in the room's order, None for a frame the relay doesn't store.
     fn open_body<T: serde::de::DeserializeOwned>(
         &mut self,
         kind: &str,
         body: &str,
+        seq: Option<u64>,
     ) -> Option<(String, T)> {
         match self.key.open(Sender::Host, kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
@@ -1030,8 +1033,7 @@ impl GuestRoom {
                     // A stored frame the host sealed under this guest's key after the one labeled
                     // newer: that label was the relay's word, not the host's. A replay of an older
                     // frame, or one with no place in the order, doesn't count.
-                    let after =
-                        |at: Option<u64>| self.handling.is_some_and(|s| at.is_none_or(|a| s > a));
+                    let after = |at: Option<u64>| seq.is_some_and(|s| at.is_none_or(|a| s > a));
                     if self.newer.is_some_and(|(_, at)| after(at)) {
                         self.newer = None;
                         if self.problem.as_deref() == Some(crate::device::epochs::WAITING) {
@@ -1217,7 +1219,6 @@ impl GuestRoom {
             self.problem = Some(crate::seal::UPDATE_REQUIRED.into());
             return;
         }
-        self.handling = f.seq;
         match f.kind.as_str() {
             "presence" if crate::library_room::is_library(&body) => {
                 self.host_seen = Some(now);
@@ -1227,7 +1228,8 @@ impl GuestRoom {
                 return;
             }
             "presence" => {
-                if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
+                if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body, f.seq)
+                {
                     self.host_seen = Some(now);
                     if id == crate::canvas_room::CURSOR_ID {
                         self.on_cursor(v);
@@ -1238,7 +1240,7 @@ impl GuestRoom {
                 return;
             }
             "event" => {
-                if let Some((id, e)) = self.open_body::<Event>("event", &body) {
+                if let Some((id, e)) = self.open_body::<Event>("event", &body, f.seq) {
                     if let Some(n) = id.strip_prefix('e').and_then(|n| n.parse().ok()) {
                         self.j.events.entry(n).or_insert(e);
                     }
@@ -1246,13 +1248,13 @@ impl GuestRoom {
             }
             "beads" => {
                 self.j.beads = self
-                    .open_body("beads", &body)
+                    .open_body("beads", &body, f.seq)
                     .map(|(_, v)| v)
                     .or(self.j.beads.take())
             }
             "agents" => {
                 self.j.agents = self
-                    .open_body("agents", &body)
+                    .open_body("agents", &body, f.seq)
                     .map(|(_, v)| v)
                     .or(self.j.agents.take())
             }
@@ -1271,7 +1273,7 @@ impl GuestRoom {
                     id: String,
                     ack: Ack,
                 }
-                if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body) {
+                if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body, f.seq) {
                     if a.id == sealed_id && self.asks.iter().any(|x| x.id == a.id) {
                         self.on_answer(&a.id, a.ack);
                     } else if let Some(p) = self

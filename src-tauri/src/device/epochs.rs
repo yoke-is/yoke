@@ -108,7 +108,7 @@ impl KeyRow {
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or("not a device key")?;
-        // A low-order key gives every party the same shared secret (`wrap_device` refuses it too).
+        // The all-zero key, named here; `wrap_device` refuses every low-order key.
         if kx == [0u8; 32] {
             return Err("that key can't be used".into());
         }
