@@ -1009,8 +1009,10 @@ impl HostRoom {
     }
 
     /// The first frame on a new socket: the host's Clerk access token and the last `seq` handled.
+    /// `shareReplies` tells the relay this app posts replies from shared item pages, so it takes them.
     pub fn auth(&self, token: &str) -> String {
-        serde_json::json!({"type": "auth", "token": token, "since": self.room.last_seq}).to_string()
+        serde_json::json!({"type": "auth", "token": token, "since": self.room.last_seq, "shareReplies": true})
+            .to_string()
     }
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
@@ -4908,6 +4910,15 @@ pub(crate) mod tests {
                 id: "demo-1".into(),
             },
         )
+    }
+
+    #[test]
+    fn the_host_tells_the_relay_it_posts_replies_from_shared_item_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth: serde_json::Value =
+            serde_json::from_str(&host_room(dir.path()).auth("tok")).unwrap();
+        assert_eq!(auth["shareReplies"], true);
+        assert_eq!(auth["type"], "auth");
     }
 
     #[test]

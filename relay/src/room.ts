@@ -1142,8 +1142,9 @@ export class Room extends DurableObject<RoomEnv> {
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);
-      // A room the host's app has read: a reply from a shared item's page here will reach it.
-      if (att.role === "host" && !this.meta("host_app")) this.setMeta("host_app", "1");
+      // A room the host's app reads, in a version that posts replies from a shared item's page:
+      // one stored here reaches the chat. An older app would drop it.
+      if (att.role === "host" && msg.shareReplies === true && !this.meta("host_app")) this.setMeta("host_app", "1");
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();

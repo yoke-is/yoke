@@ -3453,9 +3453,12 @@ describe("replying from a shared item page", () => {
     expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, sealed: "A".repeat(40) } })).status).toBe(201);
     return r;
   }
-  /** A socket signed in, past what the room replays to it. */
-  async function live(r: Room_, tok: string) {
-    const c = await authed(r.room, tok);
+  /** A socket signed in, past what the room replays to it. The host's is an app that reads page replies,
+   *  unless `older`. */
+  async function live(r: Room_, tok: string, older = false) {
+    const c = await connect(r.room);
+    c.send({ type: "auth", token: tok, ...(tok === r.hostToken && !older && { shareReplies: true }) });
+    expect((await c.next()).type).toBe("hello");
     for (;;) {
       try { await c.next(300); } catch { return c; }
     }
@@ -3535,8 +3538,16 @@ describe("replying from a shared item page", () => {
     await runInDurableObject(stub(r.room), (_, state) => {
       expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
     });
-    await live(r, r.hostToken);
+    // A host app that doesn't post page replies doesn't count either.
+    const older = await live(r, r.hostToken, true);
+    expect((await reply(r, ada.token)).status).toBe(409);
+    older.ws.close();
+    const host = await live(r, r.hostToken);
     expect((await reply(r, ada.token)).status).toBe(202);
+    // It stays marked while the host's app is away: the reply waits for it.
+    host.ws.close();
+    await live(r, ada.token);
+    expect((await reply(r, ada.token, { id: "reply-0000000009", sealed: sealedReply })).status).toBe(202);
   });
 
   it("can't be sent over a socket, by a member or the host, so only the checked route makes one", async () => {
