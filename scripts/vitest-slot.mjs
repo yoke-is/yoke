@@ -27,10 +27,11 @@ export function loadedTimeout(load, cores) {
   return Math.min(BASE_TIMEOUT_MS * Math.max(over, 1), MAX_TIMEOUT_MS);
 }
 
-/** What to print before a run whose timeout `loadedTimeout` raised, or null. */
-export function timeoutNote(timeout, load, cores) {
-  if (timeout <= BASE_TIMEOUT_MS) return null;
-  return `Machine load is ${Math.round(load)} on ${cores} cores, so each test may take up to ${timeout / 1000} s instead of ${BASE_TIMEOUT_MS / 1000} s.`;
+/** What to print before a run whose timeout is past vitest's default, or null. It names no load:
+ *  the load the config chose the timeout from is gone by the time this runs. */
+export function timeoutNote(timeout, cores) {
+  if (!(timeout > BASE_TIMEOUT_MS)) return null;
+  return `This Mac's load is past its ${cores} cores, so each test may take up to ${timeout / 1000} s instead of ${BASE_TIMEOUT_MS / 1000} s.`;
 }
 
 /** The 1-minute load average at the start and end of a run: an overloaded shared Mac fails
@@ -47,8 +48,7 @@ export default async function holdSlot(project) {
   // vitest sets watch to false only for `vitest run`; anything else is a watcher, or unknown.
   if (project?.config?.watch !== false) return () => {};
   const loadReport = watchLoad();
-  const startLoad = Number(process.env.YOKE_TEST_LOAD ?? loadavg()[0]);
-  const note = timeoutNote(project.config.testTimeout, startLoad, availableParallelism());
+  const note = timeoutNote(project.config.testTimeout, availableParallelism());
   if (note) console.warn(note);
   let holder;
   try {

@@ -7,11 +7,9 @@ import { configDefaults } from "vitest/config";
 import type { Plugin as EsbuildPlugin } from "esbuild";
 import { loadedTimeout } from "./scripts/vitest-slot.mjs";
 
-/** Local runs only: the per-test timeout for the load at the start, which scripts/vitest-slot.mjs
- *  reports from the same sample. CI runners are single-tenant and keep vitest's defaults. */
-const startLoad = loadavg()[0];
-process.env.YOKE_TEST_LOAD ??= String(startLoad);
-const loadTimeout = process.env.CI ? undefined : loadedTimeout(startLoad, availableParallelism());
+/** Local runs only: the per-test timeout for the load when the run starts, which
+ *  scripts/vitest-slot.mjs reports. CI runners are single-tenant and keep vitest's defaults. */
+const loadTimeout = process.env.CI ? undefined : loadedTimeout(loadavg()[0], availableParallelism());
 
 /** The canvas editor's fonts, which it would otherwise fetch from a CDN. */
 const FONTS = "node_modules/@excalidraw/excalidraw/dist/prod/fonts";
