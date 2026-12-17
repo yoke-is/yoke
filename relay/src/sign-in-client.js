@@ -174,16 +174,16 @@ function forMacApp(next, config) {
   return new URL(next).searchParams.get('client_id') === config.mac;
 }
 
-/** Ask a person in several teams which one the Mac signs into, and make it the session's active
- *  team, which is the one Clerk puts in the token. One team, or none, needs no question. */
-async function pickTeam(clerk, root) {
+/** Ask a person in several teams which one the Mac signs into, make it the session's active team
+ *  (the one Clerk puts in the token), then `proceed`. A failure at either step stays on the list
+ *  to try again. Says whether it asked: one team, or none, needs no question. */
+async function pickTeam(clerk, root, proceed) {
   const { data } = await clerk.user.getOrganizationMemberships({ pageSize: 100 });
   const teams = data.map((m) => m.organization).filter((o) => o?.id);
-  if (teams.length < 2) return;
+  if (teams.length < 2) return false;
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   root.querySelector('h1').textContent = 'Which team should Yoke use?';
-  root.querySelector('.switch')?.remove();
   const error = root.querySelector('[role="alert"]');
   const current = teams.some((t) => t.id === clerk.organization?.id) ? clerk.organization.id : teams[0].id;
   for (const team of teams) {
@@ -194,17 +194,19 @@ async function pickTeam(clerk, root) {
     form.append(label);
   }
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
-  settle(root);
-  await new Promise((resolve) => {
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (button.disabled) return;
-      button.disabled = true; error.textContent = '';
-      try { await clerk.setActive({ organization: form.querySelector('input[name="team"]:checked').value }); resolve(); }
-      catch { error.textContent = 'Could not use that team. Try again.'; }
-      finally { button.disabled = false; }
-    });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true; error.textContent = '';
+    try {
+      await clerk.setActive({ organization: form.querySelector('input[name="team"]:checked').value });
+      await proceed();
+    }
+    catch { error.textContent = 'Could not continue with that team. Try again.'; }
+    finally { button.disabled = false; }
   });
+  settle(root);
+  return true;
 }
 
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
@@ -225,11 +227,14 @@ export function mountExistingSession(clerk, config, root = document) {
     button.disabled = true; error.textContent = '';
     try {
       await ensureOrganization(clerk);
+      const proceed = async () => {
+        // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+        if (pressed) rememberContinue(clerk);
+        await clerk.redirectWithAuth(next ?? config.home);
+      };
       // An automatic continue comes straight back from a pick already made, so only a press asks.
-      if (pressed && forMacApp(next, config)) await pickTeam(clerk, root);
-      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-      if (pressed) rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home);
+      if (pressed && forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+      await proceed();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
@@ -263,17 +268,17 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
+      const proceed = async () => { rememberContinue(clerk); await clerk.redirectWithAuth(next ?? config.home); };
       try {
         await ensureOrganization(clerk);
-        if (forMacApp(next, config)) await pickTeam(clerk, root);
+        if (forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
       }
       catch {
         mountExistingSession(clerk, config, root);
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
-      rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home); return;
+      await proceed(); return;
     }
     const missing = value.missingFields ?? [];
     if (flow.kind === 'sign_up' && missing.length && missing.every((f) => f === 'first_name' || f === 'last_name')) {

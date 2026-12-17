@@ -545,9 +545,22 @@ describe("signing the Mac in with its own client, which has no consent screen to
     mountExistingSession(unsaved, config);
     submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
     submit();
-    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not use that team/));
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
     expect(unsaved.redirectWithAuth).not.toHaveBeenCalled();
     expect(choices()).toHaveLength(2);
+
+    // A pick that saved but couldn't go on is tried again from the same list.
+    document.body.innerHTML = page;
+    const stalled = signedIn();
+    stalled.redirectWithAuth = vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValue(undefined);
+    mountExistingSession(stalled, config);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(document.querySelector('.switch')!.textContent).toBe('Use a different account');
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
+    submit();
+    await vi.waitFor(() => expect(stalled.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe('');
   });
 });
 
