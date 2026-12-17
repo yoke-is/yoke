@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 import { iconButton } from "./icons";
@@ -14,7 +14,6 @@ import { iconButton } from "./icons";
 const POLL_MS = 60_000;
 const FAILURE_FOR_SEC = 24 * 3600;
 const DISMISSED_MOVE_KEY = "yoke.dismissed-limit-move";
-type HandoffFailure = { at: number; detail: string };
 let accounts: AccountView[] = [];
 let latestAccountsRead = 0;
 let lastMove: LastMove | null = null;
@@ -92,10 +91,11 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const back = moved && lastMove && key
     ? h("div", { class: "limit-moved" }, h("span", {}, moved), moveActions(lastMove, key))
     : null;
-  const handoffs = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC).map(({ detail }) => detail);
-  const problems = [...new Set(handoffs)];
+  const recent = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC);
+  const handoffs = recent.map(({ detail }) => detail);
+  const problems = handoffLines(recent, { given: givenName, project: projectName });
   const manual = problem && (!problem.move || (moved && problem.move === key)) ? problem.text : null;
-  if (manual && !problems.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) problems.unshift(manual);
+  if (manual && !handoffs.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) problems.unshift(manual);
   announce(paused?.text ?? announcement(usage), moved, problems);
   if (!usage) expanded = false;
   if (!paused && !usage && !back && !problems.length) return null;

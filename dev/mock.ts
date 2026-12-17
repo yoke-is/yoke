@@ -1092,7 +1092,7 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd === "agent_move_paused") {
     // `?movefail`: the core's plain-words refusal, as the banner shows it under the button.
-    if (params.has("movefail")) throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: app stays paused on \"This Mac's Claude login\": its replacement couldn't start (There's no folder /work/app on this Mac: choose another.)." };
+    if (params.has("movefail")) throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: the agent stays paused on \"This Mac's Claude login\": the new agent couldn't start (There's no folder /work/app on this Mac: choose another.)." };
     // The limit-paused agents resume on the other account, so they're no longer paused.
     limitMoved = true;
     lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
