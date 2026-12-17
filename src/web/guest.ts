@@ -175,7 +175,7 @@ export class GuestRoom {
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
     if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
       // An ack this tab already has, from storage, can still be the last one a recovery waited for.
-      if (f.type === 'ack' && await this.save()) this.settle();
+      if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
       return;
     }
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
