@@ -458,6 +458,19 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
   return saved;
 }
 
+/** Put the viewer's `emoji` on the message at reply source `target`, or take it back (`on` false).
+ *  Only recorded in the thread: no one is sent anything. Null when saved, else why not. */
+export async function react(p: Project, target: string, emoji: string, on: boolean): Promise<string | null> {
+  try {
+    const e = await call<ChatEvent>("chat_react", { id: p.id, target, emoji, on });
+    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    render();
+    return null;
+  } catch (err) {
+    return `Couldn't save your reaction: ${(err as UiError).message}`;
+  }
+}
+
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
 async function sendBot(p: Project, alias: string, body: string, text: string): Promise<boolean> {
   const id = `bot${Date.now()}`;
