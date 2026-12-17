@@ -3,7 +3,7 @@ import { refreshProject, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isUnreachable, problemDetail, type Project, type UiError } from "../logic";
-import { closeControl, isClosed } from "./bannerClose";
+import { closeControl, forgetBanner, isClosed } from "./bannerClose";
 import { codeRuns } from "./codeSnippet";
 import { reviewNotice } from "../chat";
 
@@ -21,6 +21,8 @@ export function noticeLine(): HTMLElement | null {
 /** The project's kitchen error when it's "can't reach" (or a timeout). */
 export function unreachableProblem(p: Project): UiError | null {
   const st = state.status.get(p.id);
+  // Reached again: the next time it can't be, the closed notice shows again.
+  if (st && typeof st === "object" && "agents" in st) forgetBanner(`unreachable:${p.id}`);
   return st && typeof st === "object" && "kind" in st && isUnreachable(st) ? st : null;
 }
 

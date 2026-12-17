@@ -8,7 +8,7 @@ import { button, focusKeyed, h } from "../dom";
 import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
-import { closeControl, closedAs, isClosed } from "./bannerClose";
+import { closeControl, closedAs, forgetBanner, isClosed } from "./bannerClose";
 import { iconButton } from "./icons";
 
 const POLL_MS = 60_000;
@@ -90,6 +90,8 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const nowSec = Math.floor(now / 1000);
   const stopped = Boolean(stop.state?.stopped);
   const pausedNow = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
+  // Seen clear only once every project's agents are read: a reload starts with none paused.
+  if (!pausedNow && state.loaded && state.projects.every((p) => { const st = state.status.get(p.id); return typeof st === "object" && "agents" in st; })) forgetBanner(PAUSED);
   // A closed paused banner keeps its Move button, which is offered nowhere else.
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;

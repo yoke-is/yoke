@@ -24,7 +24,7 @@ import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
 import { inviteRoom } from "./invitePath";
-import { closeControl, isClosed } from "./components/bannerClose";
+import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -402,6 +402,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
             ? "Host offline. Messages you send wait and go when they're back."
             : null;
   const slot = `guest:${v.room}`;
+  // All clear: the next notice in this room shows, even one closed before.
+  if (!why) forgetBanner(slot);
   if (!why || isClosed(slot, why)) return null;
   return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), closeControl(slot, why, "Close this notice"));
 }
