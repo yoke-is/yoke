@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { plainText, richTextHtml, textToHtml } from "./blogShareLogic";
+import { plainText, richTextHtml, textToParagraphs } from "./blogShareLogic";
 
 const box = (html: string) => {
   const d = document.createElement("div");
@@ -37,7 +37,10 @@ describe("blog post rich text", () => {
   });
 
   it("turns a plain caption into paragraphs and a post back into plain text for social posts", () => {
-    expect(textToHtml("Hello <you>\n\nNext & last\nline")).toBe("<p>Hello &lt;you&gt;</p><p>Next &amp; last<br>line</p>");
+    const seeded = document.createElement("div");
+    seeded.append(...textToParagraphs("Hello <you>\n\nNext & last\nline"));
+    expect(seeded.innerHTML).toBe("<p>Hello &lt;you&gt;</p><p>Next &amp; last<br>line</p>");
+    expect(plainText(box('<p>1 &lt; 2 &amp; "q"</p><blockquote>a<br>b</blockquote>'))).toBe('1 < 2 & "q"\n\na\nb');
     const post = box("<p>Hi <strong>there</strong></p><ul><li>one</li><li>two</li></ul><p>a<br>b</p>");
     expect(plainText(post)).toBe("Hi there\n\n- one\n- two\n\na\nb");
   });
