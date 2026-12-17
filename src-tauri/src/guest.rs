@@ -1722,21 +1722,24 @@ impl GuestRoom {
     }
 
     /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
-    fn note_accountable(&mut self, bead: &str, after: Option<&str>) {
-        let Some(chosen) = self
-            .j
-            .beads
-            .as_mut()
+    fn note_accountable(&mut self, bead: &str, after: Option<&crate::arci_lists::Entry>) {
+        let Some(a) = (self.j.beads.as_mut())
             .and_then(|b| b.get_mut("accountable"))
-            .and_then(|a| a.get_mut("chosen"))
-            .and_then(|c| c.as_object_mut())
+            .and_then(|a| a.as_object_mut())
         else {
             return;
         };
-        match after {
-            Some(name) => chosen.insert(bead.into(), name.into()),
-            None => chosen.remove(bead),
-        };
+        let id = after.and_then(|e| e.id());
+        for (key, value) in [("chosen", after.map(|e| e.name())), ("chosen_ids", id)] {
+            // A host from before ids sends no `chosen_ids`, and none is made up for it.
+            let Some(of) = a.get_mut(key).and_then(|c| c.as_object_mut()) else {
+                continue;
+            };
+            match value {
+                Some(v) => of.insert(bead.into(), v.into()),
+                None => of.remove(bead),
+            };
+        }
     }
 
     /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`.
@@ -2350,34 +2353,51 @@ impl Guest {
     /// undoes) only if no change came after. A host from before those checks refuses them: a
     /// plain change is then asked again without, as that host knows it; an Undo isn't, since
     /// it could take away a change made since.
+    /// `pick` is the member id of who is picked, and `shown` that of who the window showed; a
+    /// host from before ids refuses them too, and is asked again plainly, by name.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_accountable(
         &self,
         room: &str,
         bead: &str,
         name: &str,
+        pick: Option<&str>,
         expect: Option<&str>,
+        shown: Option<&str>,
         version: Option<usize>,
     ) -> Result<Option<crate::accountable::Changed>, String> {
+        use crate::arci_lists::Entry;
         if self.halted.load(Ordering::SeqCst) {
             return Err(ACCOUNTABLE_STOPPED.into());
         }
-        let ask = |expect: Option<&str>, version: Option<usize>| OwnerAsk::Accountable {
+        let ask = |plain: bool| OwnerAsk::Accountable {
             bead: bead.into(),
             name: name.into(),
-            expect: expect.map(str::to_string),
-            version,
+            expect: expect.filter(|_| !plain).map(str::to_string),
+            version: version.filter(|_| !plain),
+            member: pick.filter(|_| !plain).map(str::to_string),
+            expect_member: shown
+                .filter(|_| !plain && expect.is_some())
+                .map(str::to_string),
         };
         let undo = version.is_some();
-        let answer = match self.ask_host(room, ask(expect, version), ASK_WAIT) {
-            Err(e) => match old_host_retry(&e, expect.is_some() || undo, undo) {
+        let checked = expect.is_some() || undo || pick.is_some();
+        let answer = match self.ask_host(room, ask(false), ASK_WAIT) {
+            Err(e) => match old_host_retry(&e, checked, undo) {
                 OldHost::No => return Err(e),
                 OldHost::Undo => return Err(ACCOUNTABLE_UNDO_OLD_HOST.into()),
                 OldHost::AskPlain if self.halted.load(Ordering::SeqCst) => {
                     return Err(ACCOUNTABLE_STOPPED.into())
                 }
-                OldHost::AskPlain => self.ask_host(room, ask(None, None), ASK_WAIT)?,
+                OldHost::AskPlain => self.ask_host(room, ask(true), ASK_WAIT)?,
             },
             Ok(a) => a,
+        };
+        let entry = |name: Option<String>, id: Option<String>| {
+            name.map(|name| match id {
+                Some(id) => Entry::Person { id, name },
+                None => Entry::Name(name),
+            })
         };
         match answer {
             Answer::AccountableChange {
@@ -2385,18 +2405,21 @@ impl Guest {
                 before,
                 after,
                 version,
+                before_id,
+                after_id,
             } if done == bead => {
+                let after = entry(after, after_id);
                 // Shown at once, not put back by the snapshot from before the change.
-                let _ = self.with(room, |r| r.note_accountable(bead, after.as_deref()));
+                let _ = self.with(room, |r| r.note_accountable(bead, after.as_ref()));
                 Ok(Some(crate::accountable::Changed {
-                    before,
+                    before: entry(before, before_id),
                     after,
                     version,
                 }))
             }
             Answer::Accountable(chosen) => {
-                let after = chosen.get(bead).map(String::as_str);
-                let _ = self.with(room, |r| r.note_accountable(bead, after));
+                let after = chosen.get(bead).map(|n| Entry::Name(n.clone()));
+                let _ = self.with(room, |r| r.note_accountable(bead, after.as_ref()));
                 Ok(None)
             }
             _ => Err(OTHER_ANSWER.into()),
@@ -2515,6 +2538,23 @@ pub(crate) mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
     use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
+
+    /// A pick by name among `people`, as a window from before ids makes it.
+    fn set_by_name(
+        dir: &std::path::Path,
+        project: &str,
+        bead: &str,
+        name: &str,
+        by: &str,
+        people: &[String],
+        expect: crate::accountable::Expect,
+    ) -> crate::bridge::Result<crate::accountable::Changed> {
+        let choices: Vec<_> = people
+            .iter()
+            .map(|p| crate::arci_lists::Entry::from(p.as_str()))
+            .collect();
+        crate::accountable::set(dir, project, bead, name, None, by, &choices, expect)
+    }
 
     pub(crate) const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
@@ -6175,7 +6215,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         g.connect(room);
         std::thread::scope(|s| {
             let started = Instant::now();
-            let change = s.spawn(|| g.set_accountable(&id, "demo-1", "Kim", None, None));
+            let change =
+                s.spawn(|| g.set_accountable(&id, "demo-1", "Kim", None, None, None, None));
             wait_for("the change to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
             });
@@ -6185,7 +6226,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             assert!(started.elapsed() < ASK_WAIT);
         });
         assert_eq!(
-            g.set_accountable(&id, "demo-1", "Kim", None, None),
+            g.set_accountable(&id, "demo-1", "Kim", None, None, None, None),
             Err(super::ACCOUNTABLE_STOPPED.to_string())
         );
     }
@@ -6310,7 +6351,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             host.admit("m2", &sous, &relay).1.unwrap();
             let (picks, who) = (dir.path(), ["Dan".to_string(), "Sam".to_string()]);
             let none = Default::default();
-            crate::accountable::set(picks, "P", "demo-1", "Sam", "Dan", &who, none).unwrap();
+            set_by_name(picks, "P", "demo-1", "Sam", "Dan", &who, none).unwrap();
             let kim = ["Kim".into()];
             crate::arci_lists::set(picks, "P", "demo-1", "informed", &kim, "Dan", &who).unwrap();
             *sous.picks.borrow_mut() = Some(picks.to_path_buf());
@@ -6384,7 +6425,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             for i in 0..250 {
                 let id = format!("b-{i}");
                 let (dir, none) = (t.dir.path(), Default::default());
-                crate::accountable::set(dir, "P", &id, "Sam", "Dan", &who, none).unwrap();
+                set_by_name(dir, "P", &id, "Sam", "Dan", &who, none).unwrap();
             }
         }
         t.look("open");
@@ -6507,6 +6548,60 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_guests_pick_of_one_of_two_people_who_share_a_name_is_saved_as_that_one() {
+        use crate::arci_lists::Entry;
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        let mut relay = people(Collaborator, Owner);
+        relay.0[1].name = "Sam".into();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Collaborator));
+        h.tick(&sous, true);
+        let mut seq = 0;
+        let pick = |member: &str, shown: Option<&str>| OwnerAsk::Accountable {
+            bead: "demo-1".into(),
+            name: "Sam".into(),
+            expect: Some(if shown.is_some() { "Sam" } else { "" }.into()),
+            version: None,
+            member: Some(member.into()),
+            expect_member: shown.map(str::to_string),
+        };
+        let saved = || crate::accountable::list(&picks, "P").unwrap()["demo-1"].clone();
+        let sam = |id: &str| Entry::Person {
+            id: id.into(),
+            name: "Sam".into(),
+        };
+        for (member, shown) in [("m2", None), ("m1", Some("m2"))] {
+            let (id, _) = ask_with(&mut h, &mut g, &relay, pick(member, shown), &mut seq, &sous);
+            let Some(Ok(Answer::AccountableChange { after_id, .. })) = g.answer(&id) else {
+                panic!("not set: {:?}", g.answer(&id));
+            };
+            assert_eq!(after_id.as_deref(), Some(member));
+            assert_eq!(saved(), sam(member));
+        }
+        // A window that still shows the other Sam changes nothing.
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            pick("m2", Some("m2")),
+            &mut seq,
+            &sous,
+        );
+        assert!(matches!(g.answer(&id), Some(Err(_))));
+        assert_eq!(saved(), sam("m1"));
+    }
+
+    #[test]
     fn a_collaborator_changes_who_is_accountable_through_the_hosts_app_and_a_viewer_cannot() {
         use crate::room::RoomRole::{Collaborator, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -6529,6 +6624,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             name: name.into(),
             expect: Some(shown.into()),
             version: None,
+            member: None,
+            expect_member: None,
         };
         // As a guest from before that check.
         let set = |name: &str| OwnerAsk::Accountable {
@@ -6536,6 +6633,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             name: name.into(),
             expect: None,
             version: None,
+            member: None,
+            expect_member: None,
         };
         // Without a task list (none read yet, or the last read failed), it says so rather than "not a task".
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
@@ -6550,6 +6649,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             before,
             after,
             version: 1,
+            ..
         })) = g.answer(&id)
         else {
             panic!("not set: {:?}", g.answer(&id));
@@ -6578,14 +6678,15 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // (change 1) changes nothing, though it's Kim again, and names no one.
         let ppl: Vec<String> = ["Dan", "Kim", "Pat"].map(String::from).into();
         for who in ["Pat", "Kim"] {
-            crate::accountable::set(&picks, "P", "demo-1", who, "Dan", &ppl, Default::default())
-                .unwrap();
+            set_by_name(&picks, "P", "demo-1", who, "Dan", &ppl, Default::default()).unwrap();
         }
         let undo = |version| OwnerAsk::Accountable {
             bead: "demo-1".into(),
             name: String::new(),
             expect: Some("kim".into()),
             version: Some(version),
+            member: None,
+            expect_member: None,
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, undo(1), &mut seq, &sous);
         assert_eq!(
@@ -6606,7 +6707,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(g.answer(&id).is_some_and(|a| a.is_ok()));
         // A guest from before the check is answered with the picks, as it expects, and only
         // those for tasks the host shares.
-        crate::accountable::set(
+        set_by_name(
             &picks,
             "P",
             "secret-2",
@@ -6635,6 +6736,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             name: "Kim".into(),
             expect: None,
             version: None,
+            member: None,
+            expect_member: None,
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
         assert_eq!(
@@ -6653,7 +6756,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             crate::accountable::list(&picks, "P")
                 .unwrap()
                 .get("demo-1")
-                .map(String::as_str),
+                .map(crate::arci_lists::Entry::name),
             Some("Kim")
         );
         // A Viewer's own window doesn't send it.
@@ -6680,18 +6783,21 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
         let people = ["Dan".to_string(), "Sam".to_string()];
-        crate::accountable::set(
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        let set = crate::accountable::set;
+        set(
             &picks,
             "P",
             "demo-1",
             "Sam",
+            Some("m1"),
             "Dan",
-            &people,
+            &choices,
             Default::default(),
         )
         .unwrap();
         // A pick for a bead that isn't sent doesn't go either.
-        crate::accountable::set(
+        set_by_name(
             &picks,
             "P",
             "gone-9",
@@ -6709,22 +6815,32 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             .collect();
         assert_eq!(frames.len(), 1);
         g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
-        // Viewers are never among who may be Accountable.
+        // Viewers are never among who may be Accountable. A member goes by id too, for a guest
+        // that tells two who share a name apart, and by name for one from before ids.
         assert_eq!(
             g.accountable(),
-            Some(
-                serde_json::json!({"host": "Dan", "people": ["Dan", "Sam"], "chosen": {"demo-1": "Sam"}})
-            )
+            Some(serde_json::json!({
+                "host": "Dan",
+                "people": ["Dan", "Sam"],
+                "choices": ["Dan", {"id": "m1", "name": "Sam"}],
+                "chosen": {"demo-1": "Sam"},
+                "chosen_ids": {"demo-1": "m1"},
+            }))
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
         // The host's answer to a guest's change shows at once, before its next beads.
-        g.note_accountable("demo-1", Some("Dan"));
-        assert_eq!(
-            g.accountable().unwrap()["chosen"],
-            serde_json::json!({"demo-1": "Dan"})
-        );
+        g.note_accountable("demo-1", Some(&"Dan".into()));
+        let shown = |g: &GuestRoom, key: &str| g.accountable().unwrap()[key].clone();
+        assert_eq!(shown(&g, "chosen"), serde_json::json!({"demo-1": "Dan"}));
+        assert_eq!(shown(&g, "chosen_ids"), serde_json::json!({}));
+        let sam = crate::arci_lists::Entry::Person {
+            id: "m1".into(),
+            name: "Sam".into(),
+        };
+        g.note_accountable("demo-1", Some(&sam));
+        assert_eq!(shown(&g, "chosen_ids"), serde_json::json!({"demo-1": "m1"}));
         // A change is sent at the next round.
-        crate::accountable::set(
+        set_by_name(
             &picks,
             "P",
             "demo-1",

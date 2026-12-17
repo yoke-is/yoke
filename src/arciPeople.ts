@@ -13,15 +13,18 @@ export function arciPerson(name: string, id?: string | null): ArciEntry {
 export const arciKey = (entry: ArciEntry): string => typeof entry === "string" ? `name:${entry.trim().toLowerCase()}` : `id:${entry.id}`;
 
 /** Only name-only selections can be matched by name, and only to one current identity. The host
- *  (`host`) keeps their own name, even when a member shares it. */
+ *  (`host`) keeps their own name, even when a member shares it. As in memberForIdentity, a name
+ *  means whoever has it now; an earlier name only while no one has it and one person had it. */
 export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], priorNames?: MemberNames, host?: ArciEntry): ArciEntry | undefined {
   if (typeof entry !== "string") return choices.find((p) => typeof p !== "string" && p.id === entry.id);
   const key = entry.trim().toLowerCase();
   if (!key) return undefined;
   const named = (name: string) => name.trim().toLowerCase() === key;
   if (host && named(arciName(host))) return host;
-  const matches = choices.filter((p) => named(arciName(p)) || (typeof p !== "string" && priorNames?.[p.id]?.some(named)));
-  return matches.length === 1 ? matches[0] : undefined;
+  const now = choices.filter((p) => named(arciName(p)));
+  if (now.length) return now.length === 1 ? now[0] : undefined;
+  const had = Object.entries(priorNames ?? {}).filter(([, names]) => names.some(named));
+  return had.length === 1 ? choices.find((p) => typeof p !== "string" && p.id === had[0][0]) : undefined;
 }
 
 /** What a picker shows for each entry: its name, and for a person whose name another choice

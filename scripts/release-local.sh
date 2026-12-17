@@ -27,8 +27,10 @@
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. --waive KEY=REASON (repeatable) lets one gap through; the reason
-# goes into the gate's report, kept as bundle/release-gate.log. Test builds skip the gate.
+# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# stops until they are checked against the release's scope (--waive switches=…).
+# --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
+# report, kept as bundle/release-gate.log. Test builds skip the gate.
 #
 # --notes FILE puts the release notes (Markdown, as in the GitHub Release) into latest.json, so
 # the app can show "What's new" after the update restarts it.
@@ -231,6 +233,18 @@ if [ -n "$test_build" ]; then
   echo "TEST BUILD: not for release. Update files: $bundle/updater"
 else
   echo "Release gate report: $bundle/release-gate.log"
-  echo "To upload to the release, with the DMG also as Yoke.dmg:"
-  for f in "$dmg" "$bundle"/updater/*; do echo "  $f"; done
+  # The DMG goes up twice: under its versioned name, and as Yoke.dmg for the site's download link.
+  cp "$dmg" "$bundle/Yoke.dmg"
+  version="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' src-tauri/tauri.conf.json 2>/dev/null | head -1 || true)"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version=X.Y.Z
+  tag="v$version"
+  sha="$(git rev-parse HEAD 2>/dev/null || echo BUMP_COMMIT_SHA)"
+  q() { printf '%q' "$1"; }
+  echo "To publish it, from this checkout (publishing, the fourth step, can't be undone):"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "${notes:-docs/releases/$tag.md}")"
+  echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber"
+  echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
+  echo "  gh release edit $tag --draft=false"
+  echo "Publishing makes the tag, which starts a release.yml build this release doesn't need. Once"
+  echo "'gh run list --workflow release.yml --branch $tag' shows it, cancel it with 'gh run cancel ID'."
 fi

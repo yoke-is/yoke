@@ -92,7 +92,7 @@ describe("not filed yet", () => {
       expect(pills.every(b => b.classList.contains("task-id-pill"))).toBe(true);
       expect(pills.map(b => b.querySelector(".pill-open")?.nextElementSibling?.firstElementChild?.className)).toEqual(["prio", "prio", "prio"]);
       expect(pills.map((b) => [b.querySelector(".prio")!.textContent, b.querySelector(".pill-id")!.textContent])).toEqual([["P0", "task-a1"], ["P2", "task-b2"], ["P–", "task-c3"]]);
-      expect(pills.map((b) => b.querySelector<HTMLElement>(".dot")!.style.background)).toEqual(["var(--ok, #2f9e5b)", "var(--bad, #a61b1b)", "var(--idle, #a8a69f)"]);
+      expect(pills.map((b) => b.querySelector<HTMLElement>(".dot")!.style.background)).toEqual(["var(--ok, #2a8f52)", "var(--bad, #a61b1b)", "var(--idle, #807e77)"]);
       expect(pills.map((b) => b.title)).toEqual(["yoke-a1 · In progress · P0 Urgent · open task details", "yoke-b2 · Blocked, needs you · P2 Medium · open task details", "yoke-c3 · Backlog · No priority · open task details"]);
       // A priority change is news: the chat redraws its pills.
       expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
@@ -118,7 +118,7 @@ describe("not filed yet", () => {
       expect(epic.querySelector<SVGElement>("svg.epic-mark")!.style.color).toBe("var(--bad, #a61b1b)");
       expect(epic.title).toBe("yoke-ep · Epic, needs you · P1 High · open task details");
       expect(task.querySelector("svg.epic-mark")).toBeNull();
-      expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2f9e5b)");
+      expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2a8f52)");
       // An epic's colour follows its tasks: a task no longer needing you is news, and redraws it.
       expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress", assignee: "eng1" })])).toBe(true);
       // A task moving under the epic changes only its parent: the epic's colour still updates.
