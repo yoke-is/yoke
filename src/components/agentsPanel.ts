@@ -4,7 +4,7 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -82,16 +82,17 @@ export function agentsPanel(p: Project): HTMLElement {
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p);
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, (r, a) => remoteAgentRow(r, a, p.id)));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row, live screen and ⋯ actions included.
  *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
-export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
-  return withContext(row(r, a, true), agentContext(r, a));
+export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
+  return withContext(row(r, a, true, panel), agentContext(r, a));
 }
 
-function row(p: Project, a: AgentState, remote = false): HTMLElement {
+/** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
+function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
   const guest = isGuestIn(p.id);
   const kind = kindOf(a.backend);
@@ -100,13 +101,11 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
-  // Another Mac's project often has no task list of its own while its agents work this one's
-  // tasks, so its ticket's leading id is looked up among the open project's tasks too.
-  const here = remote ? state.selected : null;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const borrowed = !own && here && here !== p.id ? leadingBead(first, chat.beadIds.get(here) ?? new Set()) : null;
-  const bead = own ?? borrowed;
-  const beadProject = borrowed ? here! : p.id;
+  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
