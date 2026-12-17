@@ -50,7 +50,7 @@ impl Message {
         } else {
             format!("The thread so far, oldest first:\n{history}")
         };
-        Some(format!("{} {earlier}\n{answer} Your answer goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
+        Some(format!("{} {earlier}\n{answer} Even a short answer helps: it goes into this project's agent thread, where every participant can read it. To bring another participant in, post to the thread with \"thread\":true and @their-name.", self.origin("thread post")))
     }
 }
 
@@ -124,7 +124,7 @@ impl Transport for Ssh<'_> {
             return crate::session_inbox::leave_request(self.bridge, target, message)
                 .map(|()| None);
         }
-        let context = message.thread_context("Answer in the reply file below, even if only briefly.").unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
+        let context = message.thread_context("Write your answer in the reply file below.").unwrap_or_else(|| message.request_context("Write replies to the reply file below; Yoke returns them to the sending project's chat."));
         let author = Author {
             name: message.from.name.clone(),
             role: Role::Agent,
