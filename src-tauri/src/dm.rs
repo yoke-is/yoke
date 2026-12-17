@@ -525,6 +525,7 @@ impl Store {
             c.what == "delete"
                 && c.with == other
                 && now.saturating_sub(c.at) < KEEP_DELETED_MS
+                && self.kept(other, c.at).exists()
                 && !changes
                     .iter()
                     .any(|u| u.undid == Some(c.at) && u.with == other)
@@ -532,9 +533,6 @@ impl Store {
             return Ok(false);
         };
         let kept = self.kept(other, del.at);
-        if !kept.exists() {
-            return Ok(false);
-        }
         self.merge_back(other, &kept)?;
         if let Some(read) = del.read {
             let mut marks = self.read_marks();
@@ -552,7 +550,10 @@ impl Store {
             undid: Some(del.at),
             wrote: false,
         })?;
-        std::fs::remove_file(&kept)?;
+        // The conversation is back and the Undo logged; a copy left behind goes at the next prune.
+        if let Err(e) = std::fs::remove_file(&kept) {
+            eprintln!("yoke: couldn't delete a restored direct-message copy: {e}");
+        }
         Ok(true)
     }
 }
@@ -753,6 +754,36 @@ mod tests {
             .unwrap();
         assert!(host.forget("cy", 40).unwrap());
         assert!(!host.wrote_to("host", "cy").unwrap());
+    }
+
+    #[test]
+    fn undo_skips_a_logged_delete_whose_copy_never_moved() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        bo.keep("bo", &compose("ada", "bo", "first", 10).unwrap(), 10)
+            .unwrap();
+        assert!(bo.forget("ada", 100).unwrap());
+        bo.keep("bo", &compose("ada", "bo", "second", 110).unwrap(), 110)
+            .unwrap();
+        // A second delete logged, then stopped before its copy moved.
+        std::fs::create_dir_all(bo.deleted_dir()).unwrap();
+        bo.note(&Change {
+            at: 120,
+            what: "delete".into(),
+            with: "ada".into(),
+            read: None,
+            undid: None,
+            wrote: false,
+        })
+        .unwrap();
+        assert!(bo.unforget("ada", 130).unwrap());
+        let texts: Vec<String> = bo
+            .conversation("bo", "ada")
+            .unwrap()
+            .into_iter()
+            .map(|s| s.message.text)
+            .collect();
+        assert_eq!(texts, ["first", "second"]);
     }
 
     #[test]

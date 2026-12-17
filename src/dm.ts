@@ -144,7 +144,7 @@ export async function forgetDm(): Promise<string | null> {
   return null;
 }
 
-export const NOTHING_TO_UNDO = "That conversation was deleted more than a day ago, so it can't be brought back";
+export const NOTHING_TO_UNDO = "There's nothing left to bring back for this conversation.";
 
 /** Undo: bring back the open conversation's deleted copy. */
 export async function unforgetDm(): Promise<string | null> {
@@ -157,7 +157,7 @@ export async function unforgetDm(): Promise<string | null> {
     return (e as { message?: string }).message ?? String(e);
   }
   if (!back) {
-    // Past its day: nothing to bring back, so the note and its Undo go.
+    // Past its day, or already back: the note and its Undo go.
     deleted.delete(keyOf(at));
     render();
     return NOTHING_TO_UNDO;
