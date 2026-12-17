@@ -55,6 +55,17 @@ describe('hosted Yoke sign-in page', () => {
   });
 });
 
+describe("the sign-in page and the Mac app's own client", () => {
+  const config_of = async (env: Parameters<typeof signInPage>[0], search = '') =>
+    JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await signInPage(env, { search }).text())![1]);
+  it('gives the page each instance\'s own Mac client, and none when it is not set', async () => {
+    expect(await config_of(config)).not.toHaveProperty('mac');
+    expect(await config_of({ ...config, CLERK_MAC_AUDIENCE: 'mac-test' })).toMatchObject({ client: 'desktop-test', mac: 'mac-test' });
+    const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
+  });
+});
+
 describe('the sign-in page with a second Clerk instance', () => {
   const pk = (host: string) => 'pk_live_' + btoa(`${host}$`).replace(/=+$/, '');
   const both = { ...config, CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.next.test') };
