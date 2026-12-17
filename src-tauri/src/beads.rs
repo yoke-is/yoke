@@ -586,14 +586,26 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
-    if matches!(w, Write::Status { status } if status == "in_progress") {
+    let starts = matches!(w, Write::Status { status } if status == "in_progress");
+    let gives = match w {
+        Write::Assignee { assignee } => Some(assignee.trim()).filter(|a| !a.is_empty()),
+        _ => None,
+    };
+    // An assignment is read first only when a blocking rule could refuse it.
+    let guarded = gives.is_some()
+        && !crate::rule_check::blocking_labels(b.store().dir(), &project.id).is_empty();
+    if starts || guarded {
         let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
             .into_iter()
             .next()
             .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-        if let Some(why) = start_refusal(&bead) {
-            return Err(BridgeError::Refused(why));
+        if starts {
+            if let Some(why) = start_refusal(&bead) {
+                return Err(BridgeError::Refused(why));
+            }
         }
+        let agent = gives.or(bead.assignee.as_deref()).unwrap_or_default();
+        crate::rule_check::guard(b, project, &bead, agent, actor)?;
     }
     for args in commands {
         bd(

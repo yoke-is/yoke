@@ -38,6 +38,7 @@ pub mod instructions;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
+pub mod keychain;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -76,6 +77,7 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+pub mod rule_check;
 pub mod said;
 pub mod seal;
 mod secrets;
@@ -228,6 +230,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "accountable_list",
     "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -2559,6 +2563,7 @@ async fn chat_outbox(
     });
     let (review_threads, review_bridge, review_thread) =
         (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
+    let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
@@ -2572,6 +2577,12 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
             crate::report::record(&format!("checking published replies: {error}"));
+        }
+    });
+    // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
+            crate::report::record(&format!("sweeping reply review records: {error}"));
         }
     });
     result
@@ -2855,6 +2866,41 @@ async fn jobs_set(
             Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
             None => jobs::undo(dir, &id, &job, &host, expect)?,
         })
+    })
+    .await
+}
+
+/// Each job turned on, with whether its rules hold as the project's tasks stand.
+#[tauri::command]
+async fn jobs_status(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+    blocking(&b, move |b| {
+        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Accept an exception: `bead` stays with its assignee though `rule` of `job` doesn't allow
+/// them. With `undo`, take that back. Logged under the host's name.
+#[tauri::command]
+async fn jobs_accept(
+    b: State<'_, Bridge>,
+    id: String,
+    job: String,
+    rule: String,
+    bead: String,
+    undo: bool,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (host, p) = (b.host_author().name, b.store().get_project(&id)?);
+        let change = if undo {
+            rule_check::unaccept
+        } else {
+            rule_check::accept
+        };
+        Ok(change(b, &p, &job, &rule, &bead, &host)?)
     })
     .await
 }
@@ -5177,6 +5223,7 @@ async fn agent_type(
             &b.store().get_project(&id)?,
             &cook,
             &text,
+            agents::Typing::Seen,
         )?)
     })
     .await
@@ -6093,6 +6140,8 @@ pub fn run() {
             jobs_list,
             jobs_set,
             jobs_start_over,
+            jobs_status,
+            jobs_accept,
             room_task_changes,
             room_accountable,
             arci_lists,

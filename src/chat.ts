@@ -1,7 +1,7 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
-import { tellArci } from "./arciTell";
+import { noteTaskNews, tellArci } from "./arciTell";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -184,6 +184,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
+  noteTaskNews(projectId, beads);
   if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
