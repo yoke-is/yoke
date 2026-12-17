@@ -532,15 +532,7 @@ impl Threads {
             let recorded: HashSet<(&str, &str)> = events
                 .iter()
                 .flatten()
-                .filter_map(|event| match event {
-                    Event::Reply { id, file, .. }
-                    | Event::AgentChat {
-                        reply_to: Some(id),
-                        file: Some(file),
-                        ..
-                    } => Some((id.as_str(), file.as_str())),
-                    _ => None,
-                })
+                .filter_map(super::reply_file)
                 .collect();
             let mut shown: HashMap<(String, String), Vec<String>> = HashMap::new();
             let mut late = Vec::new();

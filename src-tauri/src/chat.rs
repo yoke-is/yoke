@@ -1961,13 +1961,18 @@ impl Threads {
 }
 
 fn file_of(e: &Event) -> Option<String> {
+    reply_file(e).map(|(_, file)| file.to_string())
+}
+
+/// The message an event answers and the reply file it records, for an event that records one.
+fn reply_file(e: &Event) -> Option<(&str, &str)> {
     match e {
-        Event::Reply { file, .. }
+        Event::Reply { id, file, .. }
         | Event::AgentChat {
             file: Some(file),
-            reply_to: Some(_),
+            reply_to: Some(id),
             ..
-        } => Some(file.clone()),
+        } => Some((id, file)),
         _ => None,
     }
 }
