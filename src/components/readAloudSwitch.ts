@@ -27,7 +27,7 @@ let before: Set<string> | null = null;
 let onScreenSince = 0;
 let checkingBalance = false;
 let subscribed = false;
-let notice: { fromStatus: boolean } | null = null;
+let notice: { fromStatus: boolean; held?: true } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 /** The status reads begun when the server last refused a charge: only a read begun after that can
  *  say credits or AI Enabled came back. */
@@ -40,10 +40,33 @@ onSpeakMode(active => {
   if (!active) say(null);
   queue.length = 0;
   if (active) { blockedByAi = false; since = Date.now(); watch(); }
+  if (active && blockedByStop) showHeld();
 });
 // Stop or Escape holds until a person selects Speak; the composer turning Speak off and on
 // again when it is rebuilt doesn't lift it.
-onSpeakPicked(() => { blockedByStop = false; });
+onSpeakPicked(() => {
+  blockedByStop = false;
+  if (notice?.held) say(null);
+});
+
+const HELD_NOTICE = "Speak paused. Select Speak to resume.";
+/** The person closed this hold's notice: a rebuilt composer doesn't show it again. */
+let heldDismissed = false;
+
+/** Stop or Escape: no new reply is read until a person selects Speak, and Speak says so. */
+function hold() {
+  blockedByStop = true;
+  heldDismissed = false;
+  clearQueued();
+  showHeld();
+}
+
+function showHeld() {
+  if (notice?.held || heldDismissed) return;
+  notice = { fromStatus: false, held: true };
+  announce(HELD_NOTICE);
+  setReplyAudioNotice({ text: HELD_NOTICE, dismiss: () => { heldDismissed = true; say(null); } });
+}
 
 onSpeakEligibility(active => {
   if (!active) queue.length = 0;
@@ -125,13 +148,12 @@ function watch() {
       lease?.release(); lease = null;
     }
     const was = reading;
-    if (s.status === "playing" && notice && !notice.fromStatus) say(null);
+    if (s.status === "playing" && notice && !notice.fromStatus && !notice.held) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped && was) {
-      blockedByStop = true;
       // Stop or Escape prevents the next queued reply from starting in its place.
-      clearQueued();
+      hold();
       return;
     }
     if (was && s.status === "refused" && s.key === mine && automatic()) {
@@ -146,8 +168,7 @@ function watch() {
   });
   onStop(() => {
     if (!automatic()) return;
-    blockedByStop = true;
-    clearQueued();
+    hold();
   });
   onAiStatus((s, read) => {
     // A healthy answer from a read begun before the refusal predates it: it can't lift the block.
