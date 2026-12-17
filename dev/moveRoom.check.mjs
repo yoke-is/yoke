@@ -27,6 +27,11 @@ try {
   await move.waitFor();
   await page.screenshot({ path: join(output, `move-room-${tag}.png`) });
   await move.click();
+  const sure = page.getByRole('button', { name: 'Move it' });
+  await sure.waitFor();
+  await page.screenshot({ path: join(output, `move-room-confirm-${tag}.png`) });
+  await sure.click();
+  await sure.waitFor({ state: 'detached' });
   await move.waitFor({ state: 'detached' });
   await page.getByText('Share a secret link').waitFor();
   await page.screenshot({ path: join(output, `move-room-moved-${tag}.png`) });

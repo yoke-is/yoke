@@ -1390,19 +1390,30 @@ impl GuestRoom {
 
     /// The move `m` was followed: `member` is let in to the new room. This app keeps the room key,
     /// what it holds of the project and its direct messages, now under the new room's id.
+    /// Nothing changes unless all of it is saved: a failure leaves the old room, and the move
+    /// waiting for the next pass.
     fn moved(&mut self, m: &Moving, member: String) -> io::Result<()> {
-        let old = std::mem::replace(&mut self.j.room, m.room.clone());
+        let was = self.j.clone();
+        let dm = self.dir.join("dm");
+        let (from, to) = (dm.join(&was.room), dm.join(&m.room));
+        let carried = from.exists() && !to.exists();
+        if carried {
+            std::fs::rename(&from, &to)?;
+        }
+        self.j.room = m.room.clone();
         self.j.relay = m.relay.clone();
         self.j.member = member;
         self.j.last_seq = 0;
         self.j.moving = None;
-        self.problem = None;
-        let dm = self.dir.join("dm");
-        let (from, to) = (dm.join(&old), dm.join(&m.room));
-        if from.exists() && !to.exists() {
-            std::fs::rename(&from, &to)?;
+        if let Err(e) = self.save() {
+            self.j = was;
+            if carried {
+                let _ = std::fs::rename(&to, &from);
+            }
+            return Err(e);
         }
-        self.save()
+        self.problem = None;
+        Ok(())
     }
 
     /// The move can't be followed: say so, and stay in the old room.
@@ -1900,7 +1911,14 @@ pub fn follow(
         lock().move_refused("the new room is on a relay Yoke doesn't know");
         return None;
     }
-    let member = token().and_then(|t| redeem.redeem(&invite, &name, &t));
+    // A sign-in that can't be read now is tried again, like a relay that can't be reached.
+    let member = match token() {
+        Ok(t) => redeem.redeem(&invite, &name, &t),
+        Err(e) => {
+            eprintln!("yoke: following the host's move, to try again: not signed in: {e}");
+            return None;
+        }
+    };
     let mut r = lock();
     // Left, or another move came, while this waited.
     if r.closed || r.moving().as_ref() != Some(&m) {
@@ -1964,12 +1982,14 @@ fn run_following(
     let mut backoff = Duration::from_secs(1);
     let mut url = url.to_string();
     while !stop.load(Ordering::Relaxed) && !lock().j.removed {
-        let greeted = session(room, token, &url, stop, changed);
-        lock().disconnected();
+        // Before each connection too: a move saved before Yoke quit is followed at launch.
         if let Some(to) = follow(room, &crate::relay::base(), redeem, token) {
             url = to;
             moved(&lock().j.room.clone());
+            changed();
         }
+        let greeted = session(room, token, &url, stop, changed);
+        lock().disconnected();
         changed();
         backoff = if greeted {
             Duration::from_secs(1)
@@ -7665,12 +7685,12 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             .moved_to("https://yoke.is", NEW_ROOM, "org_1", "host-me", 1);
         let mut h2 = HostRoom::new(&d.join("host"), moved).unwrap();
         let links = crate::room::tests::FakeLinks::default();
-        let people = h2.to_forward(&[let_in(crate::room::RoomRole::Collaborator)], &[]);
+        let people = h2.to_forward(&[let_in(crate::room::RoomRole::Collaborator)], &[], 5);
         assert_eq!(
             people,
             vec![("m1".into(), crate::room::RoomRole::Collaborator)]
         );
-        let notices = h2.moved_notices(&people, &links).unwrap();
+        let notices = h2.moved_notices(&people, &links, 5).unwrap();
         let notices = relayed(notices, "host-me", &mut seq);
         (h2, g, notices)
     }
@@ -7798,6 +7818,38 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(
             (g.j.room.as_str(), g.problem.as_deref()),
             (ROOM, Some(MOVE_FAILED))
+        );
+    }
+
+    #[test]
+    fn a_move_that_cant_be_saved_leaves_the_old_room_and_tries_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g, notices) = moved_pair(d.path());
+        for f in notices {
+            g.on_frame(f, Instant::now());
+        }
+        // The saved room's place is taken by a folder, so writing it fails.
+        let file = d.path().join("guest").join(FILE);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let room = Mutex::new(g);
+        assert!(follow(
+            &room,
+            "https://relay.test",
+            &MoveRelay::default(),
+            &tokens()
+        )
+        .is_none());
+        let g = room.into_inner().unwrap();
+        assert_eq!(
+            (g.j.room.as_str(), g.j.relay.as_str()),
+            (ROOM, "https://relay.test")
+        );
+        assert!(g.moving().is_some(), "tried again on the next pass");
+        assert_eq!(
+            g.dms().conversation("m1", "host-me").unwrap().len(),
+            1,
+            "messages stay with the old room"
         );
     }
 }

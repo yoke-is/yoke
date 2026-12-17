@@ -608,15 +608,31 @@ function moveRoom(p: Project) {
   });
 }
 
-/** For a room on Yoke's test server: what moving it does, and the button that does it. */
+/** Projects whose Move to the live server waits for a second press. */
+const confirmingMove = new Set<string>();
+
+/** For a room on Yoke's test server: what moving it does, and the button that does it, which
+ *  asks once more since a move can't be undone. */
 function moveCard(p: Project): HTMLElement {
-  const go = button(moving.has(p.id) ? "Moving…" : "Move to the live server", () => moveRoom(p), "link");
-  go.disabled = moving.has(p.id);
+  const busy = moving.has(p.id);
+  const ask = () => (confirmingMove.add(p.id), render());
+  const go = () => (confirmingMove.delete(p.id), moveRoom(p));
+  const controls = confirmingMove.has(p.id) && !busy
+    ? h(
+        "span",
+        {},
+        "It can't be moved back. ",
+        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        " · ",
+        button("Cancel", () => (confirmingMove.delete(p.id), render()), "link"),
+      )
+    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+  if (controls instanceof HTMLButtonElement) controls.disabled = busy;
   return h(
     "div",
     { class: "room-note" },
     "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
-    withContext(go, controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+    controls,
   );
 }
 

@@ -2419,4 +2419,98 @@ mod tests {
             );
         }
     }
+
+    /// A relay stand-in for one short connection: answers the auth with hello, then each text
+    /// frame with `refuse` when given, and keeps what it got until the client closes.
+    fn one_shot_relay(
+        refuse: Option<&'static str>,
+        hello: bool,
+    ) -> (String, mpsc::Receiver<Vec<Frame>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (tcp, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            let auth: serde_json::Value =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(
+                auth["since"].as_u64(),
+                Some(REPLAY_NOTHING),
+                "nothing replayed"
+            );
+            if hello {
+                ws.send(Message::text(r#"{"v":1,"type":"hello","seq":5}"#))
+                    .unwrap();
+            }
+            let mut got = Vec::new();
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        got.push(serde_json::from_str::<Frame>(&t).unwrap());
+                        if let Some(code) = refuse {
+                            let e = serde_json::json!({"v": 1, "type": "error", "error": code});
+                            ws.send(Message::text(e.to_string())).unwrap();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(got);
+        });
+        (base, rx)
+    }
+
+    fn notice(to: &str) -> Frame {
+        Frame {
+            v: 1,
+            kind: "dm".into(),
+            to: Some(to.into()),
+            body: Some("sealed".into()),
+            ..Frame::default()
+        }
+    }
+
+    #[test]
+    fn a_one_shot_post_sends_every_frame_and_returns_once_the_relay_has_them() {
+        let (base, got) = one_shot_relay(None, true);
+        let frames = [notice("user_a"), notice("user_b")];
+        post_frames(
+            &base,
+            "0123456789abcdef0123456789abcdef",
+            &tokens(),
+            &frames,
+        )
+        .unwrap();
+        let got = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(got, frames);
+    }
+
+    #[test]
+    fn a_one_shot_post_the_relay_refuses_says_so() {
+        let (base, _got) = one_shot_relay(Some("bad_dm"), true);
+        let e = post_frames(
+            &base,
+            "0123456789abcdef0123456789abcdef",
+            &tokens(),
+            &[notice("user_a")],
+        )
+        .unwrap_err();
+        assert!(e.contains("bad_dm"), "{e}");
+    }
+
+    #[test]
+    fn a_one_shot_post_with_no_sign_in_sends_nothing() {
+        let (base, got) = one_shot_relay(None, true);
+        let none: Token = std::sync::Arc::new(|| Err("not signed in".into()));
+        assert!(post_frames(
+            &base,
+            "0123456789abcdef0123456789abcdef",
+            &none,
+            &[notice("user_a")]
+        )
+        .is_err());
+        drop(got);
+    }
 }

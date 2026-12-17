@@ -429,8 +429,8 @@ impl Rooms {
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project has no room".into());
             }
-            if same_relay(&h.room.relay, &self.relay) || h.room.item_shares_only {
-                return Err(ALREADY_HERE.into());
+            if !movable(&h.room, &self.relay) {
+                return Err(NOT_MOVABLE.into());
             }
             let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
             (h.room.clone(), me)
@@ -802,7 +802,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
-            movable: !same_relay(&h.room.relay, &self.relay) && !h.room.item_shares_only,
+            movable: movable(&h.room, &self.relay),
             cut_off: h.is_cut_off(),
             hold: h.room.hold,
             members: h.room.members.clone(),
@@ -1108,16 +1108,22 @@ impl Rooms {
                 .flatten()
                 .and_then(|h| h.room.moved_from),
         };
-        let closed = self.close_project_room(project, removed);
-        // The room it moved from goes too, so its links let no one in anywhere.
-        if let Some(f) = moved_from.filter(|f| relay::trusted(&f.relay, &self.relay)) {
-            if closed.is_ok() {
-                if let Err(e) = relay::delete_room(&f.relay, &self.token, &f.room) {
-                    eprintln!("yoke: deleting the room {project} moved from: {e}");
-                }
-            }
+        // The room it moved from goes first, so its links let no one in anywhere: while it can't
+        // be deleted, sharing stays and says so, and Stop sharing tries both again. A removed
+        // project's connection stops anyway.
+        let old_gone = match moved_from.filter(|f| relay::trusted(&f.relay, &self.relay)) {
+            Some(f) => relay::delete_room(&f.relay, &self.token, &f.room).map_err(|e| {
+                eprintln!("yoke: deleting the room {project} moved from: {e}");
+                OLD_ROOM_KEPT.to_string()
+            }),
+            None => Ok(()),
+        };
+        if old_gone.is_err() && !removed {
+            return old_gone.and(items);
         }
-        closed.and(items)
+        self.close_project_room(project, removed)
+            .and(old_gone)
+            .and(items)
     }
 
     fn close_project_room(&self, project: &str, removed: bool) -> Result<(), String> {
@@ -1240,8 +1246,19 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
-/// Moving a room that is already on this app's relay.
-pub const ALREADY_HERE: &str = "This project is already on Yoke's live server.";
+/// Moving a room that isn't on Yoke's test server while this app uses the live one.
+pub const NOT_MOVABLE: &str =
+    "Only a project shared on Yoke's test server can move to the live server.";
+/// Stop sharing a moved project when its old room can't be deleted.
+pub const OLD_ROOM_KEPT: &str = "Sharing didn't stop: the project's room on Yoke's test server couldn't be deleted, so its links would still let people in. Try again in a minute.";
+
+/// Whether `room` can move to this app's relay `base`: a project's room on Yoke's test server,
+/// while this app uses the live one.
+fn movable(room: &room::Room, base: &str) -> bool {
+    !room.item_shares_only
+        && same_relay(&room.relay, relay::STAGING_RELAY)
+        && same_relay(base, relay::PRODUCTION_RELAY)
+}
 /// Moving a room before its connection has said who the host is.
 pub const MOVE_OFFLINE: &str =
     "Wait until this project's sharing is connected, then move it again.";
@@ -1271,8 +1288,9 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
         if h.is_closed() {
             return Ok(0);
         }
-        let people = h.to_forward(&old, &new);
-        h.moved_notices(&people, &api)?
+        let now = crate::chat::now_ms();
+        let people = h.to_forward(&old, &new, now);
+        h.moved_notices(&people, &api, now)?
     };
     if frames.is_empty() {
         return Ok(0);
