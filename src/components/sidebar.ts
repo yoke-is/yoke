@@ -68,6 +68,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     "nav",
     { class: "side", "aria-label": "Projects" },
     img(logoUrl, "lockup", "Yoke"),
+    // What waits on you comes first, above the projects.
+    inboxRow(navigate),
     h(
       "div",
       { class: "side-head" },
@@ -79,7 +81,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // One scroll for both lists, projects first, so agent conversations never take their room.
     h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
-    inboxRow(navigate),
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),
