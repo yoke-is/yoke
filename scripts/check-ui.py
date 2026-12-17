@@ -52,6 +52,14 @@ def wait_ready(child, log, port, timeout):
     raise TimeoutError("Vite did not announce readiness before the startup deadline")
 
 
+def server_log(log, limit=8192):
+    """The end of the dev server's output, for a failed check: a reload Vite sent the page shows there."""
+    size = os.fstat(log.fileno()).st_size
+    text = os.pread(log.fileno(), limit, max(0, size - limit)).decode(errors="replace").strip()
+    if text:
+        print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
+
+
 def chromium_path(repo):
     """The Chromium build the repo's pinned playwright-core launches, or "" when it can't say."""
     probe = "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())"
@@ -116,9 +124,12 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **(env or {}), "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         result = checker.wait(timeout=timeout)
+        if result != 0:
+            server_log(log)
         return result if result >= 0 else 128 - result
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
+        server_log(log)
         return 124
     except (OSError, RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
