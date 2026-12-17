@@ -71,16 +71,17 @@ describe("text contrast", () => {
   }
 
   it("draws only agent marks in the status green --ok; words use --ok-text", () => {
-    // Every stylesheet, not only the ones above. A keyframe step is allowed: the only one today
-    // animates an agent mark in a What's new demo.
+    // Every stylesheet, not only the ones above; CSS `color:` declarations only. demo-wait is left
+    // out: it animates the agent mark (.kind) in a What's new demo.
     const sheets = readdirSync(new URL(".", import.meta.url), { recursive: true, encoding: "utf8" })
       .filter((f) => f.endsWith(".css"))
       .map((f) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""))
-      .join("\n");
+      .join("\n")
+      .replace(/@keyframes demo-wait\s*\{(?:[^{}]|\{[^{}]*\})*\}/, "");
     const rules = [...sheets.matchAll(/([^{}]+)\{[^{}]*(?:^|[;\s])color:\s*var\(--ok[,)]/gm)].map((m) => m[1].trim());
     expect(rules.length).toBeGreaterThan(0);
     for (const selector of rules) {
-      for (const one of selector.split(",")) expect(one.trim()).toMatch(/\.kind$|^(?:from|to|\d+%)$/);
+      for (const one of selector.split(",")) expect(one.trim()).toMatch(/\.kind$/);
     }
   });
 
