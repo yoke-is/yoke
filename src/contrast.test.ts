@@ -116,10 +116,11 @@ describe("text contrast", () => {
 
   it("a text colour given as var(--x, fallback) reads on white, as the variable or its fallback", () => {
     // `color: var(--warn, #e07b00)` drew a 3:1 status orange as text.
-    const weak = [...css.matchAll(/(?:^|[;{\s])color:\s*(var\(--[\w-]+,\s*#[0-9a-f]{6}\))/gim)]
-      .map(([, value]) => value)
-      .filter((value) => contrast(value, "var(--white)") < 4.5);
-    expect(weak).toEqual([]);
+    const given = [...css.matchAll(/(?:^|[;{\s])color:\s*(var\(--[\w-]+,\s*#[0-9a-f]{6}\))/gim)].map(([, value]) => value);
+    // The stylesheets use this form (var(--bad, #a61b1b) and others): a pattern that stopped
+    // matching would check nothing.
+    expect(given).toContain("var(--bad, #a61b1b)");
+    expect(given.filter((value) => contrast(value, "var(--white)") < 4.5)).toEqual([]);
   });
 
   it("amber is never a text colour: it is 1.8:1 on white", () => {
