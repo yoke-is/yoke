@@ -7,6 +7,12 @@ import { configDefaults } from "vitest/config";
 import type { Plugin as EsbuildPlugin } from "esbuild";
 import { loadedTimeout } from "./scripts/vitest-slot.mjs";
 
+/** Local runs only: the per-test timeout for the load at the start, which scripts/vitest-slot.mjs
+ *  reports from the same sample. CI runners are single-tenant and keep vitest's defaults. */
+const startLoad = loadavg()[0];
+process.env.YOKE_TEST_LOAD ??= String(startLoad);
+const loadTimeout = process.env.CI ? undefined : loadedTimeout(startLoad, availableParallelism());
+
 /** The canvas editor's fonts, which it would otherwise fetch from a CDN. */
 const FONTS = "node_modules/@excalidraw/excalidraw/dist/prod/fonts";
 /** Served under this path; `ASSET_PATH` in src/canvas/adapter.ts points here. */
@@ -98,8 +104,8 @@ export default defineConfig({
     // One machine-wide slot per run (scripts/slot.sh), so concurrent runs queue.
     globalSetup: ["scripts/vitest-slot.mjs"],
     // A loaded shared Mac makes tests that pass alone miss vitest's 5 s default; the run says so.
-    testTimeout: process.env.CI ? undefined : loadedTimeout(loadavg()[0], availableParallelism()),
-    hookTimeout: process.env.CI ? undefined : Math.max(10000, loadedTimeout(loadavg()[0], availableParallelism())),
+    testTimeout: loadTimeout,
+    hookTimeout: loadTimeout && Math.max(10000, loadTimeout),
     // Node 25 and later have their own `localStorage`, which hides happy-dom's (with no methods
     // without --localstorage-file): turned off, tests see the one they get on .nvmrc's Node 22.
     poolOptions: {
