@@ -257,9 +257,10 @@ export const SCENES = {
           await reply.scrollIntoViewIfNeeded();
           await reply.hover();
           await reply.locator('.reaction-add > summary').click();
-          await page.waitForTimeout(1000);
         } catch (e) {
           if (!/not attached|detached/i.test(e.message)) throw e;
+        } finally {
+          await page.waitForTimeout(1000);
         }
       }
       if (!(await picked.isVisible())) throw Error('The reaction picker did not stay open');
