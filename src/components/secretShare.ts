@@ -75,21 +75,25 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     control.setAttribute("aria-label", label);
     return control;
   };
-  const { textBlock, headers } = item;
-  const copyText = textBlock === undefined ? null : copy(textBlock, "Copy text block", "Text block copied.");
-  const copyHeaders = headers === undefined ? null : copy(headers, "Copy headers", "Headers copied.");
-  // Each option opens to show exactly the text its Copy button writes.
-  const preview = (glyph: Icon, label: string, text: string, empty: string, control: HTMLButtonElement) =>
-    h("div", { class: "secret-share-copy" },
+  // Each option opens to show exactly the text its Copy button writes; an empty one can't be copied.
+  const option = (text: string, glyph: Icon, label: string, copyLabel: string, done: string, empty: string) => {
+    const control = copy(text, copyLabel, done);
+    const row = h("div", { class: "secret-share-copy" },
       h("details", {},
         h("summary", { class: "secret-share-label" }, icon(ChevronRight, 14), icon(glyph), label),
         text
-          ? h("pre", { class: "secret-share-preview", tabindex: "0", "aria-label": `${label} preview` }, text)
+          ? h("pre", { class: "secret-share-preview", role: "region", tabindex: "0", "aria-label": `${label} preview` }, text)
           : h("p", { class: "secret-share-muted" }, empty)),
       control);
-  const copies = copyText || copyHeaders ? h("section", { class: "secret-share-copies" },
-    copyText ? preview(AlignLeft, "Share text block", textBlock ?? "", "No text in this item.", copyText) : null,
-    copyHeaders ? preview(List, "Copy all headers", headers ?? "", "No headers in this item.", copyHeaders) : null) : null;
+    return { row, control, empty: !text };
+  };
+  const options = [
+    item.textBlock === undefined ? null
+      : option(item.textBlock, AlignLeft, "Share text block", "Copy text block", "Text block copied.", "No text in this item."),
+    item.headers === undefined ? null
+      : option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "No headers in this item."),
+  ].filter(o => o !== null);
+  const copies = options.length ? h("section", { class: "secret-share-copies" }, ...options.map(o => o.row)) : null;
   const emailLink = actions.emailLink?.bind(actions);
   const email = h("input", {
     type: "email", "aria-label": "Email address", placeholder: "name@example.com", required: "",
@@ -175,8 +179,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     linkLabel.data = link ? "Copy link" : "Create link";
     select.disabled = busy || pending === "revoke";
     linkButton.disabled = busy || !!pending;
-    if (copyText) copyText.disabled = busy || !textBlock;
-    if (copyHeaders) copyHeaders.disabled = busy || !headers;
+    for (const o of options) o.control.disabled = busy || o.empty;
     email.disabled = send.disabled = busy || !link || !!pending;
     revoke.disabled = busy || !link;
   }

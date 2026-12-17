@@ -177,6 +177,11 @@ it("previews exactly what each copy option copies, collapsed until opened", asyn
   expect(previews.map(d => d.querySelector("summary")?.textContent?.trim())).toEqual(["Share text block", "Copy all headers"]);
   expect(previews.map(d => d.open)).toEqual([false, false]);
   expect(previews.map(d => d.querySelector("pre")?.textContent)).toEqual([item.textBlock, item.headers]);
+  // A long preview scrolls, so a keyboard can reach it and a screen reader names it.
+  expect(previews.map(d => {
+    const pre = d.querySelector("pre")!;
+    return [pre.getAttribute("role"), pre.tabIndex, pre.getAttribute("aria-label")];
+  })).toEqual([["region", 0, "Share text block preview"], ["region", 0, "Copy all headers preview"]]);
 });
 
 it.each([
