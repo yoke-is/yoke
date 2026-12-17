@@ -1039,6 +1039,7 @@ impl Stop {
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
     ("dm_send", "send a direct message"),
+    ("dm_resend", "send a direct message again"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.

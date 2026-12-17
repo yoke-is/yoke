@@ -2033,8 +2033,33 @@ impl HostRoom {
         if !self.let_in(to) {
             return Err(dm::NOT_MEMBER.into());
         }
-        let m = dm::compose(&me, to, text, crate::chat::now_ms())?;
-        self.dms().keep(&me, &m).map_err(|e| e.to_string())?;
+        let now = crate::chat::now_ms();
+        let m = dm::compose(&me, to, text, now)?;
+        self.dms().keep(&me, &m, now).map_err(|e| e.to_string())?;
+        Ok(dm::seal(
+            &self.key,
+            Sender::Host,
+            &self.room.room,
+            &dm::Sealed::Message(m),
+        ))
+    }
+
+    /// The host's own message `id` to `to` again, for one not delivered: the other Mac keeps it
+    /// once and answers with a receipt either way.
+    pub fn dm_again(&mut self, to: &str, id: &str) -> Result<Frame, String> {
+        use crate::dm;
+        let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
+            (Some(me), true, false) => me.clone(),
+            _ => return Err(dm::NO_RELAY.into()),
+        };
+        if !self.let_in(to) {
+            return Err(dm::NOT_MEMBER.into());
+        }
+        let m = self
+            .dms()
+            .sent(&me, to, id)
+            .map_err(|e| e.to_string())?
+            .ok_or(dm::NO_SUCH)?;
         Ok(dm::seal(
             &self.key,
             Sender::Host,
@@ -2055,11 +2080,19 @@ impl HostRoom {
         let store = self.dms();
         match dm::open(&self.key, Sender::Guest, &self.room.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
-                if let Err(e) = store.keep(&me, &m) {
+                // A Viewer only answers: their first word to the host waits for the host's.
+                let viewer = self
+                    .member(from)
+                    .is_some_and(|m| m.role == RoomRole::Viewer);
+                if viewer && !store.wrote_to(&me, from).unwrap_or(false) {
+                    eprintln!("yoke: refused a Viewer's direct message that answers nothing");
+                    return Vec::new();
+                }
+                if let Err(e) = store.keep(&me, &m, crate::chat::now_ms()) {
                     eprintln!("yoke: keeping a direct message: {e}");
                     return Vec::new();
                 }
-                // Again on a replay, in case the first receipt was lost.
+                // Also for one already kept: the sender asks again when no receipt came.
                 let receipt = dm::Sealed::Receipt {
                     of: m.id,
                     from: me,

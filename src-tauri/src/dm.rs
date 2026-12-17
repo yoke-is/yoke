@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "dm";
-/// The longest message, in bytes: a chat line, not a file.
+/// The longest message, in characters: a chat line, not a file.
 pub const MAX_TEXT: usize = 8_000;
 pub const TOO_LONG: &str =
     "That message is too long to send directly; keep it under 8,000 characters";
@@ -22,6 +22,7 @@ pub const NOT_MEMBER: &str = "That person isn't let in to this project";
 pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
 pub const NOT_IN: &str = "Wait for the host to let you in first.";
+pub const NO_SUCH: &str = "That message isn't one you sent here";
 
 /// What a sealed `dm` frame carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +45,17 @@ pub struct Message {
     pub text: String,
     /// Milliseconds since the epoch, by the sender's clock.
     pub at: u64,
+    /// For a message from the other person: when this Mac took it in, by its own clock. What
+    /// orders a conversation and counts as unread, so a sender's clock can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub got: Option<u64>,
+}
+
+impl Message {
+    /// When this message happened, as this Mac counts it.
+    pub fn when(&self) -> u64 {
+        self.got.unwrap_or(self.at)
+    }
 }
 
 impl Sealed {
@@ -68,7 +80,7 @@ pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, Str
     if text.is_empty() {
         return Err(EMPTY.into());
     }
-    if text.len() > MAX_TEXT {
+    if text.chars().count() > MAX_TEXT {
         return Err(TOO_LONG.into());
     }
     if to.is_empty() || to == from {
@@ -80,6 +92,7 @@ pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, Str
         to: to.into(),
         text: text.into(),
         at,
+        got: None,
     })
 }
 
@@ -112,14 +125,19 @@ pub fn open(
     let (id, plain) = key
         .open(sender, KIND, room, body)
         .map_err(|e| e.to_string())?;
-    let s: Sealed =
+    let mut s: Sealed =
         serde_json::from_slice(&plain).map_err(|e| format!("not a direct message: {e}"))?;
+    if let Sealed::Message(m) = &mut s {
+        m.got = None;
+    }
     let (f, t) = s.ends();
     if f != from || t != me {
         return Err("a direct message that isn't from its sender to this person".into());
     }
     match &s {
-        Sealed::Message(m) if m.id != id || m.text.len() > MAX_TEXT => {
+        Sealed::Message(m)
+            if m.id != id || m.text.trim().is_empty() || m.text.chars().count() > MAX_TEXT =>
+        {
             Err("a direct message that doesn't match its seal".into())
         }
         _ => Ok(s),
@@ -202,17 +220,36 @@ impl Store {
         }
     }
 
-    /// Keeps `m`, unless it is already kept. True when it is new.
-    pub fn keep(&self, me: &str, m: &Message) -> io::Result<bool> {
+    /// Keeps `m`, unless it is already kept, stamping one from the other person with `now`.
+    /// True when it is new.
+    pub fn keep(&self, me: &str, m: &Message, now: u64) -> io::Result<bool> {
         let other = if m.from == me { &m.to } else { &m.from };
         let had = self
             .lines(other)?
             .iter()
             .any(|l| matches!(l, Line::Message(x) if x.id == m.id));
         if !had {
-            self.append(other, &Line::Message(m.clone()))?;
+            let mut m = m.clone();
+            m.got = (m.from != me).then_some(now);
+            self.append(other, &Line::Message(m))?;
         }
         Ok(!had)
+    }
+
+    /// This person's own message `id` to `other`, to send again.
+    pub fn sent(&self, me: &str, other: &str, id: &str) -> io::Result<Option<Message>> {
+        Ok(self.lines(other)?.into_iter().find_map(|l| match l {
+            Line::Message(m) if m.id == id && m.from == me => Some(m),
+            _ => None,
+        }))
+    }
+
+    /// Whether this person has written to `other`: what lets a Viewer's first message in.
+    pub fn wrote_to(&self, me: &str, other: &str) -> io::Result<bool> {
+        Ok(self
+            .lines(other)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if m.from == me)))
     }
 
     /// Notes that `other`'s app has this person's message `of`.
@@ -255,7 +292,7 @@ impl Store {
                 _ => None,
             })
             .collect();
-        out.sort_by_key(|s| s.message.at);
+        out.sort_by_key(|s| s.message.when());
         Ok(out)
     }
 
@@ -311,7 +348,7 @@ impl Store {
             let read = marks.get(other).copied().unwrap_or(0);
             let unread = shown
                 .iter()
-                .filter(|s| s.message.from == other && s.message.at > read)
+                .filter(|s| s.message.from == other && s.message.when() > read)
                 .count();
             if let Some(last) = shown.last().cloned() {
                 out.push(Conversation {
@@ -321,7 +358,7 @@ impl Store {
                 });
             }
         }
-        out.sort_by_key(|c| std::cmp::Reverse(c.last.message.at));
+        out.sort_by_key(|c| std::cmp::Reverse(c.last.message.when()));
         Ok(out)
     }
 }
@@ -372,8 +409,11 @@ mod tests {
         let d = tmp();
         let ada = Store::new(d.path(), "p1");
         let m = compose("ada", "bo", "hi", 5).unwrap();
-        assert!(ada.keep("ada", &m).unwrap());
-        assert!(!ada.keep("ada", &m).unwrap(), "a replay isn't kept twice");
+        assert!(ada.keep("ada", &m, 6).unwrap());
+        assert!(
+            !ada.keep("ada", &m, 6).unwrap(),
+            "a replay isn't kept twice"
+        );
         assert!(!ada.conversation("ada", "bo").unwrap()[0].delivered);
         ada.delivered("ada", "bo", &m.id).unwrap();
         ada.delivered("ada", "bo", &m.id).unwrap();
@@ -387,15 +427,54 @@ mod tests {
     }
 
     #[test]
+    fn this_macs_clock_orders_and_counts_what_the_other_person_sent() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        // A sender whose clock is far ahead can't pin itself on top or hide what follows.
+        let ahead = compose("ada", "bo", "from the future", u64::MAX / 2).unwrap();
+        bo.keep("bo", &ahead, 10).unwrap();
+        bo.mark_read("ada", 10).unwrap();
+        bo.keep("bo", &compose("ada", "bo", "later", 1).unwrap(), 20)
+            .unwrap();
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(
+            c.iter()
+                .map(|s| s.message.text.as_str())
+                .collect::<Vec<_>>(),
+            ["from the future", "later"]
+        );
+        assert_eq!(bo.conversations("bo").unwrap()[0].unread, 1);
+        // What a sender sealed as `got` is never taken.
+        let key = RoomKey::random();
+        let mut forged = compose("ada", "bo", "hi", 1).unwrap();
+        forged.got = Some(99);
+        let f = seal(&key, Sender::Guest, "r1", &Sealed::Message(forged));
+        match open(&key, Sender::Guest, "r1", "ada", "bo", &f.body.unwrap()) {
+            Ok(Sealed::Message(m)) => assert_eq!(m.got, None),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_length_limit_counts_characters_and_an_empty_one_is_refused_on_arrival() {
+        assert!(compose("a", "b", &"\u{1F600}".repeat(MAX_TEXT), 1).is_ok());
+        let key = RoomKey::random();
+        let mut empty = compose("a", "b", "x", 1).unwrap();
+        empty.text = " ".into();
+        let f = seal(&key, Sender::Guest, "r1", &Sealed::Message(empty));
+        assert!(open(&key, Sender::Guest, "r1", "a", "b", &f.body.unwrap()).is_err());
+    }
+
+    #[test]
     fn conversations_count_unread_until_read() {
         let d = tmp();
         let bo = Store::new(d.path(), "p1");
         assert!(bo.conversations("bo").unwrap().is_empty());
-        bo.keep("bo", &compose("ada", "bo", "one", 10).unwrap())
+        bo.keep("bo", &compose("ada", "bo", "one", 10).unwrap(), 10)
             .unwrap();
-        bo.keep("bo", &compose("ada", "bo", "two", 20).unwrap())
+        bo.keep("bo", &compose("ada", "bo", "two", 20).unwrap(), 20)
             .unwrap();
-        bo.keep("bo", &compose("bo", "cy", "mine", 30).unwrap())
+        bo.keep("bo", &compose("bo", "cy", "mine", 30).unwrap(), 30)
             .unwrap();
         let c = bo.conversations("bo").unwrap();
         assert_eq!(

@@ -1058,8 +1058,35 @@ impl GuestRoom {
         {
             return Err(dm::VIEWER_STARTS.into());
         }
-        let m = dm::compose(&self.j.member, to, text, now_ms())?;
-        store.keep(&self.j.member, &m).map_err(|e| e.to_string())?;
+        let now = now_ms();
+        let m = dm::compose(&self.j.member, to, text, now)?;
+        store
+            .keep(&self.j.member, &m, now)
+            .map_err(|e| e.to_string())?;
+        self.dm_out.push_back(dm::seal(
+            &self.key,
+            Sender::Guest,
+            &self.j.room,
+            &dm::Sealed::Message(m),
+        ));
+        Ok(())
+    }
+
+    /// This person's own message `id` to `to` again, for one not delivered.
+    pub fn queue_dm_again(&mut self, to: &str, id: &str) -> Result<(), String> {
+        use crate::dm;
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        self.let_in().map_err(|_| dm::NOT_IN.to_string())?;
+        if !self.connected || !self.dm_relay {
+            return Err(dm::NO_RELAY.into());
+        }
+        let m = self
+            .dms()
+            .sent(&self.j.member, to, id)
+            .map_err(|e| e.to_string())?
+            .ok_or(dm::NO_SUCH)?;
         self.dm_out.push_back(dm::seal(
             &self.key,
             Sender::Guest,
@@ -1086,13 +1113,18 @@ impl GuestRoom {
         let body = f.body.as_deref().unwrap_or("");
         let store = self.dms();
         let me = self.j.member.clone();
+        // Handled now, so a reconnect doesn't replay it: frames come in `seq` order.
+        if let Some(seq) = f.seq.filter(|&s| s > self.j.last_seq) {
+            self.j.last_seq = seq;
+            self.persist();
+        }
         match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
-                if let Err(e) = store.keep(&me, &m) {
+                if let Err(e) = store.keep(&me, &m, now_ms()) {
                     eprintln!("yoke: keeping a direct message: {e}");
                     return;
                 }
-                // Again on a replay, in case the first receipt was lost.
+                // Also for one already kept: the sender asks again when no receipt came.
                 let receipt = dm::Sealed::Receipt {
                     of: m.id,
                     from: me,
@@ -2159,6 +2191,13 @@ impl Guest {
     /// Send `text` directly to `to`, the host or another person let in to the joined project.
     pub fn dm_send(&self, id: &str, to: &str, text: &str) -> Result<(), String> {
         self.with(id, |r| r.queue_dm(to, text))??;
+        self.wake();
+        Ok(())
+    }
+
+    /// Send this person's message `message` to `to` again, for one not delivered.
+    pub fn dm_again(&self, id: &str, to: &str, message: &str) -> Result<(), String> {
+        self.with(id, |r| r.queue_dm_again(to, message))??;
         self.wake();
         Ok(())
     }
@@ -3246,7 +3285,7 @@ pub(crate) mod tests {
             (got[0].message.text.as_str(), got[0].message.from.as_str()),
             ("hi Sam", "host-1")
         );
-        assert_eq!(g.j.last_seq, 0, "a direct message isn't the host's thread");
+        assert_eq!(g.j.last_seq, 1, "handled, so a reconnect doesn't replay it");
 
         // The guest's app answers with a receipt; the host's copy then says delivered.
         assert!(!h.dms().conversation("host-1", "m1").unwrap()[0].delivered);
@@ -3311,6 +3350,64 @@ pub(crate) mod tests {
         }
         g.queue_dm("host-1", "an answer").unwrap();
         assert_eq!(dms_out(&mut g).len(), 2, "the receipt and the answer");
+    }
+
+    #[test]
+    fn a_message_lost_on_the_way_goes_again_and_is_kept_once() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        g.queue_dm("host-1", "are you there").unwrap();
+        assert_eq!(dms_out(&mut g).len(), 1, "then the socket dropped it");
+        let id = g.dms().conversation("m1", "host-1").unwrap()[0]
+            .message
+            .id
+            .clone();
+        assert_eq!(
+            g.queue_dm_again("host-1", "dm-nope"),
+            Err(crate::dm::NO_SUCH.into())
+        );
+        for _ in 0..2 {
+            g.queue_dm_again("host-1", &id).unwrap();
+            let mut receipts = Vec::new();
+            for f in relayed(dms_out(&mut g), "m1", &mut seq) {
+                receipts.extend(h.on_frame(f, &sous, &members));
+            }
+            // The host answers each time, so a lost receipt is made up for too.
+            assert_eq!(receipts.len(), 1);
+            for f in relayed(receipts, "host-1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+        }
+        assert_eq!(h.dms().conversation("host-1", "m1").unwrap().len(), 1);
+        let mine = g.dms().conversation("m1", "host-1").unwrap();
+        assert_eq!(mine.len(), 1);
+        assert!(mine[0].delivered);
+    }
+
+    #[test]
+    fn the_host_takes_a_viewers_direct_message_only_as_an_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g) = dm_pair(d.path(), RoomRole::Viewer);
+        let members = role(RoomRole::Viewer);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let first = |text: &str| {
+            let m = crate::dm::compose("m1", "host-1", text, 1).unwrap();
+            crate::dm::seal(&g.key, Sender::Guest, ROOM, &crate::dm::Sealed::Message(m))
+        };
+        // A Viewer's Yoke that skipped its own check: the host still drops it.
+        for f in relayed(vec![first("unasked")], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
+        h.dm("m1", "a question").unwrap();
+        for f in relayed(vec![first("an answer")], "m1", &mut seq) {
+            assert_eq!(h.on_frame(f, &sous, &members).len(), 1);
+        }
+        assert_eq!(h.dms().conversation("host-1", "m1").unwrap().len(), 2);
     }
 
     #[test]
