@@ -35,15 +35,21 @@ describe("personMentions", () => {
 });
 
 describe("personMentions with punctuated names", () => {
-  it("takes the first word as written, and no one-letter handle", () => {
-    expect(handles([{ name: "Sean O'Brien" }, { name: "O'Brien" }, { name: "J. Smith" }, { name: "J.R. Ewing" }])).toEqual([
+  it("takes the first name up to its first mark, and no one-letter handle", () => {
+    expect(handles([{ name: "Sean O'Brien" }, { name: "O'Brien" }, { name: "J.R. Ewing" }, { name: "Jean-Luc Picard" }])).toEqual([
       ["Sean", "Sean O'Brien"],
       ["Sean-O-Brien", "Sean O'Brien"],
       ["O-Brien", "O'Brien"],
-      ["J-Smith", "J. Smith"],
-      ["J-R", "J.R. Ewing"],
       ["J-R-Ewing", "J.R. Ewing"],
+      ["Jean", "Jean-Luc Picard"],
+      ["Jean-Luc-Picard", "Jean-Luc Picard"],
     ]);
+  });
+
+  it("gives a whole name to its owner over someone else's first name, in any order", () => {
+    const people = [{ name: "Bo Jones" }, { name: "Bo" }];
+    expect(handles(people)).toEqual([["Bo-Jones", "Bo Jones"], ["Bo", "Bo"]]);
+    expect(handles([...people].reverse())).toEqual([["Bo", "Bo"], ["Bo-Jones", "Bo Jones"]]);
   });
 });
 
