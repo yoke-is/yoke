@@ -31,6 +31,20 @@ it("closes with its x until the error changes, while local storage can't be writ
   }
 });
 
+it("stays closed across a reload until the error changes, from local storage", () => {
+  const e = { kind: "unreachable" as const, message: "can't reach box: timed out" };
+  try {
+    unreachableBanner(p, e)!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    // A reload forgets the window's memory; local storage still says it was closed.
+    resetClosedBanners();
+    expect(unreachableBanner(p, e), "still closed after a reload").toBeNull();
+    expect(unreachableBanner(p, { ...e, message: "can't reach box: connection refused" }), "a new error shows").not.toBeNull();
+  } finally {
+    resetClosedBanners();
+    localStorage.removeItem("yoke.dismissed-banners");
+  }
+});
+
 it("shows a closed notice again when the host is reached and then lost again", () => {
   const e = { kind: "unreachable" as const, message: "can't reach box: timed out" };
   try {
