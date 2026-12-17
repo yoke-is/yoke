@@ -123,6 +123,9 @@ describe("routes", () => {
     expect(routes("@AP and @all-agents", yoke, all, undefined, cooks).map((t) => ("label" in t ? t.label : t.kind))).toEqual(["AP", "AD", "Dragon"]);
     // @all-people reaches no agent: the message goes to the Concierge.
     expect(routes("@all-people lunch", yoke, all, undefined, cooks)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    // A person who answers to all keeps it: @all then reaches no agent, though @all-agents still does.
+    expect(routes("@all hi", yoke, all, undefined, cooks, ["all-agents"])).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("@all-agents hi", yoke, all, undefined, cooks, ["all-agents"]).map((t) => t.kind)).toEqual(["kitchen", "cook"]);
     // An agent named all keeps its name.
     expect(routes("@all hi", yoke, all, undefined, () => [{ name: "all", label: "All" }])).toEqual([{ kind: "cook", project: "Y", cook: "all", label: "All", body: "@all hi" }]);
   });
