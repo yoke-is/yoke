@@ -722,8 +722,9 @@ mod task_intake_tests {
         // A folder that can't be searched proves nothing about the files in it.
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&replies, fs::Permissions::from_mode(0o000)).unwrap();
-        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
+        let checked = archive_missing_held_replies(&rig.bridge, &|| true);
         fs::set_permissions(&replies, fs::Permissions::from_mode(0o755)).unwrap();
+        checked.unwrap();
         assert_eq!(active(), ["final", "offline", "other"]);
 
         // Without a replies folder there is no held file left to show.
