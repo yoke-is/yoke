@@ -187,7 +187,7 @@ function moveDismissed(key: string): boolean {
 }
 
 function moveActions(last: LastMove, key: string): HTMLElement {
-  const details = focusKeyed(h("a", { href: "#settings-usage-limits", class: "limit-move-details" }, "Details"), "limit-move-details");
+  const details = focusKeyed(h("a", { href: "#settings-usage-limits", class: "limit-move-details", "aria-label": "Usage limit details" }, "Details"), "limit-move-details");
   details.addEventListener("click", (event) => {
     event.preventDefault();
     setMode({ kind: "settings" });
