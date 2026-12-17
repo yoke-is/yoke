@@ -124,6 +124,20 @@ describe("text contrast", () => {
     expect(given.filter((value) => contrast(value, "var(--white)") < 4.5)).toEqual([]);
   });
 
+  // The amber mark is an icon or an 8px dot, so WCAG 1.4.11 asks 3:1 of it on every row
+  // surface it sits on (the agent row, its hover and selection, the app bar, a chat bubble).
+  it("the amber agent mark is at least 3:1 on the surfaces it sits on", () => {
+    const amber = /\.agent\.mark-amber \.kind[^{]*\{\s*color:\s*([^;]+);/.exec(css)?.[1].trim();
+    expect(amber).toBeTruthy();
+    const pill = /\.msg \.agent-pill\.mark-amber\s*\{\s*--agent-status:\s*([^;]+);/.exec(
+      readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8"),
+    )?.[1].trim();
+    expect(pill).toBe(amber);
+    for (const surface of ["var(--white)", "var(--side)", "var(--side-hover)", "var(--side-sel)", BUBBLE]) {
+      expect(contrast(amber!, surface), surface).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("amber is never a text colour: it is 1.8:1 on white", () => {
     expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);

@@ -1,5 +1,5 @@
-/* Status colours: the agent's mark and the project's initial carry them. */
-:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #a61b1b; --mention: #2f6fd6; --mention-text: #2358b0; }
+/* Status colours: the agent's mark and the project's initial carry them. --warn is dark enough for the mark (3:1 on --side-sel) and light enough for the square's ink letter (4.5:1). */
+:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #c06900; --bad: #a61b1b; --mention: #2f6fd6; --mention-text: #2358b0; }
 
 /* Agent rows: kind mark (status colour) · caret · name (click to rename) · ⋯ (Keep, Retire, instructions). Open, the task pill and the line or its live working line follow (click for the live view). No lines between rows. */
 .agent { grid-template-columns: 16px 1fr auto; position: relative; padding: 4px 0; border-bottom: none; border-radius: 6px; }
