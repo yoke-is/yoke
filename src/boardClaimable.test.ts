@@ -1,0 +1,75 @@
+// @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { afterEach, expect, it, vi } from "vitest";
+import { boardView, stopBoard } from "./board";
+import { NOT_CLAIMABLE, buildBoard, claimableNow, type Bead } from "./boardLogic";
+
+const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
+  id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [],
+  parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over,
+});
+const tasks = [
+  bead("free"),
+  bead("also-free", { labels: ["risk:low", "size:S"] }),
+  bead("claimed", { assignee: "wren" }),
+  bead("held", { status: "in_progress" }),
+  bead("very-high", { labels: ["risk:very-high"] }),
+  bead("retro", { labels: ["retro"] }),
+  bead("access", { labels: ["needs-access"] }),
+  bead("needs-you", { labels: ["needs-you"] }),
+  bead("blocked", { status: "blocked" }),
+  bead("waits", { dependencies: [{ issue_id: "waits", depends_on_id: "free", type: "blocks" }] as never }),
+  bead("epic", { issue_type: "epic" }),
+];
+const byId = new Map(tasks.map((b) => [b.id, b]));
+
+it("counts only what the claim command may take: open, unheld, unblocked tasks without a hold label", () => {
+  const backlog = buildBoard(tasks, null).columns.backlog.map((b) => b.id);
+  // Backlog still holds the claimed, held, very-high, retro and needs-access tasks...
+  expect(backlog).toEqual(expect.arrayContaining(["free", "also-free", "claimed", "held", "very-high", "retro", "access"]));
+  // ...while needs-you, blocked and waiting tasks sit in Blocked, and the epic in neither.
+  expect(backlog).not.toEqual(expect.arrayContaining(["needs-you"]));
+  expect(tasks.filter((b) => claimableNow(b, byId)).map((b) => b.id)).toEqual(["free", "also-free"]);
+});
+
+it("leaves out the same labels as the claim command", () => {
+  const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
+  const skips = /const PULL_SKIPS: &str = "([^"]+)";/.exec(rust)?.[1];
+  expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
+});
+
+it("counts a blank assignee as nobody, and a task whose blocker closed as free", () => {
+  const done = bead("done", { status: "closed" });
+  const waited = bead("waited", { dependencies: [{ issue_id: "waited", depends_on_id: "done", type: "blocks" }] as never });
+  const blank = bead("blank", { assignee: "  " });
+  const all = new Map([done, waited, blank].map((b) => [b.id, b]));
+  expect(claimableNow(waited, all)).toBe(true);
+  expect(claimableNow(blank, all)).toBe(true);
+});
+
+afterEach(() => { stopBoard(); document.body.replaceChildren(); });
+
+it("shows how many Backlog tasks an agent may claim now beside the Backlog count", async () => {
+  const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? tasks : null));
+  const el = boardView(project as never, call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
+  const lane = el.querySelector('[data-column="backlog"]')!;
+  expect(lane.querySelector("h3 span")?.textContent).toBe("7");
+  const claimable = lane.querySelector(".lane-claimable")!;
+  expect(claimable.textContent).toBe("2 claimable now");
+  expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");
+  expect(el.querySelectorAll(".lane-claimable")).toHaveLength(1);
+});
+
+it("says so when no Backlog task can be claimed", async () => {
+  const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
+  const held = [bead("claimed", { assignee: "wren" }), bead("very-high", { labels: ["risk:very-high"] })];
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? held : null));
+  const el = boardView(project as never, call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
+  expect(el.querySelector('[data-column="backlog"] h3 span')?.textContent).toBe("2");
+  expect(el.querySelector('[data-column="backlog"] .lane-claimable')?.textContent).toBe("0 claimable now");
+});
