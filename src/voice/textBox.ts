@@ -88,7 +88,10 @@ const clamp = (n: number, max: number) => Math.max(0, Math.min(Number.isFinite(n
 /** Typing within this long joins one step of Undo. */
 const UNDO_JOIN_MS = 1000;
 
-export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[] }): TextBox {
+/** A Mac's keys for Undo and Redo, or another system's. */
+const onMac = () => /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+export function textBox(opts: { label: string; className?: string; marks?: (words: string) => Run[]; mac?: boolean }): TextBox {
   const box = document.createElement("div") as unknown as TextBox;
   box.className = opts.className ?? "";
   box.setAttribute("role", "textbox");
@@ -155,20 +158,28 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     if (at.bottom > view.bottom) box.scrollTop += at.bottom - view.bottom + 6;
     else if (at.top < view.top) box.scrollTop -= view.top - at.top + 12;
   };
-  const syncSelection = () => {
-    if (!focused()) return;
+  /** Read the caret from the page; `leaving` reads it as focus goes, when the box no longer has it.
+   *  While an input method composes the page holds words the draft doesn't yet, so it waits. */
+  const syncSelection = (leaving = false) => {
+    if (composing || (!leaving && !focused())) return;
     const now = readSelection();
     if (now) sel = now;
   };
-  // Kept up to date while the box is focused, so a button pressed after a caret move (which
-  // takes focus first) still finds the caret where it was.
-  const followSelection = () => {
-    const now = readSelection();
-    if (now) sel = now;
+  // Followed while the box is focused, so a button pressed after a caret move (which takes focus
+  // first) still finds the caret where it was.
+  let following: AbortController | null = null;
+  const follow = () => {
+    following?.abort();
+    following = new AbortController();
+    document.addEventListener("selectionchange", () => {
+      if (!box.isConnected) following?.abort();
+      else syncSelection();
+    }, { signal: following.signal });
   };
 
+  // Drawing ends an input method's composition: code that sets the words wins, as for a textarea.
   const draw = () => {
-    if (composing) return;
+    composing = false;
     box.replaceChildren(...drawn(words));
     box.toggleAttribute("data-empty", words === "");
     showSelection();
@@ -313,16 +324,16 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     remember(false);
     changed("insertCompositionText");
   });
-  // A Mac's keys for Undo and Redo, or another system's; Control+Y on a Mac is yank, not Redo.
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform ?? "");
+  // Control+Y on a Mac is yank, not Redo.
+  const mac = opts.mac ?? onMac();
   box.addEventListener("keydown", (e) => {
     const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (!mod || e.altKey || e.isComposing) return;
     const key = e.key.toLowerCase();
-    const redo = key === "z" ? e.shiftKey : key === "y" && !mac && !e.shiftKey;
-    if (key !== "z" && !redo) return;
+    const isRedo = key === "z" ? e.shiftKey : key === "y" && !mac && !e.shiftKey;
+    if (key !== "z" && !isRedo) return;
     e.preventDefault();
-    if (redo) redoStep();
+    if (isRedo) redoStep();
     else undoStep();
   });
   // What is copied or cut is the words as typed, without the box's drawing.
@@ -339,11 +350,11 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   // A textarea keeps its selection while it isn't focused; so does the box.
   box.addEventListener("focus", () => {
     showSelection();
-    document.addEventListener("selectionchange", followSelection);
+    follow();
   });
   box.addEventListener("blur", () => {
-    followSelection();
-    document.removeEventListener("selectionchange", followSelection);
+    syncSelection(true);
+    following?.abort();
   });
 
   Object.defineProperties(box, {

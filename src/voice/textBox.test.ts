@@ -1,16 +1,14 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeAll, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { textBox, wordsOf, type Run } from "./textBox";
 
 const marks = (t: string): Run[] => t.split(/(`[^`]*`)/).filter(Boolean).map((text) => (text.startsWith("`") ? { text, mark: "code" } : { text }));
-const mount = () => {
-  const box = textBox({ label: "Message", className: "vc-text", marks });
+const mount = (mac = true) => {
+  const box = textBox({ label: "Message", className: "vc-text", marks, mac });
   document.body.append(box);
   return box;
 };
 afterEach(() => document.body.replaceChildren());
-// The box takes a Mac's keys for Undo and Redo; it reads the platform when it is made.
-beforeAll(() => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true }));
 
 it("answers as a textarea: value, selection kept while unfocused, and edits that move the caret", () => {
   const box = mount();
@@ -150,4 +148,42 @@ it("keeps the caret where it was when focus leaves the box", () => {
   expect([box.selectionStart, box.selectionEnd]).toEqual([5, 5]);
   box.setRangeText(",");
   expect(box.value).toBe("hello, world");
+});
+
+it("takes a Mac's keys for Undo and Redo on a Mac, and Control's elsewhere; Control+Y on a Mac stays yank", () => {
+  const press = (box: HTMLElement, key: string, mods: KeyboardEventInit) => {
+    const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods });
+    box.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  for (const mac of [true, false]) {
+    const box = mount(mac);
+    const mod = mac ? { metaKey: true } : { ctrlKey: true };
+    box.value = "one";
+    box.setRangeText(" two", 3, 3, "end");
+    expect(press(box, "z", mod)).toBe(true);
+    expect(box.value).toBe("one");
+    expect(press(box, "z", { ...mod, shiftKey: true })).toBe(true);
+    expect(box.value).toBe("one two");
+    press(box, "z", mod);
+    expect(press(box, "y", { ctrlKey: true })).toBe(!mac);
+    expect(box.value).toBe(mac ? "one" : "one two");
+    // The other system's keys do nothing here.
+    expect(press(box, "z", mac ? { ctrlKey: true } : { metaKey: true })).toBe(false);
+    box.remove();
+  }
+});
+
+it("lets code that sets the words end a composition, as it ends one in a textarea", () => {
+  const box = mount();
+  box.value = "draft";
+  box.focus();
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  box.firstChild!.textContent = "draftにほ";
+  expect(box.value).toBe("draftにほ");
+  box.value = "";
+  expect(box.value).toBe("");
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect(box.value).toBe("");
+  expect(box.hasAttribute("data-empty")).toBe(true);
 });
