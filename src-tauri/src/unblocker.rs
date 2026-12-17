@@ -326,7 +326,8 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let handoff = sweep && port.active() && port.handoff_allowed(p);
-    let assignable = handoff && port.can_assign_work(p)?;
+    // A failed read means work can't be handed out this time; the blocked tasks are still reviewed.
+    let assignable = handoff && port.can_assign_work(p).unwrap_or(false);
     let evidence = if sweep {
         // A sweep is also new when work can be handed out that couldn't before.
         let ready: Vec<&str> = if assignable {
@@ -684,6 +685,7 @@ mod tests {
         blocked: BTreeSet<String>,
         handoff: Cell<bool>,
         assignment_possible: Cell<bool>,
+        assignment_fails: Cell<bool>,
         assignment_checks: Cell<usize>,
         disable_on_reservation: Cell<bool>,
         sent: RefCell<Vec<(String, String)>>,
@@ -726,6 +728,9 @@ mod tests {
         }
         fn can_assign_work(&self, _: &Project) -> Result<bool> {
             self.assignment_checks.set(self.assignment_checks.get() + 1);
+            if self.assignment_fails.get() {
+                return Err(BridgeError::Failed("swarm status unavailable".into()));
+            }
             Ok(self.assignment_possible.get())
         }
         fn dispatch(&self, _: &Project, id: &str, text: &str) -> Result<()> {
@@ -790,6 +795,7 @@ mod tests {
             blocked: BTreeSet::new(),
             handoff: Cell::new(true),
             assignment_possible: Cell::new(false),
+            assignment_fails: Cell::new(false),
             assignment_checks: Cell::new(0),
             disable_on_reservation: Cell::new(false),
             sent: RefCell::default(),
@@ -854,6 +860,16 @@ mod tests {
         port.sweep.set(true);
         port.done.set(true);
         port
+    }
+    #[test]
+    fn a_failed_read_of_whether_work_can_be_handed_out_still_sends_the_blocked_review() {
+        let port = blocked_sweep();
+        port.assignment_fails.set(true);
+        let mut state = State::default();
+        step(&port, &mut state, &project(), 0).unwrap();
+        assert_eq!(port.sent.borrow().len(), 1);
+        let text = &port.sent.borrow()[0].1;
+        assert!(text.contains("\"id\":\"waiting\""));
     }
     #[test]
     fn unchanged_sweeps_back_off_to_a_bounded_recheck() {

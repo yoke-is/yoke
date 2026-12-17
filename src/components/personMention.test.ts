@@ -76,7 +76,7 @@ describe("@-mentioning the project's people", () => {
     await type("thanks @ma");
     expect(rows()).toEqual(["@marble Agent here", "@Mark Mark Smith, person here", "@Mary Person here"]);
     await type("thanks @");
-    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
+    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
     await type("@wr");
     expect(rows()).toEqual([]);
     await type("@an");
@@ -118,11 +118,33 @@ describe("@-mentioning the project's people", () => {
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
   });
 
+  it("offers and draws a person typed without their name's accents, or with them", async () => {
+    members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
+    try {
+      const { type, rows } = await composerOn();
+      await type("hi @lu");
+      expect(rows()).toEqual(["@Łukasz Łukasz Nowak, person here"]);
+      await type("hi @Zoë");
+      expect(rows()).toEqual(["@Zoe Zoë, person here"]);
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s2", at: 1, text: "@Lukasz and @Zoë", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("offers a guest the host and the room's other people, not themself", async () => {
     app.state.role = "guest";
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
     const { type, rows } = await composerOn();
     await type("hi @");
-    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
+    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
   });
 });

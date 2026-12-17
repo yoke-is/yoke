@@ -12,17 +12,18 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { peopleMentions } from "../people";
 import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
+import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
@@ -149,14 +150,22 @@ export function showAnswerInChat(item: InboxItem) {
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
-  const withPeople = (known: Mentionable[]) => [...known, ...peopleMentions(p, known.map((k) => k.handle))];
+  // Agents' names first, then people's, then the groups in whatever names are left.
+  const withPeople = (agents: Mentionable[]) => {
+    const people = peopleMentions(p, agents.map((k) => k.handle));
+    return [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
+  };
   if (by === "guest") return withPeople([...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
   return withPeople([...recipientMentions(p, joined ? [p] : ownProjects(), projectCooks), ...Object.keys(joined ? {} : chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }]);
 }
 
-// The viewer's own handles, as the chat marks them: none where an agent has the name.
-export const ownHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
+// The groups that send to every agent, unless a person has the name.
+agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reachesAgents(m.group)).map((m) => m.handle));
+
+// The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
+// @all-people mention every person, the viewer included.
+export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by. */
@@ -709,8 +718,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       if (!part) return [];
       if (i % 2) {
         const written = handles[Number(part)];
-        const person = roster.filter(isPersonMention).find((k) => k.handle.toLowerCase() === written.slice(1).toLowerCase());
-        return [person ? personMentionPill(person, written) : h("span", { class: "mention" }, written)];
+        const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+        const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
+        return [person ? personMentionPill(person, written) : h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
       }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));
@@ -827,6 +837,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
+  else if (t.handedOff && (wait === "working" || wait === "slow")) {
+    if (mine && roleIn(p.id) === "host") {
+      const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));
+      (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
+      f.append(h("div", { class: "working" }, cancel));
+    }
+  }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {

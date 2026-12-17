@@ -884,23 +884,27 @@ describe("sidebar", () => {
     expect(panel.querySelectorAll(".trash, .retire, .peek, .preview, button.name")).toHaveLength(0);
   });
 
-  it("removes a project from the trash can only after a confirmation", async () => {
-    click((await side()).querySelector(".trash"));
-    expect(app.removeProject).not.toHaveBeenCalled();
+  it("removes a project from the trash can only after a confirmation in a centered dialog", async () => {
     const el = await side();
-    const ask = el.querySelector(".ask-del")!;
+    const row = el.querySelector(".trash")!.parentElement!.innerHTML;
+    click(el.querySelector(".trash"));
+    expect(app.removeProject).not.toHaveBeenCalled();
+    expect(el.querySelector(".ask-del")).toBeNull();
+    expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
+    const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).toContain("Forget Yoke?");
     expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
     expect(ask.textContent).toContain("retries on launch or sign-in");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     expect(app.removeProject).toHaveBeenCalledWith(p);
+    expect(document.querySelector("dialog.confirm-dialog")).toBeNull();
   });
 
   it("doesn't show the preview warning for a project on another Mac", async () => {
     const project = { ...p, kitchen: { ...p.kitchen, host: "other-mac" } };
     app.state.projects = [project];
     click((await side()).querySelector(".trash"));
-    const ask = (await side()).querySelector(".ask-del")!;
+    const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).not.toContain("takes down");
     expect(app.removeProject).not.toHaveBeenCalled();
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);

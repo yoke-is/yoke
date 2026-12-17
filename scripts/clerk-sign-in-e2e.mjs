@@ -16,6 +16,7 @@
 //            the bare /sign-in can render while the real flow lands somewhere else.
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
+// YOKE_E2E_TEAM=<team name> (app): when the page asks a person in several teams which one, pick it.
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
@@ -219,9 +220,10 @@ export async function useTestingTokens(ctx, issuer, secret) {
   });
 }
 
-/** Fill in the relay's hosted page as a person would (email, code, names, Continue as, consent)
- *  until `finished()` or two minutes pass. Gives the steps it took. */
-export async function driveHostedPage(page, { relay, email, shot }, finished) {
+/** Fill in the relay's hosted page as a person would (email, code, names, team, Continue as, consent)
+ *  until `finished()` or two minutes pass. `team` names the team to pick when the page asks; without
+ *  it the page's own choice stays. Gives the steps it took. */
+export async function driveHostedPage(page, { relay, email, shot, team }, finished) {
   // Act once per form step: resubmitting gets the instance to answer 429.
   const done = new Set();
   const deadline = Date.now() + 120000;
@@ -252,6 +254,8 @@ export async function driveHostedPage(page, { relay, email, shot }, finished) {
       else if (await page.locator('input[name="code"]').count()) r = await step("code", () => page.locator('input[name="code"]').fill(TEST_CODE));
       else if (await page.locator('input[name="first_name"]').count())
         r = await step("names", async () => { await page.locator('input[name="first_name"]').fill("QA"); await page.locator('input[name="last_name"]').fill("Tester").catch(() => {}); });
+      else if (await page.locator('input[name="team"]').count())
+        r = await step("team", async () => { if (team) await page.getByLabel(team, { exact: true }).check(); });
       else if (/Continue as/.test(text)) r = await step("continue", async () => {});
       if (r === "stop") break;
       continue;
@@ -377,7 +381,7 @@ async function main([mode, ...rest]) {
     log("AUTHORIZE", `${issuer}/oauth/authorize (redirect_uri ${redirect})`);
     await page.goto(signInStart(mode, relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
 
-    await driveHostedPage(page, { relay, email, shot }, () => !!callback);
+    await driveHostedPage(page, { relay, email, shot, team: process.env.YOKE_E2E_TEAM }, () => !!callback);
     // After the callback the browser goes on to the relay's signed-in page, as it does for the app.
     if (callback?.code) await page.waitForURL(signedInPage(relay), { timeout: 30000 }).catch(() => {});
     await shot("final");

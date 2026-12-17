@@ -383,6 +383,9 @@ pub struct GuestView {
     pub outbox: Vec<Pending>,
     /// The host's own name and photo; `None` until they send them, as an older Yoke never does.
     pub host: Option<SharedHost>,
+    /// The host's member id, as the relay named it: whom a direct message to the host goes to.
+    /// `None` until the relay has said.
+    pub host_id: Option<String>,
 }
 
 pub struct GuestRoom {
@@ -1603,6 +1606,7 @@ impl GuestRoom {
                 .unwrap_or(0),
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
+            host_id: self.j.host.clone(),
         }
     }
 
@@ -3257,6 +3261,15 @@ pub(crate) mod tests {
         (h, g)
     }
 
+    #[test]
+    fn the_window_learns_the_host_member_id_to_write_to_once_the_relay_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        assert_eq!(g.view(Instant::now()).host_id, None);
+        g.hello(true, Some("host-1"), None);
+        assert_eq!(g.view(Instant::now()).host_id.as_deref(), Some("host-1"));
+    }
+
     /// What the guest's socket would send now that is a direct message or receipt.
     fn dms_out(g: &mut GuestRoom) -> Vec<Frame> {
         g.outgoing(&HashSet::new())
@@ -4075,6 +4088,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T0.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "Done.".into(),
         };
@@ -4326,6 +4340,7 @@ pub(crate) mod tests {
                 at: 0,
                 file: "f".into(),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: "before".into(),
             }]),
@@ -4563,6 +4578,7 @@ pub(crate) mod tests {
                 at: 0,
                 file: "f".into(),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: "secret".into(),
             }]),
@@ -4607,6 +4623,7 @@ pub(crate) mod tests {
                 at: now_ms(),
                 file: format!("{id}.md"),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: format!("pong: {text}"),
             });

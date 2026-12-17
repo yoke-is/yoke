@@ -156,6 +156,7 @@ mod tests {
                     seq: None,
                     is_final: true,
                     text: "Shipped.".into(),
+                    from: None,
                 },
                 Event::Posted {
                     id: "p1".into(),

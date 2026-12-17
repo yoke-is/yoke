@@ -481,6 +481,9 @@ pub struct SharingView {
 /// What a room needs from the app: the room project's sous and its state.
 pub trait Sous {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String>;
+    fn send_operations(&self, text: &str, author: &Author) -> Result<Event, String> {
+        self.send(text, None, author)
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -1250,7 +1253,7 @@ impl HostRoom {
                 },
             )];
         }
-        match self.deliver(&m, &held, sous) {
+        match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
             Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
         }
@@ -1954,7 +1957,7 @@ impl HostRoom {
                     cook: None,
                     ..h
                 };
-                match self.deliver(&m, &ticket, sous) {
+                match self.deliver(&m, &ticket, sous, true) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => (
                         vec![self.finish(member, id, Ack::Failed { error: e.clone() })],
@@ -2437,7 +2440,13 @@ impl HostRoom {
 
     /// Ticket a message as its member; the `Sent` ack, or why it failed. A Send to agents
     /// goes to the window to snapshot instead, and is acked when it answers.
-    fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Option<Frame>, String> {
+    fn deliver(
+        &mut self,
+        m: &Member,
+        h: &Held,
+        sous: &dyn Sous,
+        operations: bool,
+    ) -> Result<Option<Frame>, String> {
         // Held before the host made them a Viewer.
         if m.role == RoomRole::Viewer {
             return Err(VIEWER_ONLY.into());
@@ -2459,6 +2468,7 @@ impl HostRoom {
         let author = Author::guest(&m.id, &m.name);
         let sent = match &h.cook {
             Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
+            None if operations => sous.send_operations(&h.text, &author),
             None => sous.send(&h.text, h.context.as_deref(), &author),
         };
         match sent? {
@@ -2557,7 +2567,7 @@ impl HostRoom {
             self.room
                 .held
                 .retain(|x| !(x.member == h.member && x.id == h.id));
-            match self.deliver(&m, &h, sous) {
+            match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
@@ -3069,13 +3079,16 @@ impl AppSous<'_> {
         };
         let p = self.project().map_err(report_failure)?;
         let sent = match cook {
+            Some("sous") => self
+                .threads
+                .send_with(self.bridge, &p.id, &p, text, context, author),
             Some(cook) => {
                 self.threads
                     .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
             }
             None => self
                 .threads
-                .send_with(self.bridge, &p.id, &p, text, context, author),
+                .send_intake_with(self.bridge, &p.id, &p, text, context, author),
         };
         sent.map_err(|error| match error {
             crate::bridge::BridgeError::Refused(detail) => detail,
@@ -3087,6 +3100,9 @@ impl AppSous<'_> {
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
         self.send_in_room(None, text, context, author)
+    }
+    fn send_operations(&self, text: &str, author: &Author) -> Result<Event, String> {
+        self.send_in_room(Some("sous"), text, None, author)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -3139,6 +3155,9 @@ impl Sous for AppSous<'_> {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event, String> {
+        if cook == "sous" {
+            return Err("The project lead can't be asked by name here.".into());
+        }
         self.send_in_room(Some(cook), text, context, author)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
@@ -5590,6 +5609,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "é".repeat(200_000),
         };
@@ -5625,6 +5645,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "\"\n\u{1}".repeat(70_000),
         };
@@ -5962,17 +5983,25 @@ pub(crate) mod tests {
             at: 1,
             file: "T1.md".into(),
             seq: None,
+            from: Some("Fern".into()),
             is_final: true,
             text: "done".into(),
         });
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}, {"id": "b-2"}]);
+        let out = h.tick(&sous, true);
         assert_eq!(
-            h.tick(&sous, true)
-                .iter()
-                .map(|f| f.kind.as_str())
-                .collect::<Vec<_>>(),
+            out.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
             vec!["event", "beads"]
         );
+        let (_, plain) = h
+            .key
+            .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Event>(&plain).unwrap(),
+            Event::Reply { id, from: Some(helper), is_final: true, .. }
+                if id == "T1" && helper == "Fern"
+        ));
     }
 
     /// A room whose admitted guest Sam can see bead b-1.

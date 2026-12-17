@@ -143,6 +143,29 @@ pub struct AgentState {
     /// usual login, and from a kitchen too old to say.
     #[serde(default, rename(deserialize = "account"), skip_serializing)]
     pub kitchen_account: Option<String>,
+    /// Present only when Kitchen supports an in-place lead account cutover.
+    #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
+    pub(crate) lead_cutover: Option<LeadCutover>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct LeadCutover {
+    pub(crate) account: Option<String>,
+    pub(crate) moving: bool,
+}
+
+fn lead_cutover_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<LeadCutover>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+impl AgentState {
+    pub(crate) fn lead_cutover(&self) -> Option<&LeadCutover> {
+        self.lead_cutover
+            .as_ref()
+            .filter(|_| self.name == "sous" && self.role == "sous")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -194,7 +217,7 @@ impl Sent {
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
 /// Library item it names, from the Library of `thread`'s project. Messages from a room member
 /// go as written. Messages to another Mac also go as written because the files stay here.
-fn with_library(
+pub(crate) fn with_library(
     store: &Path,
     project: &Project,
     thread: &str,
@@ -212,6 +235,11 @@ fn with_library(
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
+/// The swarm has no agent by the name a ticket went to, for example one clocked out since.
+pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
+}
+
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
@@ -466,6 +494,41 @@ impl KitchenBridge {
 
     pub fn config(&self) -> Config {
         self.config.lock().unwrap().clone()
+    }
+
+    pub(crate) fn front_desk(&self, project: &Project) -> Option<String> {
+        self.config
+            .lock()
+            .unwrap()
+            .front_desks
+            .get(&project.id)
+            .cloned()
+    }
+
+    pub(crate) fn set_front_desk(&self, project: &Project, cook: Option<&str>) -> Result<()> {
+        if let Some(cook) = cook {
+            crate::agents::check_cook(cook)?;
+            if !self
+                .status(project)?
+                .agents
+                .iter()
+                .any(|a| a.name == cook && a.role != "sous")
+            {
+                return Err(BridgeError::Refused(
+                    "Choose an agent in this project's swarm other than the project lead.".into(),
+                ));
+            }
+        }
+        let mut current = self.config.lock().unwrap();
+        let mut next = current.clone();
+        if let Some(cook) = cook {
+            next.front_desks.insert(project.id.clone(), cook.into());
+        } else {
+            next.front_desks.remove(&project.id);
+        }
+        self.save_config(&next)?;
+        *current = next;
+        Ok(())
     }
 
     /// Guest mode on or off: while on, every tool lookup and run is refused.
@@ -1494,15 +1557,7 @@ impl KitchenBridge {
                 }
             })?;
         }
-        // Once kitchen ran, a failure or timeout may come after the supervisor queued the
-        // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.
-        let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
-            .map_err(|e| match e {
-                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
-                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
-                e => e,
-            })?;
+        let sent = self.queue_message(&k, agent, id, &body)?;
         if recovered {
             // Delivery already happened. A failed activity write must not invite a retry.
             if let Err(e) = crate::remote_recovery::note(
@@ -1517,9 +1572,49 @@ impl KitchenBridge {
                 ));
             }
         }
+        Ok(sent)
+    }
+
+    /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
+    pub(crate) fn send_desk_prompt(
+        &self,
+        project: &Project,
+        cook: &str,
+        id: &str,
+        body: &str,
+    ) -> Result<Sent> {
+        check_id(id)?;
+        crate::agents::check_cook(cook)?;
+        crate::remote_recovery::running(self)
+            .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+        let kitchen = self.kitchen_of(project)?;
+        crate::remote_recovery::running(self)
+            .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+        self.queue_message(&kitchen, cook, id, body)
+            .map_err(|error| match error {
+                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
+                other => other,
+            })
+    }
+
+    fn queue_message(
+        &self,
+        kitchen: &KitchenRef,
+        agent: &str,
+        id: &str,
+        body: &str,
+    ) -> Result<Sent> {
+        // After the command runs, a timeout or connection loss could hide a queued ticket.
+        let out = self
+            .kitchen_call(&kitchen.host, &kitchen.name, &["ticket", "--", agent, body])
+            .map_err(|e| match e {
+                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
+                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                e => e,
+            })?;
         Ok(Sent {
-            message_id: id.to_string(),
-            ticket: out.trim().to_string(),
+            message_id: id.into(),
+            ticket: out.trim().into(),
         })
     }
 
@@ -1661,18 +1756,32 @@ impl KitchenBridge {
         files: &[String],
         note: bool,
     ) -> Result<()> {
-        check_id(message_id)?;
+        self.ack_replies_for(project, message_id, note.then_some(message_id), files)
+    }
+
+    /// Archive files from one reply slot while citing the message they answer.
+    pub(crate) fn ack_replies_for(
+        &self,
+        project: &Project,
+        reply_id: &str,
+        original: Option<&str>,
+        files: &[String],
+    ) -> Result<()> {
+        check_id(reply_id)?;
+        let id = original.unwrap_or("");
+        if let Some(id) = original {
+            check_id(id)?;
+        }
         for f in files {
-            if parse_reply_name(message_id, f).is_none() {
+            if parse_reply_name(reply_id, f).is_none() {
                 return Err(BridgeError::Invalid(format!(
-                    "not a reply file for {message_id}: {f}"
+                    "not a reply file for {reply_id}: {f}"
                 )));
             }
         }
         if files.is_empty() {
             return Ok(());
         }
-        let id = if note { message_id } else { "" };
         let script = format!("set -- {} {}\n{ACK_SCRIPT}", sh_quote(id), sh_join(files));
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
@@ -2066,6 +2175,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         peers,
         plow: None,
         improving: me.improving,
+        helper_reply: None,
         share: None,
         library: None,
         jobs: None,
@@ -2280,7 +2390,11 @@ done
 const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; id=$1; shift
 mkdir -p "$d/shown" || exit 1
 for n; do
-  mv -f "$d/$n" "$d/shown/$n" || exit 1
+  if [ -e "$d/$n" ]; then
+    mv -f "$d/$n" "$d/shown/$n" || exit 1
+  elif [ ! -e "$d/shown/$n" ]; then
+    continue
+  fi
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
 "#;
@@ -2702,7 +2816,13 @@ fn parse_usage(
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"]
+            let account =
+                if a["name"] == "sous" && a["role"] == "sous" && a["lead_cutover"].is_object() {
+                    &a["lead_cutover"]["account"]
+                } else {
+                    &a["account"]
+                };
+            let account = account
                 .as_str()
                 .map(|name| saved.get(name).cloned().unwrap_or_else(|| name.into()));
             (account, a["rate_limits"].clone())
@@ -3654,6 +3774,7 @@ done
 # file's text is then the error it fails with. Tests use these rather than editing this script.
 if [ "$1" = ticket ]; then
   [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
+  [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
 case "$1" in
