@@ -513,6 +513,8 @@ input, select { font: inherit; color: inherit; }
 /* A person's mention carries their face, so it reads as a person and not an agent. */
 .person-mention { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
+button.person-mention { border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+button.person-mention:hover, button.person-mention:focus-visible { text-decoration: underline; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
@@ -1133,6 +1135,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-person:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .directory .dir-person h2 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 6px; }
 .directory .dir-person h2 .member-avatar { align-self: center; }
+.directory .dir-person-name { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.directory .dir-person-name:hover, .directory .dir-person-name:focus-visible { text-decoration: underline; }
+.person-page .ship-stats { margin-top: 24px; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
 .directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .directory .dir-roles strong { color: var(--ink); font-weight: 600; }

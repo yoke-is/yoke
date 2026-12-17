@@ -17,6 +17,7 @@ import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
 import { admittedOwner, guestHere } from "../role";
 import { browserGuest } from "../platform";
+import { shownPerson } from "./directoryView";
 
 /** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
  *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
@@ -79,13 +80,16 @@ export function toolbar(): HTMLElement {
 
 /** A top-level page shown with a breadcrumb instead of the project's bar: its name, and the project
  *  it shows when it shows one project's people, items or memories. */
-function pageName(): { page: string; project: Project | null } | null {
+function pageName(): { page: string; project: Project | null; person?: string } | null {
   const p = selectedProject() ?? null;
   switch (state.mode.kind) {
     case "settings": return { page: "Settings", project: null };
     case "add": return { page: "Add project", project: null };
     case "inbox": return { page: "Inbox", project: null };
-    case "people": return { page: "People", project: p };
+    case "people": {
+      const person = shownPerson();
+      return person === null ? { page: "People", project: p } : { page: "People", project: p, person };
+    }
   }
   if (!p) return null;
   if (state.view === "library") return { page: "Library", project: p };
@@ -96,7 +100,7 @@ function pageName(): { page: string; project: Project | null } | null {
 /** The bar of a top-level page: "Yoke › Page", or "Yoke › Project › Page" for a page about one
  *  project, whose Yoke goes back to the project's Chat or Board, then Here/Away and the emergency
  *  Stop on the right. */
-function crumbBar({ page, project }: { page: string; project: Project | null }, availability: HTMLElement | null): HTMLElement {
+function crumbBar({ page, project, person }: { page: string; project: Project | null; person?: string }, availability: HTMLElement | null): HTMLElement {
   const home = () => {
     if (state.mode.kind === "view") setView(lastBuildView());
     else setMode({ kind: "view" });
@@ -105,7 +109,9 @@ function crumbBar({ page, project }: { page: string; project: Project | null }, 
   const sep = () => h("span", { "aria-hidden": "true" }, " › ");
   return h("header", { class: "app-bar" }, h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" },
     back, sep(), project ? h("span", { class: "breadcrumb-project", title: project.name }, project.name) : null, project ? sep() : null,
-    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
+    // On a person's page, People goes back to everyone.
+    person === undefined ? null : button(page, () => setMode({ kind: "people" }), "breadcrumb-back"), person === undefined ? null : sep(),
+    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, person ?? page),
   ), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
 }
 
