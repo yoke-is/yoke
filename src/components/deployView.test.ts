@@ -170,7 +170,7 @@ it("shows the Concierge's note in the tab once it is written, without a Refresh,
  vi.useFakeTimers();
  try {
   const p = {...project,id:"note-arrives"};
-  const empty = {repository:"hooli/search",methods:[],instructions:null,warnings:[],needs_instructions:true};
+  const empty = {repository:"hooli/search",methods:[],instructions:null,warnings:["The deployment note could not be read.","GitHub releases could not be read."],needs_instructions:true};
   let written: string | null = null;
   vi.mocked(call).mockImplementation(async (cmd: string) => (cmd === "deploy_note_read" ? written : empty) as never);
   vi.mocked(sendMessage).mockResolvedValue(true);
@@ -186,6 +186,9 @@ it("shows the Concierge's note in the tab once it is written, without a Refresh,
   written = "Ships through the release workflow.";
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
   expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow.");
+  // The note's own warning from when the tab opened is no longer true; the others stand.
+  expect(deployView(p).textContent).not.toContain("The deployment note could not be read.");
+  expect(deployView(p).textContent).toContain("GitHub releases could not be read.");
   // The wait reads the note alone: GitHub discovery isn't run again for it.
   expect(inspects()).toBe(before);
   const reads = vi.mocked(call).mock.calls.length;
