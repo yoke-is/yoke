@@ -131,7 +131,9 @@ function watchNote(p: Project, state: Loaded) {
     void call<string | null>("deploy_note_read", { id: p.id }).then((note) => {
       if (!note || !state.value) return;
       clearInterval(state.watching);
-      state.value = { ...state.value, instructions: note, needs_instructions: false };
+      // A note that couldn't be read, or was too long, when the tab opened is there now.
+      const warnings = state.value.warnings.filter((w) => !w.startsWith("The deployment note "));
+      state.value = { ...state.value, instructions: note, needs_instructions: false, warnings };
       state.sent = false;
       render();
     }, () => {}).finally(() => (reading = false));

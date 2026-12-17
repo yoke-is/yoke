@@ -453,7 +453,7 @@ pub fn note(bridge: &KitchenBridge, project: &Project) -> Option<String> {
 fn read_note(bridge: &KitchenBridge, project: &Project) -> Result<String, String> {
     let cwd = sh_quote(&project.folder);
     // Never execute the note; keep it bounded and don't follow either symlink out of the project.
-    let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c 32769 .yoke/deploy.md; fi");
+    let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c {} .yoke/deploy.md; fi", NOTE_MAX + 1);
     bridge
         .run_script(&project.kitchen.host, &script)
         .and_then(|o| {
