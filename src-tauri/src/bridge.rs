@@ -1793,32 +1793,66 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Move every file still in each `(slot, message)` reply slot into `shown/`, with the note
-    /// naming the message it answers, for messages that have ended and won't be polled again.
-    /// The names moved.
-    pub(crate) fn sweep_replies(
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
         &self,
         project: &Project,
-        slots: &[(String, String)],
-    ) -> Result<Vec<String>> {
-        let mut args = Vec::new();
-        for (slot, message) in slots {
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
             check_id(slot)?;
-            check_id(message)?;
-            args.push(format!("{slot}:{message}"));
         }
-        if args.is_empty() {
+        if slots.is_empty() {
             return Ok(Vec::new());
         }
-        let script = format!("set -- {}\n{SWEEP_SCRIPT}", sh_join(&args));
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
-                "moving replies left behind: {}",
+                "listing replies: {}",
                 out.stderr.trim()
             )));
         }
-        Ok(out.stdout.lines().map(str::to_string).collect())
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
     }
 
     /// Finished files in the project's outbox on the sous's machine, by name.
@@ -2433,20 +2467,24 @@ done
 exit "$missing"
 "#;
 
-/// Each argument is `<slot>:<message id>`: every reply file in the slot moves to `shown/`, with
-/// a `<file>.msg` naming the message. Prints each name moved.
-const SWEEP_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
-[ -d "$d" ] || exit 0
-for pair; do
-  slot=${pair%%:*}; id=${pair#*:}
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
   for f in "$d/$slot".*.md "$d/$slot".md; do
-    [ -f "$f" ] || continue
-    n=${f##*/}
-    mkdir -p "$d/shown" || exit 1
-    mv -f "$f" "$d/shown/$n" || exit 1
-    printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
-    printf '%s\n' "$n"
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
   done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
 done
 "#;
 

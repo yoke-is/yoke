@@ -444,12 +444,13 @@ impl Threads {
         true
     }
 
-    /// Move the reply files still left in the slots of this thread's ended front-desk messages:
-    /// one a failed move after the answer left behind, or one the desk or a helper wrote after
-    /// the message ended, which would never be shown. Messages sent within the polling window
-    /// are checked, from their front-desk records and the thread's index, so the thread itself
-    /// isn't read again. Projects in `skip` (their Mac didn't answer this poll) wait for the next
-    /// sweep. The names moved.
+    /// Move the reply files still left in the slots of this thread's ended front-desk messages.
+    /// A file the thread recorded (a failed move after it was shown) goes to `shown/`; one it
+    /// never showed (written after the message ended) goes to `late/`, so it isn't filed as
+    /// shown. Messages sent within the polling window are checked, from their front-desk
+    /// records and the thread's index; the thread itself is read only when a file was left.
+    /// Older leftovers stay where they are. Projects in `skip` (their Mac didn't answer this
+    /// poll) wait for the next sweep. The files moved.
     pub(super) fn sweep_desk_replies(
         &self,
         b: &KitchenBridge,
@@ -504,13 +505,66 @@ impl Threads {
         }
         let mut moved = Vec::new();
         let mut failed = None;
+        let mut events = None;
         for (project, slots) in slots {
             // A project removed from Yoke has no Mac to look on.
             let Ok(project) = b.store().get_project(&project) else {
                 continue;
             };
-            match b.sweep_replies(&project, &slots) {
-                Ok(names) => moved.extend(names),
+            let names: Vec<String> = slots.iter().map(|(slot, _)| slot.clone()).collect();
+            let left = match b.left_replies(&project, &names) {
+                Ok(left) if left.is_empty() => continue,
+                Ok(left) => left,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
+            if events.is_none() {
+                events = Some(self.load(thread)?);
+            }
+            let recorded: HashSet<(&str, &str)> = events
+                .iter()
+                .flatten()
+                .filter_map(|event| match event {
+                    Event::Reply { id, file, .. } => Some((id.as_str(), file.as_str())),
+                    _ => None,
+                })
+                .collect();
+            let mut shown: HashMap<(String, String), Vec<String>> = HashMap::new();
+            let mut late = Vec::new();
+            for (slot, file) in left {
+                let Some((_, message)) = slots.iter().find(|(s, _)| *s == slot) else {
+                    continue;
+                };
+                if recorded.contains(&(message.as_str(), file.as_str())) {
+                    shown.entry((slot, message.clone())).or_default().push(file);
+                } else {
+                    late.push((slot, file, message.clone()));
+                }
+            }
+            for ((slot, message), files) in shown {
+                match b.ack_replies_for(&project, &slot, Some(&message), &files) {
+                    Ok(()) => {
+                        for file in files {
+                            eprintln!(
+                                "yoke: moved {file}, shown for msg-{message}, to replies/shown"
+                            );
+                            moved.push(file);
+                        }
+                    }
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            match b.set_aside_late_replies(&project, &late) {
+                Ok(()) => {
+                    for (_, file, message) in late {
+                        eprintln!("yoke: moved {file}, written after msg-{message} ended and never shown, to replies/late");
+                        moved.push(file);
+                    }
+                }
                 Err(e) => {
                     failed.get_or_insert(e);
                 }
@@ -676,22 +730,41 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert!(ended(&t.load(&p.id).unwrap(), &id));
 
-        // The move after the answer failed, and the desk answered late.
+        // The move after the answer failed, and the desk answered late, twice.
         fs::write(replies.join(&answer), &text).unwrap();
         let late = format!("{id}.md");
         fs::write(replies.join(&late), "Late desk answer.").unwrap();
+        let later = format!("{id}.3.md");
+        fs::write(replies.join(&later), "Another late note.").unwrap();
+        // Not while this project's Mac is skipped.
+        let skip = HashSet::from([p.id.clone()]);
+        assert!(t
+            .sweep_desk_replies(&r.bridge, &p.id, &skip)
+            .unwrap()
+            .is_empty());
+        assert!(replies.join(&late).exists());
         t.desk_swept.lock().unwrap().clear();
         t.poll(&r.bridge, &p.id).unwrap();
 
-        for file in [&answer, &late] {
+        // What was shown is filed as shown; what never was is set aside as late.
+        assert!(!replies.join(&answer).exists(), "{answer} left in replies/");
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{answer}.msg"))).unwrap(),
+            format!("msg-{id}\n")
+        );
+        for file in [&late, &later] {
             assert!(!replies.join(file).exists(), "{file} left in replies/");
+            assert!(
+                !replies.join("shown").join(file).exists(),
+                "{file} filed as shown"
+            );
             assert_eq!(
-                fs::read_to_string(replies.join("shown").join(format!("{file}.msg"))).unwrap(),
+                fs::read_to_string(replies.join("late").join(format!("{file}.msg"))).unwrap(),
                 format!("msg-{id}\n")
             );
         }
         assert_eq!(
-            fs::read_to_string(replies.join("shown").join(&late)).unwrap(),
+            fs::read_to_string(replies.join("late").join(&late)).unwrap(),
             "Late desk answer."
         );
         let events = t.load(&p.id).unwrap();
