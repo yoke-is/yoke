@@ -529,8 +529,10 @@ export const isQuiet = (text: string) => { const markers = leadingMarkers(text).
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
-const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
-  .split(/\r?\n/).some(line => line.trim() === marker);
+/** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
+const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+  .split(/\r?\n/).map(line => line.trim());
+const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
 /** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
 function leadingMarkers(text: string): { markers: string[]; rest: string } {
@@ -605,15 +607,6 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
 }
 
-/** The agent message `id` went to, or CONCIERGE. */
-function sentTo(events: ChatEvent[], id: string): string {
-  for (const e of events) {
-    if (e.id === id && e.type === "sent") return e.cook ?? CONCIERGE;
-    if (e.id === id && e.type === "agent_chat") return e.to.name;
-  }
-  return CONCIERGE;
-}
-
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
  * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
@@ -621,12 +614,19 @@ function sentTo(events: ChatEvent[], id: string): string {
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
- * up, or the viewer writes to its agent again.
+ * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
+  const resolved = new Set<string>();
+  const recipients = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
+    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
+  }
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -639,15 +639,48 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
-    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
-    if (open && "text" in e && needsAnswer(e.text) && !moot()) asks.push(e);
+    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
+    const asker = finalWordBy(recipients, e);
+    const asked = "text" in e && needsAnswer(e.text);
+    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${e.id}`))) asks.push(e);
+    if (asker !== undefined && "text" in e) {
+      for (const line of markerLines(e.text)) {
+        const id = RESOLVED.exec(line)?.[1];
+        if (id) resolved.add(`${asker}\0${id}`);
+      }
+    }
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
 }
 
-/** Stands for the project's Concierge in askersWaiting and sentTo. */
+/** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
+ *  still in the thread, so its agent is known), a post or a bot's reply, or an agent's line in agent
+ *  chat (to the same recipient). `recipients` maps each message id to the agent it went to. Yoke's
+ *  own notes, progress notes and room conversation are no one's. */
+function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): string | undefined {
+  if (!("text" in e) || isRoomConversation(e.text)) return undefined;
+  if (e.type === "reply") {
+    const agent = recipients.get(e.id);
+    return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
+  }
+  if (e.type === "posted") return `agent|${CONCIERGE}`;
+  if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
+  if (e.type === "agent_chat") {
+    const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
+    return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
+  }
+  return undefined;
+}
+
+/** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
+const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
+
+/** The name Yoke's own notes in agent chat go by. */
+const YOKE = "Yoke";
+
+/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
 export const CONCIERGE = "";
 
 /**

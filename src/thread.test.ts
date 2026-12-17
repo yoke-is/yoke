@@ -708,6 +708,37 @@ describe("messages that wait on the person's answer", () => {
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
   });
+
+  it("drops a question only once the agent that asked it marks it resolved", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nSorted it myself.`;
+    // A routine post doesn't close the Concierge's earlier question; its resolved marker does.
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, "Merged it; nothing needed.")], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, done("o1"))], HOST, new Set())).toBe(0);
+    // It closes only the question it names, and only when written before the question is reread.
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask), post("o3", 3, done("o1"))], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([post("o0", 0, done("o1")), post("o1", 1, ask)], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([post("o1", 1, `${ask}\n<!-- yoke:resolved msg-o1 -->`)], HOST, new Set())).toBe(1);
+    // One message can settle several; a quiet one can too; a marker quoted in code or prose can't.
+    const both = `<!-- yoke:quiet -->\n<!-- yoke:resolved msg-o1 -->\n<!-- yoke:resolved msg-o2 -->`;
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask), post("o3", 3, both)], HOST, new Set())).toBe(0);
+    for (const quoted of ["`<!-- yoke:resolved msg-o1 -->`", "```\n<!-- yoke:resolved msg-o1 -->\n```", "Add <!-- yoke:resolved msg-o1 --> to close it."]) {
+      expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, quoted)], HOST, new Set())).toBe(1);
+    }
+    // An answer's agent marks its own question; another agent's marker doesn't answer for it.
+    expect(waitingOnYou([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))], HOST, new Set())).toBe(0);
+    const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    expect(waitingOnYou([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, done("c"))], HOST, new Set())).toBe(1);
+    const agent = (id: string, from: string, at: number, text: string): Extract<ChatEvent, { type: "agent_chat" }> => ({ type: "agent_chat", id, at, from: { name: from, project: "p" }, to: { name: "you", project: "p" }, text });
+    expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AD", 2, done("a1"))], HOST, new Set(["AD"]))).toBe(0);
+    expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AP", 2, done("a1"))], HOST, new Set(["AD", "AP"]))).toBe(1);
+    // A bot marks its own; Yoke's notes and progress notes are no one's word.
+    const bot = (id: string, at: number, text: string): ChatEvent => ({ type: "bot", id, at, alias: "grok", role: "bot", from: "Grok", text });
+    expect(waitingOnYou([bot("b1", 1, ask), bot("b2", 2, done("b1"))], HOST, new Set())).toBe(0);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"), false)], HOST, new Set())).toBe(1);
+    const yoke = (id: string, at: number, text: string): ChatEvent => ({ ...agent(id, "Yoke", at, text), to: { name: "AD", project: "p" } });
+    expect(waitingOnYou([yoke("y1", 1, ask), yoke("y2", 2, done("y1"))], HOST, new Set())).toBe(1);
+  });
 });
 
 describe("takePolled", () => {
