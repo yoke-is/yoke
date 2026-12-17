@@ -302,6 +302,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_move",
     "room_owned",
     "room_view",
     "session_connect",
@@ -5199,6 +5200,12 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// Move project `id`'s room from Yoke's test server to this app's relay, keeping its members.
+#[tauri::command]
+async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
+    on_rooms(r, move |r| r.move_room(&id)).await
+}
+
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
@@ -5309,7 +5316,9 @@ async fn item_share_create(
         }
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
-                item_share_snapshots::message_snapshot(&target, title, text)?
+                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
+                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
+                snapshot
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
@@ -6915,6 +6924,7 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_move,
             item_share_get,
             item_share_members_apart,
             item_share_create,

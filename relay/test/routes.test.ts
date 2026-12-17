@@ -147,7 +147,7 @@ describe("shared item page routing", () => {
       worker.fetch(new Request(`${origin}/s/auth/${id}/token`), { ...configured, WEB_JOIN_RELAY }).then((page) => page.text());
     const production = await token(origin);
     expect(production).toContain('<nav aria-label="Open in Yoke"></nav>');
-    expect(production).toContain("postMessage({ token })");
+    expect(production).toContain("postMessage({ token, name: user?.fullName || user?.firstName || user?.username || '' })");
     expect(production).toContain("function itemDestinations(");
     expect(production).toContain('const webApp = "https://app.yoke.is";');
     expect(production).not.toContain("Signed in. Return to the shared item tab.");

@@ -51,6 +51,8 @@ pub struct Snapshot {
     /// into the link; the link keeps the table, so a refresh draws a later mention of a name on it.
     #[serde(skip)]
     pub who: Vec<Mention>,
+    #[serde(flatten)]
+    pub more: More,
 }
 
 /// What the link's page reads, sealed.
@@ -62,6 +64,56 @@ struct Plain<'a> {
     text: &'a str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mentions: Vec<Mention>,
+    #[serde(flatten)]
+    more: &'a More,
+}
+
+/// What the shared page needs to draw an item as its panel in the app. A snapshot with a
+/// `status` carries the description alone in `text`; one without has the status in its words.
+#[derive(Default, Serialize)]
+pub struct More {
+    /// The project's name, for the page's banner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The Board column the app shows it in: backlog, blocked, in_progress or done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// A task's epic, by id; its mark is in `refs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// An epic's tasks, by id, at most as many as fit `refs`; their marks are in `refs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
+    /// How many of an epic's tasks are in each Board column, all of them: past the cap on
+    /// `refs`, `children` holds only some.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_counts: std::collections::BTreeMap<&'static str, usize>,
+    /// The pill of each task or epic the item names or holds: never its title or words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<Ref>,
+}
+
+#[derive(Clone, Serialize, PartialEq, Debug)]
+pub struct Ref {
+    pub id: String,
+    pub epic: bool,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -516,6 +568,7 @@ fn snapshot_bytes(
         title: &snapshot.title,
         text: &snapshot.text,
         mentions: mentioned(&snapshot.text, who),
+        more: &snapshot.more,
     };
     let bytes = serde_json::to_vec(&plain).map_err(|_| "Yoke couldn't prepare this item.")?;
     if bytes.len() > MAX_PLAIN {
@@ -625,6 +678,7 @@ mod tests {
                 title: "Selected item".into(),
                 text: text.into(),
                 who: Vec::new(),
+                more: Default::default(),
             },
         )
     }
