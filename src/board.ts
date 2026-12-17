@@ -191,7 +191,7 @@ class Board {
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
-  /** The latest comment-time read failed; the next poll asks again. */
+  /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
   private commentsFailed = false;
   private commentsOwed = false;
   /** In-progress tasks the stale filter hides now. */
@@ -1336,7 +1336,8 @@ class Board {
     if (this.stopped || gen !== this.generation) return;
     if (!got !== this.commentsFailed) {
       this.commentsFailed = !got;
-      if (this.readingAges()) this.render();
+      // A read that answers renders below; only a failed first read needs drawing here.
+      if (!got && this.readingAges()) this.render();
     }
     if (got) {
       const first = this.readingAges();
