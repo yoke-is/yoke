@@ -354,9 +354,12 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
-/// One change bd recorded to a bead's status, priority or assignee, with who made it, for the
-/// task's audit log. bd writes these as `field_change` lines in its `interactions.jsonl`;
-/// it records no line for a label change.
+/// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it,
+/// with who made it, for the task's audit log. bd writes status, priority and assignee changes
+/// as `field_change` lines in its `interactions.jsonl`; label changes and claims only as audit
+/// events, which `bd history --events` reads (bd 1.3 and later). A label change has `field`
+/// `label` and the label taken off in `before`, the one put on in `after`; a claim has `field`
+/// `claim` and who claimed it in `after`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldChange {
     pub at: String,
@@ -412,16 +415,109 @@ pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<V
         &argv,
         READ_TIMEOUT,
     )?;
-    match out.code {
-        Some(0) => Ok(parse_field_changes(&out.stdout, id)),
+    let mut changes = match out.code {
+        Some(0) => parse_field_changes(&out.stdout, id),
         // No line names it, or bd hasn't written the file yet.
-        Some(1) => Ok(Vec::new()),
-        Some(2) if out.stderr.contains("No such file") => Ok(Vec::new()),
-        _ => Err(BridgeError::Failed(format!(
-            "reading the tracker's changes: {}",
-            first_line(out.stderr.trim())
-        ))),
+        Some(1) => Vec::new(),
+        Some(2) if out.stderr.contains("No such file") => Vec::new(),
+        _ => {
+            return Err(BridgeError::Failed(format!(
+                "reading the tracker's changes: {}",
+                first_line(out.stderr.trim())
+            )))
+        }
+    };
+    changes.extend(label_and_claim_events(b, project, id)?);
+    Ok(changes)
+}
+
+/// Each label change and claim of `id` bd recorded as an audit event, oldest first. A bd too
+/// old to read them (before 1.3, which refuses `--events`) has none to show; that answer is
+/// kept per host and folder until Yoke restarts, so polling an open task doesn't ask again.
+fn label_and_claim_events(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+) -> Result<Vec<FieldChange>> {
+    static TOO_OLD: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let too_old = TOO_OLD.get_or_init(Default::default);
+    if too_old
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key)
+    {
+        return Ok(Vec::new());
     }
+    match bd_read(b, project, &["history", id, "--events", "--json"]) {
+        Ok(out) => Ok(parse_label_and_claim_events(&parse_array(
+            "bd history --events",
+            &out,
+        )?)),
+        Err(e) if refuses_events(&e) => {
+            too_old
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key);
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether bd's answer to `history --events` says it has no such flag (bd 1.2 prints
+/// `Error: unknown flag: --events`), not that the read failed.
+fn refuses_events(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Failed(m) if m.contains("unknown flag"))
+}
+
+/// The label changes and claims among bd's audit events. Status, priority and assignee events
+/// are left out: `interactions.jsonl` has those, with a closing reason.
+fn parse_label_and_claim_events(events: &[serde_json::Value]) -> Vec<FieldChange> {
+    let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    events
+        .iter()
+        .filter_map(|e| {
+            let comment = e["comment"].as_str().unwrap_or_default();
+            let (field, before, after) = match e["event_type"].as_str()? {
+                "label_added" => (
+                    "label",
+                    None,
+                    Some(comment.strip_prefix("Added label: ")?.to_string()),
+                ),
+                "label_removed" => (
+                    "label",
+                    Some(comment.strip_prefix("Removed label: ")?.to_string()),
+                    None,
+                ),
+                "label_renamed" => (
+                    "label",
+                    Some(text(&e["old_value"])?),
+                    Some(text(&e["new_value"])?),
+                ),
+                // Who it was claimed for is who claimed it; bd also writes it in `new_value`.
+                "claimed" => {
+                    let new: serde_json::Value = e["new_value"]
+                        .as_str()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_default();
+                    let by = text(&new["assignee"]).or_else(|| text(&e["actor"]))?;
+                    ("claim", None, Some(by))
+                }
+                _ => return None,
+            };
+            Some(FieldChange {
+                at: e["created_at"].as_str()?.to_string(),
+                by: e["actor"].as_str().unwrap_or_default().to_string(),
+                field: field.to_string(),
+                before,
+                after,
+                reason: None,
+            })
+        })
+        .collect()
 }
 
 /// The tracker's folder from `bd where --json`: the object on the first line starting with `{`.
@@ -1792,6 +1888,81 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn label_changes_and_claims_come_from_bds_audit_events() {
+        // As `bd history ID --events --json` prints them (bd 1.3 and later).
+        let events: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+  {"id":"e1","issue_id":"yoke-a","event_type":"created","actor":"jasper","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e2","issue_id":"yoke-a","event_type":"label_added","actor":"jasper","comment":"Added label: size:S","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e3","issue_id":"yoke-a","event_type":"claimed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"title\":\"private\"}","new_value":"{\"assignee\":\"otter\",\"status\":\"in_progress\"}","created_at":"2026-12-17T14:31:20-08:00"},
+  {"id":"e4","issue_id":"yoke-a","event_type":"status_changed","actor":"otter","new_value":"{\"status\":\"blocked\"}","created_at":"2026-12-17T14:40:00-08:00"},
+  {"id":"e5","issue_id":"yoke-a","event_type":"label_removed","actor":"yoke-pump","comment":"Removed label: size:S","created_at":"2026-12-17T15:00:00-08:00"},
+  {"id":"e6","issue_id":"yoke-a","event_type":"label_renamed","actor":"robin","old_value":"size:M","new_value":"size:L","comment":"Renamed label: 'size:M' to 'size:L'","created_at":"2026-12-17T15:05:00-08:00"},
+  {"id":"e7","issue_id":"yoke-a","event_type":"label_added","actor":"x","comment":"something else","created_at":"2026-12-17T15:06:00-08:00"}
+]"#,
+        )
+        .unwrap();
+        let change =
+            |at: &str, by: &str, field: &str, before: Option<&str>, after: Option<&str>| {
+                FieldChange {
+                    at: at.into(),
+                    by: by.into(),
+                    field: field.into(),
+                    before: before.map(Into::into),
+                    after: after.map(Into::into),
+                    reason: None,
+                }
+            };
+        assert_eq!(
+            parse_label_and_claim_events(&events),
+            vec![
+                change(
+                    "2026-12-17T14:23:26-08:00",
+                    "jasper",
+                    "label",
+                    None,
+                    Some("size:S")
+                ),
+                change(
+                    "2026-12-17T14:31:20-08:00",
+                    "otter",
+                    "claim",
+                    None,
+                    Some("otter")
+                ),
+                change(
+                    "2026-12-17T15:00:00-08:00",
+                    "yoke-pump",
+                    "label",
+                    Some("size:S"),
+                    None
+                ),
+                change(
+                    "2026-12-17T15:05:00-08:00",
+                    "robin",
+                    "label",
+                    Some("size:M"),
+                    Some("size:L")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bd_without_audit_events_is_told_apart_from_a_failed_read() {
+        // bd 1.2.2's answer, as `bd_read` words it.
+        assert!(refuses_events(&BridgeError::Failed(
+            "bd history: Error: unknown flag: --events".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Failed(
+            "bd history: Error: database is locked".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Timeout(
+            "unknown flag".into()
+        )));
     }
 
     #[test]

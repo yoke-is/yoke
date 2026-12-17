@@ -451,8 +451,13 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl. */
-const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [];
+/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl,
+ *  and each label change and claim, as `bd history --events` reads them. The mock agent claimed
+ *  its task and asked for a person an hour ago, with its own bd calls. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 65 * 60_000).toISOString(), by: "mock", field: "claim", before: null, after: "mock" },
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 60 * 60_000).toISOString(), by: "mock", field: "label", before: null, after: "needs-you" },
+];
 const logField = (bead: string, field: string, before: unknown, after: unknown) => {
   const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
   if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
@@ -1813,7 +1818,11 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
-        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+        const labels = (b.labels ?? []) as string[];
+        if (w.status !== "blocked" && labels.includes("needs-you")) {
+          logField(a.bead, "label", "needs-you", null);
+          b.labels = labels.filter((label) => label !== "needs-you");
+        }
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {
