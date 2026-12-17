@@ -132,17 +132,20 @@ try {
           // The layout under test is CSS alone, so a long person's name is written straight in.
           const long = 'Maximiliana Featherstonehaugh-Abernathy of the Very Long Surname';
           const current = bar.querySelector('.page-breadcrumb button[aria-current="page"]');
-          if (go.mode?.person) Object.assign(current, { textContent: long, title: long });
+          // The app's own tooltip: each crumb's title is its whole label, read before the text is swapped.
+          const titled = [...bar.querySelectorAll('.page-breadcrumb button')].every((b) => b.title === b.textContent);
+          if (go.mode?.person) current.textContent = long;
           const stop = bar.querySelector('.stop-act').getBoundingClientRect();
           const crumbs = [...bar.querySelectorAll('.page-breadcrumb button')];
-          // Only the project's name, and a long person's, may be cut: never a section's word.
-          const cut = crumbs.filter((b) => ['Deploy', 'Shipped', 'People'].includes(b.textContent) && b.scrollWidth > b.clientWidth).map((b) => b.textContent);
-          const longCut = !go.mode?.person || (current.scrollWidth > current.clientWidth && current.title === long);
+          // Only the project's name, and a long person's, may be cut: never a crumb between them.
+          const cut = crumbs.filter((b) => !b.classList.contains('crumb-lead') && b !== current && b.scrollWidth > b.clientWidth).map((b) => b.textContent);
+          if (!go.mode?.person && current.scrollWidth > current.clientWidth) cut.push(current.textContent);
+          const longCut = !go.mode?.person || current.scrollWidth > current.clientWidth;
           const lead = bar.querySelector('.crumb-lead').getBoundingClientRect().width;
-          return { stopIn: stop.right <= innerWidth && stop.width > 0, overflow: bar.scrollWidth > bar.clientWidth, cut, leadShows: lead >= 30, longCut };
+          return { stopIn: stop.right <= innerWidth && stop.width > 0, overflow: bar.scrollWidth > bar.clientWidth, cut, leadShows: lead >= 30, longCut, titled };
         }, go);
         await page.screenshot({ path: join(output, `host-${screen.replace(' ', '-')}.png`), clip: { x: 0, y: 0, width: 760, height: 60 } });
-        results.push({ role, screen, expected: 'fits', seen: fit.stopIn && !fit.overflow && fit.cut.length === 0 && fit.leadShows && fit.longCut ? 'fits' : JSON.stringify(fit) });
+        results.push({ role, screen, expected: 'fits', seen: fit.stopIn && !fit.overflow && fit.cut.length === 0 && fit.leadShows && fit.longCut && fit.titled ? 'fits' : JSON.stringify(fit) });
       }
     }
     await page.close();
