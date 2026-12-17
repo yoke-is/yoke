@@ -25,7 +25,9 @@ export function handsCount(): number {
 /** The tasks in `project` that an unhandled checklist item already stands for, so the Inbox lists
  *  and counts each of them once, with its steps. */
 export function handsTaskIds(project: string): Set<string> {
-  return new Set(pending().filter(i => i.project === project && i.source.startsWith("task/")).map(i => i.source.split("/").at(-1)!));
+  // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
+  const prefix = `task/${project}/`;
+  return new Set(pending().filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
 }
 
 export async function refreshHands(force = false) {
