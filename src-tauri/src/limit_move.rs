@@ -391,6 +391,9 @@ pub struct MoveState {
 pub struct HandoffFailure {
     pub at: i64,
     pub detail: String,
+    /// Which agent the failure is about, so the banner can name it as the person knows it.
+    pub project: String,
+    pub cook: String,
 }
 
 /// An agent of [`held_agents`].
@@ -489,14 +492,13 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
         })
         .ok_or_else(|| {
             failed(&format!(
-                "{} isn't on \"{}\" any more",
-                last.name_after(),
+                "the agent isn't on \"{}\" any more",
                 last.to_label
             ))
         })?;
     let mine = matches!((&cook.owner, &me), (Some(o), Some(me)) if same_person(o, me));
     if !mine {
-        return Err(failed(&format!("{} isn't your agent", last.name_after())));
+        return Err(failed("the agent isn't yours"));
     }
     let back = Move {
         project: last.project.clone(),
@@ -695,9 +697,9 @@ fn rehire(
     let name = free_name(&m.cook, &h.names()?);
     let before: BTreeSet<_> = before.iter().map(|t| t.id.as_str()).collect();
     let stays = |why: String| {
+        let why = without_names(&why, &[(&name, "the new agent"), (&m.cook, "the agent")]);
         failed(&format!(
-            "{} {} \"{}\": its replacement couldn't start ({why})",
-            m.cook,
+            "the agent {} \"{}\": the new agent couldn't start ({why})",
             stays(m),
             m.from_label
         ))
@@ -712,15 +714,14 @@ fn rehire(
     h.prepare_handoff(m, &name, pending)?;
     h.retire(&m.cook).map_err(|_| {
         BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}{name} is ready but Yoke couldn't confirm that {} stopped. Check both agents before sending their tickets again.",
-            m.cook
+            "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
         ))
     })?;
     let tasks = h.transfer_tasks(&m.cook, &name).map_err(|error| {
         eprintln!("yoke: couldn't confirm task handover from {} to {name}: {error}", m.cook);
         BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}{} was retired. Yoke couldn't confirm that its tasks moved to {name}. Check the Board and {name}'s queue before resending tickets.{}",
-            m.cook, pending_detail(pending)
+            "{HANDOFF_PROBLEM}The old agent was retired. Yoke couldn't confirm that its tasks moved to the new agent. Check the Board and the new agent's queue before resending tickets.{}",
+            pending_detail(pending)
         ))
     })?;
     let tickets: Vec<_> = h
@@ -728,8 +729,8 @@ fn rehire(
         .or_else(|_| h.interrupted(&m.cook))
         .map_err(|_| {
             BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}{} was retired. Check its interrupted tickets in the swarm's history before sending them to {name}.{}",
-                m.cook, pending_detail(pending)
+                "{HANDOFF_PROBLEM}The old agent was retired. Check its interrupted tickets in the swarm's history before sending them to the new agent.{}",
+                pending_detail(pending)
             ))
         })?
         .into_iter()
@@ -737,8 +738,8 @@ fn rehire(
         .collect();
     if !pending.is_empty() && tickets.is_empty() {
         return Err(BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from {}. Check which tickets finished before sending work to {name}.{}",
-            m.cook, pending_detail(pending)
+            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from the old agent. Check which tickets finished before sending work to the new agent.{}",
+            pending_detail(pending)
         )));
     }
     let mut handoff = m.clone();
@@ -758,8 +759,7 @@ fn rehire(
         }
         h.hand_off(&name, &brief, None).map_err(|_| {
             BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}{} was retired. Check {name}'s queue and the interrupted work before resending any tickets.",
-                m.cook
+                "{HANDOFF_PROBLEM}The old agent was retired. Check the new agent's queue and the interrupted work before resending any tickets."
             ))
         })?;
     }
@@ -782,10 +782,47 @@ fn rehire(
             if matches!(&error, BridgeError::Failed(message) if message.starts_with(HANDOFF_PROBLEM)) {
                 return error;
             }
-            BridgeError::Failed(format!("{HANDOFF_PROBLEM}{} was retired. Check {name}'s queue before resending interrupted ticket {} or any later tickets from the swarm's history.", m.cook, ticket.id))
+            BridgeError::Failed(format!("{HANDOFF_PROBLEM}The old agent was retired. Check the new agent's queue before resending interrupted ticket {} or any later tickets from the swarm's history.", ticket.id))
         })?;
     }
     Ok(name)
+}
+
+/// `text` with each kitchen name in `names` that stands as a word of its own replaced by its plain
+/// words, so a reason quoted from the kitchen doesn't show the banner a name the person never gave.
+/// A path or host that contains the name (`/projects/web`, `web.local`) stays whole. Matching is
+/// exact-case on purpose: agent names are often ordinary words, and the kitchen echoes a name as
+/// it was given.
+fn without_names(text: &str, names: &[(&str, &str)]) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(word) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
+        let token = &rest[..end];
+        // A sentence's full stop isn't part of the name it follows.
+        let bare = token.trim_end_matches('.');
+        match names.iter().find(|(n, _)| *n == bare) {
+            Some((_, plain)) => {
+                out.push_str(plain);
+                out.push_str(&token[bare.len()..]);
+            }
+            None => out.push_str(token),
+        }
+        rest = &rest[token.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the banner says about a handover that has started but not finished.
+fn handover_detail(pending: &[String]) -> String {
+    format!(
+        "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.{}",
+        pending_detail(pending)
+    )
 }
 
 fn pending_detail(pending: &[String]) -> String {
@@ -839,19 +876,154 @@ fn cooks_of(project: &str, st: KitchenStatus) -> impl Iterator<Item = Cook> + '_
     st.agents
         .into_iter()
         .filter(|a| a.role != "sous")
-        .map(|a| Cook {
-            project: project.to_string(),
-            running: matches!(a.state.as_str(), "idle" | "busy"),
-            name: a.name,
-            backend: a.backend,
-            account: a.account,
-            paused: a.paused,
-            active: a.active,
-            owner: a.owner.map(|o| Who {
-                name: o.name,
-                user_id: o.user_id,
-            }),
+        .map(|a| cook_of(project, a))
+}
+
+fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
+    Cook {
+        project: project.to_string(),
+        running: matches!(a.state.as_str(), "idle" | "busy"),
+        name: a.name,
+        backend: a.backend,
+        account: a.account,
+        paused: a.paused,
+        active: a.active,
+        owner: a.owner.map(|o| Who {
+            name: o.name,
+            user_id: o.user_id,
+        }),
+    }
+}
+
+/// How a move would treat one agent, or why it stays where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanHow {
+    /// The swarm runtime switches its account and the same conversation continues.
+    InPlace,
+    /// A replacement starts on the new account and takes over its tickets.
+    Replaced,
+    /// A failed move or a Move back: the watcher leaves it until the person presses Move paused
+    /// agents once it has paused on its limit.
+    Held,
+    Concierge,
+    Codex,
+    NotYours,
+    /// It runs on an account Yoke hasn't saved, so Yoke can't read how full it is.
+    Unsaved,
+    /// Neither running nor paused on a limit.
+    NotRunning,
+}
+
+/// One agent in [`move_plan`]: where it runs, and [`PlanHow`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Planned {
+    pub project: String,
+    pub cook: String,
+    /// The account it runs on, as Settings → Accounts names it by id.
+    pub account: String,
+    pub how: PlanHow,
+}
+
+/// An agent as [`classify`] needs it: the planner's view plus what only the plan asks.
+pub struct PlanInput {
+    pub cook: Cook,
+    pub concierge: bool,
+    /// Idle with no ticket and nothing queued.
+    pub idle: bool,
+    /// Its kitchen has `kitchen move`.
+    pub in_place: bool,
+}
+
+/// What [`move_next`] would do with each agent, by the same rules: the Concierge, Codex agents,
+/// someone else's agents and agents on an account Yoke hasn't saved never move; a held agent
+/// waits for the person. A movable agent switches in place when its kitchen can and it is
+/// paused or idle, and is otherwise replaced, as [`Live::apply`] does. With `proactive` off a
+/// running agent moves only once it pauses on its limit, so it too switches in place.
+pub fn classify(
+    agents: &[PlanInput],
+    saved: &BTreeSet<String>,
+    me: Option<&Who>,
+    held: &BTreeSet<(String, String)>,
+    proactive: bool,
+) -> Vec<Planned> {
+    agents
+        .iter()
+        .map(|p| {
+            let c = &p.cook;
+            let backend = c.backend.as_deref().unwrap_or("claude");
+            let account = c
+                .account
+                .clone()
+                .unwrap_or_else(|| accounts::default_id(backend));
+            let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
+            let how = if p.concierge {
+                PlanHow::Concierge
+            } else if backend != "claude" {
+                PlanHow::Codex
+            } else if !me.is_some_and(|me| c.owner.as_ref().is_some_and(|o| same_person(o, me))) {
+                PlanHow::NotYours
+            } else if !saved.contains(&account) {
+                PlanHow::Unsaved
+            } else if !c.running && !limit_paused {
+                PlanHow::NotRunning
+            } else if held.contains(&(c.project.clone(), c.name.clone())) {
+                PlanHow::Held
+            } else if p.in_place && (limit_paused || p.idle || !proactive) {
+                PlanHow::InPlace
+            } else {
+                PlanHow::Replaced
+            };
+            Planned {
+                project: c.project.clone(),
+                cook: c.name.clone(),
+                account,
+                how,
+            }
         })
+        .collect()
+}
+
+/// [`classify`] for this Mac's projects, read now.
+pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
+    let store = b.store();
+    let mut agents = Vec::new();
+    for p in store
+        .load_projects()?
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.is_local())
+    {
+        let Ok(mut st) = b.status(p) else {
+            continue;
+        };
+        crate::hired_on::stamp(store, p, &mut st)?;
+        crate::owners::stamp(store, &p.id, &mut st, || None)?;
+        let in_place = b
+            .kitchen_of(p)
+            .is_ok_and(|k| has_kitchen_move(b, &k.host, &k.name));
+        for a in st.agents {
+            let concierge = a.role == "sous";
+            let idle = a.state == "idle" && a.active.is_none() && a.queued == Some(0);
+            agents.push(PlanInput {
+                cook: cook_of(&p.id, a),
+                concierge,
+                idle,
+                in_place,
+            });
+        }
+    }
+    let saved = accounts::list(store, &b.cook_usage())?
+        .into_iter()
+        .map(|a| a.account.id)
+        .collect();
+    Ok(classify(
+        &agents,
+        &saved,
+        crate::owners::current(b).as_ref(),
+        &held_agents(store)?,
+        b.config().switch_at().is_some(),
+    ))
 }
 
 /// Moves agents through the kitchens and records on this Mac.
@@ -1051,11 +1223,8 @@ impl Hands for LiveHands<'_> {
         interrupted_tickets(&full, name)
     }
 
-    fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()> {
-        let detail = format!(
-            "Check the handover from {} to {replacement}. Compare its interrupted tickets with {replacement}'s queue before sending them again.{}",
-            m.cook, pending_detail(pending)
-        );
+    fn prepare_handoff(&self, m: &Move, _replacement: &str, pending: &[String]) -> Result<()> {
+        let detail = handover_detail(pending);
         log_move_detail(
             self.b.store(),
             m,
@@ -1106,7 +1275,7 @@ impl Hands for LiveHands<'_> {
             };
             let unlinked = || {
                 BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}Ticket {original} was queued to {name}, but Yoke couldn't save its new Chat reference. Check {name}'s queue before sending any remaining tickets."
+                "{HANDOFF_PROBLEM}Ticket {original} was queued to the new agent, but Yoke couldn't save its new Chat reference. Check the new agent's queue before sending any remaining tickets."
             ))
             };
             let ticket = sent.ticket_id().ok_or_else(&unlinked)?;
@@ -1274,6 +1443,104 @@ mod tests {
     }
 
     const SPEND: &str = "rate_limit: You've hit your monthly spend limit";
+
+    #[test]
+    fn the_plan_says_how_each_agent_would_move_or_why_it_stays() {
+        let input = |cook: Cook, concierge, idle, in_place| PlanInput {
+            cook,
+            concierge,
+            idle,
+            in_place,
+        };
+        let other = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        let codex = Cook {
+            backend: Some("codex".into()),
+            ..cook("cx", None, None, Some(me()))
+        };
+        let stopped = Cook {
+            running: false,
+            ..cook("gone", None, None, Some(me()))
+        };
+        let agents = [
+            input(cook("lead", None, None, Some(me())), true, false, true),
+            input(codex, false, false, true),
+            input(cook("theirs", None, None, Some(other)), false, false, true),
+            input(cook("nobody", None, None, None), false, false, true),
+            input(
+                cook("stray", Some("unsaved"), None, Some(me())),
+                false,
+                false,
+                true,
+            ),
+            input(cook("back", None, None, Some(me())), false, false, true),
+            input(stopped, false, false, true),
+            input(
+                cook("paused", None, Some(SPEND), Some(me())),
+                false,
+                false,
+                true,
+            ),
+            input(cook("calm", None, None, Some(me())), false, true, true),
+            input(cook("busy", None, None, Some(me())), false, false, true),
+            input(
+                cook("old", None, Some(SPEND), Some(me())),
+                false,
+                false,
+                false,
+            ),
+        ];
+        let saved = ["claude-default".to_string(), "w".to_string()].into();
+        let held = [("p".to_string(), "back".to_string())].into();
+        let plan = classify(&agents, &saved, Some(&me()), &held, true);
+        let got: Vec<_> = plan.iter().map(|p| (p.cook.as_str(), p.how)).collect();
+        use PlanHow::*;
+        assert_eq!(
+            got,
+            [
+                ("lead", Concierge),
+                ("cx", Codex),
+                ("theirs", NotYours),
+                ("nobody", NotYours),
+                ("stray", Unsaved),
+                ("back", Held),
+                ("gone", NotRunning),
+                ("paused", InPlace),
+                ("calm", InPlace),
+                // A busy agent is replaced even where the runtime can switch in place.
+                ("busy", Replaced),
+                ("old", Replaced),
+            ]
+        );
+        assert_eq!(plan[1].account, "codex-default");
+        assert_eq!(plan[4].account, "unsaved");
+        // With proactive moves off, a running agent moves only once it pauses on its limit, so it
+        // switches in place where the swarm can; where it can't, it is still replaced.
+        let named = |names: &[&str]| -> Vec<PlanInput> {
+            agents
+                .iter()
+                .filter(|a| names.contains(&a.cook.name.as_str()))
+                .map(|a| PlanInput {
+                    cook: a.cook.clone(),
+                    ..*a
+                })
+                .collect()
+        };
+        // Neither the watcher nor the button moves an agent that isn't running, held or not.
+        let gone_held = [("p".to_string(), "gone".to_string())].into();
+        assert_eq!(
+            classify(&named(&["gone"]), &saved, Some(&me()), &gone_held, true)[0].how,
+            NotRunning
+        );
+        let off = classify(&named(&["busy", "old"]), &saved, Some(&me()), &held, false);
+        let got: Vec<_> = off.iter().map(|p| (p.cook.as_str(), p.how)).collect();
+        assert_eq!(got, [("busy", InPlace), ("old", Replaced)]);
+        assert!(classify(&agents[7..8], &saved, None, &held, true)
+            .iter()
+            .all(|p| p.how == NotYours));
+    }
 
     #[test]
     fn only_limit_errors_count_as_limit_pauses() {
@@ -2170,7 +2437,7 @@ mod tests {
             panic!("expected a handover error");
         };
         let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
-        assert!(detail.contains("eng-moved") && detail.contains("t1"));
+        assert!(detail.contains("the new agent") && detail.contains("t1"));
         assert!(h.tickets.borrow().is_empty());
     }
 
@@ -2204,7 +2471,7 @@ mod tests {
             ]
         );
         let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
-        assert!(detail.contains("eng-moved") && detail.contains("ticket t1"));
+        assert!(detail.contains("the new agent") && detail.contains("ticket t1"));
 
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
@@ -2213,7 +2480,7 @@ mod tests {
             &m,
             HANDOFF_PENDING,
             NOW,
-            Some("Check the handover to eng-moved."),
+            Some("Check the handover to the new agent."),
         )
         .unwrap();
         assert_eq!(last_move(&store).unwrap(), None);
@@ -2227,7 +2494,7 @@ mod tests {
                 "last": null,
                 "held": [{"project": "p", "cook": "eng"}],
                 "switch_at": 0,
-                "failures": [{"at": NOW, "detail": detail}]
+                "failures": [{"at": NOW, "detail": detail, "project": "p", "cook": "eng"}]
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
@@ -2271,6 +2538,120 @@ mod tests {
     }
 
     #[test]
+    fn move_and_handover_problems_never_name_an_agent_by_its_kitchen_name() {
+        let names_a_cook = |text: &str| {
+            text.split(|c: char| !(c.is_alphanumeric() || c == '-'))
+                .any(|w| w == "eng" || w == "qa" || w.starts_with("eng-moved"))
+        };
+        let err = |r: Result<String>| r.unwrap_err().to_string();
+        let guest = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        let mut gone = eng_to_work();
+        gone.cook = "qa".into();
+        let interrupted = r#"{
+            "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+            "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]
+        }"#;
+        let unrecognized = r#"{
+            "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+            "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
+        }"#;
+        let texts = [
+            err(rehire(
+                &hands(Ok(Some(
+                    "eng-moved is already used or reserved here: choose another name.".into(),
+                ))),
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &hands(Err("kitchen: eng could not be cloned".into())),
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            move_back(&moved(Some(guest), false), &eng_to_work())
+                .unwrap_err()
+                .to_string(),
+            move_back(&moved(Some(me()), false), &gone)
+                .unwrap_err()
+                .to_string(),
+            err(rehire(
+                &hands(Err("kitchen refused".into())),
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &FakeHands {
+                    retire_fails: true,
+                    ..hands(Ok(None))
+                },
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &FakeHands {
+                    after: unrecognized,
+                    ..hands(Ok(None))
+                },
+                &eng_to_work(),
+                &[],
+                &["t1".into()],
+            )),
+            err(rehire(
+                &FakeHands {
+                    handoff_fails: true,
+                    ..hands(Ok(None))
+                },
+                &eng_to_work(),
+                &[],
+                &[],
+            )),
+            err(rehire(
+                &FakeHands {
+                    handoff_fails: true,
+                    after: interrupted,
+                    ..hands(Ok(None))
+                },
+                &eng_to_work(),
+                &[],
+                &["t1".into()],
+            )),
+        ];
+        for text in &texts {
+            assert!(text.contains("Yoke couldn't move the agent: "), "{text}");
+            assert!(!names_a_cook(text), "{text}");
+        }
+        let detail = handover_detail(&["t1".into()]);
+        assert!(detail.contains("t1") && !names_a_cook(&detail), "{detail}");
+    }
+
+    #[test]
+    fn kitchen_names_in_a_quoted_reason_become_plain_words_only_as_whole_words() {
+        let names = [("app-moved", "the new agent"), ("app", "the agent")];
+        assert_eq!(
+            without_names("app-moved is taken; app's application at app- end", &names),
+            "the new agent is taken; the agent's application at app- end"
+        );
+        assert_eq!(without_names("", &names), "");
+        // Only the two agents' own names, as written: ordinary words in a refusal stay.
+        let refusal = "Claude Code isn't signed in on App's Mac.";
+        assert_eq!(without_names(refusal, &names), refusal);
+        // A folder or host named after the agent is left whole; the name ending a sentence is not.
+        let folder = "There's no folder /Users/x/projects/app on app.local: ask app.";
+        assert_eq!(
+            without_names(folder, &names),
+            "There's no folder /Users/x/projects/app on app.local: ask the agent."
+        );
+        assert_eq!(without_names("-- -", &names), "-- -");
+    }
+
+    #[test]
     fn a_failed_hire_leaves_the_old_agent_where_it_is() {
         for says in [
             Ok(Some("Work isn't signed in any more".to_string())),
@@ -2280,7 +2661,7 @@ mod tests {
             let e = rehire(&h, &eng_to_work(), &[], &[])
                 .unwrap_err()
                 .to_string();
-            assert!(e.contains("eng stays paused"), "{e}");
+            assert!(e.contains("the agent stays paused"), "{e}");
             assert_eq!(*h.steps.borrow(), ["hire eng-moved"]);
         }
     }

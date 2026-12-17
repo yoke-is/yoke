@@ -1,7 +1,8 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
-import { tellArci } from "./arciTell";
+import { noteTaskNews, tellArci } from "./arciTell";
+import { beadsRead } from "./beadsReads";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -145,6 +146,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   loadingBeads.add(projectId);
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
+    const read = beadsRead();
     const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
     const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
     if (!beads) throw new Error("The task list came back without its tasks.");
@@ -152,7 +154,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // The Board opens from this list instead of waiting on bd again (a guest's is the host's).
     const where = isGuestIn(projectId) ? undefined : state.projects.find((p) => p.id === projectId);
     if (where) keepList(where, beads);
-    const changed = noteBeads(projectId, beads);
+    const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render(SOON);
@@ -179,11 +181,15 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
-export function noteBeads(projectId: string, beads: Bead[]): boolean {
+export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()): boolean {
+  // A list whose read started before the newest one taken is older than it: it tells nothing.
+  if (read < (newestRead.get(projectId) ?? 0)) return false;
+  newestRead.set(projectId, read);
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
+  noteTaskNews(projectId, beads);
   if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
@@ -244,6 +250,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
 
 /** The list each project's facts were last taken from. */
 const noted = new Map<string, Bead[]>();
+/** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */
+const newestRead = new Map<string, number>();
 
 /** Drop the counts the project's status light reads; true if there were any. */
 function forgetLightFacts(projectId: string): boolean {
@@ -334,7 +342,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     if (saysSomething(body)) return sendTo(p, t.project, text, context, t.cook, false, sketches);
   }
   chat.sendError.delete(p.id);
-  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agent in the toolbar.`);
+  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
   else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
@@ -448,6 +456,19 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
   noteThread(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id));
   render();
   return saved;
+}
+
+/** Put the viewer's `emoji` on the message at reply source `target`, or take it back (`on` false).
+ *  Only recorded in the thread: no one is sent anything. Null when saved, else why not. */
+export async function react(p: Project, target: string, emoji: string, on: boolean): Promise<string | null> {
+  try {
+    const e = await call<ChatEvent>("chat_react", { id: p.id, target, emoji, on });
+    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    render();
+    return null;
+  } catch (err) {
+    return `Couldn't save your reaction: ${(err as UiError).message}`;
+  }
 }
 
 /** Send to a Plow-chat bot and record the exchange in `p`'s thread as it happens. */
@@ -665,12 +686,35 @@ export function replaceThread(id: string, events: ChatEvent[]) {
 
 /** Drop a project's thread once this Mac has left it: joined again, it is read afresh. */
 export function forgetThread(id: string) {
-  for (const m of [chat.threads, savedCopies, held, roomCounted]) m.delete(id);
+  for (const m of [chat.threads, savedCopies, held, roomCounted, reviewStatus]) m.delete(id);
+}
+
+/** Forget held review status for projects no longer in Yoke. */
+export function dropReviewStatus(keep: Set<string>) {
+  for (const id of [...reviewStatus.keys()]) if (!keep.has(id)) reviewStatus.delete(id);
 }
 
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
  *  sends the thread's cursor and gets back only the lines recorded after it. */
-const reviewStatus = new Map<string, string>();
+/** What the backend's errors start with when replies are held for reply review. */
+export const REVIEW_PREFIX = "Reply review:";
+/** Per project, and per poll that reported it (each clears only its own): the first reason its
+ *  messages are held for review, and how many messages that poll held. */
+const reviewStatus = new Map<string, Map<string, { why: string; count: number }>>();
+
+/** One line saying which projects have messages held for review, apart from other notices; none
+ *  for projects no longer in Yoke. */
+export function reviewNotice(): string | null {
+  const names = new Map(state.projects.map((p) => [p.id, p.name || "this project"]));
+  const held = [...reviewStatus].filter(([id, by]) => names.has(id) && by.size);
+  if (!held.length) return null;
+  const [id, by] = held[0]!;
+  const why = [...by.values()][0]!.why;
+  const count = Math.max(...[...by.values()].map((s) => s.count));
+  const where = count > 1 ? `${names.get(id)}, ${count} messages` : names.get(id);
+  const more = held.length - 1;
+  return `${why} (${where})${more ? `, and ${more} more ${more === 1 ? "project" : "projects"}` : ""}`;
+}
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
@@ -686,12 +730,12 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     else chat.activityError.delete(id);
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
-    const beforeNotice = state.notice;
-    const review = errors.find(([, why]) => why.startsWith("Reply review:"));
-    if (review || cmd === "chat_outbox") {
-      if (review) reviewStatus.set(id, review[1]); else reviewStatus.delete(id);
-      if (!state.notice || state.notice.startsWith("Reply review:")) state.notice = reviewStatus.values().next().value ?? "";
-    }
+    const beforeReview = reviewNotice();
+    const reviews = errors.filter(([, why]) => why.startsWith(REVIEW_PREFIX));
+    const by = reviewStatus.get(id) ?? new Map<string, { why: string; count: number }>();
+    if (reviews.length) by.set(cmd, { why: reviews[0]![1], count: reviews.length });
+    else by.delete(cmd);
+    if (by.size) reviewStatus.set(id, by); else reviewStatus.delete(id);
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
@@ -699,13 +743,13 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (took.held) held.set(id, took.held);
     else held.delete(id);
     const events = took.copy;
-    let errorsChanged = beforeNotice !== state.notice || activityChanged;
+    let errorsChanged = beforeReview !== reviewNotice() || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
-      const replyErrors = errors.filter(([, why]) => !why.startsWith("Reply review:"));
+      const replyErrors = errors.filter(([, why]) => !why.startsWith(REVIEW_PREFIX));
       for (const [m, why] of replyErrors) chat.pollError.set(m, why);
       errorsChanged ||= before !== JSON.stringify(replyErrors);
     }
@@ -745,7 +789,13 @@ export function inWindow(t: Turn): boolean {
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
-    for (const id of chat.threads.keys()) if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+    const before = reviewNotice();
+    for (const id of chat.threads.keys()) {
+      if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+      // Nothing left for the reply poll to check: what it last held is no longer held.
+      else if (reviewStatus.get(id)?.delete("chat_poll") && !reviewStatus.get(id)!.size) reviewStatus.delete(id);
+    }
+    if (reviewNotice() !== before) render();
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");

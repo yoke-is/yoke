@@ -8,8 +8,11 @@ const app = vi.hoisted(() => ({
   render: vi.fn(),
   select: vi.fn(),
   setMode: vi.fn(),
+  setView: vi.fn(),
 }));
 vi.mock("../app", () => app);
+const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
+vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
 const showInChat = vi.hoisted(() => vi.fn());
@@ -29,6 +32,9 @@ beforeEach(() => {
   app.state.mode = { kind: "inbox" };
   app.select.mockReset();
   app.setMode.mockReset();
+  app.setView.mockReset();
+  board.landOn.mockReset();
+  board.openBead.mockReset();
   showInChat.mockReset();
 });
 
@@ -148,4 +154,64 @@ it("a project whose agents were only hired or retired has no agent conversation 
   const { hasAgentTalk } = await import("./inboxView");
   chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "h1", at: 60, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Hired fern.", activity: "hired" }]]]);
   expect(hasAgentTalk("p")).toBe(false);
+});
+
+it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened on its Board", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }, { change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }], Date.now());
+  // Another Mac's project isn't this inbox's.
+  addTaskNews("elsewhere", [{ change: { id: "t9", title: "Not here", to: "done" }, why: "accountable" }], Date.now());
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  let el = inboxView();
+  expect(sections(el).Tasks).toEqual([
+    "YokeBlockedSign the Mac build. You're Accountable for it.just now",
+    "YokeDoneShip docs. You're on its Informed list.just now",
+  ]);
+  expect(inboxBadge()).toBe(3);
+  app.state.view = "chat";
+  el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(board.landOn).toHaveBeenCalledWith("t1", false);
+  expect(app.setView).toHaveBeenCalledWith("board");
+  el = inboxView();
+  expect(sections(el).Tasks).toHaveLength(1);
+  expect(inboxBadge()).toBe(2);
+  // On the project's Board already, the card opens at once.
+  app.state.view = "board";
+  el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  expect(board.openBead).toHaveBeenCalledWith("t2");
+  app.state.view = "chat";
+  expect(sections(inboxView()).Tasks).toEqual([]);
+  expect(inboxView().textContent).toContain("No task you're Accountable for or Informed on was blocked or done.");
+});
+
+it("Mark all read clears task news too", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const markRead = [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
+  expect(markRead.disabled).toBe(false);
+  markRead.click();
+  expect(sections(inboxView()).Tasks).toEqual([]);
+  expect(inboxBadge()).toBe(1);
+});
+
+it("an agent's message waiting on you carries its review pill, and one without a notice has none", async () => {
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
+  ]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
+    .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
+});
+
+it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
+  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
+    .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
 });

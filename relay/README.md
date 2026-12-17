@@ -30,7 +30,7 @@ npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-* and /api/deploys/* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
@@ -212,12 +212,23 @@ refuses it. Alerts for one room replace each other on the phone
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
+| `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
 
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
 before applying Library requests. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
+
+A `dm` is one person's sealed message to one other: its `to` must name the host
+or an admitted member other than the sender, or the relay answers `bad_dm`. It
+is stored, so a recipient who is offline gets it on replay within the backlog
+window, and is forwarded without `to`. Direct messages keep a backlog budget of
+their own (`DM_BACKLOG_MAX`), as `yjs` updates do, so many of them can't push
+the host's frames out of the replay. Who may start one is the apps' rule; the
+relay sees only who sent it to whom, when, and how big it is. Removing a member
+deletes the direct messages to and from them. Every `hello` but the phone's
+says `dm: true`, so a client can tell this relay carries them.
 
 The relay writes one frame itself. It sends a `member` frame when someone
 redeems an invite, so the host can offer Admit without polling `/members`.

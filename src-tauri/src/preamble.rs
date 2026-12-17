@@ -1,6 +1,8 @@
 //! The versioned block Yoke puts in front of every message to a sous. It tells
 //! the sous where to write its reply file (see `bridge::poll_replies`).
 
+use std::collections::BTreeMap;
+
 use crate::chat::{display_name, Author, Role};
 use crate::said::Said;
 
@@ -29,6 +31,8 @@ pub struct Scope {
     /// What the Library holds for the project's agents ([`crate::library::Library::agents_brief`])
     /// when they run on the Mac that keeps it.
     pub library: Option<String>,
+    /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
+    pub jobs: Option<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -89,6 +93,90 @@ pub struct Peer {
     pub name: String,
     pub kitchen: String,
     pub folder: String,
+}
+
+/// What every agent told a job's rules also learns.
+const JOB_RULES: &str = "  These rules bind you. Only the project's owners change them, in Yoke; to
+  suggest a change, say so in your reply.
+";
+
+/// A job's name as people read it.
+fn job_name(job: &str) -> String {
+    let mut c = job.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// A job's rules, numbered, with the label of work each checked rule keeps to some agents.
+fn job_rules(job: &crate::jobs::Job) -> String {
+    if job.rules.is_empty() {
+        return "  It has no rules yet.\n".into();
+    }
+    let mut out = format!("  Its rules, version {}:\n", job.version);
+    for (i, r) in job.rules.iter().enumerate() {
+        out.push_str(&format!("  {}. {}\n", i + 1, inline(&r.text)));
+        if let Some(c) = &r.check {
+            out.push_str(&format!(
+                "     Tasks labelled {} go only to: {}.\n",
+                inline(&c.label),
+                inline(&c.allowed.join(", "))
+            ));
+        }
+    }
+    out
+}
+
+/// The jobs turned on in a project, as the agent `reader` should know them: the Concierge
+/// learns who leads each one, a lead its job's rules and workers, a worker its job's rules and
+/// lead. None for an agent in no job, and for a project with no job turned on.
+pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Option<String> {
+    let on = jobs.iter().filter(|(_, j)| j.on);
+    if reader == crate::bridge::CHIEF_OF_STAFF {
+        let lines: Vec<String> = on
+            .map(|(k, j)| match &j.lead {
+                Some(lead) => format!("  - {}: led by {}\n", job_name(k), inline(lead)),
+                None => format!(
+                    "  - {}: no lead now; hand its work out yourself until the owner picks one\n",
+                    job_name(k)
+                ),
+            })
+            .collect();
+        return (!lines.is_empty()).then(|| {
+            format!(
+                "- Jobs in this project. Hand work in a job to its lead, who directs it inside
+  that job; work in no job, and work across jobs, stays with you:\n{}",
+                lines.concat()
+            )
+        });
+    }
+    let is = |n: &String| n.eq_ignore_ascii_case(reader);
+    for (k, j) in on {
+        if j.lead.as_ref().is_some_and(is) {
+            let workers = if j.workers.is_empty() {
+                "It has no workers yet.".to_string()
+            } else {
+                format!("Its workers: {}.", inline(&j.workers.join(", ")))
+            };
+            return Some(format!(
+                "- You lead the {} job in this project. {workers} Direct its work inside the job.\n{}{JOB_RULES}",
+                job_name(k),
+                job_rules(j)
+            ));
+        }
+        if j.workers.iter().any(is) {
+            let lead = match &j.lead {
+                Some(lead) => format!(", led by {}", inline(lead)),
+                None => ", which has no lead now; ask the Concierge".into(),
+            };
+            return Some(format!(
+                "- You work in the {} job in this project{lead}.\n{}{JOB_RULES}",
+                job_name(k),
+                job_rules(j)
+            ));
+        }
+    }
+    None
 }
 
 /// How the peers sit in the preamble.
@@ -311,7 +399,7 @@ pub fn pull_next() -> String {
     );
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
-{ROOM_OK} || {{ echo 'This Mac has no room for another task now.'; exit 0; }}; \
+{ROOM_OK} || {{ echo 'No task was claimed: the room check did not pass.'; exit 0; }}; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -330,14 +418,27 @@ done; echo 'Nothing in the work order to take.' )"
 
 /// Reads `sysctl -n kern.memorystatus_level` (the share of memory macOS could still hand
 /// out, 0-100), then `top -l 3 -s 2 -n 0`, whose first CPU line counts since boot and whose
-/// next two are 2-second samples. Anything short of all of that is no room.
+/// next two are 2-second samples. Anything short of all of that is no room. When it refuses,
+/// it prints why: the reading over its limit, or the reading it couldn't get (a sandbox can
+/// refuse sysctl and top), which is not a busy Mac. The program sits in single quotes, so an
+/// apostrophe in its words is awk's `\047`.
 macro_rules! awk {
     () => {
-        "NR == 1 && /^[0-9]+$/ { mem = $1 } \
-/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); idle += $7 } } \
-END { exit !(mem >= 25 && n == 3 && 100 - idle / 2 < 85) }"
+        "NR == 1 && /^[0-9]+$/ { mem = $1; got = 1 } \
+/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); if ($7 ~ /^[0-9]+(\\.[0-9]+)?$/) { k++; idle += $7 } } } \
+END { busy = 100 - idle / 2; \
+if (!got) lost = \"free memory (sysctl kern.memorystatus_level gave no number)\"; \
+else if (mem < 25) why = \"memory \" mem \"% free, needs 25%\"; \
+if (n != 3) cpu = \"the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
+else if (k != 2) cpu = \"the CPU (top\\047s idle share was not a number)\"; \
+else if (busy >= 85) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
+if (cpu != \"\") lost = lost (lost == \"\" ? \"\" : \" and \") cpu; \
+if (why != \"\") { print \"No room: \" why (lost == \"\" ? \"\" : \"; couldn\\047t read \" lost) \".\"; exit 1 } \
+if (lost != \"\") { print \"Couldn\\047t tell whether this Mac has room: couldn\\047t read \" lost \". \
+A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
     };
 }
+
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
@@ -417,6 +518,7 @@ fn scope(id: &str) -> Scope {
         improving: false,
         share: None,
         library: None,
+        jobs: None,
     }
 }
 
@@ -602,6 +704,7 @@ pub fn render_with_risks(
             ("room_ok", ROOM_OK),
             ("share", &share),
             ("library", &library),
+            ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -877,6 +980,17 @@ mod tests {
     }
 
     #[test]
+    fn offers_agents_a_reaction_instead_of_a_whole_message() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:react -->"));
+        assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","to":"msg-<id>","emoji":"👍"}"#));
+        for emoji in crate::chat::REACTIONS {
+            assert!(t.contains(emoji), "{emoji}");
+        }
+        assert!(t.contains("never replaces the reply"));
+    }
+
+    #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
         let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -911,6 +1025,9 @@ mod tests {
         // boardLogic.ts splitComments files a comment that starts with this in the audit log.
         assert!(t.contains(r#"with "Log: " and Yoke files it in the task's"#));
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
+        // board.ts lays the three fields out only under Needs you; Blocked shows them as text.
+        assert!(t.contains(r#"For a task labeled needs-you, when you can distinguish"#));
+        assert!(t.contains("An ordinary blocked task keeps the"));
     }
 
     #[test]
@@ -1088,6 +1205,104 @@ mod tests {
         assert_eq!(room_ok(&readings("", &["80", "60", "60"])), Some(1));
         assert_eq!(room_ok(&readings("69", &["80", "60"])), Some(1));
         assert_eq!(room_ok("69\n"), Some(1));
+    }
+
+    /// What the room check prints, fed what `sysctl` and `top` print.
+    fn room_says(out: &str) -> String {
+        use std::io::Write;
+        let mut child = std::process::Command::new("awk")
+            .arg(ROOM_AWK)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{out}").unwrap();
+        let o = child.wait_with_output().unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_room_check_says_which_reading_stopped_it() {
+        assert_eq!(room_says(&readings("69", &["80", "60", "60"])), "");
+        assert_eq!(
+            room_says(&readings("24", &["80", "60", "60"])),
+            "No room: memory 24% free, needs 25%.\n"
+        );
+        // Ticket a3c8b357's sample: 47% memory free, 85.53% CPU busy.
+        assert_eq!(
+            room_says(&readings("47", &["80", "14.47", "14.47"])),
+            "No room: CPU 85.5% busy over 4 s, needs under 85%.\n"
+        );
+        assert_eq!(
+            room_says(&readings("20", &["80", "10", "10"])),
+            "No room: memory 20% free, needs 25%; CPU 90.0% busy over 4 s, needs under 85%.\n"
+        );
+    }
+
+    #[test]
+    fn the_room_check_tells_an_unreadable_sensor_from_a_busy_mac() {
+        // A sandbox refuses sysctl and top: nothing reaches awk.
+        assert_eq!(
+            room_says(""),
+            "Couldn't tell whether this Mac has room: couldn't read free memory \
+(sysctl kern.memorystatus_level gave no number) and the CPU (top gave 0 of its 3 samples). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+        assert_eq!(
+            room_says(&readings("69", &["80", "60"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top gave 2 of its 3 samples). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    #[test]
+    fn a_reading_over_its_limit_is_no_room_even_when_another_is_missing() {
+        assert_eq!(
+            room_says(&readings("24", &["80", "60"])),
+            "No room: memory 24% free, needs 25%; couldn't read the CPU (top gave 2 of its 3 samples).\n"
+        );
+        // One sample unreadable is the CPU unread, not a CPU at half its real use.
+        assert_eq!(
+            room_says(&readings("69", &["80", "1.2.3", "60"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top's idle share was not a number). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+        // A changed top whose idle share isn't a number is unread, not a CPU at 100%.
+        assert_eq!(
+            room_says(&readings("69", &["80", "n/a", "n/a"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top's idle share was not a number). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    /// The check as an agent runs it: through `sh -c`, inside its single quotes.
+    #[test]
+    fn the_room_check_speaks_and_exits_through_the_shell() {
+        let run = |sysctl: &str, idle: &str| {
+            let o = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "sysctl() {{ {sysctl}; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; {ROOM_OK}"
+                ))
+                .output()
+                .unwrap();
+            (o.status.code(), String::from_utf8(o.stdout).unwrap())
+        };
+        assert_eq!(run("echo 80", "90.0%"), (Some(0), String::new()));
+        assert_eq!(
+            run("echo 80", "5.0%"),
+            (
+                Some(1),
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\n".into()
+            )
+        );
+        let (code, out) = run("return 1", "90.0%");
+        assert_eq!(code, Some(1));
+        assert!(
+            out.starts_with("Couldn't tell whether this Mac has room: couldn't read free memory"),
+            "{out}"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1424,7 +1639,12 @@ kitchen() {{ {ticket}; }}",
     fn a_pull_claims_nothing_on_a_busy_mac_or_an_empty_order() {
         let (code, out) = pull(READY, "", "", false, true);
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("no room"), "{out}");
+        assert!(
+            out.contains(
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: the room check did not pass."
+            ),
+            "{out}"
+        );
         assert!(!out.contains("--claim"), "{out}");
         let (code, out) = pull("[]", "", "", false, false);
         assert_eq!(code, 0, "{out}");
@@ -1683,6 +1903,150 @@ kitchen() {{ {ticket}; }}",
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {
+        use crate::jobs::{Check, Job, Rule};
+        let job = Job {
+            on,
+            lead: Some("ash".into()),
+            workers: vec!["copywriter".into(), "Birch".into()],
+            rules: vec![
+                Rule {
+                    id: "r1".into(),
+                    text: "Only the Copywriter writes marketing copy.\nIf there isn't one, ask the lead.".into(),
+                    check: Some(Check {
+                        label: "copy".into(),
+                        allowed: vec!["copywriter".into()],
+                        fallback: "Assign campaign copy to a copywriter".into(),
+                    }),
+                    blocking: true,
+                },
+                Rule {
+                    id: "r2".into(),
+                    text: "Keep the brand voice.".into(),
+                    ..Rule::default()
+                },
+            ],
+            version: 3,
+        };
+        BTreeMap::from([("marketing".to_string(), job)])
+    }
+
+    fn with_jobs(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> String {
+        let s = Scope {
+            jobs: jobs_brief(jobs, reader),
+            ..scope("P")
+        };
+        render_with("01J", &s, &host("Pat"), "", "hi", 0)
+    }
+
+    #[test]
+    fn each_reader_learns_the_jobs_it_needs() {
+        let jobs = marketing(true);
+        let concierge = with_jobs(&jobs, "sous");
+        let (head, _) = concierge.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- Jobs in this project. Hand work in a job to its lead, who directs it inside\n  that job; work in no job, and work across jobs, stays with you:\n  - Marketing: led by ash\n"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("brand voice"),
+            "the Concierge gets no rules: {head}"
+        );
+
+        let lead = with_jobs(&jobs, "ash");
+        let (head, _) = lead.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- You lead the Marketing job in this project. Its workers: copywriter, Birch. Direct its work inside the job.\n  Its rules, version 3:\n  1. Only the Copywriter writes marketing copy. If there isn't one, ask the lead.\n     Tasks labelled copy go only to: copywriter.\n  2. Keep the brand voice.\n  These rules bind you. Only the project's owners change them, in Yoke; to\n  suggest a change, say so in your reply.\n"),
+            "{head}"
+        );
+
+        // Names match as the Jobs dialog compares them, without case.
+        let worker = with_jobs(&jobs, "birch");
+        let (head, _) = worker.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- You work in the Marketing job in this project, led by ash.\n  Its rules, version 3:\n  1. Only the Copywriter"),
+            "{head}"
+        );
+        assert!(!head.contains("Its workers"), "{head}");
+
+        let none = with_jobs(&jobs, "oak");
+        assert_eq!(
+            none,
+            render("01J", "P", &host("Pat"), "hi"),
+            "an agent in no job"
+        );
+        for t in [&concierge, &lead, &worker] {
+            let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+            assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_job_without_a_lead_says_so_to_the_concierge_and_its_workers() {
+        let mut jobs = marketing(true);
+        let job = jobs.get_mut("marketing").unwrap();
+        job.lead = None;
+        job.rules.clear();
+        let t = with_jobs(&jobs, "sous");
+        assert!(t.contains("  - Marketing: no lead now; hand its work out yourself until the owner picks one\n"), "{t}");
+        let t = with_jobs(&jobs, "copywriter");
+        assert!(t.contains("- You work in the Marketing job in this project, which has no lead now; ask the Concierge.\n  It has no rules yet.\n"), "{t}");
+        assert_eq!(jobs_brief(&jobs, "ash"), None, "ash no longer leads it");
+    }
+
+    #[test]
+    fn a_project_with_no_job_turned_on_gets_todays_text() {
+        let today = render("01J", "P", &host("Pat"), "hi");
+        for reader in ["sous", "ash", "copywriter", "oak"] {
+            assert_eq!(jobs_brief(&marketing(false), reader), None);
+            assert_eq!(jobs_brief(&BTreeMap::new(), reader), None);
+            assert_eq!(with_jobs(&marketing(false), reader), today, "{reader}");
+        }
+        // The slot sits between two others and adds nothing, not even a line, when empty.
+        assert!(TEMPLATE.contains("{{library}}{{jobs}}{{peers}}"));
+        assert!(!today.contains("{{jobs}}"));
+    }
+
+    #[test]
+    fn a_rule_edited_between_two_sends_reaches_the_next_with_its_new_version() {
+        use crate::jobs::{self, Job, Rule};
+        let dir = tempfile::tempdir().unwrap();
+        let send = || {
+            let jobs = jobs::for_ticket(dir.path(), "P").unwrap();
+            with_jobs(&jobs, "ash")
+        };
+        let rule = |text: &str| Rule {
+            id: "r1".into(),
+            text: text.into(),
+            ..Rule::default()
+        };
+        let job = Job {
+            on: true,
+            lead: Some("ash".into()),
+            rules: vec![rule("Write short headlines.")],
+            ..Job::default()
+        };
+        jobs::set(dir.path(), "P", "marketing", job.clone(), "Pat", 0).unwrap();
+        let first = send();
+        assert!(
+            first.contains("  Its rules, version 1:\n  1. Write short headlines.\n"),
+            "{first}"
+        );
+        let edited = Job {
+            rules: vec![rule("Write headlines of at most eight words.")],
+            ..job
+        };
+        jobs::set(dir.path(), "P", "marketing", edited, "Pat", 1).unwrap();
+        let second = send();
+        assert!(
+            second.contains(
+                "  Its rules, version 2:\n  1. Write headlines of at most eight words.\n"
+            ),
+            "{second}"
+        );
+        assert!(!second.contains("short headlines"), "{second}");
     }
 
     #[test]

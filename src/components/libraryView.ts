@@ -110,10 +110,12 @@ function confirmed(s: Shelf, c: Omit<LocalChange, "turn">) {
   s.local.push({ turn: s.reads.started, ...c });
 }
 
-async function load(p: Project) {
+/** `quiet` skips the redraw when the list and its error came back as they were. */
+async function load(p: Project, quiet = false) {
   const s = shelf(p.id);
   const r = s.reads;
   const turn = ++r.started;
+  const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
     // A read that began earlier but came back later has an older list.
@@ -132,7 +134,30 @@ async function load(p: Project) {
       else s.items = e as UiError;
     }
   }
+  if (quiet && s.error === was.error && JSON.stringify(s.items) === was.items) return;
   render();
+}
+
+/** How often the Library on screen reads its list again, for items a teammate added. */
+const REFRESH_MS = 10_000;
+let watching: { project: string; timer: number; reading: boolean } | null = null;
+
+/** Reads the shown project's list again every REFRESH_MS while the Library stays open. */
+function watch(p: Project) {
+  if (watching?.project === p.id) return;
+  unwatch();
+  const w = { project: p.id, timer: 0, reading: false };
+  w.timer = window.setInterval(() => {
+    if (w.reading || document.hidden || !connectionsRunning() || !Array.isArray(shelf(p.id).items)) return;
+    w.reading = true;
+    void load(p, true).finally(() => (w.reading = false));
+  }, REFRESH_MS);
+  watching = w;
+}
+
+function unwatch() {
+  if (watching) window.clearInterval(watching.timer);
+  watching = null;
 }
 
 async function add(p: Project, label: string, item: Record<string, unknown>): Promise<LibraryItem | null> {
@@ -558,6 +583,7 @@ export function leaveLibrary() {
   onScreen = null;
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
+  unwatch();
   micTurn++;
   focused = null;
   memoryAvailability = null;
@@ -956,6 +982,7 @@ export function libraryView(p: Project): HTMLElement {
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
   else if (onScreen !== p.id) void load(p);
   onScreen = p.id;
+  watch(p);
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
   for (const d of DENSITIES) {
@@ -996,14 +1023,13 @@ export function libraryView(p: Project): HTMLElement {
     h(
       "div",
       { class: "lib-head" },
-      h("h1", {}, "Library"),
+      may.add ? adderBar(p, s) : null,
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
-    may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac. As a Viewer you can look at and open items.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,

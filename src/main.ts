@@ -9,7 +9,7 @@ import { call, loadProjects, onRender, refreshProject, selectedProject, setMode,
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
-import { admittedOwner, canAddProject, guestHere } from "./role";
+import { admittedOwner, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -26,7 +26,7 @@ import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, loadBots, startPolling } from "./chat";
+import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
@@ -155,7 +155,6 @@ function renderWindow() {
 }
 
 function draw(top: HTMLElement[]) {
-  if (state.mode.kind === "add" && !canAddProject()) state.mode = { kind: "view" };
   if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
@@ -175,7 +174,7 @@ function draw(top: HTMLElement[]) {
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
-      state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
+      state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
     );
@@ -209,6 +208,7 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
+  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);

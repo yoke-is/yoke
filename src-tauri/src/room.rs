@@ -151,6 +151,11 @@ pub struct Member {
     /// waiting for Admit. Never kept with the room.
     #[serde(default, skip_serializing)]
     pub returning: bool,
+    /// Let in before, then asked for the room key again (they left and were invited again, or
+    /// joined from another Mac) and waiting for Admit. The host's own record, set when their
+    /// new ask takes Admit away and cleared by Admit: no relay frame or list sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
 }
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
@@ -962,6 +967,7 @@ impl HostRoom {
             .key_asks
             .insert(member.to_string(), KeyAsk { pk, token });
         if let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) {
+            m.asked_again |= m.admitted;
             m.admitted = false;
         }
         Vec::new()
@@ -2274,6 +2280,7 @@ impl HostRoom {
                 admitted: false,
                 role,
                 returning: false,
+                asked_again: false,
             }),
         }
         if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
@@ -2386,6 +2393,7 @@ impl HostRoom {
             return (Vec::new(), Err("not a member of this room".into()));
         };
         m.admitted = true;
+        m.asked_again = false;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
@@ -2582,8 +2590,8 @@ impl HostRoom {
         let mut out = Vec::new();
         for (i, e) in events[from..].iter().enumerate() {
             // Agent coordination is private to the sending Mac. Older guests
-            // also cannot decode this additive event variant.
-            if matches!(e, Event::AgentChat { .. }) {
+            // also cannot decode these additive event variants.
+            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
             match fit_event(e.clone()) {
@@ -2603,16 +2611,20 @@ impl HostRoom {
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.
     pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
-        self.snapshot_with(kind, value, None)
+        self.snapshot_with(kind, value, None, None)
     }
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
-    /// `{host, people, chosen}`, `people` being who may be Accountable by the host's record.
+    /// `{host, people, chosen, defaults}`, `people` being who may be Accountable by the host's
+    /// record. `defaults` holds, for each task whose default turns on a chat message it cites,
+    /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
+    /// lack the message or read its author differently.
     fn snapshot_with(
         &mut self,
         kind: &str,
         value: &serde_json::Value,
         accountable: Option<&(String, BTreeMap<String, String>)>,
+        events: Option<&[Event]>,
     ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
@@ -2621,11 +2633,34 @@ impl HostRoom {
             let latest = &self.room.changes.latest;
             let changes = serde_json::json!(latest);
             let ids = bead_ids(value);
-            let extra = accountable.map(|(host, chosen)| {
+            let extra = accountable.map(|(host, all)| {
                 let people = crate::accountable::people(host, &self.room.members);
-                let chosen: BTreeMap<_, _> =
-                    chosen.iter().filter(|(b, _)| ids.contains(*b)).collect();
-                serde_json::json!({ "host": host, "people": people, "chosen": chosen })
+                let chosen: BTreeMap<_, _> = all.iter().filter(|(b, _)| ids.contains(*b)).collect();
+                let mut a = serde_json::json!({ "host": host, "people": people, "chosen": chosen });
+                let defaults = events.map_or_else(BTreeMap::new, |events| {
+                    let beads: Vec<crate::beads::Bead> = Vec::deserialize(value)
+                        .map_err(|e| eprintln!("yoke: the room's Accountable defaults: {e}"))
+                        .unwrap_or_default();
+                    let by_id = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+                    (beads.iter())
+                        .filter_map(|b| {
+                            let (found, cites) = crate::accountable::default_for(
+                                b,
+                                &by_id,
+                                all,
+                                host,
+                                &self.room.members,
+                                &self.room.member_names,
+                                |id| crate::task_changes::message_author(events, id),
+                            );
+                            cites.then(|| (b.id.clone(), found))
+                        })
+                        .collect()
+                });
+                if !defaults.is_empty() {
+                    a["defaults"] = serde_json::json!(defaults);
+                }
+                a
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
             let mut v = fit_beads_within(value, reserve + changes.to_string().len() + 20);
@@ -2635,8 +2670,10 @@ impl HostRoom {
                 v["changes"] = changes;
             }
             if let Some(mut a) = extra {
-                if let Some(chosen) = a["chosen"].as_object_mut() {
-                    chosen.retain(|b, _| kept.contains(b));
+                for key in ["chosen", "defaults"] {
+                    if let Some(of) = a.get_mut(key).and_then(|v| v.as_object_mut()) {
+                        of.retain(|b, _| kept.contains(b));
+                    }
                 }
                 v["accountable"] = a;
             }
@@ -2687,7 +2724,7 @@ impl HostRoom {
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
             }
-            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref()));
+            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref(), g.events.as_deref()));
         }
         out
     }
@@ -5069,6 +5106,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             returning: true,
+            asked_again: false,
             ..Default::default()
         }])
     }
@@ -5224,6 +5262,7 @@ pub(crate) mod tests {
             name: "Sam".into(),
             role: RoomRole::Owner,
             returning: true,
+            asked_again: false,
             ..Default::default()
         }]);
         h.on_frame(
@@ -5297,6 +5336,7 @@ pub(crate) mod tests {
             name: "Sam".into(),
             role: RoomRole::Owner,
             returning: true,
+            asked_again: false,
             ..Default::default()
         }]);
         h.refresh(&owner).unwrap();
@@ -6517,6 +6557,41 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
         assert!(!hands_key(&h, &frames, &one, &first));
+    }
+
+    #[test]
+    fn someone_already_in_who_asks_again_is_marked_until_the_hosts_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        let first = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &first);
+        h.on_frame(ask, &sous, &sam());
+        assert!(
+            !h.member("m1").is_some_and(|m| m.asked_again),
+            "a first ask is an ordinary join"
+        );
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let second = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 2, "m1", &second);
+        h.on_frame(ask, &sous, &sam());
+        assert!(h.room.members[0].asked_again);
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(
+            saved.room.members[0].asked_again,
+            "kept on the host's record"
+        );
+        // The relay's own list can't set or clear it.
+        let listed: Vec<Member> = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Ada", "role": "collaborator", "admitted": false, "asked_again": false},
+            {"id": "m2", "name": "Bo", "role": "collaborator", "admitted": false, "asked_again": true},
+        ]))
+        .unwrap();
+        h.merge_read(listed, h.removals);
+        assert!(h.room.members[0].asked_again);
+        assert!(!h.member("m2").unwrap().asked_again);
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        assert!(!h.room.members[0].asked_again, "Admit clears it");
     }
 
     #[test]

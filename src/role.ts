@@ -27,8 +27,6 @@ export function admittedOwner(id: Id): GuestView | null {
     && !room.removed && !room.deleted && !room.left_org ? room : null;
 }
 
-export const canAddProject = () => state.role !== "guest" || !!admittedOwner(state.selected);
-
 /** The projects this Mac hosts, without the one it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 

@@ -10,10 +10,10 @@ import "./voice.css";
 import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 const activeControllers = new Set<VoiceController>();
@@ -137,7 +137,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
-    b.addEventListener("click", () => (m === "speak" && b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
+    b.addEventListener("click", () => {
+      if (m === "speak" && b.dataset.mic === "error") controller.retry();
+      else controller.setMode(m);
+      if (m === "speak" && controller.view().mode === "speak") speakPicked();
+    });
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
@@ -267,13 +271,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     publishSpeakMode(v);
     const bar = barState(v, output.muted);
     const muted = output.active ? output.muted : repliesMuted();
-    const muteLabel = muted ? "Unmute reply audio" : "Mute reply audio";
     muteBtn.hidden = v.mode !== "speak" || !v.available;
-    if (muteBtn.getAttribute("aria-label") !== muteLabel) {
+    // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
+    // still made and charged, only silent, so the tooltip says so.
+    if (muteBtn.getAttribute("aria-pressed") !== String(muted)) {
       const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
       muteBtn.replaceChildren(glyph);
-      muteBtn.setAttribute("aria-label", muteLabel); muteBtn.title = muteLabel;
+      muteBtn.setAttribute("aria-label", "Mute reply audio");
       muteBtn.setAttribute("aria-pressed", String(muted));
+      muteBtn.title = muted ? "Reply audio is muted. Replies still play silently and use credits as usual." : "Mute reply audio. Muted replies still play silently and use credits as usual.";
     }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
@@ -325,7 +331,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));

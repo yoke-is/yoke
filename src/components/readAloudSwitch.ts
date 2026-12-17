@@ -1,11 +1,11 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
+import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, onSpeakPicked, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
 import { setMode } from "../app";
 import { isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
-import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, statusReadsBegun, voicesReady } from "./listenButton";
 
 /** Replies that finished before this time are not new. */
 let since = Date.now();
@@ -29,6 +29,9 @@ let checkingBalance = false;
 let subscribed = false;
 let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
+/** The status reads begun when the server last refused a charge: only a read begun after that can
+ *  say credits or AI Enabled came back. */
+let refusedAtRead = 0;
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
 const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
@@ -36,8 +39,11 @@ onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
-  if (active) { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+  if (active) { blockedByAi = false; since = Date.now(); watch(); }
 });
+// Stop or Escape holds until a person selects Speak; the composer turning Speak off and on
+// again when it is rebuilt doesn't lift it.
+onSpeakPicked(() => { blockedByStop = false; });
 
 onSpeakEligibility(active => {
   if (!active) queue.length = 0;
@@ -131,6 +137,7 @@ function watch() {
     if (was && s.status === "refused" && s.key === mine && automatic()) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until the status recovers.
       blockedByAi = true;
+      refusedAtRead = statusReadsBegun();
       clearQueued();
       say(s.notice, true);
       return;
@@ -142,15 +149,17 @@ function watch() {
     blockedByStop = true;
     clearQueued();
   });
-  onAiStatus((s) => {
-    if (s && !refusal(s)) blockedByAi = false;
+  onAiStatus((s, read) => {
+    // A healthy answer from a read begun before the refusal predates it: it can't lift the block.
+    const stale = read <= refusedAtRead;
+    if (s && !refusal(s) && !stale) blockedByAi = false;
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
     // An unreadable status is no answer: only AI Enabled off or no credits block playback.
     if (automatic() && s && refusal(s)) {
       blockedByAi = true;
       clearQueued();
       say(refusal(s));
-    } else if (notice?.fromStatus && s && !refusal(s)) {
+    } else if (notice?.fromStatus && s && !refusal(s) && !stale) {
       say(null);
     }
   });

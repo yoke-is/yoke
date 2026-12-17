@@ -1086,6 +1086,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
+    ("agent_move_plan", "read which agents can move"),
     ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
@@ -1165,6 +1166,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_merged_count",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
@@ -1222,6 +1224,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_poll",
     "chat_outbox",
     "chat_record",
+    "chat_react",
     "chat_cancel",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "chat_agent_action",
@@ -1234,6 +1237,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "jobs_list",
     "jobs_set",
     "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "room_task_changes",
     "room_accountable",
     "arci_lists",

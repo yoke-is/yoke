@@ -720,7 +720,7 @@ describe("remote agents", () => {
     Object.assign(app.state, { joined: null });
   });
 
-  it("puts a monitor icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
+  it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
     const chat = await import("../chat");
     const saved = vi.spyOn(chat, "savedThread");
     const { agentsPanel } = await import("./agentsPanel");
@@ -730,6 +730,16 @@ describe("remote agents", () => {
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
+    const inbox = await import("./inboxView");
+    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
+    const head = agentsPanel(p as never).querySelector(".panel-head")!;
+    expect([logs("Agents in Yoke"), head.querySelector(".agent-log-button .unread-badge")?.textContent]).toEqual([["Agent-to-agent chat log, 3 new"], "3"]);
+    unread.mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
+    expect(agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")?.textContent).toBe("99+");
+    unread.mockReturnValue(0);
+    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
+    unread.mockRestore();
     saved.mockReturnValue([{ ...line, activity: "hired" }]);
     expect(logs("Remote")).toEqual([]);
     saved.mockReturnValue([line]);

@@ -19,12 +19,14 @@ import {
 } from "./inviteEmail";
 
 const LIBRARY_REPLY = "library-reply";
+/** One person's sealed message to one other admitted person in the project, the host included. */
+const DM = "dm";
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
-const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
+const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
 // The owner's phone asks the host to act; it never speaks for the host.
 const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
@@ -49,6 +51,13 @@ export const AUTH_TIMEOUT_MS = 5_000;
 export const BACKLOG_MAX = 500;
 /** `yjs` updates keep their own budget, so a burst of them can't push a guest's `send` out before the host replays it. */
 export const YJS_BACKLOG_MAX = 500;
+/** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
+export const DM_BACKLOG_MAX = 500;
+/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
+function backlogClass(type: string): number {
+  return type === "yjs" ? 1 : type === DM ? 2 : 0;
+}
+const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX];
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
@@ -81,7 +90,7 @@ export interface Frame {
   from: string;
   type: FrameType | "member";
   body: string;
-  /** Relay-only destination of the host's ephemeral Library reply. */
+  /** Relay-only destination of the host's ephemeral Library reply, or of a direct message. */
   to?: string;
   /** Which of the owner's devices sent it; stamped by the relay, absent on a guest's frame. */
   device?: "host" | "remote";
@@ -119,6 +128,10 @@ interface Attachment {
   issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
+  /** This guest had HELD_MAX key asks, or HELD_MAX other frames, in the backlog: the seq of the one
+   *  whose leaving puts them under the cap. While it is still there, another is refused without
+   *  counting the backlog again. */
+  heldFull?: { ask?: number; other?: number };
 }
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
@@ -197,7 +210,11 @@ export class Room extends DurableObject<RoomEnv> {
         this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
       });
     }
-    if (table) this.initBacklog();
+    if (table) {
+      this.initBacklog();
+      // Rooms whose counts began before direct messages had a class of their own.
+      this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+    }
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
@@ -209,6 +226,7 @@ export class Room extends DurableObject<RoomEnv> {
         CREATE TABLE IF NOT EXISTS frame_counts (yjs INTEGER PRIMARY KEY, n INTEGER NOT NULL);
         INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
         INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
+        INSERT OR REPLACE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2;
         CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
           UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
         END;
@@ -527,7 +545,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!n) return error("no_member", 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
-        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
+        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
         m[1],
       );
       // Every socket of theirs, including one already closing whose client withholds the close reply.
@@ -847,7 +865,12 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+  }
+
+  /** The host, or an invited person the host has admitted: who may be sent a direct message. */
+  private admitted(member: string): boolean {
+    return member === this.meta("owner") || this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", member).toArray().length > 0;
   }
 
   private replay(ws: WebSocket, att: Attachment) {
@@ -921,28 +944,48 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    const to = type === LIBRARY_REPLY ? msg.to : undefined;
+    const to = type === LIBRARY_REPLY || type === DM ? msg.to : undefined;
     if (type === LIBRARY_REPLY) {
       if (att.role !== "host") return this.reject(ws, "host_only");
       if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
         return this.reject(ws, "bad_library_reply");
       }
     }
+    if (type === DM && att.admitted && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
+      return this.reject(ws, "bad_dm");
+    }
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
       // Key asks and messages each have their own count: someone who wrote a lot today can still join
       // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
       // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
-      // to tell.
+      // to tell. Counting reads the whole day's backlog, so once they are at the cap the socket
+      // remembers which frame has to leave first (by age, eviction or a new invite), and refuses
+      // while that one row is still there.
+      const kind = keyAsk ? "ask" : "other";
+      const since = Date.now() - BACKLOG_MS;
+      const pin = att.heldFull?.[kind];
+      if (pin !== undefined && this.sql.exec("SELECT 1 FROM frames WHERE seq = ? AND ts >= ?", pin, since).toArray().length) {
+        return this.reject(ws, "held_full");
+      }
       const held = this.sql
-        .exec<{ body: string }>(
-          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+        .exec<{ body: string; seq: number }>(
+          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body, seq FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
-          Date.now() - BACKLOG_MS,
+          since,
         )
         .toArray()
-        .filter((f) => KEY_ASK.test(f.body) === keyAsk).length;
-      if (held >= HELD_MAX) return this.reject(ws, "held_full");
+        .filter((f) => KEY_ASK.test(f.body) === keyAsk)
+        .map((f) => f.seq)
+        .sort((a, b) => a - b);
+      if (held.length >= HELD_MAX) {
+        att.heldFull = { ...att.heldFull, [kind]: held[held.length - HELD_MAX] };
+        ws.serializeAttachment(att);
+        return this.reject(ws, "held_full");
+      } else if (pin !== undefined) {
+        delete att.heldFull![kind];
+        ws.serializeAttachment(att);
+      }
     }
 
     // `from` comes from the authenticated socket, never from the frame (D14).
@@ -986,9 +1029,9 @@ export class Room extends DurableObject<RoomEnv> {
     const seq = this.seq + 1;
     frame.seq = seq;
     const now = Date.now();
-    const yjs = frame.type === "yjs" ? 1 : 0;
+    const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const cap = yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX;
+    const cap = CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
@@ -1032,13 +1075,15 @@ function post(ws: WebSocket, text: string) {
 
 /**
  * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
- * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only.
+ * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only. A frame
+ * with `to` (a Library reply, a direct message) reaches that member's Mac alone, never the phone.
  * `ask` and `notify` reach the host's own phone and no guest. The host and its phone are one
  * member, told apart by device.
  */
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
   if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;

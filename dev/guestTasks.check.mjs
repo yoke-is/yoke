@@ -13,6 +13,12 @@ try {
     await page.goto(`${process.env.YOKE_MOCK_URL}${query}`);
     await page.locator('html[data-mock-ready]').waitFor();
     const panel = page.locator('aside.panel');
+    // Rows start closed; a task pill shows once its row is open.
+    await panel.locator('.agent .caret').first().waitFor({ timeout: 15000 });
+    // Opening one redraws the panel, so look for the next closed row each time.
+    const closed = panel.locator('.agent .caret[aria-expanded="false"]');
+    for (let i = 0; i < 20 && (await closed.count()); i++) await closed.first().click();
+    assert.equal(await closed.count(), 0, 'every row opens');
     await panel.locator('.task-pill').first().waitFor({ timeout: 15000 });
     await page.waitForTimeout(500);
     await panel.screenshot({ path: `${out}/${shot}.png` });

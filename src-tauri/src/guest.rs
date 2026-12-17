@@ -1605,7 +1605,7 @@ impl GuestRoom {
         };
     }
 
-    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`.
     pub fn accountable(&self) -> Option<serde_json::Value> {
         self.j
             .beads
@@ -5477,6 +5477,53 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn launch_and_leave_keep_tools_only_for_a_folder_that_hosts() {
+        let d = tempfile::tempdir().unwrap();
+        let fresh = d.path().join("fresh");
+        let hosts = d.path().join("hosts");
+        choose_host(&hosts).unwrap();
+        drop(joined_room(&d.path().join("joined")));
+        let (_, both) = host_that_joined(&d.path().join("both"));
+        let folders = [
+            ("fresh", fresh, false),
+            ("hosts", hosts, true),
+            ("joined", d.path().join("joined/guest"), false),
+            ("both", both, true),
+        ];
+        for (state, dir, hosting) in folders {
+            let g = opened(&dir);
+            g.connect_saved();
+            let b = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().join(state).join("store"),
+            ));
+            assert_eq!(crate::tools_at_launch(&g, &b), hosting, "{state}: tools");
+            assert_eq!(b.guest_on(), !hosting, "{state}: tools refused");
+            let joined = g.view().is_some();
+            assert_eq!(
+                joined,
+                state == "joined" || state == "both",
+                "{state}: room"
+            );
+            if joined {
+                g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
+            }
+            let left = if hosting { Mode::Host } else { Mode::Fresh };
+            assert_eq!(g.mode(), left, "{state}: after leaving");
+            // Leaving never changes the flag, so it must still match what this Mac now is.
+            let after = g.mode() == Mode::Host;
+            assert_eq!(b.guest_on(), !after, "{state}: tools after leaving");
+            let next = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().join(state).join("next"),
+            ));
+            assert_eq!(
+                crate::tools_at_launch(&opened(&dir), &next),
+                after,
+                "{state}: the next launch"
+            );
+        }
+    }
+
+    #[test]
     fn choosing_to_host_after_joining_keeps_the_joined_project() {
         let d = tempfile::tempdir().unwrap();
         drop(joined_room(d.path()));
@@ -6263,6 +6310,40 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         )
         .unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
+    }
+
+    #[test]
+    fn a_default_from_a_cited_message_comes_from_the_hosts_thread() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([
+            {"id": "demo-1", "title": "t", "status": "open", "created_by": "fern"},
+            {"id": "demo-2", "title": "t", "status": "open", "created_by": "fern",
+             "description": "Asked in msg-01SAMASK."},
+        ]);
+        *sous.events.borrow_mut() = vec![serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "01SAMASK", "at": 1, "text": "Make it blue", "to": "P",
+            "label": "AP", "author": {"id": "m1", "name": "Sam", "role": "guest"},
+        }))
+        .unwrap()];
+        *sous.accountable.borrow_mut() = Some(picks);
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+            .filter(|f| f.kind == "beads")
+            .collect();
+        g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+        // Only the task whose default turned on a message carries the host's answer.
+        assert_eq!(
+            g.accountable().unwrap()["defaults"],
+            serde_json::json!({"demo-2": {"name": "Sam", "from": "message"}})
+        );
     }
 
     #[test]

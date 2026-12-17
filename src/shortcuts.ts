@@ -3,7 +3,7 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
-import { admittedOwner, canAddProject, guestHere } from "./role";
+import { admittedOwner, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
@@ -86,7 +86,6 @@ const ACTIONS: Record<string, () => boolean> = {
   deploy: () => show("deploy"),
   "message-box": focusComposer,
   "new-project": () => {
-    if (!canAddProject()) return false;
     setMode({ kind: "add" });
     return true;
   },

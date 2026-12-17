@@ -23,3 +23,25 @@ export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], pri
   const matches = choices.filter((p) => named(arciName(p)) || (typeof p !== "string" && priorNames?.[p.id]?.some(named)));
   return matches.length === 1 ? matches[0] : undefined;
 }
+
+/** What a picker shows for each entry: its name, and for a person whose name another choice
+ *  shares, a hint (`hint`, such as their role), then the end of their id, as long as it takes to
+ *  differ, when that hint is shared too. */
+export function arciLabeller(choices: readonly ArciEntry[], hint: (entry: ArciEntry) => string | undefined): (entry: ArciEntry) => string {
+  const key = (entry: ArciEntry) => arciName(entry).trim().toLowerCase();
+  return (entry) => {
+    const name = arciName(entry);
+    const same = choices.filter((c) => key(c) === key(entry));
+    if (same.length < 2) return name;
+    const said = hint(entry);
+    let tail = "";
+    if (typeof entry !== "string") {
+      const ids = same.flatMap((c) => (typeof c !== "string" && c.id !== entry.id && hint(c) === said ? [c.id] : []));
+      let n = 4;
+      while (n < entry.id.length && ids.some((id) => id.endsWith(entry.id.slice(-n)))) n++;
+      if (ids.length) tail = n < entry.id.length ? `…${entry.id.slice(-n)}` : entry.id;
+    }
+    const parts = [said, tail].filter(Boolean);
+    return parts.length ? `${name} (${parts.join(", ")})` : name;
+  };
+}

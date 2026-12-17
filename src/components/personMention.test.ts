@@ -1,0 +1,128 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const members = [
+  { id: "m1", name: "Mark Smith", admitted: true, role: "owner" },
+  { id: "m2", name: "Mary", admitted: true, role: "viewer" },
+  { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
+];
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
+  if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+  if (cmd === "host_name") return "Ana Lee";
+  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: {
+    role: "host",
+    relayUp: true,
+    joined: null as unknown,
+    projects: [p],
+    selected: "p" as string | null,
+    status: new Map<string, unknown>(),
+    beads: new Map(),
+    mode: { kind: "view" },
+  },
+};
+vi.mock("../app", () => app);
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+async function composerOn() {
+  const { composer } = await import("./composer");
+  const draw = () => document.body.replaceChildren(composer(p as never));
+  app.render.mockImplementation(draw);
+  draw();
+  const text = document.querySelector("textarea")!;
+  const type = async (value: string) => {
+    // The first look asks who is in the project; the answer draws again.
+    for (let i = 0; i < 2; i++) {
+      text.value = value;
+      text.selectionStart = text.selectionEnd = value.length;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+  };
+  const rows = () => [...document.querySelectorAll(".mentions li")].map((li) => li.textContent);
+  return { text, type, rows };
+}
+
+describe("@-mentioning the project's people", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    document.body.replaceChildren();
+    app.state.role = "host";
+    app.state.joined = null;
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+  });
+
+  it("offers the host the people admitted to the room, by first name, never themself or someone waiting", async () => {
+    const { text, type, rows } = await composerOn();
+    await type("thanks @ma");
+    expect(rows()).toEqual(["@marble Agent here", "@Mark Mark Smith, person here", "@Mary Person here"]);
+    await type("thanks @");
+    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
+    await type("@wr");
+    expect(rows()).toEqual([]);
+    await type("@an");
+    expect(rows()).toEqual([]);
+    await type("thanks @Mark-");
+    expect(rows()).toEqual(["@Mark-Smith Mark Smith, person here"]);
+    await type("thanks @mar");
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(text.value).toBe("thanks @Mark ");
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
+  });
+
+  it("sends a message that mentions a person to the Concierge, as written", async () => {
+    const { chat, sendMessage } = await import("../chat");
+    chat.threads.set("p", []);
+    expect(await sendMessage(p as never, "@Mark can you check the launch copy?")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
+  });
+
+  it("shows a person's mention as a person pill with their face, and an agent's as before", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "@Ana-Lee and @mark, ask @marble", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } },
+    ] as never);
+    // The room's people, then the host's own name, are read as the chat first draws.
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble .mention")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention")])).toEqual([
+      ["AL@Ana-Lee", true],
+      ["MS@mark", true],
+      ["@marble", false],
+    ]);
+    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+  });
+
+  it("offers a guest the host and the room's other people, not themself", async () => {
+    app.state.role = "guest";
+    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    const { type, rows } = await composerOn();
+    await type("hi @");
+    expect(rows().filter((r) => /person/i.test(r!))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
+  });
+});

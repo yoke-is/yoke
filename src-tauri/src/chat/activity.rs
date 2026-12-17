@@ -1027,6 +1027,34 @@ mod polling_tests {
     }
 
     #[test]
+    fn a_poll_that_finds_the_read_already_running_keeps_the_failure_until_a_read_works() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let why = "Couldn't read the agents' activity on this Mac.";
+        t.activity_errors
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), why.into());
+        let kept = [(activity_key(&p.id), why.to_string())];
+        let reading = t.start_capture(&p.id).unwrap();
+        let shown = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(rig.calls().is_empty(), "neither poll read the activity");
+        assert_eq!(shown.errors, kept, "a skipped read is not a recovery");
+        assert_eq!(t.activity_error(&p.id).as_slice(), kept);
+        drop(reading);
+        let shown = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(!rig.calls().is_empty());
+        assert!(shown.errors.is_empty(), "a read that works clears it");
+    }
+
+    #[test]
     fn a_remote_read_in_progress_never_holds_up_a_local_one() {
         let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
             {"id":"t1","cook":"eng","from":"lead","text":"Local ticket", "queued_at":100}

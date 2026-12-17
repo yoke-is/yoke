@@ -166,22 +166,31 @@ it("draws no Knightwatch section when nothing is saved", () => {
  expect(knightwatchSection([])).toBeNull();
 });
 
-it("shows the Concierge's note in the tab once it is written, without a Refresh", async () => {
+it("shows the Concierge's note in the tab once it is written, without a Refresh, reading only the note meanwhile", async () => {
  vi.useFakeTimers();
  try {
   const p = {...project,id:"note-arrives"};
-  const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
-  vi.mocked(call).mockResolvedValue(empty);
+  const empty = {repository:"hooli/search",methods:[],instructions:null,warnings:["The deployment note could not be read.","GitHub releases could not be read."],needs_instructions:true};
+  let written: string | null = null;
+  vi.mocked(call).mockImplementation(async (cmd: string) => (cmd === "deploy_note_read" ? written : empty) as never);
   vi.mocked(sendMessage).mockResolvedValue(true);
   deployView(p);
   await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
   deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
   await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  const inspects = () => vi.mocked(call).mock.calls.filter(([cmd]) => cmd === "deploy_inspect").length;
+  const before = inspects();
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
   expect(deployView(p).querySelector(".deploy-note-body")).toBeNull();
-  vi.mocked(call).mockResolvedValue({...empty,instructions:"Ships through the release workflow.",needs_instructions:false});
+  expect(call).toHaveBeenCalledWith("deploy_note_read",{id:"note-arrives"});
+  written = "Ships through the release workflow.";
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
   expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow.");
+  // The note's own warning from when the tab opened is no longer true; the others stand.
+  expect(deployView(p).textContent).not.toContain("The deployment note could not be read.");
+  expect(deployView(p).textContent).toContain("GitHub releases could not be read.");
+  // The wait reads the note alone: GitHub discovery isn't run again for it.
+  expect(inspects()).toBe(before);
   const reads = vi.mocked(call).mock.calls.length;
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
   expect(vi.mocked(call).mock.calls.length).toBe(reads);

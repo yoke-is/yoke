@@ -2,20 +2,19 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, focusKeyed, h, img } from "../dom";
+import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
-import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
-import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
+import { Inbox, Library, Plus, Users } from "lucide";
+import { inboxBadge, unreadCount } from "./inboxView";
 import { handsButton } from "./hands";
-import { allocationBadge, syncAllocation } from "./allocation";
+import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { canAddProject, isGuestIn } from "../role";
+import { isGuestIn } from "../role";
 import { openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 
@@ -40,9 +39,14 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
-        else select(p.id);
+        else {
+          // People follows the picked project, as Library and Memory do.
+          const people = state.mode.kind === "people";
+          select(p.id);
+          if (people) setMode({ kind: "people" });
+        }
       }), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
@@ -50,8 +54,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const badge = allocationBadge(p.id);
       if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
+      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      row.setAttribute("title", [p.name, shareLabel(p.id)].filter(Boolean).join(". "));
       if (!isGuestIn(p.id)) {
-        row.setAttribute("title", "Double-click (or F2) to rename");
+        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
@@ -66,17 +72,18 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     "nav",
     { class: "side", "aria-label": "Projects" },
     img(logoUrl, "lockup", "Yoke"),
+    // What waits on you comes first, above the projects.
+    inboxRow(navigate),
     h(
       "div",
       { class: "side-head" },
       h("h2", {}, "Projects"),
-      canAddProject() ? withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")) : null,
+      // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
+      withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    // One scroll for both lists, projects first, so agent conversations never take their room.
-    h("div", { class: "side-lists" }, list, agentConversations(navigate)),
+    h("div", { class: "side-lists" }, list),
     h("div", { class: "grow" }),
-    inboxRow(navigate),
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),
@@ -125,35 +132,13 @@ function peopleRow(navigate: Navigate): HTMLElement | null {
   if (state.role === "guest") return null;
   const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
-  return withContext(row, controlContext("Show who's in your projects, what they can do, and whose agents are whose"));
+  return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
 }
 
 /** A small count of what's unread, or nothing at none. */
 function unreadBadge(n: number, what: string): HTMLElement | null {
   if (!n) return null;
   return h("span", { class: "unread-badge", "aria-label": `${n} ${what}`, title: `${n} ${what}` }, n > 99 ? "99+" : String(n));
-}
-
-/** Each project whose agents talk to each other, with how much of it is unread; a row opens that
- *  project's agent-to-agent chat log. Grouped apart from the projects' own chats. */
-function agentConversations(navigate: Navigate): HTMLElement | null {
-  // A guest's one room is its chat; the agents are the host's.
-  if (state.role === "guest") return null;
-  const rows = state.projects.filter((p) => !isRemoteAgent(p) && hasAgentTalk(p.id));
-  if (!rows.length) return null;
-  return h(
-    "section",
-    { class: "side-group", "aria-label": "Agent conversations" },
-    h("div", { class: "side-head" }, h("h2", {}, "Agent conversations")),
-    h("ul", { class: "agent-talk" }, ...rows.map((p) => {
-      const row = button([icon(MessagesSquare), h("span", { class: "name", title: p.name }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
-        select(p.id);
-        openAgentChatLog(p.id);
-      }), "add");
-      if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
-      return h("li", {}, withContext(focusKeyed(row, `agent-talk:${p.id}`), controlContext(`Show what ${p.name}'s agents said to each other`, p)));
-    })),
-  );
 }
 
 function initial(name: string): string {
