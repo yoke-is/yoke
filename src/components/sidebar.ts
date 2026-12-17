@@ -6,7 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, Plus, Users } from "lucide";
-import { inboxBadge, mentionCount, unreadCount } from "./inboxView";
+import { inboxBadge, mentionCounts, unreadCount } from "./inboxView";
 import { handsButton } from "./hands";
 import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
@@ -24,6 +24,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
+  const mentions = mentionCounts();
   // Other Macs' agents are listed under Remote in the agents panel instead.
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
@@ -39,7 +40,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const mentioned = mentionCount(p.id);
+      const mentioned = mentions.get(p.id) ?? 0;
       const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else {

@@ -10,7 +10,7 @@ vi.mock("../app", () => app);
 const inbox = vi.hoisted(() => ({ talk: new Set<string>(), counts: {} as Record<string, number>, mentions: {} as Record<string, number> }));
 vi.mock("./inboxView", () => ({
   inboxBadge: () => 0,
-  mentionCount: (p: string) => inbox.mentions[p] ?? 0,
+  mentionCounts: () => new Map(Object.entries(inbox.mentions)),
   hasAgentTalk: (p: string) => inbox.talk.has(p),
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
 }));
@@ -63,4 +63,3 @@ it("turns a project's row blue while messages there @-mention you unopened, with
   inbox.mentions = { p: 1 };
   expect(sidebar().querySelector("ul.projects .proj.mentioned .mention-badge")!.textContent).toBe("@");
 });
-
