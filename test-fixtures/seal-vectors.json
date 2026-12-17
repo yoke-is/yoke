@@ -101,7 +101,7 @@
       "sender": "host",
       "kind": "event",
       "room": "0123456789abcdef0123456789abcdef",
-      "body": "e1.v3.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "body": "e1.v9.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
       "error": "version"
     },
     {

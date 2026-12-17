@@ -1,0 +1,427 @@
+//! Room keys per epoch (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md, K5,
+//! K6a and K6b).
+//!
+//! Each key change starts an epoch. The host's app announces it with its device key, naming a
+//! fingerprint of the new key and the last relay seq it accepted under the epoch before, and
+//! seals the new key to each trusted device in a key row it signs. The relay keeps the rows and
+//! the announcements, so a device that was offline catches up without the host. A device opens a
+//! row only when the pinned host key signed it, or a device its member's chain trusts did and the
+//! key in it matches the host's announced fingerprint; it uses no epoch the host hasn't announced.
+//! It seals only under the newest epoch it holds, opens an older epoch's frames only up to the
+//! cutoff the next announcement gives, and waits, sending nothing, while it knows of a newer
+//! epoch whose key it hasn't opened yet.
+
+use super::numbers::{Halt, RoomNumbers};
+use super::{DeviceKey, DevicePublic, HostChains, MemberView, Signer, Vault, B64};
+use crate::seal::{RoomKey, SealError, Sender};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const ROW: &[u8] = b"yoke-key-row-v1\0";
+const ANNOUNCE: &[u8] = b"yoke-epoch-announcement-v1\0";
+
+/// What a device shows while it knows of a newer epoch whose key it hasn't opened.
+pub const WAITING: &str = "Waiting for the new room key";
+
+/// `HKDF(epoch key, "yoke-epoch-id")`: names a key in an announcement without giving it away.
+pub fn fingerprint(key: &RoomKey) -> String {
+    let mut out = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, key.bytes())
+        .expand(b"yoke-epoch-id", &mut out)
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    B64.encode(out)
+}
+
+fn host_key(sign: &str) -> DevicePublic {
+    DevicePublic {
+        sign: sign.into(),
+        kx: String::new(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnouncementBody {
+    pub room: String,
+    pub epoch: u64,
+    pub fingerprint: String,
+    /// The last seq the host accepted under the epoch before: a device opens that epoch's
+    /// frames up to here and no further.
+    pub last_seq: u64,
+    /// The host's Ed25519 key that signed it.
+    pub host: String,
+}
+
+/// An epoch's start, signed by the host's device key; the relay keeps every one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announcement {
+    pub body: AnnouncementBody,
+    sig: String,
+}
+
+impl Announcement {
+    fn bytes(b: &AnnouncementBody) -> Vec<u8> {
+        serde_json::to_vec(b).expect("an announcement serializes")
+    }
+
+    /// Signed by `pin`, the host key a device pinned.
+    pub fn signed_by(&self, pin: &str) -> bool {
+        self.body.host == pin && host_key(pin).verify(ANNOUNCE, &Self::bytes(&self.body), &self.sig)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowBody {
+    pub room: String,
+    pub epoch: u64,
+    pub member: String,
+    /// The device id the key is wrapped to.
+    pub device: String,
+    /// The epoch's key, wrapped to that device (`keywrap::wrap_device`).
+    pub wrapped: String,
+}
+
+/// One epoch's key sealed to one device, signed by whoever wrapped it: the host, or (a K3
+/// hand-over) a device of the same member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRow {
+    pub body: RowBody,
+    pub signer: Signer,
+    sig: String,
+}
+
+impl KeyRow {
+    fn bytes(b: &RowBody) -> Vec<u8> {
+        serde_json::to_vec(b).expect("a key row serializes")
+    }
+
+    fn make(
+        by: &DeviceKey,
+        signer: Signer,
+        key: &RoomKey,
+        room: &str,
+        member: &str,
+        to: &DevicePublic,
+    ) -> Result<KeyRow, String> {
+        let kx: [u8; 32] = B64
+            .decode(&to.kx)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or("not a device key")?;
+        let body = RowBody {
+            room: room.into(),
+            epoch: key.epoch(),
+            member: member.into(),
+            device: to.id(),
+            wrapped: crate::keywrap::wrap_device(key, &kx, room, member)?,
+        };
+        Ok(KeyRow {
+            sig: by.sign(ROW, &Self::bytes(&body)),
+            signer,
+            body,
+        })
+    }
+
+    /// A row a member's device writes for another of its member's devices (a K3 hand-over).
+    pub fn by_device(
+        me: &DeviceKey,
+        key: &RoomKey,
+        room: &str,
+        member: &str,
+        to: &DevicePublic,
+    ) -> Result<KeyRow, String> {
+        KeyRow::make(me, Signer::Device(me.id()), key, room, member, to)
+    }
+}
+
+impl HostChains {
+    /// Every device the host trusts now, with its member: countersigned, not held, not revoked.
+    pub fn trusted_devices(&self) -> Vec<(String, DevicePublic)> {
+        self.members
+            .iter()
+            .flat_map(|(member, mc)| {
+                mc.devices
+                    .values()
+                    .filter(|r| r.countersigned && !r.held && r.revoked.is_none())
+                    .map(move |r| (member.clone(), r.public.clone()))
+            })
+            .collect()
+    }
+
+    /// The host's signed announcement of `key`'s epoch. `last_seq` is the last seq it accepted
+    /// under the epoch before.
+    pub fn announce<V: Vault>(
+        &self,
+        host: &DeviceKey,
+        numbers: &RoomNumbers<V>,
+        key: &RoomKey,
+        last_seq: u64,
+    ) -> Result<Announcement, Halt> {
+        self.may_act(numbers)?;
+        let body = AnnouncementBody {
+            room: self.room.clone(),
+            epoch: key.epoch(),
+            fingerprint: fingerprint(key),
+            last_seq,
+            host: host.public().sign,
+        };
+        Ok(Announcement {
+            sig: host.sign(ANNOUNCE, &Announcement::bytes(&body)),
+            body,
+        })
+    }
+
+    /// `key` sealed to every device the host trusts, for a key change.
+    pub fn rows<V: Vault>(
+        &self,
+        host: &DeviceKey,
+        numbers: &RoomNumbers<V>,
+        key: &RoomKey,
+    ) -> Result<Vec<KeyRow>, Halt> {
+        self.may_act(numbers)?;
+        Ok(self
+            .trusted_devices()
+            .iter()
+            .filter_map(|(member, d)| self.host_row(host, key, member, d))
+            .collect())
+    }
+
+    /// The rows for a device the host has just trusted (an Admit or a K4 code): the current
+    /// epoch's only, the newest of `keys` (K6b). None for a device the host doesn't trust.
+    pub fn rows_for_new<V: Vault>(
+        &self,
+        host: &DeviceKey,
+        numbers: &RoomNumbers<V>,
+        member: &str,
+        device: &str,
+        keys: &[RoomKey],
+    ) -> Result<Vec<KeyRow>, Halt> {
+        self.may_act(numbers)?;
+        let Some(current) = keys.iter().max_by_key(|k| k.epoch()) else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .trusted_devices()
+            .iter()
+            .filter(|(m, d)| m == member && d.id() == device)
+            .filter_map(|(m, d)| self.host_row(host, current, m, d))
+            .collect())
+    }
+
+    fn host_row(
+        &self,
+        host: &DeviceKey,
+        key: &RoomKey,
+        member: &str,
+        to: &DevicePublic,
+    ) -> Option<KeyRow> {
+        KeyRow::make(host, Signer::Host, key, &self.room, member, to)
+            .inspect_err(|e| eprintln!("yoke: no key row for a device of {member}: {e}"))
+            .ok()
+    }
+}
+
+/// Why a device didn't take a key row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowRefusal {
+    /// Another room's, member's or device's.
+    NotMine,
+    /// The host hasn't announced this epoch (yet): the row waits.
+    NotAnnounced,
+    BadSignature,
+    /// Signed by a device the member's chain doesn't trust, or one that was revoked.
+    UntrustedSigner,
+    /// It doesn't open with this device's key.
+    DoesNotOpen,
+    /// The key in it isn't the one the host announced.
+    WrongKey,
+}
+
+/// Why a device didn't open a frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// Under an epoch newer than any key this device holds: it waits for that epoch's row.
+    Newer(u64),
+    /// Under an older epoch, past the cutoff its successor's announcement gives (or with no
+    /// place in the room's order): a live frame under an old key.
+    Late,
+    /// An epoch this device was never given (K6b).
+    NoKey,
+    Seal(SealError),
+}
+
+/// One device's keys for one room it is a member of, and the announcements it has checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKeys {
+    pub room: String,
+    pub member: String,
+    /// The host key this device pinned (K2a).
+    pub host: String,
+    keys: BTreeMap<u64, String>,
+    announced: BTreeMap<u64, Announcement>,
+    /// The newest epoch an announcement or a frame has named.
+    heard: u64,
+}
+
+impl DeviceKeys {
+    pub fn new(room: &str, member: &str, host: &str) -> DeviceKeys {
+        DeviceKeys {
+            room: room.into(),
+            member: member.into(),
+            host: host.into(),
+            keys: BTreeMap::new(),
+            announced: BTreeMap::new(),
+            heard: 0,
+        }
+    }
+
+    /// The room's first key, as today's invite hands it over under its token. Epoch 0 predates
+    /// announcements, so it is used without one.
+    pub fn handed(&mut self, key: &RoomKey) -> bool {
+        if key.epoch() != 0 {
+            return false;
+        }
+        self.keys.insert(0, key.encode());
+        true
+    }
+
+    /// Keep an announcement the pinned host signed for this room.
+    pub fn announced(&mut self, a: &Announcement) -> bool {
+        if a.body.room != self.room || !a.signed_by(&self.host) {
+            return false;
+        }
+        self.heard = self.heard.max(a.body.epoch);
+        self.announced.insert(a.body.epoch, a.clone());
+        true
+    }
+
+    /// Open a key row meant for this device. `view` is this member's chain as the host
+    /// countersigned it, for a row another of the member's devices signed.
+    pub fn take_row(
+        &mut self,
+        me: &DeviceKey,
+        view: &MemberView,
+        row: &KeyRow,
+    ) -> Result<u64, RowRefusal> {
+        let b = &row.body;
+        if b.room != self.room || b.member != self.member || b.device != me.id() {
+            return Err(RowRefusal::NotMine);
+        }
+        let announced = self
+            .announced
+            .get(&b.epoch)
+            .ok_or(RowRefusal::NotAnnounced)?;
+        let signer = match &row.signer {
+            Signer::Host => host_key(&self.host),
+            Signer::Device(id) => {
+                if view.room != self.room || view.member != self.member || view.host != self.host {
+                    return Err(RowRefusal::UntrustedSigner);
+                }
+                view.accepted(id)
+                    .cloned()
+                    .ok_or(RowRefusal::UntrustedSigner)?
+            }
+        };
+        if !signer.verify(ROW, &KeyRow::bytes(b), &row.sig) {
+            return Err(RowRefusal::BadSignature);
+        }
+        let key = crate::keywrap::unwrap_device(
+            me.kx_secret(),
+            &b.wrapped,
+            &self.room,
+            &self.member,
+            b.epoch,
+        )
+        .ok_or(RowRefusal::DoesNotOpen)?;
+        if fingerprint(&key) != announced.body.fingerprint {
+            return Err(RowRefusal::WrongKey);
+        }
+        self.keys.insert(b.epoch, key.encode());
+        Ok(b.epoch)
+    }
+
+    fn key(&self, epoch: u64) -> Option<RoomKey> {
+        RoomKey::decode(self.keys.get(&epoch)?).map(|k| k.at(epoch))
+    }
+
+    /// The newest epoch this device may use: one it holds the key of and the host announced
+    /// (epoch 0 needs no announcement).
+    pub fn current(&self) -> Option<u64> {
+        self.keys
+            .keys()
+            .rev()
+            .find(|e| **e == 0 || self.announced.contains_key(e))
+            .copied()
+    }
+
+    /// It knows of a newer epoch than it can use, so it sends nothing.
+    pub fn waiting(&self) -> bool {
+        self.current().is_none_or(|c| self.heard > c)
+    }
+
+    /// The key to seal with, or [`WAITING`].
+    pub fn sealing(&self) -> Result<RoomKey, &'static str> {
+        match self.current() {
+            Some(c) if !self.waiting() => self.key(c).ok_or(WAITING),
+            _ => Err(WAITING),
+        }
+    }
+
+    /// Open a frame sealed by `sender`. `seq` is its place in the room's order, None for a
+    /// frame the relay doesn't store.
+    pub fn open(
+        &mut self,
+        sender: Sender,
+        kind: &str,
+        body: &str,
+        seq: Option<u64>,
+    ) -> Result<(String, Vec<u8>), Unread> {
+        let epoch = crate::seal::epoch_of(body).map_err(Unread::Seal)?;
+        let current = self.current();
+        if current.is_none_or(|c| epoch > c) {
+            self.heard = self.heard.max(epoch);
+            return Err(Unread::Newer(epoch));
+        }
+        let key = self.key(epoch).ok_or(Unread::NoKey)?;
+        if current.is_some_and(|c| epoch < c) {
+            let cutoff = self.announced.get(&(epoch + 1)).map(|a| a.body.last_seq);
+            if !matches!((seq, cutoff), (Some(s), Some(cut)) if s <= cut) {
+                return Err(Unread::Late);
+            }
+        }
+        key.open(sender, kind, &self.room, body)
+            .map_err(Unread::Seal)
+    }
+}
+
+/// What the host does with a frame an invited person sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromMember {
+    /// Not under an older epoch: handle it as usual.
+    Take,
+    /// Under an epoch older than the host's current one, live or replayed: drop it, and when
+    /// `answer`, send the member the current epoch's announcement, once per member per epoch.
+    Drop { answer: bool },
+}
+
+/// K6a on the host: `told` keeps, per member, the newest epoch it answered them about.
+pub fn from_member(
+    current: u64,
+    told: &mut BTreeMap<String, u64>,
+    member: &str,
+    body: &str,
+) -> FromMember {
+    match crate::seal::epoch_of(body) {
+        Ok(e) if e < current => {
+            let answer = told.get(member).is_none_or(|t| *t < current);
+            if answer {
+                told.insert(member.into(), current);
+            }
+            FromMember::Drop { answer }
+        }
+        _ => FromMember::Take,
+    }
+}
+
+#[cfg(test)]
+mod tests;

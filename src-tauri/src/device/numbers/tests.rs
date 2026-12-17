@@ -145,10 +145,11 @@ fn a_file_older_than_the_keychain_is_out_of_step_though_no_statement_followed() 
     // The current file opens.
     assert!(HostChains::open(ROOM, Some(disk.load()), &n, 0)
         .unwrap()
-        .may_act());
+        .may_act(&n)
+        .is_ok());
     // A room that wasn't checked against the Keychain acts in nothing.
     let mut stale = before_remove;
-    assert!(!stale.may_act());
+    assert_eq!(stale.may_act(&n), Err(Halt::OutOfStep));
     let r = stale.change(&host, &n, disk.save(&kc), 0, |h, host| {
         h.admit_device(host, ANN, a.public(), "Ann's MacBook", 1)
     });

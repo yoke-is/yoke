@@ -153,9 +153,9 @@ fn wrap_info(room: &str, member: &str, epk: &[u8; 32], guest: &[u8; 32]) -> Vec<
     )
 }
 
-fn cipher(token: &[u8; 32], shared: &[u8; 32], info: &[u8]) -> ChaCha20Poly1305 {
+fn cipher(salt: &[u8], shared: &[u8; 32], info: &[u8]) -> ChaCha20Poly1305 {
     let mut okm = [0u8; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(Some(token), shared)
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), shared)
         .expand(info, &mut okm)
         .expect("32 bytes is a valid HKDF-SHA256 length");
     ChaCha20Poly1305::new(Key::from_slice(&okm))
@@ -231,6 +231,97 @@ pub fn unwrap(
         )
         .ok()?;
     RoomKey::decode(std::str::from_utf8(&plain).ok()?)
+}
+
+/// A room key wrapped to a device's X25519 key, unsealed: `devwrap.d1.<json>`. A device wrap has
+/// no token to prove who made it, so it travels inside a signed key row (`device::epochs`), and the
+/// device checks the row's signature before it unwraps.
+const DEVICE_WRAP: &str = "devwrap.d1.";
+const DEVICE_SALT: &[u8] = b"yoke devicewrap v1";
+
+fn device_info(room: &str, member: &str, epoch: u64, epk: &[u8; 32], to: &[u8; 32]) -> Vec<u8> {
+    framed(
+        DEVICE_SALT,
+        &[
+            room.as_bytes(),
+            member.as_bytes(),
+            &epoch.to_be_bytes(),
+            epk,
+            to,
+        ],
+    )
+}
+
+/// `key` wrapped to the device whose X25519 public key is `to`, one of `member`'s in `room`: an
+/// ephemeral X25519 exchange, HKDF bound to the room, the member, the key's epoch and both public
+/// keys, then ChaCha20-Poly1305.
+pub fn wrap_device(
+    key: &RoomKey,
+    to: &[u8; 32],
+    room: &str,
+    member: &str,
+) -> Result<String, String> {
+    let eph = GuestSecret::random();
+    let epk = eph.public();
+    let shared = eph.0.diffie_hellman(&PublicKey::from(*to));
+    if !shared.was_contributory() {
+        return Err("that key can't be used".into());
+    }
+    let info = device_info(room, member, key.epoch(), &epk, to);
+    // The derived key is used once, so a fixed nonce is safe.
+    let ct = cipher(DEVICE_SALT, shared.as_bytes(), &info)
+        .encrypt(
+            Nonce::from_slice(&[0u8; 12]),
+            Payload {
+                msg: key.bytes(),
+                aad: &info,
+            },
+        )
+        .map_err(|_| "couldn't wrap the key".to_string())?;
+    let w = Wrapped {
+        to: member.to_string(),
+        epk: B64.encode(epk),
+        ct: B64.encode(ct),
+    };
+    Ok(format!(
+        "{DEVICE_WRAP}{}",
+        B64.encode(serde_json::to_vec(&w).map_err(|e| e.to_string())?)
+    ))
+}
+
+/// The key for `epoch` from a device wrap meant for `member` and this device's `secret`, or None.
+pub fn unwrap_device(
+    secret: &StaticSecret,
+    body: &str,
+    room: &str,
+    member: &str,
+    epoch: u64,
+) -> Option<RoomKey> {
+    if body.len() > BODY_MAX {
+        return None;
+    }
+    let w: Wrapped =
+        serde_json::from_slice(&B64.decode(body.strip_prefix(DEVICE_WRAP)?).ok()?).ok()?;
+    if w.to != member {
+        return None;
+    }
+    let epk = decode32(&w.epk)?;
+    let shared = secret.diffie_hellman(&PublicKey::from(epk));
+    if !shared.was_contributory() {
+        return None;
+    }
+    let me = PublicKey::from(secret).to_bytes();
+    let info = device_info(room, member, epoch, &epk, &me);
+    let plain = cipher(DEVICE_SALT, shared.as_bytes(), &info)
+        .decrypt(
+            Nonce::from_slice(&[0u8; 12]),
+            Payload {
+                msg: &B64.decode(&w.ct).ok()?,
+                aad: &info,
+            },
+        )
+        .ok()?;
+    RoomKey::decode(&B64.encode(plain)).map(|k| k.at(epoch))
 }
 
 #[cfg(test)]

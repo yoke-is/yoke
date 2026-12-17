@@ -399,6 +399,9 @@ pub struct GuestRoom {
     connected: bool,
     host_seen: Option<Instant>,
     problem: Option<String>,
+    /// The host sealed under an epoch newer than this guest's key: it sends nothing until it
+    /// has that epoch's key (K6a).
+    newer: Option<u64>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
     /// Canvas parts from the host, until the window takes them.
@@ -653,6 +656,7 @@ impl GuestRoom {
             connected: false,
             host_seen: None,
             problem: None,
+            newer: None,
             closed: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
@@ -740,6 +744,9 @@ impl GuestRoom {
         if self.j.access == crate::room::RoomRole::Viewer {
             return Err(format!("{}.", crate::room::VIEWER_ONLY));
         }
+        if self.newer.is_some() {
+            return Err(crate::device::epochs::WAITING.into());
+        }
         self.j.outbox.push(Pending {
             id: new_id(),
             text: text.into(),
@@ -789,7 +796,7 @@ impl GuestRoom {
             }
             .into());
         }
-        self.let_in()?;
+        self.may_send()?;
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -1175,6 +1182,14 @@ impl GuestRoom {
             // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
             return;
         }
+        if let Ok(epoch) = crate::seal::epoch_of(&body) {
+            if epoch > self.key.epoch() {
+                // Kept unread for the same reason, until the new key's row is opened.
+                self.newer = Some(self.newer.unwrap_or(0).max(epoch));
+                self.problem = Some(crate::device::epochs::WAITING.into());
+                return;
+            }
+        }
         if matches!(
             f.kind.as_str(),
             "presence" | "event" | "beads" | "agents" | "yjs" | "ack"
@@ -1305,6 +1320,14 @@ impl GuestRoom {
     /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
     /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
     /// sealed without it.
+    /// Let in, and not waiting for a newer room key.
+    fn may_send(&self) -> Result<(), String> {
+        if self.newer.is_some() {
+            return Err(crate::device::epochs::WAITING.into());
+        }
+        self.let_in()
+    }
+
     fn let_in(&self) -> Result<(), String> {
         if self.j.admitted && self.key_ask.is_none() {
             return Ok(());
@@ -1348,7 +1371,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         c.check()?;
-        if self.connected && self.let_in().is_ok() {
+        if self.connected && self.may_send().is_ok() {
             self.cursor_out = Some(crate::canvas_room::seal_cursor(
                 &self.key,
                 Sender::Guest,
@@ -1409,7 +1432,7 @@ impl GuestRoom {
         if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
-        self.let_in()?;
+        self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
@@ -1529,6 +1552,10 @@ impl GuestRoom {
                 ..Frame::default()
             };
             return vec![(Some(KEY_ASK_ID.into()), ask)];
+        }
+        if self.newer.is_some() {
+            // Under the old key the host would drop it: it waits in the outbox instead.
+            return Vec::new();
         }
         let mut out: Vec<(Option<String>, Frame)> = self
             .take_canvas_out()
@@ -2641,6 +2668,41 @@ pub(crate) mod tests {
         beat.from = Some(HOST.into());
         g.on_frame(beat, Instant::now());
         assert!(g.problem.is_none(), "a matching host can recover");
+    }
+
+    #[test]
+    fn a_frame_under_a_newer_room_key_waits_and_stops_sending() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.j.admitted = true;
+        g.connected = true;
+        g.queue("before", None).unwrap();
+        let newer = RoomKey::random().at(1);
+        g.on_frame(
+            Frame {
+                kind: "event".into(),
+                from: Some(HOST.into()),
+                seq: Some(10),
+                body: Some(newer.seal(Sender::Host, "event", ROOM, "e1", b"{}")),
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        // Unread, so the relay replays it once the new key is in.
+        assert_eq!(g.j.last_seq, 0);
+        assert_eq!(g.problem.as_deref(), Some(crate::device::epochs::WAITING));
+        assert_eq!(
+            g.queue("after", None),
+            Err(crate::device::epochs::WAITING.into())
+        );
+        // What was queued before waits in the outbox; nothing goes under the old key.
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+        assert_eq!(g.j.outbox.len(), 1);
+        // A frame under the key it holds still reads.
+        let mut beat = h.presence();
+        beat.from = Some(HOST.into());
+        g.on_frame(beat, Instant::now());
+        assert!(g.host_seen.is_some());
     }
 
     #[test]

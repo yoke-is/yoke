@@ -80,6 +80,9 @@ pub struct Frame {
     pub returning: Option<bool>,
 }
 
+/// The frame type of an epoch announcement the host sends a member who is behind.
+pub const EPOCH: &str = "epoch";
+
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
 
@@ -311,6 +314,35 @@ pub struct Room {
     /// admits them.
     #[serde(default)]
     key_asks: BTreeMap<String, KeyAsk>,
+    /// The room's keys after its first, one per key change, newest last: the newest seals.
+    /// `key` stays the first one, epoch 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<EpochKey>,
+    /// The host's signed announcement of the newest key's epoch, sent to a member whose frames
+    /// still come under an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement: Option<crate::device::epochs::Announcement>,
+    /// The newest epoch each member was told about, so each hears of it once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    epoch_told: BTreeMap<String, u64>,
+}
+
+/// One of a room's keys after its first. No Debug: it holds the key.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct EpochKey {
+    pub epoch: u64,
+    pub key: String,
+}
+
+impl Room {
+    /// The key the host seals with: the newest epoch's.
+    pub fn sealing_key(&self) -> Option<RoomKey> {
+        match self.keys.iter().max_by_key(|k| k.epoch) {
+            Some(k) if k.epoch > 0 => RoomKey::decode(&k.key).map(|r| r.at(k.epoch)),
+            Some(_) => None,
+            None => RoomKey::decode(&self.key),
+        }
+    }
 }
 
 /// Who made or revoked an invite: the host, or an Owner guest (their member id).
@@ -815,7 +847,8 @@ impl HostRoom {
     }
 
     fn open(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
-        let key = RoomKey::decode(&room.key)
+        let key = room
+            .sealing_key()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
         Ok(HostRoom {
             path: path(app_dir, &room.project),
@@ -1043,6 +1076,9 @@ impl HostRoom {
                     return Vec::new();
                 }
                 let body = f.body.as_deref().unwrap_or("");
+                if let Some(answer) = self.old_epoch(from, body) {
+                    return answer;
+                }
                 if crate::library_room::is_library(body) {
                     return self.on_library(from, body, members);
                 }
@@ -1065,7 +1101,12 @@ impl HostRoom {
             }
         }
         let from = f.from.clone().unwrap_or_default();
+        let old = match (from.as_str(), f.body.as_deref()) {
+            (HOST | RELAY | "", _) | (_, None) => None,
+            (member, Some(body)) => self.old_epoch(member, body),
+        };
         let out = match f.kind.as_str() {
+            _ if old.is_some() => old.unwrap_or_default(),
             "send" if from != HOST && !from.is_empty() => {
                 // An ask with no place in the room's order counts as late: refused, not done.
                 let backlog = match (f.seq, self.backlog_until) {
@@ -1127,6 +1168,33 @@ impl HostRoom {
         }
         self.persist();
         out
+    }
+
+    /// A member's frame under an epoch older than the room's current one, live or replayed, is
+    /// dropped: the old key may be held by someone removed. The member hears of the current
+    /// epoch once, so a device that was only behind fetches its row and sends again (K6a).
+    fn old_epoch(&mut self, member: &str, body: &str) -> Option<Vec<Frame>> {
+        use crate::device::epochs::{from_member, FromMember};
+        let current = self.key.epoch();
+        match from_member(current, &mut self.room.epoch_told, member, body) {
+            FromMember::Take => None,
+            FromMember::Drop { answer } => {
+                eprintln!("yoke: dropped a frame from {member} under an older room key");
+                let told = self
+                    .room
+                    .announcement
+                    .as_ref()
+                    .filter(|a| answer && a.body.epoch == current)
+                    .map(|a| Frame {
+                        v: 1,
+                        kind: EPOCH.into(),
+                        to: Some(member.into()),
+                        body: Some(serde_json::to_string(a).expect("an announcement serializes")),
+                        ..Frame::default()
+                    });
+                Some(told.into_iter().collect())
+            }
+        }
     }
 
     fn on_send(
@@ -3419,6 +3487,9 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         invited_by: BTreeMap::new(),
         key_tokens: BTreeMap::new(),
         key_asks: BTreeMap::new(),
+        keys: Vec::new(),
+        announcement: None,
+        epoch_told: BTreeMap::new(),
     }
 }
 
@@ -4417,6 +4488,93 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    /// A room whose key changed once: epoch 1 seals, and the host signed its announcement.
+    fn changed_once(dir: &Path, sous: &FakeSous) -> (HostRoom, RoomKey) {
+        struct Kc(std::cell::RefCell<Option<Vec<u8>>>);
+        impl crate::device::Vault for &Kc {
+            fn get(&self) -> Result<Option<Vec<u8>>, String> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, b: &[u8]) -> Result<(), String> {
+                *self.0.borrow_mut() = Some(b.to_vec());
+                Ok(())
+            }
+        }
+        let mut h = admitted(dir, sous);
+        let first = RoomKey::decode(&h.room.key).unwrap();
+        let next = RoomKey::random().at(1);
+        let kc = Kc(Default::default());
+        let chains = crate::device::HostChains::new("r1");
+        let announced = chains
+            .announce(
+                &crate::device::DeviceKey::random(),
+                &crate::device::numbers::RoomNumbers::new(&kc),
+                &next,
+                h.room.last_seq,
+            )
+            .unwrap();
+        h.room.keys.push(EpochKey {
+            epoch: 1,
+            key: next.encode(),
+        });
+        h.room.announcement = Some(announced);
+        h.save().unwrap();
+        let mut h = HostRoom::load(dir, "P").unwrap().unwrap();
+        h.library_unicast = true;
+        assert_eq!(h.key.epoch(), 1);
+        (h, first)
+    }
+
+    #[test]
+    fn the_host_drops_a_members_frames_under_an_older_key_and_tells_them_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, first) = changed_once(dir.path(), &sous);
+        let old = |seq: u64, id: &str| Frame {
+            v: 1,
+            seq: Some(seq),
+            from: Some("m1".into()),
+            kind: "send".into(),
+            body: Some(guest_body(
+                &first,
+                "r1",
+                id,
+                &serde_json::json!({"text": "hi"}),
+            )),
+            ..Frame::default()
+        };
+        let told = |out: &[Frame]| out.iter().filter(|f| f.kind == EPOCH).count();
+        let out = h.on_frame(old(10, "o1"), &sous, &sam());
+        assert_eq!(told(&out), 1, "{out:?}");
+        assert_eq!(out[0].to.as_deref(), Some("m1"));
+        let a: crate::device::epochs::Announcement =
+            serde_json::from_str(out[0].body.as_deref().unwrap()).unwrap();
+        assert_eq!(a.body.epoch, 1);
+        assert!(sous.sent.borrow().is_empty() && acks(&h, &out).is_empty());
+        assert_eq!(h.room.last_seq, 10);
+        // Sent again: dropped, not answered again.
+        let out = h.on_frame(old(11, "o2"), &sous, &sam());
+        assert_eq!(told(&out), 0);
+        assert!(out.is_empty());
+        // A replay after a restart is dropped too, and still answered only once.
+        let mut h = HostRoom::load(dir.path(), "P").unwrap().unwrap();
+        let out = h.on_frame(old(12, "o3"), &sous, &sam());
+        assert!(out.is_empty() && sous.sent.borrow().is_empty());
+        // Live presence under the old key goes nowhere.
+        let cursor = Frame {
+            from: Some("m1".into()),
+            ..crate::canvas_room::seal_cursor(&first, Sender::Guest, "r1", &serde_json::json!({}))
+        };
+        assert!(h.on_frame(cursor, &sous, &sam()).is_empty());
+        // Under the current key it goes through.
+        h.on_frame(
+            send(&h, 13, "m1", "n1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(sous.sent.borrow().len(), 1);
     }
 
     #[test]
