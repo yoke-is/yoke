@@ -248,14 +248,19 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       const reply = page.locator('[data-msg="01REACT#0"]');
-      await reply.locator('.reaction-chip').first().waitFor();
-      await reply.scrollIntoViewIfNeeded();
-      // The first polls redraw the thread, which closes a menu opened before them: open it until it stays.
       const picked = reply.getByRole('button', { name: 'React 🎉' });
+      // The thread's first polls redraw it, replacing this reply's node and closing a menu opened in it.
+      // Open the picker until it stays open, and start again when a redraw takes the node mid-action.
       for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
-        await reply.hover();
-        await reply.locator('.reaction-add > summary').click();
-        await page.waitForTimeout(1000);
+        try {
+          await reply.locator('.reaction-chip').first().waitFor();
+          await reply.scrollIntoViewIfNeeded();
+          await reply.hover();
+          await reply.locator('.reaction-add > summary').click();
+          await page.waitForTimeout(1000);
+        } catch (e) {
+          if (!/not attached|detached/i.test(e.message)) throw e;
+        }
       }
       if (!(await picked.isVisible())) throw Error('The reaction picker did not stay open');
       return { selector: '[data-msg="01REACT#0"]', pad: 40 };
