@@ -23,7 +23,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, p
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { peopleMentions } from "../people";
 import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
-import { markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
+import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
@@ -219,6 +219,9 @@ export function chatView(p: Project): HTMLElement {
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
+  // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds);
+  for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
   // The place a send left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(firstId.get(backId) ?? backId);
@@ -250,10 +253,10 @@ export function chatView(p: Project): HTMLElement {
     const el = msg(key);
     return el ? [{ el, label: `Needs your answer: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
   });
-  for (const t of mentionMarks(turns, viewer, ownHandles(p), openedIn(localStorage, p.id), answerIds)) {
+  for (const t of mentioned) {
     const el = msg(t.id);
     if (el) ticks.push({ el, mention: true, label: `Mentions you: ${firstLine(t.text, 160)}`, open: () => {
-      markOpened(localStorage, p.id, mentionKey(t));
+      markOpened(browserStore(), p.id, mentionKey(t));
       showInChat(p.id, t.id);
     } });
   }

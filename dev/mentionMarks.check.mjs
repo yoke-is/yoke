@@ -23,7 +23,15 @@ try {
   const blue = before.filter((m) => m.mention);
   assert.equal(blue.length, 2, 'one blue mark for each message that mentions the host');
   assert.ok(blue.every((m) => m.label.startsWith('Mentions you: ')), 'blue marks say why');
-  assert.ok(blue.every((m) => m.colour === 'rgb(47, 111, 214)'), 'blue marks are blue');
+  const mentionColour = await page.evaluate(() => {
+    const probe = document.createElement('i');
+    probe.style.background = 'var(--mention)';
+    document.body.append(probe);
+    const c = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return c;
+  });
+  assert.ok(blue.every((m) => m.colour === mentionColour), `blue marks use --mention (${mentionColour})`);
   assert.ok(!before.some((m) => m.label.includes('onboarding screens')), 'a message without a mention gets no mark');
   await page.locator('.thread-box').screenshot({ path: `${out}/mention-marks${tag}-before.png` });
 

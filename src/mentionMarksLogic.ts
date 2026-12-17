@@ -10,12 +10,14 @@ export const mentionKey = (t: Turn): string => t.group_id ?? t.id;
 /** The turns to mark blue, first delivery of each, in thread order: written by someone else,
  *  mentioning one of `me` (the viewer's handles), not opened yet and not already marked red. */
 export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>): Turn[] {
+  // Any delivery waiting on the viewer's answer makes the whole message red.
+  const redKeys = new Set(turns.filter((t) => red.has(t.id)).map(mentionKey));
   const seen = new Set<string>();
   return turns.filter((t) => {
     const key = mentionKey(t);
     if (seen.has(key)) return false;
     seen.add(key);
-    return !t.posted && !t.cancelled && !isMine(t, viewer) && !opened.has(key) && !red.has(t.id) && mentionsAny(t.text, me);
+    return !t.posted && !t.cancelled && !isMine(t, viewer) && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, me);
   });
 }
 
@@ -24,6 +26,17 @@ export const KEPT = 500;
 const STORE = "yoke.mentionsOpened";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
+
+const none: Store = { getItem: () => null, setItem: () => {} };
+
+/** The browser's storage, or one that keeps nothing where the webview refuses it. */
+export function browserStore(): Store {
+  try {
+    return globalThis.localStorage ?? none;
+  } catch {
+    return none;
+  }
+}
 
 function read(store: Store): Record<string, string[]> {
   try {
