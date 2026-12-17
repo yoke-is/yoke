@@ -520,7 +520,7 @@ fn what_a_device_signs_while_its_revocation_waits_counts_only_if_the_host_declin
 
     let after = w.h.decline(&w.host, &s).unwrap();
     assert!(
-        matches!(&after[0], Accepted::Countersigned(c) if c.body.counted == Counted::Decline { target: b.id() })
+        matches!(&after[0], Accepted::Countersigned(c) if c.body.counted == Counted::Decline { target: b.id(), revocation: s.hash() })
     );
     assert!(
         matches!(&after[1], Accepted::Countersigned(c) if matches!(&c.body.counted, Counted::Add { device, .. } if device.id() == late.id()))
