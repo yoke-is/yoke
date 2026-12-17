@@ -630,6 +630,11 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
   const spokeSince = new Set<string>();
+  const recipients = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
+    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
+  }
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -643,7 +648,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
-    const asker = finalWordBy(events, e);
+    const asker = finalWordBy(recipients, e);
     const asked = "text" in e && needsAnswer(e.text);
     if (open && asked && !moot() && !(asker !== undefined && spokeSince.has(asker))) asks.push(e);
     if (asker !== undefined && !asked && "text" in e && !isQuiet(e.text)) spokeSince.add(asker);
@@ -653,17 +658,27 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   return asks;
 }
 
-/** Who said `e`, when it is an agent's or bot's final word to people: a final answer, a post or a
- *  bot's reply, or an agent's line in agent chat (to the same recipient). Yoke's own notes, progress
- *  notes and room conversation are no one's. */
-function finalWordBy(events: ChatEvent[], e: ChatEvent): string | undefined {
+/** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
+ *  still in the thread, so its agent is known), a post or a bot's reply, or an agent's line in agent
+ *  chat (to the same recipient). `recipients` maps each message id to the agent it went to. Yoke's
+ *  own notes, progress notes and room conversation are no one's. */
+function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): string | undefined {
   if (!("text" in e) || isRoomConversation(e.text)) return undefined;
-  if (e.type === "reply") return e.is_final ? `agent|${sentTo(events, e.id)}` : undefined;
+  if (e.type === "reply") {
+    const agent = recipients.get(e.id);
+    return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
+  }
   if (e.type === "posted") return `agent|${CONCIERGE}`;
   if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
-  if (e.type === "agent_chat") return yokeLineOn(e) !== undefined || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
+  if (e.type === "agent_chat") {
+    const yokes = !e.file && (e.reply_to !== undefined || e.from.name === YOKE);
+    return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
+  }
   return undefined;
 }
+
+/** The name Yoke's own notes in agent chat go by. */
+const YOKE = "Yoke";
 
 /** Stands for the project's Concierge in askersWaiting and sentTo. */
 export const CONCIERGE = "";

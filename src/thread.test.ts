@@ -721,11 +721,24 @@ describe("messages that wait on the person's answer", () => {
     // Another agent speaking doesn't answer for the one that asked.
     const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
     expect(waitingOnYou([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, "Done.")], HOST, new Set())).toBe(1);
-    const agent = (id: string, from: string, at: number, text: string): ChatEvent => ({ type: "agent_chat", id, at, from: { name: from, project: "p" }, to: { name: "you", project: "p" }, text });
+    const agent = (id: string, from: string, at: number, text: string): Extract<ChatEvent, { type: "agent_chat" }> => ({ type: "agent_chat", id, at, from: { name: from, project: "p" }, to: { name: "you", project: "p" }, text });
     expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AD", 2, "Fixed it myself.")], HOST, new Set(["AD"]))).toBe(0);
     expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AP", 2, "Fixed it myself.")], HOST, new Set(["AD", "AP"]))).toBe(1);
     // A newer question doesn't hide an older one: each still waits.
     expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask)], HOST, new Set())).toBe(2);
+    // An answer whose message was trimmed from the thread has no known agent: it neither closes
+    // nor is closed by the Concierge.
+    expect(waitingOnYou([reply("gone", 1, ask), post("o2", 2, "Update.")], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([post("o1", 1, ask), reply("gone", 2, "Done.")], HOST, new Set())).toBe(1);
+    // A bot's later reply closes its own question.
+    const bot = (id: string, at: number, text: string): ChatEvent => ({ type: "bot", id, at, alias: "grok", role: "bot", from: "Grok", text });
+    expect(waitingOnYou([bot("b1", 1, ask), bot("b2", 2, "Never mind.")], HOST, new Set())).toBe(0);
+    // Room conversation, an activity record and Yoke's own note are no one's word.
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, `${ROOM_MARKER}\nhm`)], HOST, new Set())).toBe(1);
+    const hired: ChatEvent = { ...agent("a2", "AD", 2, "AD joined."), activity: "hired" };
+    expect(waitingOnYou([agent("a1", "AD", 1, ask), hired], HOST, new Set(["AD"]))).toBe(1);
+    const yoke = (id: string, at: number, text: string): ChatEvent => ({ ...agent(id, "Yoke", at, text), to: { name: "AD", project: "p" } });
+    expect(waitingOnYou([yoke("y1", 1, ask), yoke("y2", 2, "Remote recovery finished.")], HOST, new Set())).toBe(1);
   });
 });
 
