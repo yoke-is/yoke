@@ -75,7 +75,7 @@ export function agentsPanel(p: Project): HTMLElement {
     }
     const ul = h("ul", { class: "agents" });
     // With more than one person's agents here, each person gets a header with their agents under it.
-    const groups = ownerGroups(orderAgents(st.agents), signedInPerson()?.user_id ?? null);
+    const groups = ownerGroups(orderAgents(st.agents), signedInPerson()?.user_id ?? null, isGuestIn(p.id));
     for (const g of groups) {
       if (groups.length > 1) ul.append(h("li", { class: "owner-head", ...(g.owner ? { title: ownerTitle(g.owner, isGuestIn(p.id)) } : {}) }, g.owner?.name.trim() ?? "Owner unknown"));
       const hasLead = g.agents[0]?.role === "sous";

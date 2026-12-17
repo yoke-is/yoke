@@ -72,7 +72,19 @@ describe("agents grouped by person", () => {
   it("orders the rest by name, and agents whose owner is unknown last", () => {
     const zed = { name: "Zed", this_mac: true };
     const list = [a("x", null), a("z", zed), a("m", mark), a("d", dro)];
-    expect(names(ownerGroups(list, null))).toEqual([["DROdio", ["d"]], ["Mark Ku", ["m"]], ["Zed", ["z"]], [null, ["x"]]]);
+    expect(names(ownerGroups(list, "user_other"))).toEqual([["DROdio", ["d"]], ["Mark Ku", ["m"]], ["Zed", ["z"]], [null, ["x"]]]);
+  });
+
+  it("puts this Mac's agents first on a host nobody is signed in to, but not on a guest's view", () => {
+    const bo = { name: "Bo", this_mac: true };
+    const list = [a("sous", dro, "sous"), a("r", bo)];
+    expect(names(ownerGroups(list, null))).toEqual([["Bo", ["r"]], ["DROdio", ["sous"]]]);
+    expect(names(ownerGroups(list, null, true))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
+    expect(names(ownerGroups(list, "user_dro"))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
+  });
+
+  it("keeps an owner named from a Mac account apart from a signed-in owner of the same name", () => {
+    expect(ownerGroups([a("a", dro), a("b", { name: "DROdio", this_mac: true })], "user_dro")).toHaveLength(2);
   });
 
   it("keeps two people who share a name apart by their sign-in", () => {

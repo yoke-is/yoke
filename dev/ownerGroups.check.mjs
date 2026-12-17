@@ -31,11 +31,17 @@ try {
   const guest = await tree('?mode=guest&relay=up', 'owner-groups-guest');
   console.log('host:', host);
   console.log('guest:', guest);
+  // These follow the roster in dev/mock.ts (`status`): the lead and two agents are DROdio's, reviewer
+  // is Bo's (named from this Mac's account), ops is Maximiliana's, and guest has no owner. Nobody is
+  // signed in to the mock, so on the host Bo's are this Mac's own and come first; a guest's view
+  // starts with the lead's owner.
+  assert.equal(host[0], '# Bo', 'this Mac\'s own agents come first on the host');
+  assert.equal(guest[0], '# DROdio', 'the lead\'s owner comes first for a guest');
   for (const lines of [host, guest]) {
     const heads = lines.filter((l) => l.startsWith('# '));
     assert.ok(heads.length >= 2, `a header per person: ${lines.join(' | ')}`);
-    assert.equal(lines[0], '# DROdio', 'the lead\'s owner comes first');
-    assert.ok(lines.indexOf('# Bo') > 0 && lines[lines.indexOf('# Bo') + 1].trim() === 'reviewer', `Bo's agent under Bo: ${lines.join(' | ')}`);
+    assert.equal(lines.at(-2), '# Owner unknown', 'unknown owners last');
+    assert.ok(lines.indexOf('# Bo') >= 0 && lines[lines.indexOf('# Bo') + 1].trim() === 'reviewer', `Bo's agent under Bo: ${lines.join(' | ')}`);
   }
   console.log('ok');
 } finally {

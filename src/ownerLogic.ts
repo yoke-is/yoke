@@ -68,6 +68,12 @@ export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
 
+/** Whether the viewer owns agents of `o`: by sign-in id, or, with nobody signed in on the host's
+ *  own Mac, an owner named from this Mac's account. A guest's view names the host's Mac account. */
+function own(o: AgentOwner, viewer: string | null, guest: boolean): boolean {
+  return o.user_id ? o.user_id === viewer : o.this_mac && !viewer && !guest;
+}
+
 /** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */
 export interface OwnerGroup<A> {
   key: string;
@@ -75,7 +81,9 @@ export interface OwnerGroup<A> {
   agents: A[];
 }
 
-/** Two people can share a name, so a signed-in owner is told apart by account id. */
+/** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
+ *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
+ *  even when a signed-in owner has the same name. */
 function ownerKey(o: AgentOwner | null | undefined): string {
   const name = o?.name.trim();
   if (!o || !name) return "";
@@ -85,7 +93,7 @@ function ownerKey(o: AgentOwner | null | undefined): string {
 /** The agents split by whose they are, keeping their order within each person. The viewer's own
  *  come first, then the lead's owner's, then the rest by name, and agents with no known owner last.
  *  A panel that has a single group shows no header. */
-export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null): OwnerGroup<A>[] {
+export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null, guest = false): OwnerGroup<A>[] {
   const groups = new Map<string, OwnerGroup<A>>();
   for (const a of agents) {
     const key = ownerKey(a.owner);
@@ -95,6 +103,6 @@ export function ownerGroups<A extends { role: string; owner?: AgentOwner | null 
   }
   const lead = ownerKey(agents.find((a) => a.role === "sous")?.owner);
   const rank = (g: OwnerGroup<A>) =>
-    !g.key ? 3 : viewer && g.owner?.user_id === viewer ? 0 : g.key === lead ? 1 : 2;
+    !g.key ? 3 : own(g.owner!, viewer, guest) ? 0 : g.key === lead ? 1 : 2;
   return [...groups.values()].sort((x, y) => rank(x) - rank(y) || (x.owner?.name.trim() ?? "").localeCompare(y.owner?.name.trim() ?? ""));
 }
