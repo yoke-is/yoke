@@ -1,6 +1,9 @@
 // How to show each release feature in dev/mock.html, by the demo id its bullet names. A scene
 // gets the mock already loaded (with `query` added to its URL), brings the feature on screen,
 // and returns the selector to frame. Add one for each new feature bullet before a release.
+// A chat thread redraws on its first polls and replaces its rows, so a step on a chat row can fail
+// with "not attached to the DOM" in CI's capture after passing locally: start the steps again on a
+// detach, as `reactions` does.
 // `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
