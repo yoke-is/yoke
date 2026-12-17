@@ -641,6 +641,21 @@ describe("agents panel", () => {
     expect(row(agentsPanel({ ...p, id: "q" } as never), "app").querySelector(".ask-del")).toBeNull();
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
+
+  it("shows a front desk that left the swarm as unavailable, not as the working choice", async () => {
+    const { agents } = await import("../agents");
+    const picker = async () => (await panel()).querySelector<HTMLSelectElement>("select[aria-label='Front desk']")!;
+    agents.frontDesks = { p: "app" };
+    let shown = await picker();
+    expect(shown.selectedOptions[0].textContent).toBe("app");
+    expect(shown.selectedOptions[0].disabled).toBe(false);
+    agents.frontDesks = { p: "gone" };
+    shown = await picker();
+    expect(shown.value).toBe("gone");
+    expect(shown.selectedOptions[0].textContent).toBe("gone is unavailable");
+    expect(shown.selectedOptions[0].disabled).toBe(true);
+    expect([...shown.options].some((o) => o.textContent === "gone")).toBe(false);
+  });
 });
 
 describe("remote agents", () => {

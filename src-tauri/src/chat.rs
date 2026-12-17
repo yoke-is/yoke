@@ -1233,9 +1233,17 @@ impl Threads {
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
                 // The chosen desk left the swarm; nothing was queued, so the lead takes it.
                 front_desk::forget_route(bridge, &id);
-                return self.send_ticket(
+                let sent = self.send_ticket(
                     bridge, thread, to, None, text, context, author, group_id, sketches, false,
-                );
+                )?;
+                let desk = desk.as_deref().unwrap_or_default();
+                let shown = crate::agents::cook_label(bridge, to, desk)
+                    .unwrap_or_else(|_| desk.to_string());
+                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(note) = front_desk::away_note(&self.load(thread)?, desk, &shown) {
+                    self.append(thread, &[note])?;
+                }
+                return Ok(sent);
             }
             Err(e) => {
                 if desk.is_some() {
