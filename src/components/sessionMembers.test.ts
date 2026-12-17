@@ -5,9 +5,11 @@ type Session = { name: string; by: string; at: number };
 let connected: Session[] = [];
 let refuse: string | null = null;
 let unreachable = false;
+let stopped = false;
 const call = vi.fn(async (cmd: string, args: { name?: string; project?: string } = {}) => {
   if (cmd === "session_launch") {
     if (unreachable) throw { kind: "failed", message: "checking the connection to studio: timed out" };
+    if (stopped) throw { kind: "invalid", message: "Everything is stopped. Resume to make the setup command, which checks the connection to studio." };
     const launch = `'/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session' --project '${args.project}' --name '${args.name}'`;
     return args.project === "p" ? launch : `ssh -T -o BatchMode=yes -- studio.local '${launch.replaceAll("'", "'\\''")}'`;
   }
@@ -37,6 +39,7 @@ describe("connected sessions", () => {
     connected = [];
     refuse = null;
     unreachable = false;
+    stopped = false;
     app.state.role = "host";
     app.state.joined = null;
     document.body.replaceChildren();
@@ -110,6 +113,16 @@ describe("connected sessions", () => {
     expect(setup.querySelector("code")).toBeNull();
     expect(setup.textContent).toContain("Yoke couldn’t reach studio, so it can’t make the setup command yet.");
     expect(setup.textContent).not.toContain("timed out");
+  });
+
+  it("says why when the command is refused for another reason, such as Stop", async () => {
+    stopped = true;
+    const { sessionSetup } = await load();
+    const setup = sessionSetup({ ...p, id: "r", kitchen: { host: "studio", name: "yoke" } }, "Dragon");
+    await settle();
+    expect(setup.querySelector("code")).toBeNull();
+    expect(setup.textContent).toContain("Everything is stopped. Resume to make the setup command");
+    expect(setup.textContent).not.toContain("couldn’t reach");
   });
 
   it("shows why a name was refused and keeps what was typed", async () => {

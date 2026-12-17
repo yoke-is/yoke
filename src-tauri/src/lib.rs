@@ -4680,7 +4680,13 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
 /// helper ships beside the running executable, including in a moved app bundle; for a project on
 /// another Mac it runs there, over ssh.
 #[tauri::command]
-async fn session_launch(b: State<'_, Bridge>, project: String, name: String) -> R<String> {
+async fn session_launch(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    name: String,
+) -> R<String> {
+    let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let p = b.store().get_project(&project)?;
         let helper = std::env::current_exe()?
@@ -4688,7 +4694,13 @@ async fn session_launch(b: State<'_, Bridge>, project: String, name: String) -> 
             .into_os_string()
             .into_string()
             .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))?;
-        Ok(session_members::launch(b, &p, &name, &helper)?)
+        Ok(session_members::launch(
+            b,
+            &p,
+            &name,
+            &helper,
+            s.is_stopped(),
+        )?)
     })
     .await
 }

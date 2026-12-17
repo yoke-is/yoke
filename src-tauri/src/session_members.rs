@@ -128,17 +128,24 @@ pub fn forget_project(store: &Store, project: &str, by: &str) -> Result<()> {
 
 /// The command that starts session `name`'s helper as a stdio MCP server, run on this Mac: the
 /// helper beside Yoke (`local_helper`) for a project here, or the installed one on the project's
-/// Mac over ssh, so the session's inbox and outbox stay where Yoke reads them.
+/// Mac over ssh, so the session's inbox and outbox stay where Yoke reads them. Finding that Mac
+/// takes a connection to it, which waits for Resume while everything is `stopped`.
 pub fn launch(
     b: &KitchenBridge,
     project: &Project,
     name: &str,
     local_helper: &str,
+    stopped: bool,
 ) -> Result<String> {
     check_name(name)?;
     let host = &project.kitchen.host;
     if host == LOCAL {
         return launch_line(None, local_helper, &project.id, name);
+    }
+    if stopped {
+        return Err(BridgeError::Invalid(format!(
+            "Everything is stopped. Resume to make the setup command, which checks the connection to {host}."
+        )));
     }
     let (address, key_alias) = b.ssh_route(host)?;
     launch_line(
@@ -175,8 +182,18 @@ fn launch_line(
         return Ok(helper);
     };
     // No terminal, so the MCP messages pass through untouched; no prompt, since nobody can
-    // answer one on the client's stdio.
-    let mut ssh = vec!["ssh", "-T", "-o", "BatchMode=yes"];
+    // answer one on the client's stdio; and a Mac that sleeps or drops off ends the server
+    // instead of leaving it hung, as with Yoke's own calls.
+    let mut ssh = vec![
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=15",
+    ];
     let key = alias.map(|a| format!("HostKeyAlias={a}"));
     if let Some(key) = &key {
         ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
@@ -246,35 +263,46 @@ mod tests {
         let line = launch_line(Some(("me@imac", None)), INSTALLED_HELPER, "p1", "Dragon").unwrap();
         let outer = words(&line);
         assert_eq!(
-            outer[..6],
-            ["ssh", "-T", "-o", "BatchMode=yes", "--", "me@imac"]
-        );
-        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
-        // The remote shell reads it back into the helper's argv, so its HOME holds the inbox.
-        assert_eq!(
-            words(&outer[6]),
-            [INSTALLED_HELPER, "--project", "p1", "--name", "Dragon"]
-        );
-        // An address that looks like an option stays the host.
-        let odd =
-            words(&launch_line(Some(("-oProxyCommand=x", None)), "/a b/h", "p", "D").unwrap());
-        assert_eq!(odd[4..6], ["--", "-oProxyCommand=x"]);
-        assert_eq!(words(&odd[6])[0], "/a b/h");
-    }
-
-    #[test]
-    fn a_short_mac_name_is_reached_where_yoke_reaches_it_and_its_key_is_checked() {
-        let rig = crate::bridge::tests::mdns_rig();
-        let project = rig.project("box", "site", "/work/site");
-        let line = launch(&rig.bridge, &project, "Dragon", "/here/yoke-session").unwrap();
-        let outer = words(&line);
-        assert_eq!(
             outer[..10],
             [
                 "ssh",
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "ServerAliveInterval=15",
+                "--",
+                "me@imac"
+            ]
+        );
+        assert_eq!(outer.len(), 11, "the remote command is one ssh argument");
+        // The remote shell reads it back into the helper's argv, so its HOME holds the inbox.
+        assert_eq!(
+            words(&outer[10]),
+            [INSTALLED_HELPER, "--project", "p1", "--name", "Dragon"]
+        );
+        // An address that looks like an option stays the host.
+        let odd =
+            words(&launch_line(Some(("-oProxyCommand=x", None)), "/a b/h", "p", "D").unwrap());
+        assert_eq!(odd[8..10], ["--", "-oProxyCommand=x"]);
+        assert_eq!(words(&odd[10])[0], "/a b/h");
+    }
+
+    #[test]
+    fn a_short_mac_name_is_reached_where_yoke_reaches_it_and_its_key_is_checked() {
+        let rig = crate::bridge::tests::mdns_rig();
+        let project = rig.project("box", "site", "/work/site");
+        let line = launch(&rig.bridge, &project, "Dragon", "/here/yoke-session", false).unwrap();
+        let outer = words(&line);
+        assert_eq!(
+            outer[4..14],
+            [
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "ServerAliveInterval=15",
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
@@ -283,20 +311,48 @@ mod tests {
                 "box.local"
             ]
         );
+        assert_eq!(words(&outer[14])[0], INSTALLED_HELPER);
+    }
+
+    #[test]
+    fn a_mac_yoke_reaches_by_its_own_address_gets_no_key_alias() {
+        let rig = Rig::new();
+        let project = rig.project("box", "site", "/work/site");
+        let outer = words(&launch(&rig.bridge, &project, "Dragon", "/here/h", false).unwrap());
+        assert_eq!(outer[8..10], ["--", "box"]);
+        assert!(
+            !outer.iter().any(|w| w.contains("HostKeyAlias")),
+            "{outer:?}"
+        );
         assert_eq!(words(&outer[10])[0], INSTALLED_HELPER);
+    }
+
+    #[test]
+    fn while_stopped_a_remote_launch_waits_for_resume_and_a_local_one_does_not() {
+        let rig = Rig::new();
+        let remote = rig.project("box", "site", "/work/site");
+        let err = launch(&rig.bridge, &remote, "Dragon", "/h", true).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.starts_with("Everything is stopped.")),
+            "{err:?}"
+        );
+        let here = rig.project(LOCAL, "ad", "/");
+        assert!(launch(&rig.bridge, &here, "Dragon", "/h", true).is_ok());
     }
 
     #[test]
     fn a_launch_refuses_a_bad_name_or_a_line_break() {
         let rig = Rig::new();
         let project = rig.project(LOCAL, "ad", "/");
-        assert!(launch(&rig.bridge, &project, "no spaces", "/h").is_err());
+        assert!(launch(&rig.bridge, &project, "no spaces", "/h", false).is_err());
         assert_eq!(
-            words(&launch(&rig.bridge, &project, "Dragon", "/h").unwrap()),
+            words(&launch(&rig.bridge, &project, "Dragon", "/h", false).unwrap()),
             ["/h", "--project", &project.id, "--name", "Dragon"]
         );
         assert!(launch_line(Some(("imac\nrm", None)), "/h", "p", "D").is_err());
         assert!(launch_line(None, "/h", "p\r", "D").is_err());
+        assert!(launch_line(Some(("imac", Some("box\n"))), "/h", "p", "D").is_err());
+        assert!(launch_line(None, "/h\u{7}", "p", "D").is_err());
     }
 
     fn names(rig: &Rig, project: &str) -> Vec<String> {

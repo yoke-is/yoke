@@ -101,10 +101,14 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
     draw();
   };
   command.textContent = "Finding the setup command…";
-  void call<string>("session_launch", { project: p.id, name }).then(show, () => {
-    command.textContent = local
-      ? "Couldn't find Yoke’s session helper path."
-      : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
+  // A failed call is the helper's path here, or the connection to the project's Mac; any other
+  // refusal (Stop, a name) says why in the core's own words.
+  void call<string>("session_launch", { project: p.id, name }).then(show, (e: UiError) => {
+    command.textContent = e.kind !== "failed"
+      ? e.message
+      : local
+        ? "Couldn't find Yoke’s session helper path."
+        : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
   });
   return setup;
 }
