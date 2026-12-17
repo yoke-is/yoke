@@ -69,8 +69,9 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
 /** What Approve sends in the chat, to the agent that asked (the Concierge when none is named): it
  *  names the recommendation approved, so a choice between options isn't left to a guess. */
 export function approvalMessage(asker: string | undefined, card: Pick<InboxCard, "recommend" | "recommended">): string {
-  // Quoted as the agent wrote it, without its @-names, which would reach other agents.
-  const quoted = card.recommend.replace(/(^|[^\w@.])@(?=[\w-])/g, "$1").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
+  // Quoted as the agent wrote it, without its @-names, which would reach other agents: only an @
+  // between two letters or digits, as in an email address, stays.
+  const quoted = card.recommend.replace(/(?<![\p{L}\p{N}_])@|@(?![\p{L}\p{N}_])/gu, "").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
   const text = card.recommended ? `Approved your recommendation: "${quoted}". Go ahead.` : APPROVED;
   return asker ? `@${asker} ${text}` : text;
 }

@@ -111,7 +111,7 @@ it("a card is forgotten once the Inbox is left, and a task that can't be read sa
   expect(inboxCardOverlay()).toBeNull();
 });
 
-it.each([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
+it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
   if (told instanceof Error) chat.tellConcierge.mockRejectedValueOnce(told);
   else chat.tellConcierge.mockResolvedValueOnce(told);
