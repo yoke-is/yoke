@@ -93,7 +93,8 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
-    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigated ??= frame.url(); });
+    // A new document only: a URL change within the page (pushState, a hash) keeps what the scene did.
+    page.on('domcontentloaded', () => { navigated ??= page.url(); });
     const { selector, pad = 16 } = await scene.run({ page });
     await ready(page, selector, scene.steps);
     const shot = await shoot(page, id, selector, pad, scene.steps);
@@ -101,7 +102,7 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
     return shot;
   } catch (e) {
     // A navigation that began before the listener was on shows only in the error it causes.
-    if (page && !navigated && /Execution context was destroyed|because of a navigation/.test(e.message)) navigated = page.url();
+    if (page && !navigated && /Execution context was destroyed/.test(e.message)) navigated = page.url();
     let again = null;
     if (navigated) {
       again = `the page navigated (to ${navigated}) while the scene ran`;
@@ -113,7 +114,7 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
     }
     if (again && !retried) {
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
-      await page.context().close();
+      await page.context().close().catch(() => {});
       page = null;
       return captureScene(id, scene, open, shoot, true);
     }

@@ -54,8 +54,11 @@ def wait_ready(child, log, port, timeout):
 
 def server_log(log, limit=8192):
     """The end of the dev server's output, for a failed check: a reload Vite sent the page shows there."""
-    size = os.fstat(log.fileno()).st_size
-    text = os.pread(log.fileno(), limit, max(0, size - limit)).decode(errors="replace").strip()
+    try:
+        size = os.fstat(log.fileno()).st_size
+        text = os.pread(log.fileno(), limit, max(0, size - limit)).decode(errors="replace").strip()
+    except OSError:
+        return
     if text:
         print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
 
