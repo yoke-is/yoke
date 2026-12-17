@@ -477,23 +477,30 @@ export function addressedCook(text: string, cooks: readonly Cook[]): Cook | unde
   return undefined;
 }
 
+/** How long an agent's question keeps catching the next message: past it, the person has likely moved on. */
+export const ANSWER_WINDOW_MS = 10 * 60_000;
+
 /**
  * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
- * else the one whose final reply, ending in a question, is the newest thing in the thread and
- * answers a message `viewer` sent it.
+ * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
+ * newest thing in the thread and answers a message `viewer` sent it.
  */
-export function answeredCook(thread: Turn[], here: string, viewer: Author, reply?: { id: string; source: string } | null): string | undefined {
+export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
   if (reply) {
     const quoted = thread.find((t) => t.id === reply.id);
     if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
   }
-  const last = thread.reduce<Turn | undefined>((a, t) => (!a || lastAt(t) >= lastAt(a) ? t : a), undefined);
+  let last: Turn | undefined;
+  let lastSeen = -Infinity;
+  for (const t of thread) {
+    const seen = t.replies.reduce((at, r) => Math.max(at, r.at), t.at);
+    if (seen >= lastSeen) [last, lastSeen] = [t, seen];
+  }
   if (!last?.cook || last.to !== here || !isMine(last, viewer)) return undefined;
   const final = [...last.replies].reverse().find((r) => r.isFinal && !r.note);
-  return final && /\?[\s*_)"'”’]*$/.test(stripMarkers(final.text)) ? last.cook : undefined;
+  if (!final || now - final.at > ANSWER_WINDOW_MS) return undefined;
+  return /\?[\s*_)"'”’]*$/.test(stripMarkers(final.text)) ? last.cook : undefined;
 }
-
-const lastAt = (t: Turn) => Math.max(t.at, ...t.replies.map((r) => r.at));
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
 const BLANK_LOOKING = /[\u115F\u1160\u3164\uFFA0\u2800]/gu;

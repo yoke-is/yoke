@@ -329,8 +329,8 @@ export async function sendMessage(p: Project, text: string, context?: string, he
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
-  const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context));
   const select = () => {
+    const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context), Date.now());
     const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"

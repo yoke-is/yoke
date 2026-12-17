@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./logic";
-import { addressedCook, answeredCook, HOST, routes, turns, type ChatEvent } from "./thread";
+import { addressedCook, ANSWER_WINDOW_MS, answeredCook, HOST, routes, turns, type ChatEvent } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -56,23 +56,29 @@ describe("routes an answer to the agent it answers", () => {
 
   it("sends a follow-up to the agent whose question is the newest thing in the thread", () => {
     const thread = turns([sent("m1", 1, "@otter fix the bug", "otter"), reply("m1", 2, "Which branch should I use?")]);
-    const answering = answeredCook(thread, "Y", HOST);
+    const answering = answeredCook(thread, "Y", HOST, null, 3);
     expect(answering).toBe("otter");
     expect(routes("main", yoke, all, undefined, cooks, undefined, answering)).toEqual(toOtter("main"));
   });
 
   it("keeps the Concierge when the agent's reply asks nothing, is older, or answered someone else", () => {
-    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Done, PR #12.")]), "Y", HOST)).toBeUndefined();
-    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Which branch?"), sent("m2", 3, "status?"), reply("m2", 4, "All green.")]), "Y", HOST)).toBeUndefined();
+    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Done, PR #12.")]), "Y", HOST, null, 5)).toBeUndefined();
+    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Which branch?"), sent("m2", 3, "status?"), reply("m2", 4, "All green.")]), "Y", HOST, null, 5)).toBeUndefined();
     const guest = { role: "guest" as const, id: "g1", name: "Mark" };
-    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter", guest), reply("m1", 2, "Which branch?")]), "Y", HOST)).toBeUndefined();
+    expect(answeredCook(turns([sent("m1", 1, "@otter fix", "otter", guest), reply("m1", 2, "Which branch?")]), "Y", HOST, null, 5)).toBeUndefined();
     expect(routes("main", yoke, all, undefined, cooks, undefined, undefined)).toEqual(concierge);
+  });
+
+  it("lets a question go once it is older than the answer window", () => {
+    const thread = turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Want me to also update the docs?")]);
+    expect(answeredCook(thread, "Y", HOST, null, 2 + ANSWER_WINDOW_MS)).toBe("otter");
+    expect(answeredCook(thread, "Y", HOST, null, 3 + ANSWER_WINDOW_MS)).toBeUndefined();
   });
 
   it("follows a chosen Reply to the agent's message, not to the person's own", () => {
     const thread = turns([sent("m1", 1, "@otter fix", "otter"), reply("m1", 2, "Done."), sent("m2", 3, "status?"), reply("m2", 4, "All green.")]);
-    expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "reply|m1|m1.md" })).toBe("otter");
-    expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "message|m1" })).toBeUndefined();
+    expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "reply|m1|m1.md" }, 5)).toBe("otter");
+    expect(answeredCook(thread, "Y", HOST, { id: "m1", source: "message|m1" }, 5)).toBeUndefined();
   });
 
   it("drops an answer for an agent that has left the project", () => {
