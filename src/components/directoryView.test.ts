@@ -126,8 +126,9 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(page.querySelectorAll("section.dir-person")).toHaveLength(1);
     expect(page.querySelector(".dir-person-name")).toBeNull();
     expect(page.querySelector(".dir-roles")!.textContent).toBe("Viewer in Yoke: can look, not act");
-    expect(page.querySelector(".ship-stats")!.textContent).toBe("Shipped by Ana Lee");
-    expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "Ana Lee");
+    // Two people are named Ana Lee, and shipped work is counted by name: neither page shows both's.
+    expect(page.querySelector(".ship-stats")).toBeNull();
+    expect(page.querySelector(".dir-shared-name")!.textContent).toBe("More than one person here is named Ana Lee, and shipped work is counted by name, so it isn't shown for either.");
     expect(shownPerson()).toBe("Ana Lee");
 
     app.state.mode = { kind: "people", person: "you" };
@@ -135,6 +136,8 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
     expect(mine.textContent).toContain("Away");
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
+    expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
 
     // A Mac's account has no page of shipping: no one makes it Accountable.
     shippingSection.mockClear();

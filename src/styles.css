@@ -513,7 +513,7 @@ input, select { font: inherit; color: inherit; }
 /* A person's mention carries their face, so it reads as a person and not an agent. */
 .person-mention { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
-button.person-mention { border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+button.person-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
 button.person-mention:hover, button.person-mention:focus-visible { text-decoration: underline; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }

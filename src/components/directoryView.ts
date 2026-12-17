@@ -112,14 +112,18 @@ function personCard(p: Person, project: string): HTMLElement {
   return h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, project), ...personFacts(p));
 }
 
-/** One person's page: what People shows of them, then what they shipped in this project. */
-function personPage(project: Project, p: Person): HTMLElement {
+/** One person's page: what People shows of them, then what they shipped in this project. Shipped
+ *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
+function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
+  const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
     h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p)),
     // A Mac's account isn't a person anyone makes Accountable.
-    p.mac ? null : shippingSection(project, p.name),
+    p.mac ? null : shared
+      ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
+      : shippingSection(project, p.name),
   );
 }
 
@@ -135,7 +139,7 @@ export function directoryView(): HTMLElement {
   const key = state.mode.kind === "people" ? state.mode.person : undefined;
   if (key !== undefined) {
     const person = people.find((x) => x.key === key);
-    if (person) return personPage(p, person);
+    if (person) return personPage(p, person, people);
     // Still reading the room, or they left it.
     return h("main", { class: "form-view directory person-page", "aria-label": `People in ${p.name}` },
       h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
