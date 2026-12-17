@@ -54,6 +54,23 @@ The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true`
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
 
+To read which Clerk instances a relay is configured with, without the dashboard or a secret, ask
+its sign-in page, on the real hosts: production is `https://yoke.is` (there is no `relay.yoke.is`)
+and staging `https://relay-staging.yoke.is`. A bare `/sign-in` shows only the first instance
+(`CLERK_ISSUER`); the page serves the second (`CLERK_ALT_*`) only when `?redirect_url=` (or
+`?resume=`) points at that instance's issuer, so ask once for each:
+
+```sh
+for relay in https://yoke.is https://relay-staging.yoke.is; do
+  for to in "" "?redirect_url=https://clerk.yoke.is/x" "?redirect_url=https://accepted-rattler-8017.clerk.accounts.dev/x"; do
+    curl -s "$relay/sign-in$to" | grep -o '{"issuer"[^}]*}' | head -1
+  done
+done
+```
+
+Each line names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second).
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
