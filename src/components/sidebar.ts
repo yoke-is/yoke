@@ -9,7 +9,6 @@ import { Bell, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plu
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { handsButton } from "./hands";
 import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
@@ -104,7 +103,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),
     browserGuest ? null : commandPaletteButton(beforeCommand),
-    handsButton(),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.

@@ -1,7 +1,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
-import { chat, savedThread, writableAgents } from "../chat";
+import { beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
@@ -16,7 +16,10 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
+import { handsCount, handsSection, handsTaskIds } from "./hands";
+import { needsYouTasks } from "./needsYouTasks";
 import { openInboxCard } from "./inboxCard";
+import { answerHeld, heldRequests, type HeldRequest } from "../room";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -118,12 +121,100 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length;
 }
 
-/** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all. */
+/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
+ *  A task an unhandled Hands item stands for is listed there, with its steps, and not again here. */
+function tasksNeedingYou(): { project: string; id: string }[] {
+  return ownProjects().flatMap((p) => {
+    const inHands = handsTaskIds(p.id);
+    return needsYouTasks(p.id).filter((id) => !inHands.has(id)).map((id) => ({ project: p.id, id }));
+  });
+}
+
+function needsYouSection(tasks: { project: string; id: string }[]): HTMLElement {
+  const title = "Tasks that need you";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, tasks.length ? h("span", { class: "inbox-count" }, String(tasks.length)) : null),
+    tasks.length
+      ? h("ul", { class: "inbox-items" }, ...tasks.map((t) => {
+          const project = state.projects.find((p) => p.id === t.project)?.name ?? "";
+          const row = button([
+            h("span", { class: "inbox-project" }, project),
+            h("span", { class: "inbox-who" }, "Needs you"),
+            h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
+          ], () => openTaskCard(t.project, t.id), "inbox-item");
+          row.setAttribute("title", `Open in ${project}'s Board`);
+          return h("li", {}, row);
+        }))
+      : h("p", { class: "muted" }, "No task is waiting on you."),
+  );
+}
+
+/** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all.
+ *  A request to the agents counts until it is answered: looking at it doesn't let it through.
+ *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
+ *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
+}
+
+/** Messages from people the host invited, waiting for Approve in the host's projects on this Mac. */
+function requests(): HeldRequest[] {
+  return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
+}
+
+/** Why an Approve or Deny didn't go, by project and message, until the next press. */
+const requestErrors = new Map<string, string>();
+/** Answers on their way, so a second press can't send one twice. */
+const answering = new Set<string>();
+
+function answerRequest(x: HeldRequest, approve: boolean) {
+  const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
+  if (answering.has(key)) return;
+  answering.add(key);
+  requestErrors.delete(key);
+  render();
+  void answerHeld(x, approve).then((why) => {
+    answering.delete(key);
+    if (why) requestErrors.set(key, why);
+    render();
+  });
+}
+
+function requestsSection(items: HeldRequest[]): HTMLElement {
+  const title = "Requests to your agents";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
+    items.length
+      ? h("ul", { class: "inbox-items" }, ...items.map((x) => {
+          const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
+          const to = x.held.cook ? `@${x.held.cook}` : "the Concierge";
+          const busy = answering.has(key);
+          const approve = button("Approve", () => answerRequest(x, true), "btn primary");
+          approve.title = `Send it to ${to} in ${x.project.name} now`;
+          approve.disabled = busy || !x.admitted;
+          const deny = button("Deny", () => answerRequest(x, false), "btn");
+          deny.title = `Don't send it; ${x.who} is told you declined it`;
+          deny.disabled = busy;
+          const why = requestErrors.get(key);
+          return h(
+            "li",
+            { class: "inbox-request" },
+            h("span", { class: "inbox-project" }, x.project.name),
+            h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
+            h("span", { class: "inbox-request-text" }, x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+            h("span", { class: "inbox-request-actions" }, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
+            why ? h("p", { class: "room-note", role: "alert" }, why) : null,
+          );
+        }))
+      : h("p", { class: "muted" }, "Nobody you invited is waiting on your Approve."),
+  );
 }
 
 /** Conversations with messages this person hasn't read, in every project on this Mac. */
@@ -217,12 +308,16 @@ function taskNews(): TaskNews[] {
 /** Open the task's card on its project's Board; it has been seen. */
 function openTask(n: TaskNews) {
   seenTaskNews([n]);
+  openTaskCard(n.project, n.id);
+}
+
+function openTaskCard(project: string, id: string) {
   setMode({ kind: "view" });
-  const onBoard = state.selected === n.project && state.view === "board";
-  select(n.project);
+  const onBoard = state.selected === project && state.view === "board";
+  select(project);
   // A Board on screen opens the card now; a new one opens it once it lists its tasks.
-  if (onBoard) openBead(n.id);
-  else landOn(n.id, false);
+  if (onBoard) openBead(id);
+  else landOn(id, false);
   setView("board");
 }
 
@@ -301,6 +396,7 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
+  const held = requests();
   const unread = inboxUnread(inbox) + news.length + dms.length;
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
@@ -315,6 +411,9 @@ export function inboxView(): HTMLElement {
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, markRead),
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
+    handsSection(),
+    needsYouSection(tasksNeedingYou()),
+    requestsSection(held),
     dmSection(dms, now),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),

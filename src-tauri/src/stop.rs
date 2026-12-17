@@ -1121,6 +1121,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    ("room_move", "move a shared project"),
     ("screenshot_take", "take a screenshot"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),

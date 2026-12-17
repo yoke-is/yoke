@@ -302,6 +302,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_move",
     "room_owned",
     "room_view",
     "session_connect",
@@ -5217,6 +5218,12 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// Move project `id`'s room from Yoke's test server to this app's relay, keeping its members.
+#[tauri::command]
+async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
+    on_rooms(r, move |r| r.move_room(&id)).await
+}
+
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
@@ -5326,7 +5333,9 @@ async fn item_share_create(
         }
         let snapshot = match target.kind {
             item_shares::Kind::Message => {
-                item_share_snapshots::message_snapshot(&target, title, text)?
+                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
+                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
+                snapshot
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
@@ -5621,7 +5630,7 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
+/// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
@@ -5629,7 +5638,6 @@ async fn room_act(
     act: String,
     member: Option<String>,
     msg: Option<String>,
-    on: Option<bool>,
 ) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
@@ -5644,10 +5652,6 @@ async fn room_act(
                 (done, frames)
             }
             "revoke" => (h.revoke(&m, api), Vec::new()),
-            "hold" => {
-                h.set_hold(on.unwrap_or(false));
-                (Ok(()), Vec::new())
-            }
             "approve" => {
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
@@ -6932,6 +6936,7 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_move,
             item_share_get,
             item_share_members_apart,
             item_share_create,
