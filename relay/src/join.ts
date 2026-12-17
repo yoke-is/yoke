@@ -3,6 +3,9 @@
 // which browsers never send to a server. The page reads it once, clears it from
 // the address bar and history, and hands it to the app. It loads no analytics or
 // other outside script, and its CSP forbids any network request.
+//
+// This page serves links on the relay's own address. Links on yoke.is open on the
+// yoke.is site Worker's copy (yoke-is/yoke-site src/join.js); keep the two alike.
 
 import { parseInvitePath } from "../../src/invitePath";
 

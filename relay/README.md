@@ -29,7 +29,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -432,7 +432,11 @@ Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
 is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
 relay. The page cannot make network requests.
 
-Set `WEB_STAGING_INVITES=true` on the production Relay to offer the existing
+The site Worker (yoke-is/yoke-site), not this one, serves the join page at
+`https://yoke.is/join/`, with the same two settings; this Worker's page serves
+links on its own address, such as relay-staging.yoke.is or a self-hosted relay.
+
+Set `WEB_STAGING_INVITES=true` on the Worker serving yoke.is to offer the existing
 staging web app from `https://yoke.is/join/` for invitations that explicitly name
 the staging Relay and carry a room key. This option is only used when
 `WEB_JOIN_RELAY` is unset. Remove it or set it to `false` to roll back the join-page
