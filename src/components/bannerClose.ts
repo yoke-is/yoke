@@ -1,0 +1,51 @@
+// A banner's close control. A closed banner stays hidden, across reloads, until what it says
+// changes: each banner names a slot and the message it shows there, and only that message is hidden.
+import { X } from "lucide";
+import { render } from "../app";
+import { iconButton } from "./icons";
+
+const STORE = "yoke.dismissed-banners";
+/** What was closed in this window, for when local storage can't be read or written. */
+const closed = new Map<string, string>();
+
+function saved(): Record<string, string> {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(STORE) ?? "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Whether the person closed `slot` while it showed `message`. */
+export function isClosed(slot: string, message: string): boolean {
+  return closed.get(slot) === message || saved()[slot] === message;
+}
+
+/** The message `slot` was closed at, if it was. */
+export function closedAs(slot: string): string | undefined {
+  return closed.get(slot) ?? saved()[slot];
+}
+
+/** Hide `slot` until it shows something other than `message`. */
+export function closeBanner(slot: string, message: string): void {
+  closed.set(slot, message);
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ ...saved(), [slot]: message }));
+  } catch {
+    /* still closed in this window */
+  }
+}
+
+/** The x that closes `slot` while it shows `message`. */
+export function closeControl(slot: string, message: string, label: string): HTMLButtonElement {
+  return iconButton(X, label, () => {
+    closeBanner(slot, message);
+    render();
+  }, "banner-close");
+}
+
+/** Tests only: forget what this window closed. */
+export function resetClosedBanners(): void {
+  closed.clear();
+}

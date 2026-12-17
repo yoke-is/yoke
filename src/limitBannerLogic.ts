@@ -11,6 +11,8 @@ export interface LimitBanner {
   text: string;
   /** The destination offered by Move paused agents. */
   moveTo?: string;
+  /** What a closed banner is remembered by: its level and accounts, so a new level or account shows again. */
+  key?: string;
 }
 
 export interface UsageLimitBanner extends LimitBanner {
@@ -69,7 +71,8 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // Only show one countdown when it belongs to the whole reading. Monthly spend has no known reset.
   const reset = !mixed && Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
   // The chip keeps the highest severity even when the actionable hand-off advice is for Claude.
-  const banner = { level: top.level, text, count, reset };
+  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort()]);
+  const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
   if (switchAt === null) return banner;
@@ -221,6 +224,23 @@ function loginName(c: PausedCook): string {
   return host ? `The ${kind} login on ${host}` : `This Mac's ${kind} login`;
 }
 
+/** Whether a paused-agents banner closed at `closed` stays closed at `key`: only an account that
+ *  wasn't paused when it was closed shows it again, so projects whose status is still being read
+ *  after a reload don't bring it back. */
+export function pausedStillClosed(closed: string | undefined, key: string): boolean {
+  const ids = (k: string | undefined): string[] | null => {
+    try {
+      const v: unknown = JSON.parse(k ?? "");
+      return Array.isArray(v) && v[0] === "paused" && Array.isArray(v[1]) ? (v[1] as string[]) : null;
+    } catch {
+      return null;
+    }
+  };
+  const was = ids(closed);
+  const now = ids(key);
+  return !!was && !!now && now.every((id) => was.includes(id));
+}
+
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
 export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false): LimitBanner | null {
@@ -228,6 +248,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (!hit.length) return null;
   const c = hit[0];
   const id = keyOf(c);
+  const key = JSON.stringify(["paused", [...new Set(hit.map(keyOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
   const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
   const label = a?.label ?? (c.account ? "an account" : loginName(c));
@@ -235,13 +256,13 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
-  if (!a) return { level: "danger", text: `${head}${others}` };
+  if (!a) return { level: "danger", text: `${head}${others}`, key };
   const full = new Set(hit.map(keyOf));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
   const manualTargets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
   const manual = manualTargets?.known[0] ?? manualTargets?.unread;
-  if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}` };
-  if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.` };
+  if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}`, key };
+  if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.`, key };
 
   const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
   const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
@@ -257,7 +278,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
     next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
     if (automatic.id !== manual.id) next += ` ${press}`;
   } else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
-  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label };
+  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label, key };
 }
 
 /** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */

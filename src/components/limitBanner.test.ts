@@ -12,6 +12,7 @@ vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMo
 vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
 const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner");
+const { resetClosedBanners } = await import("./bannerClose");
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
@@ -199,7 +200,7 @@ describe("limitBar", () => {
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith("agent_move_paused");
     setLimitAccounts([main]);
-    expect(limitBar(NOW * 1000)!.querySelector("button")).toBeNull();
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-move")).toBeNull();
     state.status.clear();
   });
 
@@ -473,5 +474,70 @@ describe("the failure line", () => {
     state.status.clear();
     await refreshLimits();
     expect(limitBar(Date.now())).toBeNull();
+  });
+});
+
+describe("closing the limit banners", () => {
+  const usageClose = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>('[aria-label="Close usage warning"]');
+  const forget = () => { localStorage.removeItem("yoke.dismissed-banners"); resetClosedBanners(); };
+
+  it("closes the usage warning, even at its limit, until its level or accounts change, across a reload", () => {
+    state.role = "host";
+    forget();
+    try {
+      setLimitAccounts([reading(100)]);
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      expect(limitBar(NOW * 1000)).toBeNull();
+      expect(live().textContent).toBe("");
+      // A reload forgets the window's memory; the closed banner stays closed from local storage.
+      resetClosedBanners();
+      setLimitAccounts([reading(97)]);
+      expect(limitBar(NOW * 1000), "same level, same account").toBeNull();
+      setLimitAccounts([reading(92)]);
+      expect(chip(limitBar(NOW * 1000)!), "a new level shows again").not.toBeNull();
+      usageClose(limitBar(NOW * 1000)!)!.click();
+      setLimitAccounts([reading(92), { ...work, ...reading(91), id: "w", label: "Work", dir: "/acc/w" }]);
+      expect(chip(limitBar(NOW * 1000)!), "another account near its limit shows again").not.toBeNull();
+    } finally {
+      forget();
+    }
+  });
+
+  it("closes the paused-agents warning down to its Move button, which is offered nowhere else", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      bar.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      const closed = limitBar(NOW * 1000)!;
+      expect(closed.textContent).not.toContain("hit its limit");
+      expect(closed.textContent).toContain("Agents paused on a limit.");
+      expect(closed.querySelector(".limit-move")!.textContent).toBe("Move paused agents");
+      expect(closed.querySelector('[aria-label="Close paused-agents warning"]')).toBeNull();
+    } finally {
+      state.status.clear();
+      forget();
+    }
+  });
+
+  it("closes a paused warning with no Move button entirely", () => {
+    state.role = "host";
+    forget();
+    setLimitAccounts([main]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      expect(bar.querySelector(".limit-move")).toBeNull();
+      bar.querySelector<HTMLButtonElement>('[aria-label="Close paused-agents warning"]')!.click();
+      // The usage chip for the same full account is its own banner, with its own close control.
+      const rest = limitBar(NOW * 1000)!;
+      expect(rest.textContent).not.toContain("Agents paused");
+      expect(usageClose(rest)).not.toBeNull();
+    } finally {
+      state.status.clear();
+      forget();
+    }
   });
 });

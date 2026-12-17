@@ -24,6 +24,7 @@ import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
 import { inviteRoom } from "./invitePath";
+import { closeControl, isClosed } from "./components/bannerClose";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -111,10 +112,13 @@ export async function watchJoinLinks() {
   await takeJoinLink();
 }
 
+const WEB_MAC = "Join a project here. To run agents or host a project, use Yoke for Mac.";
 export function browserMacBanner() {
+  if (isClosed("web-mac", WEB_MAC)) return null;
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
-    "Join a project here. To run agents or host a project, use Yoke for Mac.",
-    downloadMac());
+    WEB_MAC,
+    downloadMac(),
+    closeControl("web-mac", WEB_MAC, "Close Yoke for Mac banner"));
 }
 
 const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
@@ -397,7 +401,9 @@ export function guestBanner(p?: Project): HTMLElement | null {
           : !v.host_online
             ? "Host offline. Messages you send wait and go when they're back."
             : null;
-  return why ? h("div", { class: "banner" }, h("span", {}, why)) : null;
+  const slot = `guest:${v.room}`;
+  if (!why || isClosed(slot, why)) return null;
+  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), closeControl(slot, why, "Close this notice"));
 }
 
 let leaving = false;
