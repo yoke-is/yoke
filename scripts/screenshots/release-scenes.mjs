@@ -250,11 +250,15 @@ export const SCENES = {
       const reply = page.locator('[data-msg="01REACT#0"]');
       await reply.locator('.reaction-chip').first().waitFor();
       await reply.scrollIntoViewIfNeeded();
-      // The first polls redraw the thread; a menu opened before then closes again.
-      await page.waitForTimeout(3000);
-      await reply.hover();
-      await reply.locator('.reaction-add > summary').click();
-      await reply.getByRole('button', { name: 'React 🎉' }).waitFor();
+      // The first polls redraw the thread, which closes a menu opened before them: open it until it stays.
+      const picked = reply.getByRole('button', { name: 'React 🎉' });
+      for (let tries = 0; ; tries++) {
+        await reply.hover();
+        if (!(await picked.isVisible())) await reply.locator('.reaction-add > summary').click();
+        await page.waitForTimeout(1000);
+        if (await picked.isVisible()) break;
+        if (tries === 10) throw Error('The reaction picker kept closing');
+      }
       return { selector: '[data-msg="01REACT#0"]', pad: 40 };
     },
   },
@@ -284,7 +288,8 @@ export const SCENES = {
     run: async ({ page }) => {
       const picker = page.locator('aside.panel select[aria-label="Front desk"]');
       await picker.waitFor();
-      const desk = await picker.locator('option').nth(1).getAttribute('value');
+      const desk = (await picker.locator('option').evaluateAll((o) => o.map((x) => x.value))).find(Boolean);
+      if (!desk) throw Error('No agent to choose as the Front desk');
       await picker.selectOption(desk);
       await page.waitForFunction(async (value) => Object.values(await window.__TAURI_INTERNALS__.invoke('front_desks')).includes(value), desk);
       await page.waitForFunction(() => !document.querySelector('aside.panel select[aria-label="Front desk"]')?.disabled);
