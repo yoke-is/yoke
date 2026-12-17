@@ -46,8 +46,6 @@ function dmProjects(): Project[] {
   return state.projects;
 }
 
-
-
 async function readList(id: string): Promise<void> {
   try {
     const list = await call<DmList>("dm_conversations", { id });
@@ -56,7 +54,8 @@ async function readList(id: string): Promise<void> {
     render();
   } catch (e) {
     // "invalid" is lib.rs's answer for a project with no one to write to here: never shared,
-    // not let in yet, or left or removed. Its list goes; any other failure may pass, so it stays.
+    // not let in yet, or left or removed. Its list goes. Any other failure, such as a read of
+    // this Mac's files that failed ("failed"), may pass, so the last list stays.
     if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render();
   }
 }
