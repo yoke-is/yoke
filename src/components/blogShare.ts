@@ -116,7 +116,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   async function load() {
     let blogs: Blog[];
     try {
-      blogs = await (await call())<Blog[]>("blog_list");
+      const read = await (await call())<Blog[] | null>("blog_list");
+      blogs = Array.isArray(read) ? read : [];
     } catch {
       boxes = [];
       section.replaceChildren(h("p", { class: "help" }, "Couldn't read your connected blogs."));
