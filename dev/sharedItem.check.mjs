@@ -138,7 +138,7 @@ try {
   const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
   const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
   assert.match(await signUp.getAttribute("href"), /^\/s\/auth\/[0-9a-f]{32}$/);
-  assert.equal(await logIn.getAttribute("href"), await signUp.getAttribute("href"));
+  assert.equal(await logIn.getAttribute("href"), await signUp.getAttribute("href") + "#log-in", "Log in opens the same handoff on Log in");
   assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
   await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
   await signedOut.getByRole("button", { name: "Not now" }).click();
@@ -163,7 +163,20 @@ try {
   await publicMember.goto(publicShare.url.href);
   await signIn(publicMember, "Open in project");
   await assertDestination(publicMember, room, updated);
-  assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "a member opens the project to post");
+  assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
+  assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+
+  // A member who typed before signing in keeps the draft, read-only, with where to post it.
+  const draftMember = await (await browserAs(browser, browserGuest)).newPage();
+  await draftMember.goto(publicShare.url.href);
+  await pressPost(draftMember, "Already on it");
+  await signIn(draftMember, "Log in");
+  await assertDestination(draftMember, room, updated);
+  const kept = draftMember.getByRole("textbox", { name: "Reply" });
+  assert.equal(await kept.inputValue(), "Already on it");
+  assert.equal(await kept.isEditable(), false);
+  await draftMember.getByText("To post it, open this item in Yoke.", { exact: false }).waitFor();
+  assert.equal(await draftMember.getByRole("button", { name: "Post" }).count(), 0);
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
   await outsider.goto(privateShare.url.href);
@@ -178,6 +191,7 @@ try {
   await pressPost(outsider, "Can I help?");
   await signIn(outsider, "Sign up");
   await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
+  assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
   assert.equal(await outsider.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
   const notMember = await pressPost(outsider, "Can I help?");

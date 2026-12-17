@@ -32,7 +32,7 @@ function showUnavailable(message = unavailable) {
   content.textContent = '';
   content.hidden = true;
   actions.replaceChildren();
-  closeReply();
+  retireReply();
   status.textContent = message;
 }
 
@@ -63,7 +63,7 @@ async function readItem(key, token) {
   content.hidden = false;
   status.textContent = '';
   actions.replaceChildren();
-  if (member === true) closeReply();
+  if (member === true) retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
   else offerReply(key, !!token);
   const target = itemTarget(item);
   if (!target) return;
@@ -129,9 +129,17 @@ function offerReply(key, signedIn) {
   reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
 }
 
-function closeReply() {
-  document.querySelector('.reply')?.remove();
+/** Takes the reply box away once this page can't post. A draft in it stays, read-only, with `note`. */
+function retireReply(note = 'Your draft is kept here to copy.') {
   if (join.open) join.close();
+  const reply = document.querySelector('.reply');
+  if (!reply) return;
+  const box = reply.querySelector('textarea');
+  if (!box.value.trim()) return reply.remove();
+  box.readOnly = true;
+  const said = document.createElement('p');
+  said.textContent = note;
+  reply.replaceChildren(box, said);
 }
 
 function askToJoin(key, signedIn) {
@@ -142,20 +150,22 @@ function askToJoin(key, signedIn) {
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Ask the person who sent you this link to add you, then post.';
+    why.textContent = 'This account isn\'t a member of the project. Ask the person who sent you this link to add you, then open this item in Yoke to reply.';
   } else {
     why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
     signUp.className = 'primary';
     signUp.textContent = 'Sign up';
+    signUp.href = signInHref(key);
     const logIn = document.createElement('a');
     logIn.className = 'quiet';
     logIn.textContent = 'Log in';
+    logIn.href = signInHref(key) + '#log-in';
     for (const link of [signUp, logIn]) {
-      link.href = signInHref(key);
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.addEventListener('click', () => {
+        join.close();
         status.textContent = 'Finish in the new tab, then return here.';
       });
     }

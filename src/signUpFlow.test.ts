@@ -240,6 +240,22 @@ it('lets OAuth consent choose when multiple memberships have no active organizat
   expect(clerk.createOrganization).not.toHaveBeenCalled(); expect(clerk.setActive).not.toHaveBeenCalled();
 });
 
+describe('which way the page opens', () => {
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://yoke.is/' };
+  afterEach(() => { location.hash = ''; });
+  it('opens on Log in for a link that says #log-in, and on Sign up otherwise', () => {
+    for (const [hash, button, toggle] of [['#log-in', 'Log in', 'or sign up'], ['', 'Sign up', 'or log in']]) {
+      location.hash = hash;
+      document.body.innerHTML = page;
+      mountEmailPage({ client: {} } as any, config);
+      expect([document.querySelector('button')!.textContent, document.querySelector('.switch')!.textContent], hash).toEqual([button, toggle]);
+    }
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('button')!.textContent).toBe('Log in');
+  });
+});
+
 describe('error reporting', () => {
   it("reports Clerk's error code, or one of the page's own codes, and never a response body", () => {
     expect(errorCode({ errors: [{ code: 'action_blocked', message: 'This app uses an outdated version', longMessage: 'person@example.test' }] })).toBe('action_blocked');
