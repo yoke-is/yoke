@@ -25,6 +25,13 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
    gh release view "v$V" -R yoke-is/yoke --json assets -q '.assets[].name'
    ```
    The draft must list `Yoke.dmg`, `Yoke_X.Y.Z_aarch64.dmg`, `latest.json`, `Yoke_X.Y.Z_aarch64.app.tar.gz` and its `.sig`, and the uploaded `latest.json` must name version X.Y.Z and that archive. Publishing can't be undone, so a person approves it first; then `gh release edit "v$V" -R yoke-is/yoke --draft=false`. `…/releases/latest/download/latest.json` then serves the new version.
+   Then free the work that waited on the release. Close its tracker task: every task with a `bd dep` on it becomes ready. A wait written only in words (a comment saying it waits for the release) frees nothing, so list the open tasks that name the version or wait on a release anywhere in their text or comments, and unblock or re-check each one. From the tracker's folder:
+   ```sh
+   bd export | jq -r --arg v "$V" 'select(.status=="open" or .status=="blocked" or .status=="in_progress")
+     | select([.title, .description, .notes, (.comments // [])[].text] | map(. // "") | join(" ")
+       | test("v?" + ($v | gsub("[.]"; "[.]")) + "|(wait|waits|waiting|until|after) (for |on )?(the )?(next |Mac |desktop |app )*release"; "i"))
+     | "\(.id) [\(.status)] \(.title)"'
+   ```
 4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). Whether CI or the local build is the path in use: **unknown** from the repo alone. `AGENTS.md` says releases are cut locally.
 
 **Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, credit accounts). Which of those are live in production: **unknown**. Account deletion is routed in production (`yoke.is/api/account`, 401 without a token) but refuses with 503 until the production Worker has `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`; on 2026-12-14 it had no secrets at all.
