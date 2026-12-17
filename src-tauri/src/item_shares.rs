@@ -118,6 +118,12 @@ impl Saved {
     }
 }
 
+/// The item that the shared link `share` in `dir` publishes, as this Mac saved it.
+pub fn shared_item(dir: &std::path::Path, share: &str) -> Option<Target> {
+    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
+    saved.into_iter().find(|s| s.id == share).map(|s| s.target)
+}
+
 pub struct Shares {
     dir: PathBuf,
     operations: Mutex<()>,
