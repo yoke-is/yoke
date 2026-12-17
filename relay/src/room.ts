@@ -3,6 +3,7 @@ import { askedOf, ClerkUnavailable, membership, profile, verifyPreviewSession, v
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
+import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
 import { cleanName } from "./text";
 export { cleanName };
 import {
@@ -182,7 +183,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
-   *  `removed` table, and the frame backlog. */
+   *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
@@ -202,6 +203,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
+    this.sql.exec(ROOM_KEYS_TABLE);
+    this.sql.exec(EPOCHS_TABLE);
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (table && !/\byjs\b/.test(table.sql)) {
       this.ctx.storage.transactionSync(() => {
@@ -266,6 +269,8 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
+      ${ROOM_KEYS_TABLE};
+      ${EPOCHS_TABLE};
     `);
     this.initBacklog();
     this.setMeta("kind", kind);
@@ -461,6 +466,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -547,6 +553,7 @@ export class Room extends DurableObject<RoomEnv> {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
+      forgetMemberKeys(this.sql, m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
         m[1],
@@ -559,6 +566,55 @@ export class Room extends DurableObject<RoomEnv> {
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
+  }
+
+  /** Key rows (`/keys`) and epoch announcements (`/epochs`, `/epochs/:epoch`) of a project room, for
+   *  its host and admitted members. Who may write what is in `roomKeys.ts`. */
+  private async keys(request: Request, pathname: string): Promise<Response> {
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const method = request.method;
+    const epochPath = /^\/epochs\/(\d{1,10})$/.exec(pathname);
+    const allowed = pathname === "/keys" ? ["GET", "PUT"] : pathname === "/epochs" ? ["GET"] : epochPath ? ["PUT"] : null;
+    if (!allowed) return error("not_found", 404);
+    if (!allowed.includes(method)) return error("method_not_allowed", 405);
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    const read = method === "PUT" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
+    if (read instanceof Response) return read;
+    // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
+    const owner = this.meta("owner");
+    const isHost = caller.user === owner;
+    const admitted = (id: string) =>
+      id === owner || this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", id).toArray().length > 0;
+    if (!admitted(caller.user)) return error("not_member", 403);
+    const url = new URL(request.url);
+
+    if (pathname === "/epochs") return json({ epochs: readEpochs(this.sql) });
+    if (epochPath) {
+      if (!isHost) return error("host_only", 403);
+      const epoch = Number(epochPath[1]);
+      const text = announcement(read?.body);
+      if (!isEpoch(epoch) || text === null) return error("bad_epoch", 400);
+      const put = putEpoch(this.sql, epoch, text);
+      if (put === "created") return new Response(null, { status: 201 });
+      if (put === "same") return new Response(null, { status: 204 });
+      return error(put === "taken" ? "epoch_taken" : "too_many_epochs", 409);
+    }
+    if (method === "GET") {
+      const member = url.searchParams.get("member") ?? undefined;
+      const device = url.searchParams.get("device") ?? undefined;
+      if ((member !== undefined && !isMember(member)) || (device !== undefined && !isDevice(device))) return error("bad_query", 400);
+      // A member reads only their own devices' rows; the host reads any.
+      if (!isHost && member !== undefined && member !== caller.user) return error("not_yours", 403);
+      return json({ rows: readKeyRows(this.sql, isHost ? member : caller.user, device) });
+    }
+    const rows = keyRows(read?.body);
+    if (!rows) return error("bad_rows", 400);
+    const written = writeKeyRows(this.ctx.storage, caller.user, isHost, rows, admitted);
+    if (written === "ok") return new Response(null, { status: 204 });
+    if (written === "not_yours") return error("not_yours", 403);
+    const why = { not_member: "no_member", no_epoch: "no_epoch", row_held: "row_held", too_many: "too_many_rows" } as const;
+    return error(why[written], 409);
   }
 
   /** Email one of this room's live single-use invite links to one address, through Resend. The
