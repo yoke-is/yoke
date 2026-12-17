@@ -6499,9 +6499,12 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         // A name the host's Add agents wouldn't take, or a runtime it doesn't offer, never
         // reaches the host's kitchen.
+        let taken = crate::agents::name_taken_text("app");
         for (ask, why) in [
             (hire("two words", "claude"), crate::room::AGENT_NAME),
             (hire("eng3", "grok"), crate::room::NOT_A_RUNTIME),
+            // The host's own refusal, such as a name already used there, reaches the asker.
+            (hire("app", "claude"), taken.trim_end_matches('.')),
         ] {
             let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
             assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));

@@ -4049,7 +4049,11 @@ pub(crate) mod tests {
                 author: author.clone(),
             })
         }
+        /// `app` is already taken in the project.
         fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
+            if name == "app" {
+                return Err(crate::agents::name_taken_text(name));
+            }
             self.hired.borrow_mut().push((name.into(), backend.into()));
             Ok(())
         }
