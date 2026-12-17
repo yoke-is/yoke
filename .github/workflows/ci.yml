@@ -346,23 +346,21 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       # People's Macs run the scripts with Apple's /bin/bash, which is bash 3.2, and BSD tools; the
-      # runner's `bash` may be a newer one installed beside it. From here on `bash` is Apple's, so the
-      # script tests below meet the same quirks (prefix assignments into a process substitution,
-      # BSD date) that agents' Macs do.
-      - name: Use the Mac's own bash 3.2
+      # runner's `bash` may be a newer one installed beside it. The two script-test steps below put
+      # Apple's first on their own PATH, so they meet the same quirks (prefix assignments into a
+      # process substitution, BSD date) that agents' Macs do. Later steps keep the runner's bash.
+      - name: Make Apple's bash 3.2 available to the script tests
         if: matrix.ui
         run: |
           mkdir -p "$RUNNER_TEMP/mac-bash"
           ln -sf /bin/bash "$RUNNER_TEMP/mac-bash/bash"
-          echo "$RUNNER_TEMP/mac-bash" >> "$GITHUB_PATH"
-      - name: Check that bash is 3.2
-        if: matrix.ui
-        run: |
-          bash --version | head -1
-          bash --version | head -1 | grep -q 'version 3\.2\.'
+          v=$("$RUNNER_TEMP/mac-bash/bash" --version | sed -n 1p)
+          echo "$v"
+          case "$v" in *"version 3.2."*) ;; *) echo "expected bash 3.2"; exit 1 ;; esac
       - name: Release script tests
         if: matrix.ui
         run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/notary.test.sh
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
@@ -379,6 +377,7 @@ jobs:
       - name: Script tests under bash 3.2
         if: matrix.ui
         run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
