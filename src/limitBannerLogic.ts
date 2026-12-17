@@ -343,6 +343,19 @@ export function movedLine(last: LastMove | null, nowSec: number, names: AgentNam
   return last.renamed ? `${moved} A new agent continues its work there.` : moved;
 }
 
+/** How long the banner keeps saying a lead move was asked for. After two of the core's minute-long
+ * checks without the lead resuming on the new account, the core reports it as a problem instead. */
+export const LEAD_PENDING_FOR_SEC = 120;
+
+/** What to say once a move command comes back with Kitchen holding a request to move the lead: the
+ * lead's conversation continues on the new account only once it resumes there. `back` is the move
+ * being undone, for Move back. Null for any other result. */
+export function leadPendingLine(result: unknown, back: LastMove | null): string | null {
+  if ((result as { state?: unknown } | null)?.state !== "lead_pending") return null;
+  const to = back ? ` back to “${back.from_label}”` : " to another account";
+  return `Yoke is moving the lead agent${to}. Its conversation continues there once it resumes.`;
+}
+
 /** A handover the core logged as needing attention, and the agent it was moving. */
 export interface HandoffFailure { at: number; detail: string; project: string; cook: string }
 
