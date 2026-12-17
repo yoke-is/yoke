@@ -4,7 +4,9 @@ import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer as makeComposer } from "./composer";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
-import { setRepliesMuted } from "../speech/playback";
+// Imported once, as composer.ts imports it: a test that resets modules must not hand later tests a
+// fresh copy that the composers they mount don't use.
+import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -231,7 +233,6 @@ describe("room-conversation notice", () => {
 
 describe("selecting Speak", () => {
   it("counts a click on Speak as a selection, but not a composer restoring Speak", async () => {
-    const { onSpeakPicked } = await import("../speech/playback");
     let picks = 0;
     const off = onSpeakPicked(() => void picks++);
     const { vc } = await mount("speak");
@@ -244,7 +245,6 @@ describe("selecting Speak", () => {
   });
 
   it("counts a click on Speak that retries a failed mic as a selection", async () => {
-    const { onSpeakPicked } = await import("../speech/playback");
     let picks = 0;
     const off = onSpeakPicked(() => void picks++);
     const { vc } = await mount("speak", async () => { throw { kind: "failed", message: "The mic didn't start." }; });
@@ -632,7 +632,6 @@ it("page Return still serves a countdown when a newer composer is idle", async (
 });
 
 it("does not mark the Speak microphone live during reply playback", async () => {
-  const { setSpeechPlaying } = await import("../speech/playback");
   const { vc, emit } = await mount();
   try {
     setSpeechPlaying(true); await flush();
@@ -659,7 +658,6 @@ it("updates the Speak source when an initialized composer attaches or detaches",
 
 describe("reply audio mute", () => {
   it("is one toggle with a fixed name and a pressed state, and says muted audio is still charged", async () => {
-    const { setRepliesMuted } = await import("../speech/playback");
     setRepliesMuted(false);
     const { vc } = await mount("speak");
     const mute = vc.el.querySelector<HTMLButtonElement>(".vc-mute")!;
