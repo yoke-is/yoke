@@ -1054,6 +1054,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
+    ("orphan_previews", "check for previews of removed projects"),
+    ("orphan_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
     ("starter_ci_close", "close a pull request"),
@@ -1076,9 +1078,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    // Draws a card thumbnail with sips.
+    ("library_preview", "draw Library previews"),
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
+    ("agent_move_plan", "read which agents can move"),
     ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
@@ -1155,6 +1160,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_merged_count",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
@@ -1222,6 +1228,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_write",
     "accountable_list",
     "accountable_set",
+    "jobs_list",
+    "jobs_set",
+    "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "room_task_changes",
     "room_accountable",
     "arci_lists",

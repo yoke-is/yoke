@@ -92,7 +92,7 @@ it("shows loading and failure honestly, preserves a query, and ignores a closed 
 it("limits guests to shared destinations and never stacks over another modal", async () => {
   app.state.role = "guest"; app.state.projects = [local];
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
-  expect(document.body.textContent).not.toContain("Autonomy"); expect(document.body.textContent).not.toContain("Add agent"); expect(document.body.textContent).not.toContain("Open Memory"); expect(document.body.textContent).not.toContain("AP");
+  expect(document.body.textContent).not.toContain("Autonomy"); expect(document.body.textContent).not.toContain("Add agents"); expect(document.body.textContent).not.toContain("Open Memory"); expect(document.body.textContent).not.toContain("AP");
   expect(app.call).toHaveBeenCalledTimes(1);
   closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
 });

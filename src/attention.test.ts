@@ -59,6 +59,37 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   vi.unstubAllGlobals();
 });
 
+it("news told only by banner while Yoke was in the background is said in the window once it's back in front", async () => {
+  let front = false;
+  const listeners = new Map<string, () => void>();
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }), addEventListener: (t: string, f: () => void) => listeners.set(t, f) });
+  vi.stubGlobal("window", { addEventListener: (t: string, f: () => void) => listeners.set(`w:${t}`, f) });
+  const { watchBanners } = await import("./attention");
+  watchBanners(() => []);
+  state.mode.kind = "view";
+  state.view = "chat";
+  // What an earlier test left unsaid goes first.
+  front = true;
+  listeners.get("w:focus")!();
+  front = false;
+  for (const f of [call, showNotice, toast]) f.mockClear();
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  tellAboutTask("p", "Blocked: Test it · Proj", "You're on its Informed list.");
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  expect([showNotice.mock.calls, toast.mock.calls, call.mock.calls.length]).toEqual([[], [], 3]);
+  // Still away: nothing is said yet.
+  listeners.get("w:focus")!();
+  expect(showNotice).not.toHaveBeenCalled();
+  front = true;
+  listeners.get("w:focus")!();
+  const both = "Done: Ship it · Proj: You're Accountable for it. Blocked: Test it · Proj: You're on its Informed list.";
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both]]]);
+  // Said once.
+  listeners.get("visibilitychange")!();
+  expect(showNotice).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});
+
 describe("Attention", () => {
   it("takes a thread's first look as history, then counts and announces what is new", () => {
     const a = new Attention();

@@ -85,8 +85,8 @@ export function agentsPanel(p: Project): HTMLElement {
   return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
 }
 
-/** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
- *  (read over SSH every few seconds) or the actions that run on that Mac. */
+/** A row for an agent on another Mac, under Remote: a local row, live screen and ⋯ actions included.
+ *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
 export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
   return withContext(row(r, a, true), agentContext(r, a));
 }
@@ -108,7 +108,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const watchable = !guest && !remote;
+  const watchable = !guest;
+  // The live view and dialogs close unless their project is the selected one, so a remote row
+  // selects its Mac's project before opening either, as its task pill does.
+  const here = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = guest ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
@@ -123,7 +126,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
   const live = (...parts: (HTMLElement | null)[]) => {
-    const b = button(parts, () => openLive(p, a.name), "peek");
+    const b = button(parts, () => { here(); openLive(p, a.name); }, "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
@@ -143,14 +146,17 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
-  const host = !guest && !sous && !remote;
+  const host = !guest && !sous;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
   // inside a ring that empties over the delay. A row that shows work now shows no countdown.
-  const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
+  const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
+  const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
@@ -162,10 +168,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
         [
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+          keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
-          menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+          menuItem("Instructions", () => { here(); openInstructions(p.id, a.name, shown, false); }),
+          menuItem("Reset instructions", () => { here(); openInstructions(p.id, a.name, shown, true); }),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,

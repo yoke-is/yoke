@@ -54,6 +54,40 @@ describe("directory", () => {
     expect(people.find((p) => p.name === "Zed")!.roles).toEqual([]);
   });
 
+  it("keeps agents under a renamed room member", () => {
+    const project = {
+      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      members: [{ id: "user_ana", name: "Ana Lee", admitted: true, photo: "https://img.clerk.com/ana" }],
+      agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "Ana", user_id: "user_ana", this_mac: false } }],
+    };
+    expect(directory("Host", "user_host", [project]).slice(1).map((p) => [
+      p.name, p.photo, p.roles.map((r) => r.project), p.agents.map((a) => a.key),
+    ])).toEqual([["Ana Lee", "https://img.clerk.com/ana", ["p"], ["fern"]]]);
+  });
+
+  it("keeps people with the same name, their photos and their agents separate", () => {
+    const first = { id: "user_first", name: "Sam", admitted: true, photo: "https://img.clerk.com/first", role: "owner" };
+    const second = { id: "user_second", name: "Sam", admitted: true, photo: "https://img.clerk.com/second", role: "viewer" };
+    const project = {
+      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      members: [first, second],
+      agents: [
+        { name: "fern", role: "eng", state: "idle", owner: { name: first.name, user_id: first.id, this_mac: false } },
+        { name: "lark", role: "eng", state: "idle", owner: { name: second.name, user_id: second.id, this_mac: false } },
+      ],
+    };
+    const legacy = { ...project, id: "q", members: [{ name: "Sam", admitted: true }], agents: [] };
+    const people = directory("Host", "user_host", [legacy, project]).slice(1);
+    expect(people).toHaveLength(3);
+    expect(people.map((p) => [
+      p.name, p.photo, p.roles.map((r) => [r.project, r.role]), p.agents.map((a) => a.key),
+    ])).toEqual(expect.arrayContaining([
+      ["Sam", "https://img.clerk.com/first", [["p", "owner"]], ["fern"]],
+      ["Sam", "https://img.clerk.com/second", [["p", "viewer"]], ["lark"]],
+      ["Sam", null, [["q", "collaborator"]], []],
+    ]));
+  });
+
   it("the host's own agents are theirs by sign-in or this Mac's account; another Mac's list gives no role", () => {
     const mac = { name: "drodio-mac", this_mac: true };
     const remote = { id: "r", name: "Pool House iMac", local: false, remote: true, mac: "imac", members: [], agents: [

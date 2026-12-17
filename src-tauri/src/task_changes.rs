@@ -7,11 +7,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::arci_lists::Lists;
+use crate::arci_lists::{Entry, Lists};
 use crate::beads::Bead;
 use crate::bridge::Result;
-use crate::chat::{Event, Role};
-use crate::room::{Member, RoomRole};
+use crate::chat::{Author, Event};
+use crate::room::Member;
 
 /// How many changes go with the tasks, for guests who were away.
 const KEPT: usize = 20;
@@ -71,6 +71,7 @@ pub struct Look<'a> {
     /// The project's thread.
     pub events: &'a [Event],
     pub members: &'a [Member],
+    pub member_names: &'a crate::accountable::MemberNames,
 }
 
 impl Changes {
@@ -147,37 +148,58 @@ impl Picks {
     }
 }
 
-impl Look<'_> {
-    /// Who wrote chat message `id`, when a person did (`messageAuthor` in src/chat.ts).
-    fn author(&self, id: &str) -> Option<String> {
-        self.events.iter().find_map(|e| match e {
-            Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
-                Some(match author.role {
-                    Role::Host => self.picks.host.clone(),
-                    _ => author.name.clone(),
-                })
-            }
-            _ => None,
-        })
+/// Who wrote chat message `id` in `events`, when a person did (`messageAuthor` in src/chat.ts).
+pub fn message_author<'a>(events: &'a [Event], id: &str) -> Option<&'a Author> {
+    events.iter().find_map(|e| match e {
+        Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
+            Some(author)
+        }
+        _ => None,
+    })
+}
+
+impl<'a> Look<'a> {
+    fn author(&self, id: &str) -> Option<&'a Author> {
+        message_author(self.events, id)
     }
 
-    /// The members to tell of `b`. Picks, lists and authors are people's names, so a member goes by
-    /// theirs. A Viewer is never Accountable, even under the name of someone who is, and the host's
-    /// name is the host's, even when a member shares it.
+    /// The members to tell of `b`, with Accountable taking precedence over Informed.
     fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
         let picks = self.picks;
-        let people = crate::accountable::people(&picks.host, self.members);
         let author = |id: &str| self.author(id);
-        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author)
-            .filter(|name| *name != picks.host.trim());
+        let accountable = crate::accountable::person_for(
+            b,
+            by_id,
+            &picks.chosen,
+            &picks.host,
+            self.members,
+            self.member_names,
+            author,
+        );
         let informed = picks.lists.get(&b.id).map_or(&[][..], |l| &l.informed);
+        let informed_ids: std::collections::BTreeSet<_> = informed
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Person { id, .. } => Some(id.as_str()),
+                Entry::Name(name)
+                    if name.trim().to_lowercase() != picks.host.trim().to_lowercase() =>
+                {
+                    crate::accountable::member_for_identity(
+                        self.members,
+                        self.member_names,
+                        name,
+                        None,
+                    )
+                    .map(|m| m.id.as_str())
+                }
+                Entry::Name(_) => None,
+            })
+            .collect();
         let mut tell = BTreeMap::new();
         for m in self.members.iter().filter(|m| m.admitted) {
-            let name = m.name.trim().to_lowercase();
-            let is = |n: &str| !name.is_empty() && n.trim().to_lowercase() == name;
-            if m.role != RoomRole::Viewer && accountable.is_some_and(is) {
+            if accountable.is_some_and(|person| person.id == m.id) {
                 tell.insert(m.id.clone(), Why::Accountable);
-            } else if informed.iter().any(|n| is(n)) {
+            } else if informed_ids.contains(m.id.as_str()) {
                 tell.insert(m.id.clone(), Why::Informed);
             }
         }
@@ -188,7 +210,7 @@ impl Look<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::Author;
+    use crate::room::RoomRole;
     use serde_json::json;
 
     fn member(id: &str, name: &str, admitted: bool, role: RoomRole) -> Member {
@@ -199,6 +221,7 @@ mod tests {
             admitted,
             role,
             returning: false,
+            asked_again: false,
         }
     }
 
@@ -239,6 +262,7 @@ mod tests {
                 picks: &self.picks,
                 events: &self.events,
                 members: &self.members,
+                member_names: &BTreeMap::new(),
             };
             self.changes.note(&look, self.now);
             let latest = self.changes.latest.iter();
@@ -272,7 +296,7 @@ mod tests {
             member("m5", "", true, RoomRole::Collaborator),
         ];
         host.picks.chosen.insert("t".into(), "Ana".into());
-        let informed = ["Ana", "Ben ", "Di", "fern", ""].map(String::from).to_vec();
+        let informed = ["Ana", "Ben ", "Di", "fern", ""].map(Entry::from).to_vec();
         let consulted = vec!["Cy".into()];
         host.picks.lists.insert(
             "t".into(),
@@ -309,9 +333,32 @@ mod tests {
             .iter()
             .map(|c| (&c.id, &c.tell))
             .collect();
+        assert_eq!(json!(told), json!([["anas", {"m1": "accountable"}]]));
+    }
+
+    #[test]
+    fn an_informed_member_stays_informed_after_a_rename_but_their_namesake_doesnt() {
+        let mut host = Host::informing_ana(&[]);
+        host.picks.lists.insert(
+            "t".into(),
+            Lists {
+                informed: vec![Entry::Person {
+                    id: "m1".into(),
+                    name: "Ana".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        host.look(&json!([{"id": "t", "status": "open"}]));
+        host.members[0].name = "Anika".into();
+        host.members
+            .push(member("m2", "Anika", true, RoomRole::Viewer));
+        host.members
+            .push(member("m3", "Ana", true, RoomRole::Viewer));
+        host.look(&json!([{"id": "t", "status": "closed"}]));
         assert_eq!(
-            json!(told),
-            json!([["anas", {"m1": "accountable"}], ["informed", {"m1": "informed", "m2": "informed"}]])
+            json!(host.changes.latest[0].tell),
+            json!({"m1": "informed"})
         );
     }
 

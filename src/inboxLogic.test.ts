@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
-import { HOST, NEEDS_ANSWER_MARKER, ROOM_MARKER, eventKey, type ChatEvent } from "./thread";
+import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
 const ana = { id: "m-ana", name: "Ana", role: "guest" as const };
@@ -64,6 +64,18 @@ describe("inboxOf", () => {
     const room: ChatEvent[] = [...events.slice(0, 2), { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: `${ROOM_MARKER}\n@DROdio for the room` }];
     const inbox = inboxOf([project("p")], new Map([["p", room]]), HOST, ["DROdio"], after(0));
     expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
+  });
+
+  it("a quiet reply, left for Hands, isn't counted as a reply or a mention unless it's urgent or asks you", () => {
+    const answer = (text: string): ChatEvent[] => [...events.slice(0, 2), { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text }];
+    const counted = (text: string) => inboxCount(inboxOf([project("p")], new Map([["p", answer(text)]]), HOST, ["DROdio"], after(0)));
+    expect(counted(`${QUIET_MARKER}\nSign in on your phone; it's in Hands.`)).toBe(0);
+    expect(counted(`${QUIET_MARKER}\n@DROdio sign in on your phone; it's in Hands.`)).toBe(0);
+    expect(counted(`${QUIET_MARKER}\n${URGENT_MARKER}\nThe build is down.`)).toBe(1);
+    expect(counted(`${URGENT_MARKER}\n${QUIET_MARKER}\n@DROdio the build is down.`)).toBe(1);
+    expect(counted("Shipped it.")).toBe(1);
+    // Only a leading marker makes a reply quiet: one quoted further down is just text.
+    expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
   });
 
   it("an answered question leaves; your own messages never count as mentions", () => {
@@ -133,6 +145,34 @@ describe("unreadIn", () => {
     expect(unreadIn([...thread, steered], seenAll(thread), HOST, "chat")).toBe(0);
     expect(unreadIn([...thread, botByAna], seenAll(thread), HOST, "chat")).toBe(1);
     expect(unreadIn([...thread, note], seenAll(thread), HOST, "chat")).toBe(0);
+  });
+
+  it("chat doesn't count a quiet reply or post, but counts an urgent one and an ordinary answer", () => {
+    const quiet: ChatEvent[] = [
+      { type: "sent", id: "q1", at: 20, text: "Publish it", to: "p", label: "AD" },
+      { type: "reply", id: "q1", at: 21, file: "q", seq: null, is_final: true, text: `${QUIET_MARKER}\nNeeds your phone; it's in Hands.` },
+      { type: "posted", id: "q2", at: 22, file: "r", text: `${QUIET_MARKER}\nRenew the domain; it's in Hands.` },
+    ];
+    const from = seenAll(thread);
+    expect(unreadIn([...thread, ...quiet], from, HOST, "chat")).toBe(0);
+    const urgent: ChatEvent = { type: "posted", id: "q3", at: 23, file: "s", text: `${QUIET_MARKER}\n${URGENT_MARKER}\nThe site is down.` };
+    const asks: ChatEvent = { type: "posted", id: "q4", at: 24, file: "t", text: `${QUIET_MARKER}\n${NEEDS_ANSWER_MARKER}\nShip now?` };
+    const plain: ChatEvent = { type: "reply", id: "q1", at: 25, file: "u", seq: null, is_final: true, text: "Published." };
+    expect(unreadIn([...thread, ...quiet, urgent, asks, plain], from, HOST, "chat")).toBe(3);
+  });
+
+  it("a person's message that starts with the quiet marker still counts: only agents' lines can be quiet", () => {
+    const fromAna: ChatEvent = { type: "sent", id: "q5", at: 26, text: `${QUIET_MARKER}\n@DROdio please look`, to: "p", label: "AD", author: ana };
+    expect(unreadIn([...thread, fromAna], seenAll(thread), HOST, "chat")).toBe(1);
+    const inbox = inboxOf([project("p")], new Map([["p", [...thread, fromAna]]]), HOST, ["DROdio"], { p: seenAll(thread) });
+    expect(inbox.mentions.map((i) => i.key)).toEqual(["q5"]);
+  });
+
+  it("a quiet reply the viewer read later stays read, and only what came after counts", () => {
+    const quiet: ChatEvent[] = [...thread, { type: "posted", id: "q1", at: 20, file: "q", text: `${QUIET_MARKER}\nIt's in Hands.` }];
+    const later: ChatEvent[] = [...quiet, { type: "reply", id: "s1", at: 21, file: "v", seq: null, is_final: true, text: "One more thing." }];
+    expect(unreadIn(later, seenAll(quiet), HOST, "chat")).toBe(1);
+    expect(unreadIn(later, seenAll(later), HOST, "chat")).toBe(0);
   });
 
   it("nothing counts without a cursor, or once all is seen", () => {

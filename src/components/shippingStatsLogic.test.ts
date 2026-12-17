@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { dayKey, level, shippedBy, shippedWork, weeksEnding } from "./shippingStatsLogic";
+
+const task = (id: string, close_reason: string | null, closed_at: string | null = "2026-12-14T10:00:00", extra = {}) =>
+  ({ id, status: "closed", issue_type: "task", closed_at, close_reason, ...extra });
+
+describe("shippedWork", () => {
+  it("counts a closed task whose closing cites a merge, release or live deploy", () => {
+    for (const reason of [
+      "Merged in #379 (c38c9287)",
+      "Closed on merge: yoke-is/yoke#378 merged as 2ff32da13e",
+      "Live on yoke.is via yoke-site#132 (1b417d75)",
+      "v0.1.21 published, live checks passed",
+      "CSS refresh landed and current main deployed",
+      "Shipped in #450 (7460044b); #428 superseded",
+      "PR #1045 merged into main as bd11ee1b on 2026-12-16",
+      "own app PR352 merged into main01a0ffba64",
+      "Merged yoke-site#193 (2c737709); the picture names folded into the existing cards' copy",
+    ]) expect(shippedWork(task("a", reason)), reason).toBe(true);
+  });
+
+  it("leaves out closings that shipped nothing", () => {
+    for (const reason of [
+      null,
+      "Closed",
+      "Lesson recorded in bd memory review-round-trip",
+      "duplicate of yoke-ity6n; the fix is #864, now in the merge queue",
+      "Duplicate of yoke-7qes; Sparkle PR32 already merged the capacity changes",
+      "Superseded by yoke-kvgl.1; request controls in #410",
+      "PR #266 open with tests, CI green; not merged per ticket.",
+      "Specific clamp concern belongs to unmerged PR #304",
+      "Build-process lesson merged into existing split-work-around-owned-files memory",
+      "Ticket 6a28f748: its triage lesson merged into bd memory roborev-branch-hygiene.",
+      "Fix is in #12, not yet merged",
+      "PR #40 wasn't merged; the branch was closed",
+      "Hasn't been deployed: waiting on credits",
+      "Won't do, not deployed",
+      "Obsolete: already merged upstream in #12",
+      "Code is ready but not released",
+      "Merged into the per-agent voice and speed bead (yoke-0stj.27)",
+      "Ticket 6a28f748: stacked-child queueing merged into stacked-pr-squash-conflicts. No code change.",
+      "Folded into the Speak switch (yoke-0stj.15)",
+      "Folded into needs-you yoke-x98o",
+      "Ticket 6a28f748: semantic-conflict lesson merged into bd memory rebase-read-merged-neighbour.",
+      "Regression already landed per the bead; general rule in bd memory regression-scenario-must-distinguish.",
+      "Lesson recorded as bd memory gate-edges; both gated beads already released",
+    ]) expect(shippedWork(task("a", reason)), String(reason)).toBe(false);
+  });
+
+  it("needs the task closed, dated and not an epic", () => {
+    expect(shippedWork(task("a", "Merged in #1", "2026-12-14T10:00:00", { status: "open" }))).toBe(false);
+    expect(shippedWork(task("a", "Merged in #1", null))).toBe(false);
+    expect(shippedWork(task("a", "Merged in #1", "2026-12-14T10:00:00", { issue_type: "epic" }))).toBe(false);
+  });
+});
+
+describe("weeksEnding", () => {
+  it("lays out whole Sunday-to-Saturday weeks ending with the week of today", () => {
+    const weeks = weeksEnding(new Date(2026, 11, 16), 3); // a Wednesday
+    expect(weeks).toHaveLength(3);
+    expect(weeks.every((w) => w.length === 7)).toBe(true);
+    expect(weeks[0][0]).toBe("2026-11-29");
+    expect(weeks[2][3]).toBe("2026-12-16");
+    expect(weeks[2][6]).toBe("2026-12-19");
+  });
+});
+
+describe("shippedBy", () => {
+  const now = new Date(2026, 11, 16, 12);
+  const days = weeksEnding(now, 53).flat();
+
+  it("counts each person's shipped tasks by the local day they closed, busiest person first", () => {
+    const beads = [
+      task("a", "Merged in #1", "2026-12-14T10:00:00"),
+      task("b", "Merged in #2", "2026-12-14T11:00:00"),
+      task("c", "Merged in #3", "2026-12-15T09:00:00"),
+      task("d", "Merged in #4", "2026-12-15T09:00:00"),
+      task("e", "Lesson recorded", "2026-12-15T09:00:00"),
+    ];
+    const who: Record<string, string> = { a: "Ana", b: "Ana", c: "Ana", d: "Sam", e: "Sam" };
+    const people = shippedBy(beads, (b) => who[b.id], days, ["Ana", "Sam", "Lee"]);
+    expect(people.map((p) => [p.name, p.total])).toEqual([["Ana", 3], ["Sam", 1], ["Lee", 0]]);
+    expect(people[0].days.get(dayKey(new Date("2026-12-14T10:00:00")))).toBe(2);
+    expect(people[0].busiest).toBe(2);
+  });
+
+  it("keeps work closed before the first day shown out of the counts", () => {
+    const beads = [task("a", "Merged in #1", "2024-01-02T10:00:00")];
+    expect(shippedBy(beads, () => "Ana", days, ["Ana"])[0].total).toBe(0);
+  });
+});
+
+describe("level", () => {
+  it("shades none, then four steps up to the person's busiest day", () => {
+    expect(level(0, 8)).toBe(0);
+    expect(level(1, 8)).toBe(1);
+    expect(level(3, 8)).toBe(2);
+    expect(level(5, 8)).toBe(3);
+    expect(level(8, 8)).toBe(4);
+    expect(level(1, 1)).toBe(4);
+  });
+});

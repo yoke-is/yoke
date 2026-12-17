@@ -33,6 +33,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
+import { personPill } from "./personPill";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -41,7 +42,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
@@ -56,7 +57,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openDialog } from "./dialogs";
+import { openDialog, openJobs } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -81,7 +82,11 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean }
+/** Where the reader was reading when a message they sent took the view to the end: its place
+ *  (`anchor`, or `top` when that message is gone) and when it was left. */
+interface Back { anchor: Anchor; top: number; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
@@ -90,6 +95,10 @@ const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
 const AT_END_PX = 1;
+
+/** How long the rail marks the place a reader left by sending, and how long that mark then takes to fade. */
+export const BACK_MS = 30_000;
+export const BACK_FADE_MS = 4_000;
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
 export const CHAT_PAGE = 100;
@@ -166,14 +175,15 @@ function groupTurns(turns: Turn[]) {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
+  const held = reviewLine();
   const s = scroller(p.id);
+  const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
   // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
   // is kept by the message at the top of the view rather than by a distance from the top. A
   // reader at the very top stays there, to see the notice and project details above the turns.
-  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
@@ -185,6 +195,10 @@ export function chatView(p: Project): HTMLElement {
   const mine = groups.filter(([first]) => isMine(first, viewer)).length;
   const sentNew = mine > s.mine;
   s.mine = mine;
+  if (sentNew && !s.win.atBottom) {
+    const place = anchor ?? topVisible(s.el);
+    if (place) leftAt(p.id, s, { anchor: place, top: s.top, at: Date.now() });
+  }
   if (sentNew) s.win.atBottom = true;
   if (jump && Date.now() >= jump.until) jump = null;
   // A message asked for from elsewhere is drawn even when it is older than the window.
@@ -192,6 +206,9 @@ export function chatView(p: Project): HTMLElement {
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
+  // The place a send left stays drawn while its mark can take the reader back there.
+  const backId = s.back?.anchor.key.split("#")[0];
+  if (backId) wanted.push(firstId.get(backId) ?? backId);
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -210,7 +227,7 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -222,6 +239,8 @@ export function chatView(p: Project): HTMLElement {
   });
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
+  const left = s.back && anchorIn(s.el, s.back.anchor);
+  rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
   const target = jump?.project === p.id
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
@@ -237,28 +256,40 @@ export function chatView(p: Project): HTMLElement {
     }, SHOWN_MS);
   }
   if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
-  queueMicrotask(() => {
+  // Selection can redraw a reattached thread before its scroll is restored. Use the
+  // final draw's elements and keep the reader's place from before the first redraw.
+  s.restore = {
+    anchor,
+    target: target?.dataset.msg ?? pendingRestore?.target ?? null,
+    refocus: refocus || !!pendingRestore?.refocus,
+  };
+  if (!pendingRestore) queueMicrotask(() => {
+    const restore = s.restore;
+    const fromBottom = s.fromBottom;
+    s.restore = null;
+    s.fromBottom = null;
     s.anchor = null;
-    if (target) {
-      target.scrollIntoView({ block: "center" });
+    if (!restore || !s.el.isConnected) return;
+    const destination = restore.target === null ? null : msg(restore.target);
+    if (destination) {
+      destination.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.win.atBottom = false;
       s.pinned = null;
-    } else if (s.fromBottom !== null) {
-      s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+    } else if (fromBottom !== null) {
+      s.el.scrollTop = s.el.scrollHeight - fromBottom;
       s.pinned = null;
-      keepFromBottom(s.el, s.fromBottom);
+      keepFromBottom(s.el, fromBottom);
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
-      if (anchor) holdAnchor(s.el, anchor);
+      if (restore.anchor) holdAnchor(s.el, restore.anchor);
       s.top = s.el.scrollTop;
-      s.anchor = anchor;
+      s.anchor = restore.anchor;
       s.pinned = null;
     }
-    s.fromBottom = null;
     // The button that had focus is gone: put the keyboard on the oldest message instead.
-    const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+    const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
     if (first) {
       first.tabIndex = -1;
       first.focus({ preventScroll: true });
@@ -266,7 +297,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, reviewNotice, composer(p), terminalDrawer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
@@ -442,7 +473,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       direction(),
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
-      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e))), lead)),
+      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
       reviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
@@ -513,6 +544,31 @@ function rehold(s: Scroller) {
   s.top = s.el.scrollTop;
 }
 
+/** Mark `back` as the place the reader left, replacing any earlier mark, until it has faded. */
+function leftAt(project: string, s: Scroller, back: Back) {
+  s.back = back;
+  setTimeout(() => {
+    if (s.back !== back) return;
+    s.back = null;
+    if (scrollers.get(project) === s) s.rail.back(null);
+  }, BACK_MS + BACK_FADE_MS);
+}
+
+/** Put the reader back where they were when they sent, as they had it. */
+function goBack(s: Scroller) {
+  const back = s.back;
+  if (!back) return;
+  s.back = null;
+  s.rail.back(null);
+  s.pinned = null;
+  s.win.atBottom = false;
+  if (anchorIn(s.el, back.anchor)) {
+    holdAnchor(s.el, back.anchor);
+    s.anchor = back.anchor;
+  } else s.el.scrollTop = back.top;
+  s.top = s.el.scrollTop;
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
@@ -522,7 +578,8 @@ function earlier(s: Scroller) {
 
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
-  if (!el.isConnected) return;
+  // Until the queued restore runs, a reattached box can report its reset position.
+  if (s.restore || !el.isConnected) return;
   const top = el.scrollTop;
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
@@ -538,8 +595,9 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null };
     el.addEventListener("scroll", () => {
+      if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
       if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
@@ -586,7 +644,7 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     id,
     title: `Message from ${author}`,
     text: stripMarkers(read()),
-  }), "secret-link-button message-secret-link");
+  }), "secret-link-button message-secret-link", "styled");
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
@@ -648,7 +706,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author, `${p.id}:${t.id}`), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -928,7 +986,7 @@ function startHere(p: Project): HTMLElement | null {
     h(
       "div",
       { class: "actions" },
-      withContext(focusKeyed(button("Add agent", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add an agent to ${p.name}`, p)),
+      withContext(focusKeyed(button("Add agents", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add agents to ${p.name}`, p)),
       // Until the room relay answers, an invite could only fail.
       state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
     ),
@@ -979,6 +1037,8 @@ function facts(p: Project): HTMLElement {
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
+      h("dt", {}, "Jobs"),
+      h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
     ),
     factsContext(p, label),
   );

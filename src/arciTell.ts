@@ -1,12 +1,26 @@
-import { call, state } from "./app";
+import { call, render, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
-import type { Member, MessageAuthor } from "./accountableLogic";
-import { changesBetween, hostHears, noticeFor, type ArciLists, type TaskChange } from "./arciNotice";
+import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
+import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange } from "./arciNotice";
 import { isGuestIn } from "./role";
+import { signedInPerson } from "./signin";
+import { addTaskNews, pruneTaskNews } from "./taskNews";
+import { toldKey } from "./toldKey";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
+
+/** Project id → its newest task list, as `noteTaskNews` was given it. */
+const latest = new Map<string, readonly Bead[]>();
+
+/** Take each fresh list of a project's tasks, the first after a launch too: the Inbox's task news
+ *  that no longer holds leaves. Call before `tellArci` with the same list. */
+export function noteTaskNews(projectId: string, beads: readonly Bead[]) {
+  if (isGuestIn(projectId)) return;
+  latest.set(projectId, beads);
+  if (pruneTaskNews(projectId, beads)) render();
+}
 
 /** Tell the host of tasks in `projectId` that became blocked or finished between two reads, when
  *  they're Accountable for one or on its Informed list. A guest's list is cut to fit, so it tells
@@ -24,17 +38,26 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
   if (!changes.length) return;
   const [host, room, chosen, lists] = await Promise.all([
     call<string>("host_name").catch(() => ""),
-    call<{ members?: Member[] } | null>("room_view", { id: projectId }).catch(() => null),
+    call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: projectId }).catch(() => null),
     call<Record<string, string>>("accountable_list", { id: projectId }).catch(() => ({})),
     call<Record<string, ArciLists>>("arci_lists", { id: projectId }).catch(() => ({})),
   ]);
   const byId = new Map(after.map((b) => [b.id, b]));
   const members = Array.isArray(room?.members) ? room.members : [];
+  const identity = { members, priorNames: room?.member_names, hostId: signedInPerson()?.user_id };
   const heard = changes.flatMap((change) => {
     const b = byId.get(change.id);
-    const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor) : null;
+    const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor, identity) : null;
     return why ? [{ change, why }] : [];
   });
+  // A later read may have come while this one waited: the Inbox keeps only what still holds.
+  const now = latest.get(projectId) ?? after;
+  const nowById = new Map(now.map((b) => [b.id, b]));
+  const holds = heard.filter(({ change }) => {
+    const b = nowById.get(change.id);
+    return !!b && taskState(b, nowById) === change.to;
+  });
+  if (addTaskNews(projectId, holds, Date.now())) render();
   tell(projectId, heard);
 }
 
@@ -58,7 +81,7 @@ interface SentChange extends Pick<TaskChange, "title" | "to"> {
  *  changed before this Yoke's first look isn't news, so that look only notes where to start, and
  *  a browser gives it (`first`) even while the person is at another tab. */
 export async function tellGuest(room: string, member: string) {
-  const key = `yoke.told.${room}.${member}`;
+  const key = toldKey(room, member);
   const first = localStorage.getItem(key) === null;
   const sent = await call<SentChange[] | null>("room_task_changes", { id: room, first }).catch(() => null);
   if (!sent) return;

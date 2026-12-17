@@ -248,8 +248,11 @@ pub(crate) fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String 
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
 /// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
-    (&project.kitchen, "sous")
+    (&project.kitchen, CHIEF_OF_STAFF)
 }
+
+/// The name of every project's chief of staff in its swarm.
+pub const CHIEF_OF_STAFF: &str = "sous";
 
 type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
 
@@ -468,6 +471,11 @@ impl KitchenBridge {
     /// Guest mode on or off: while on, every tool lookup and run is refused.
     pub fn set_guest(&self, on: bool) {
         self.guest.store(on, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn guest_on(&self) -> bool {
+        self.guest.load(Ordering::SeqCst)
     }
 
     fn no_guest(&self) -> Result<()> {
@@ -1464,7 +1472,10 @@ impl KitchenBridge {
         };
         let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
-        let scope = self.scope(project);
+        let mut scope = self.scope(project);
+        let jobs =
+            crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
+        scope.jobs = preamble::jobs_brief(&jobs, agent);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -1943,20 +1954,18 @@ impl KitchenBridge {
         Ok(projects)
     }
 
-    /// Whether the project's folder has a `.beads` directory.
+    /// Whether the project's folder has beads set up: a `.beads` directory that is more
+    /// than an exported task list waiting for `bd init --from-jsonl`.
     pub fn has_beads(&self, project: &Project) -> Result<bool> {
         if project.folder.is_empty() {
             return Ok(false);
         }
         if project.is_local() {
-            return Ok(Path::new(&project.folder).join(".beads").is_dir());
+            let beads = Path::new(&project.folder).join(".beads");
+            return Ok(beads.is_dir() && !export_only(&beads));
         }
-        let script = format!(
-            "set -- {}\n[ -d \"$1/.beads\" ] && echo yes || echo no",
-            sh_quote(&project.folder)
-        );
         Ok(self
-            .run_script(&project.kitchen.host, &script)?
+            .run_script(&project.kitchen.host, &has_beads_script(&project.folder))?
             .stdout
             .trim()
             == "yes")
@@ -2059,6 +2068,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         improving: me.improving,
         share: None,
         library: None,
+        jobs: None,
     }
 }
 
@@ -2135,7 +2145,35 @@ pub fn share_of(
     }
 }
 
-/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already.
+/// A `.beads` folder holding an exported task list (`issues.jsonl`) but no database: no
+/// `metadata.json` (which `bd init` writes), no `redirect` to another folder and no legacy
+/// SQLite `*.db`. bd can't list it until `bd init --from-jsonl` loads the export.
+fn export_only(beads: &Path) -> bool {
+    let db = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "db");
+    beads.join("issues.jsonl").is_file()
+        && !beads.join("metadata.json").exists()
+        && !beads.join("redirect").exists()
+        && !std::fs::read_dir(beads).is_ok_and(|d| d.flatten().any(db))
+}
+
+/// `export_only` for the shell, run in the project's folder.
+macro_rules! export_only_sh {
+    () => {
+        "export_only() {\n  [ -f .beads/issues.jsonl ] && [ ! -e .beads/metadata.json ] && [ ! -e .beads/redirect ] &&\n    ! ls .beads/*.db >/dev/null 2>&1\n}\n"
+    };
+}
+
+/// Prints `yes` when `folder` has beads set up, as `has_beads` answers for this Mac.
+fn has_beads_script(folder: &str) -> String {
+    format!(
+        "set -- {}\n{}cd \"$1\" 2>/dev/null && [ -d .beads ] && ! export_only && echo yes || echo no",
+        sh_quote(folder),
+        export_only_sh!()
+    )
+}
+
+/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already. A folder holding
+/// only an exported task list gets `bd init --from-jsonl`, which loads it.
 ///
 /// bd is never left to install git hooks itself: it writes them wherever
 /// core.hooksPath resolves, which may be a global folder every repo shares.
@@ -2151,7 +2189,9 @@ pub fn share_of(
 /// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
 /// the repo's git folder (never committed), so a run that failed halfway is finished
 /// by the next.
-const BD_INIT_SCRIPT: &str = r##"{
+const BD_INIT_SCRIPT: &str = concat!(
+    export_only_sh!(),
+    r##"{
 cd "$1" || exit 1
 bd=$2
 # A linked worktree shares its repo's config: a hooks path set there would point every
@@ -2166,6 +2206,19 @@ if [ ! -d .beads ]; then
   # sets up one project at a time).
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
     { rc=$?; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
+elif export_only; then
+  [ -z "$gitdir" ] || : > "$pending" || exit 1
+  # The export is the person's: a failed load takes away only what init added.
+  before=$(ls -A .beads)
+  "$bd" init --from-jsonl --skip-hooks --non-interactive --quiet </dev/null || {
+    rc=$?
+    for f in .beads/* .beads/.[!.]*; do
+      [ -e "$f" ] || continue
+      printf '%s\n' "$before" | grep -qxF "${f#.beads/}" || rm -rf "$f"
+    done
+    [ -z "$gitdir" ] || rm -f "$pending"
+    exit $rc
+  }
 fi
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
@@ -2199,7 +2252,8 @@ else
 fi
 rm -f "$pending"
 }
-"##;
+"##
+);
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
@@ -3106,10 +3160,52 @@ case "$host" in
     if [ -f {root}/key-error ]; then echo 'Host key verification failed.' >&2; exit 255; fi ;;
   *) echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255 ;;
 esac
-HOME={root} exec /bin/sh -s
+HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
         fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    /// The mDNS rig's stand-in host finds the rig's own runtimes even when the outer login
+    /// shell is zsh and an installed `kitchen` comes first on PATH, as on a cook's Mac.
+    #[test]
+    fn mdns_rig_host_ignores_the_outer_path() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let rig = mdns_rig();
+        let d = rig.dir.path();
+        fs::write(d.join("alias-works"), "").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let trap = outside.path().join("kitchen");
+        let hit = outside.path().join("hit");
+        fs::write(
+            &trap,
+            format!("#!/bin/sh\ntouch {}\n", sh_quote(hit.to_str().unwrap())),
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(d.join("ssh"))
+            .args(["--", "box"])
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", outside.path().display()),
+            )
+            .env("SHELL", "/bin/zsh")
+            .env_remove("ZDOTDIR")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(login_script("kitchen status").as_bytes())
+            .unwrap();
+        child.wait().unwrap();
+        assert!(!hit.exists(), "the installed kitchen ran");
+        assert!(fs::read_to_string(d.join("kitchen.log")).is_ok_and(|l| l.contains("status")));
     }
 
     pub(crate) fn ssh_calls(rig: &Rig) -> Vec<Vec<String>> {
@@ -3575,6 +3671,7 @@ case "$1" in
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
+      *failpeek*) echo "no running kitchen" >&2; exit 1 ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
   type|press) case "$1:$*" in
@@ -4209,6 +4306,96 @@ esac
     }
 
     #[test]
+    fn a_ticket_carries_the_rules_saved_when_it_is_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let send = |agent: &str| {
+            rig.bridge
+                .send_ticket_with_id(
+                    &p,
+                    agent,
+                    "hi",
+                    None,
+                    &rig.bridge.host_author(),
+                    &store::new_id(),
+                )
+                .map(|_| rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone())
+        };
+        let rule = |text: &str| crate::jobs::Rule {
+            text: text.into(),
+            ..Default::default()
+        };
+        let job = crate::jobs::Job {
+            on: true,
+            lead: Some("ash".into()),
+            rules: vec![rule("Write short headlines.")],
+            ..Default::default()
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", job.clone(), "Pat", 0).unwrap();
+        assert!(send("ash")
+            .unwrap()
+            .contains("  Its rules, version 1:\n  1. Write short headlines.\n"));
+        let saved = crate::jobs::view(&dir, &p.id).unwrap().jobs["marketing"].clone();
+        let edited = crate::jobs::Job {
+            rules: vec![crate::jobs::Rule {
+                text: "Write headlines of at most eight words.".into(),
+                ..saved.rules[0].clone()
+            }],
+            ..saved
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", edited, "Pat", 1).unwrap();
+        let body = send("ash").unwrap();
+        assert!(
+            body.contains(
+                "  Its rules, version 2:\n  1. Write headlines of at most eight words.\n"
+            ),
+            "{body}"
+        );
+        assert!(send("sous")
+            .unwrap()
+            .contains("  - Marketing: led by ash\n"));
+
+        let before = rig.calls().len();
+        fs::write(dir.join("jobs.json"), "{not json").unwrap();
+        match send("sous") {
+            Err(BridgeError::Invalid(why)) => assert_eq!(why, crate::jobs::SEND_UNREADABLE),
+            other => panic!("sent with unreadable jobs: {other:?}"),
+        }
+        assert_eq!(rig.calls().len(), before, "nothing reached the swarm");
+    }
+
+    #[test]
+    fn a_project_without_jobs_sends_the_same_ticket_as_before() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let send = |agent: &str| {
+            rig.bridge
+                .send_ticket_with_id(&p, agent, "hi", None, &rig.bridge.host_author(), "01JOBS")
+                .unwrap();
+            rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+        };
+        let none = [send("sous"), send("ash")];
+        // A job that's off here, and one that's on in another project, change nothing.
+        let job = crate::jobs::Job {
+            lead: Some("ash".into()),
+            ..Default::default()
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", job.clone(), "Pat", 0).unwrap();
+        crate::jobs::set(
+            &dir,
+            "other",
+            "marketing",
+            crate::jobs::Job { on: true, ..job },
+            "Pat",
+            0,
+        )
+        .unwrap();
+        assert_eq!([send("sous"), send("ash")], none);
+    }
+
+    #[test]
     fn only_agents_on_this_mac_are_pointed_at_a_library_the_host_kept_items_in() {
         // The lead and an agent addressed directly are both the project's agents on this Mac.
         for (host, agent) in [(LOCAL, "sous"), (LOCAL, "ash"), ("box", "sous")] {
@@ -4359,7 +4546,7 @@ esac
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir -p .beads; : > .beads/metadata.json; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(d.join("fail-hooks").to_str().unwrap()),
                 fail = sh_quote(d.join("fail").to_str().unwrap())
@@ -4560,6 +4747,75 @@ esac
             fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
             "foo\n/.beads/hooks/\n"
         );
+    }
+
+    #[test]
+    fn bd_init_loads_a_folder_that_holds_only_an_exported_task_list() {
+        // A folder with .beads/issues.jsonl and no database looked set up, so init was
+        // skipped and bd list found no database.
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let folder = d.path().join("exported");
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &folder, &global),
+            ["init --from-jsonl --skip-hooks --non-interactive --quiet"]
+        );
+        assert!(folder.join(".beads/metadata.json").exists());
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert!(
+            bd_init_in(d.path(), &folder, &global).is_empty(),
+            "a loaded folder is not loaded again"
+        );
+    }
+
+    #[test]
+    fn bd_init_that_fails_to_load_an_export_keeps_the_export() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let folder = d.path().join("exported");
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        fs::write(folder.join(".beads/README.md"), "mine").unwrap();
+        fs::write(d.path().join("fail-init"), "").unwrap();
+        bd_init_in(d.path(), &folder, &global);
+        let mut left: Vec<_> = fs::read_dir(folder.join(".beads"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["README.md", "issues.jsonl"],
+            "only init's own files go"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_only_an_exported_task_list_has_no_beads_yet() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("exported");
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        // What another Mac runs for the same question.
+        let remote = || {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(has_beads_script(folder.to_str().unwrap()))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim() == "yes"
+        };
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        assert!(!rig.bridge.has_beads(&p).unwrap() && !remote());
+        for set_up in ["metadata.json", "redirect", "beads.db"] {
+            fs::write(folder.join(".beads").join(set_up), "{}").unwrap();
+            assert!(rig.bridge.has_beads(&p).unwrap() && remote(), "{set_up}");
+            fs::remove_file(folder.join(".beads").join(set_up)).unwrap();
+        }
     }
 
     #[test]

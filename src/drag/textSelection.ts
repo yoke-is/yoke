@@ -1,5 +1,5 @@
 // Native selections stay highlighted. Copying is local; asking is a separate, explicit action.
-import { Check } from "lucide";
+import { Check, Reply } from "lucide";
 import { icon } from "../components/icons";
 import { h } from "../dom";
 import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
@@ -37,9 +37,13 @@ function keepPoint(node: Node, offset: number): () => { node: Node; offset: numb
 }
 
 /** Capture the ask action when the selection is made, not after a project change or clipboard await. */
-export function installTextSelection(makeAsk: (text: string, rect: Rect, origin: Element | null) => (() => void) | null): () => void {
+/** `makeReply`, when it gives an action, puts a reply icon at the selection's right end. */
+export function installTextSelection(
+  makeAsk: (text: string, rect: Rect, origin: Element | null) => (() => void) | null,
+  makeReply: (text: string, origin: Element | null) => (() => void) | null = () => null,
+): () => void {
   let press: { at: Point; origin: Element; read?: () => string } | null = null;
-  let shown: { el: HTMLElement; origin: Element; text: string; native: boolean } | null = null;
+  let shown: { el: HTMLElement; reply: HTMLElement | null; origin: Element; text: string; native: boolean } | null = null;
   let observer: MutationObserver | null = null;
   let restoreHighlight = () => {};
   const editable = (target: EventTarget | null) => target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
@@ -50,11 +54,12 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect, origin:
     observer = null;
     restoreHighlight = () => {};
     shown?.el.remove();
+    shown?.reply?.remove();
     shown = null;
   };
   function down(e: MouseEvent) {
     const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest(".yk-copy")) return;
+    if (target?.closest(".yk-copy, .yk-quote-reply")) return;
     dismiss();
     press = null;
     if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
@@ -79,6 +84,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect, origin:
     const rect: Rect = r && (r.width || r.height) ? r : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
     const origin = range?.commonAncestorContainer ?? started.origin;
     const ask = makeAsk(text, rect, origin instanceof Element ? origin : origin.parentElement);
+    const answer = range ? makeReply(text, origin instanceof Element ? origin : origin.parentElement) : null;
     const status = h("span", { class: "yk-copy-status", role: "status", "aria-live": "polite" }, "Copying…");
     const retry = h("button", { type: "button", class: "yk-copy-retry", hidden: "" }, "Copy");
     const button = h("button", { type: "button", class: "yk-copy-ask" }, "Ask about this");
@@ -88,7 +94,19 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect, origin:
     el.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); ask?.(); });
     document.body.append(el);
-    const mine = { el, origin: started.origin, text, native: Boolean(started.read) };
+    const reply = answer ? h("button", { type: "button", class: "yk-quote-reply", "aria-label": "Reply quoting this", title: "Reply quoting this" }, icon(Reply, 14)) : null;
+    if (reply) {
+      reply.addEventListener("mousedown", (event) => event.preventDefault());
+      reply.addEventListener("click", () => { if (shown !== mine) return; dismiss(); answer?.(); });
+      document.body.append(reply);
+      // Beside the end of the selection's last line.
+      const lines = range!.getClientRects();
+      const end = lines.length ? lines[lines.length - 1]! : rect;
+      const size = reply.getBoundingClientRect();
+      reply.style.left = `${Math.max(8, Math.min(end.right + 4, window.innerWidth - size.width - 8))}px`;
+      reply.style.top = `${Math.max(8, end.top + (end.bottom - end.top - size.height) / 2)}px`;
+    }
+    const mine = { el, reply, origin: started.origin, text, native: Boolean(started.read) };
     shown = mine;
     if (anchors) {
       // Poll redraws move or rebuild message nodes. Keep endpoint identities and offsets,

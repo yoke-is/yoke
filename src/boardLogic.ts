@@ -23,6 +23,8 @@ export interface Bead {
   closed_at: string | null;
   /** Who created it, as bd recorded them: a person or an agent. */
   created_by?: string | null;
+  /** What the closer wrote when closing it: for shipped work, the pull request or release. */
+  close_reason?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }
@@ -130,7 +132,6 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     const note = UNBLOCK.exec(texts[at])![1].trim();
     const fields = NEEDS_YOU_FIELDS.exec(note);
     const action = fields?.[3].trim() ?? note;
-    const structured = needsYou(b) ? fields : null;
     const prose = note.replace(/```[\s\S]*?```|`[^`]*`/g, "");
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // A one-click request starts with "approve". A later matching comment hides the
@@ -138,8 +139,9 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
     const asksApproval = /^approve(\s|$)/i.test(action);
     return {
-      blocked, why, how: structured ? action : note, blockers, approve: asksApproval && !approved,
-      ...(structured ? { blocker: structured[1].trim(), proposal: structured[2].trim() } : {}),
+      blocked, why, how: action, blockers, approve: asksApproval && !approved,
+      // Agents write the three fields on any blocked task, not only one that needs the person.
+      ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
       ...(needsExplanation ? { needsExplanation: true } : {}),
     };
   }

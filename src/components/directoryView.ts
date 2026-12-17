@@ -94,7 +94,6 @@ export function directoryView(): HTMLElement {
   return h(
     "main",
     { class: "form-view directory" },
-    h("p", { class: "muted dir-lead" }, "Everyone in your projects and what they can do, with each agent under the person it belongs to."),
     ...people.map(personCard),
   );
 }

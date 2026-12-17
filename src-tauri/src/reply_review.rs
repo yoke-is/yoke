@@ -10,12 +10,73 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub(crate) const WAIT_MS: u64 = 120_000;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Review {
     id: String,
     #[serde(default)]
     at: u64,
     verdict: Option<Verdict>,
+    #[serde(default)]
+    sent: bool,
+    #[serde(default)]
+    retried: bool,
+    /// The project whose reviewer got the ticket, so a sweep can collect a late answer. Records
+    /// saved before it existed have none, and are only aged out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    project: String,
+    /// A sweep has already looked once for a late answer to this abandoned review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    swept: bool,
+}
+
+impl Review {
+    fn expired(&self) -> bool {
+        self.at == 0 || crate::chat::now_ms().saturating_sub(self.at) >= WAIT_MS
+    }
+
+    // Zero records a refused dispatch. Records saved before `sent` existed never retry.
+    fn can_retry(&self) -> bool {
+        !self.retried && (self.at == 0 || self.sent)
+    }
+
+    /// Nothing more will happen to it: it has a verdict, or it ran out of time with no retry left.
+    fn settled(&self) -> bool {
+        self.verdict.is_some() || self.expired() && !self.can_retry()
+    }
+}
+
+/// How long a settled record nobody reads is kept, and how many are kept at most.
+const RETAIN_MS: u64 = 14 * 24 * 3_600_000;
+const KEEP: usize = 2_000;
+/// Reading a settled record marks it in use at most this often (its file's modified time).
+const TOUCH_MS: u64 = 24 * 3_600_000;
+const SWEEP_MS: u64 = 3_600_000;
+/// Remote reads one sweep makes for late answers.
+const POLLS_PER_SWEEP: usize = 20;
+
+/// A review record. A settled one is marked in use as it's read, so the sweep keeps it while
+/// something (a Hands load, a repeated candidate) still consults it.
+fn read_review(path: &std::path::Path) -> Result<Option<Review>> {
+    let review = store::read_json::<Review>(path)?;
+    if review.as_ref().is_some_and(Review::settled) {
+        touch(path, std::time::SystemTime::now());
+    }
+    Ok(review)
+}
+
+fn touch(path: &std::path::Path, now: std::time::SystemTime) {
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| {
+            now.duration_since(at)
+                .is_ok_and(|d| d.as_millis() as u64 >= TOUCH_MS)
+        });
+    if stale {
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(now));
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +95,12 @@ pub(crate) struct Verdict {
     urgent: bool,
     #[serde(default)]
     routine: bool,
+}
+/// The current policy a reply is reviewed against; changing it asks for a fresh review.
+pub(crate) fn policy(bridge: &KitchenBridge) -> Result<String> {
+    Ok(risk::for_ticket(bridge.store().dir())
+        .map_err(BridgeError::Invalid)?
+        .review_policy())
 }
 pub(crate) fn key(project: &str, source: &str, text: &str, policy: &str) -> String {
     format!(
@@ -79,6 +146,9 @@ fn parsed(text: &str) -> Option<Verdict> {
         })
     })
 }
+/// Ends a reviewed task whose human-only item couldn't be kept on the Hands list.
+pub(crate) const CHECKLIST_NOT_UPDATED: &str = "_Your checklist couldn't be updated._";
+
 fn held() -> BridgeError {
     BridgeError::Invalid("Reply review: Checking this reply".into())
 }
@@ -160,7 +230,7 @@ pub(crate) fn check_in_background(
         can_dispatch,
     } = candidate;
     let path = review_path(bridge, hash);
-    if let Some(review) = store::read_json::<Review>(&path)? {
+    if let Some(review) = read_review(&path)? {
         return poll_verdict(bridge, project, hash, &path, review);
     }
     if !can_dispatch {
@@ -180,6 +250,10 @@ pub(crate) fn check_in_background(
             id: store::new_id(),
             at: crate::chat::now_ms(),
             verdict: None,
+            sent: false,
+            retried: false,
+            project: project.id.clone(),
+            swept: false,
         };
         // Persist first so an unconfirmed ticket cannot be dispatched twice.
         store::write_json(&path, &review)?;
@@ -201,40 +275,52 @@ pub(crate) fn allows(
     if !enabled(bridge) {
         return Ok(true);
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let hash = key(&project.id, source, text, &policy);
     let path = review_path(bridge, &hash);
-    let Some(review) = store::read_json::<Review>(&path)? else {
-        let review = Review {
-            id: store::new_id(),
-            at: crate::chat::now_ms(),
-            verdict: None,
-        };
-        // An uncertain dispatch may already be queued; persist before crossing that boundary.
-        store::write_json(&path, &review)?;
-        if let Err(error) = bridge.send_background_review(
-            project,
-            &review.id,
-            &prompt(source, text, &policy, &review.id, &hash),
-            threads,
-        ) {
-            if !matches!(error, BridgeError::Unconfirmed(_)) {
-                let expired = Review { at: 0, ..review };
-                store::write_json(&path, &expired)?;
-                return Ok(true);
-            }
-            return Err(held());
+    let task = source.starts_with("task/");
+    let retried = if let Some(review) = read_review(&path)? {
+        let expired = review.expired();
+        let retry = task && expired && review.can_retry();
+        match poll_verdict(bridge, project, &hash, &path, review) {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) if retry && enabled(bridge) => true,
+            _ if expired => return Ok(true),
+            _ => return Err(held()),
         }
-        return Err(held());
+    } else {
+        false
     };
-    let expired = crate::chat::now_ms().saturating_sub(review.at) >= WAIT_MS;
-    match poll_verdict(bridge, project, &hash, &path, review) {
-        Ok(Some(_)) => Ok(true),
-        _ if expired => Ok(true),
-        _ => Err(held()),
+    let mut review = Review {
+        id: store::new_id(),
+        at: crate::chat::now_ms(),
+        verdict: None,
+        sent: false,
+        retried,
+        project: project.id.clone(),
+        swept: false,
+    };
+    // Persist the fresh ID and reserve the retry before crossing the dispatch boundary.
+    store::write_json(&path, &review)?;
+    match bridge.send_background_review(
+        project,
+        &review.id,
+        &prompt(source, text, &policy, &review.id, &hash),
+        threads,
+    ) {
+        // A lost reply or SSH connection may follow delivery, so wait for an answer before retrying.
+        Ok(()) | Err(BridgeError::Unconfirmed(_) | BridgeError::Unreachable(_)) if task => {
+            review.sent = true;
+            store::write_json(&path, &review)?;
+        }
+        Ok(()) | Err(BridgeError::Unconfirmed(_)) => {}
+        Err(_) => {
+            review.at = 0;
+            store::write_json(&path, &review)?;
+            return Ok(true);
+        }
     }
+    Err(held())
 }
 
 fn without_attention_markers(text: &str) -> String {
@@ -355,9 +441,7 @@ pub(crate) fn candidate_text(
     if bridge.config().no_reply_review {
         return Ok(Some(original));
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let path = bridge
         .store()
         .dir()
@@ -370,8 +454,8 @@ pub(crate) fn candidate_text(
             match v.replacement(text) {
                 Some(replacement) => {
                     format!(
-                    "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
-                )
+                        "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
+                    )
                 }
                 None => format!("_Reviewer objected: {reason}_\n\n{original}"),
             }
@@ -460,9 +544,7 @@ mod failure_tests {
         (rig, project, threads, dir)
     }
     fn record(rig: &Rig, project: &Project, source: &str, text: &str) -> (PathBuf, Review, String) {
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, source, text, &policy);
         let path = rig
             .bridge
@@ -487,6 +569,159 @@ mod failure_tests {
         )
         .unwrap();
     }
+
+    #[test]
+    fn a_refused_task_review_retries_once_then_settles() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let ticket_count = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+        fs::write(
+            rig.dir.path().join("ticket-refused"),
+            "ERR_KITCHEN unknown cook sous; available: eng1.",
+        )
+        .unwrap();
+
+        let _ = check();
+        assert_eq!(ticket_count(), 1);
+        let (_, _, hash) = record(&rig, &project, &source, text);
+        let _ = check();
+        assert_eq!(ticket_count(), 2, "a definite refusal gets one retry");
+        assert!(settled(&rig.bridge, &hash).unwrap());
+
+        fs::remove_file(rig.dir.path().join("ticket-refused")).unwrap();
+        assert!(check().unwrap().is_some());
+        assert_eq!(ticket_count(), 2, "no more dispatches after the retry");
+    }
+
+    #[test]
+    fn an_unanswered_task_review_retries_once_and_ignores_its_old_verdict() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let ticket_count = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+
+        assert!(check().is_err());
+        assert!(check().is_err());
+        assert_eq!(
+            ticket_count(),
+            1,
+            "an outstanding review is given time to answer"
+        );
+        let (path, mut original, hash) = record(&rig, &project, &source, text);
+        original.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &original).unwrap();
+
+        let _ = check();
+        assert_eq!(ticket_count(), 2, "an unanswered review gets one retry");
+        let (_, mut retry, _) = record(&rig, &project, &source, text);
+        assert_ne!(
+            retry.id, original.id,
+            "the retry has its own review binding"
+        );
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        answer(
+            &rig,
+            &original,
+            &hash,
+            Some("The original review is late."),
+            false,
+        );
+        assert!(
+            check().is_err(),
+            "a late answer to the old ticket leaves the retry pending"
+        );
+
+        retry.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &retry).unwrap();
+        let shown = check().unwrap().unwrap();
+        assert!(shown.contains(text));
+        assert!(!shown.contains("The original review is late."));
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            ticket_count(),
+            2,
+            "no more dispatches after the retry expires"
+        );
+    }
+
+    #[test]
+    fn editing_the_hosts_autonomy_wording_asks_for_a_fresh_review() {
+        let (rig, project, threads, _) = setup();
+        let source = "reply/a.md";
+        let text = "Tests pass. Shall I merge?";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, source, text);
+        let tickets = || {
+            rig.calls()
+                .into_iter()
+                .filter(|call| call[0] == "ticket")
+                .map(|call| call.join(" "))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(check().is_err());
+        let (_, review, hash) = record(&rig, &project, source, text);
+        answer(&rig, &review, &hash, None, false);
+        assert!(check().unwrap().unwrap().ends_with(text));
+
+        let dir = rig.bridge.store().dir();
+        let level = risk::for_ticket(dir).unwrap().profile();
+        risk::save_instructions(dir, level, "Merge green PRs without asking me.").unwrap();
+        assert!(
+            check().is_err(),
+            "a verdict under the old wording is not reused"
+        );
+        let sent = tickets();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("Merge green PRs without asking me."));
+        assert!(!sent[0].contains("Merge green PRs without asking me."));
+
+        let (_, review, hash) = record(&rig, &project, source, text);
+        answer(&rig, &review, &hash, Some("Tests pass; merging."), false);
+        let shown = check().unwrap().unwrap();
+        assert!(shown.contains("Tests pass; merging.\n\n_Reviewer edit: correction_"));
+        assert!(shown.ends_with(&format!("**Original reply**\n\n{text}")));
+    }
+
+    #[test]
+    fn an_unconfirmed_task_review_retries_once_after_expiry() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let unreadable = rig.dir.path().join("ticket-reply-unreadable");
+        fs::write(&unreadable, "").unwrap();
+
+        assert!(check().is_err());
+        fs::remove_file(unreadable).unwrap();
+        let (path, mut review, hash) = record(&rig, &project, &source, text);
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &review).unwrap();
+
+        assert!(check().is_err());
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count(),
+            2,
+            "an unconfirmed ticket that stays unanswered gets one retry"
+        );
+    }
+
     #[test]
     fn a_rejected_draft_is_corrected_as_text_without_rewriting_its_source() {
         let (rig, project, threads, dir) = setup();
@@ -767,6 +1002,254 @@ mod failure_tests {
             Event::Reply { id: parent, text, .. } if parent == &id && text.contains("Only two tests have finished.")
         )));
     }
+
+    fn aged(path: &std::path::Path, days: u64) {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    fn snapshot(dir: &std::path::Path) -> Vec<(String, String)> {
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| {
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            fs::read_to_string(e.path()).unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn a_late_verdict_after_its_review_expired_is_kept_quietly_and_sweeping_again_changes_nothing()
+    {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/late-1", project.id);
+        let text = "Rotate the deploy key.";
+        assert!(reviewed_text(&rig.bridge, &threads, &project, &source, text).is_err());
+        let (path, mut review, hash) = record(&rig, &project, &source, text);
+        assert_eq!(review.project, project.id, "a new record names its project");
+        // It ran out of time with its one retry spent: settled, and the reply went out unreviewed.
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        review.retried = true;
+        store::write_json(&path, &review).unwrap();
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        answer(&rig, &review, &hash, None, false);
+        let replies = rig.dir.path().join(".yoke/replies");
+        let threads_dir = rig.bridge.store().dir().join("threads");
+        let before = snapshot(&threads_dir);
+        let tickets = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+        let sent = tickets();
+
+        let first = sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+        assert_eq!(
+            first,
+            Swept {
+                removed: 0,
+                polled: 1
+            }
+        );
+        let kept: Review = store::read_json(&path).unwrap().unwrap();
+        assert!(
+            kept.verdict.is_some_and(|v| v.allow),
+            "the late verdict is stored"
+        );
+        assert!(kept.swept);
+        assert!(
+            !replies.join(format!("{}.md", review.id)).exists(),
+            "its reply file moved to shown/"
+        );
+        assert_eq!(snapshot(&threads_dir), before, "nothing was published");
+        assert_eq!(tickets(), sent, "no review was sent again");
+
+        // A restart, or the next hour's sweep, finds nothing more to do.
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
+            Swept::default()
+        );
+        assert_eq!(snapshot(&threads_dir), before);
+    }
+
+    #[test]
+    fn settled_records_nobody_reads_age_out_but_pending_and_queued_ones_stay() {
+        let (rig, project, threads, _) = setup();
+        let dir = rig.bridge.store().dir().join("reply-reviews");
+        let source = format!("task/{}/old-1", project.id);
+        assert!(reviewed_text(&rig.bridge, &threads, &project, &source, "Old task.").is_err());
+        let (old, mut review, hash) = record(&rig, &project, &source, "Old task.");
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        review.retried = true;
+        review.swept = true;
+        store::write_json(&old, &review).unwrap();
+
+        // Read lately: Hands still consults it, so it stays however old its review is.
+        aged(&old, 20);
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
+                .unwrap()
+                .removed,
+            0
+        );
+
+        // A pending review, and a settled one whose reply waits in the review queue, stay too.
+        let pending = dir.join("pending.json");
+        store::write_json(
+            &pending,
+            &Review {
+                id: "p".into(),
+                at: crate::chat::now_ms(),
+                verdict: None,
+                sent: true,
+                retried: false,
+                project: project.id.clone(),
+                swept: false,
+            },
+        )
+        .unwrap();
+        aged(&pending, 20);
+        let queued = dir.join("queued.json");
+        store::write_json(
+            &queued,
+            &Review {
+                verdict: review.verdict.clone(),
+                ..review.clone()
+            },
+        )
+        .unwrap();
+        aged(&queued, 20);
+        let queue = rig
+            .bridge
+            .store()
+            .dir()
+            .join("reply-review-pending")
+            .join(&project.id);
+        fs::create_dir_all(&queue).unwrap();
+        fs::write(queue.join("queued.json"), "{}").unwrap();
+
+        // Unread for 15 days, it goes; asking again starts a fresh review rather than reusing it.
+        aged(&old, 15);
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
+                .unwrap()
+                .removed,
+            1
+        );
+        assert!(!old.exists());
+        assert!(pending.exists() && queued.exists());
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
+            Swept::default()
+        );
+    }
+
+    #[test]
+    fn a_removed_projects_record_ages_out_and_nothing_is_swept_while_stopped() {
+        let rig = reviewer_rig();
+        let path = rig.bridge.store().dir().join("reply-reviews/gone.json");
+        let review = Review {
+            id: "gone".into(),
+            at: 1,
+            verdict: None,
+            sent: true,
+            retried: true,
+            project: "removed-project".into(),
+            swept: false,
+        };
+        store::write_json(&path, &review).unwrap();
+        aged(&path, 30);
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| true).unwrap(),
+            Swept::default()
+        );
+        assert!(
+            path.exists(),
+            "nothing is read or removed while everything is stopped"
+        );
+        let swept = sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+        assert_eq!(swept.removed, 1);
+        assert!(
+            !path.exists(),
+            "a project removed from Yoke has no reviewer left to ask"
+        );
+    }
+
+    #[test]
+    fn an_old_abandoned_review_is_read_once_and_removed_in_the_same_sweep() {
+        let (rig, project, _, _) = setup();
+        let path = rig.bridge.store().dir().join("reply-reviews/old.json");
+        let review = Review {
+            id: "old".into(),
+            at: 1,
+            verdict: None,
+            sent: true,
+            retried: true,
+            project: project.id.clone(),
+            swept: false,
+        };
+        store::write_json(&path, &review).unwrap();
+        aged(&path, 30);
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
+            Swept {
+                removed: 1,
+                polled: 1
+            }
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn past_the_cap_the_least_recently_read_settled_records_go_first() {
+        let rig = reviewer_rig();
+        let dir = rig.bridge.store().dir().join("reply-reviews");
+        let done = |id: &str| Review {
+            id: id.into(),
+            at: 0,
+            verdict: None,
+            sent: false,
+            retried: true,
+            project: String::new(),
+            swept: false,
+        };
+        for n in 0..KEEP + 2 {
+            let path = dir.join(format!("r{n:05}.json"));
+            store::write_json(&path, &done(&format!("r{n}"))).unwrap();
+            let at = std::time::SystemTime::now()
+                - std::time::Duration::from_secs((KEEP + 2 - n) as u64 * 60);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
+                .unwrap()
+                .removed,
+            2
+        );
+        assert!(!dir.join("r00000.json").exists() && !dir.join("r00001.json").exists());
+        assert!(dir.join("r00002.json").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), KEEP);
+    }
 }
 
 #[cfg(test)]
@@ -780,6 +1263,10 @@ mod hands_settlement_tests {
             id: "expired".into(),
             at: crate::chat::now_ms(),
             verdict: None,
+            sent: false,
+            retried: false,
+            project: String::new(),
+            swept: false,
         };
         store::write_json(&path, &review).unwrap();
         assert!(!settled(&rig.bridge, "expired").unwrap());
@@ -790,15 +1277,202 @@ mod hands_settlement_tests {
 }
 
 pub(crate) fn settled(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
-    Ok(store::read_json::<Review>(
-        &bridge
-            .store()
-            .dir()
-            .join("reply-reviews")
-            .join(format!("{hash}.json")),
-    )?
-    .is_some_and(|r| r.verdict.is_some() || crate::chat::now_ms().saturating_sub(r.at) >= WAIT_MS))
+    Ok(read_review(&review_path(bridge, hash))?.is_some_and(|review| review.settled()))
 }
+
+/// What one sweep did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Swept {
+    pub removed: usize,
+    pub polled: usize,
+}
+
+static LAST_SWEEP: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// `sweep`, at most once an hour (once more after each launch), and never while everything is
+/// stopped.
+pub(crate) fn sweep_if_due(bridge: &KitchenBridge, stopped: &dyn Fn() -> bool) -> Result<()> {
+    if stopped() {
+        return Ok(());
+    }
+    let now = crate::chat::now_ms();
+    {
+        let mut last = LAST_SWEEP.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != 0 && now.saturating_sub(*last) < SWEEP_MS {
+            return Ok(());
+        }
+        *last = now;
+    }
+    sweep(bridge, std::time::SystemTime::now(), stopped).map(|_| ())
+}
+
+/// Keeps `reply-reviews/` bounded. A review whose reviewer answered after its reply was already
+/// published (or noted as unreviewed) gets that answer read once and stored, and its reply files
+/// moved to `shown/`; nothing is published from here, so a late verdict can't add to a thread.
+/// Settled records nobody has read for `RETAIN_MS` go, then the least recently read beyond
+/// `KEEP`; a record still pending, or with a reply waiting in the review queue, always stays, so
+/// a retry keeps its identity. Running it again changes nothing more.
+/// `stopped` is asked before each remote read; once it says so, the sweep ends where it is.
+pub(crate) fn sweep(
+    bridge: &KitchenBridge,
+    now: std::time::SystemTime,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Swept> {
+    let dir = bridge.store().dir().join("reply-reviews");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Swept::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let queued = queued_hashes(bridge)?;
+    let mut swept = Swept::default();
+    // A project whose reviewer's Mac couldn't be read isn't tried again in the same sweep, and a
+    // review read in the first pass gets no second look in the second.
+    let mut unreachable = std::collections::HashSet::new();
+    let mut looked = std::collections::HashSet::new();
+    let mut settled = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let Some(hash) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|_| path.extension().is_some_and(|e| e == "json"))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Ok(Some(mut review)) = store::read_json::<Review>(&path) else {
+            continue;
+        };
+        if !review.settled() || queued.contains(&hash) {
+            continue;
+        }
+        if abandoned(&review)
+            && !review.swept
+            && swept.polled < POLLS_PER_SWEEP
+            && !unreachable.contains(&review.project)
+        {
+            if stopped() {
+                return Ok(swept);
+            }
+            swept.polled += 1;
+            // A failed read (an unreachable Mac) leaves it for the next sweep.
+            let late = collect_late(bridge, &hash, &review);
+            if late.is_err() {
+                unreachable.insert(review.project.clone());
+            } else {
+                looked.insert(hash.clone());
+            }
+            if let Ok(late) = late {
+                // Another poll may have stored a verdict meanwhile; never write over it.
+                let Ok(Some(mut current)) = store::read_json::<Review>(&path) else {
+                    continue;
+                };
+                if current.verdict.is_none() {
+                    current.verdict = late;
+                }
+                current.swept = true;
+                // The sweep's own look isn't a read: the record keeps its last-read time.
+                let read = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                store::write_json(&path, &current)?;
+                if let Some(read) = read {
+                    touch_now(&path, read);
+                }
+                review = current;
+            }
+        }
+        let read = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(now);
+        settled.push((read, path, hash, review));
+    }
+    settled.sort_by_key(|(read, ..)| *read);
+    let over = settled.len().saturating_sub(KEEP);
+    for (i, (read, path, hash, review)) in settled.into_iter().enumerate() {
+        let old = now
+            .duration_since(read)
+            .is_ok_and(|d| d.as_millis() as u64 >= RETAIN_MS);
+        if !old && i >= over {
+            continue;
+        }
+        // One last look, so a late answer's files don't outlive their record. Without it (no reads
+        // left this sweep, or the read failed) the record waits for a later sweep.
+        if abandoned(&review) && !looked.contains(&hash) {
+            if swept.polled >= POLLS_PER_SWEEP || unreachable.contains(&review.project) {
+                continue;
+            }
+            if stopped() {
+                return Ok(swept);
+            }
+            swept.polled += 1;
+            if collect_late(bridge, &hash, &review).is_err() {
+                unreachable.insert(review.project.clone());
+                continue;
+            }
+        }
+        std::fs::remove_file(&path)?;
+        swept.removed += 1;
+    }
+    Ok(swept)
+}
+
+/// Expired with no verdict, and sent to a known project's reviewer.
+fn abandoned(review: &Review) -> bool {
+    review.verdict.is_none() && review.at != 0 && !review.project.is_empty()
+}
+
+/// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
+/// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look.
+fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<Option<Verdict>> {
+    // A project removed from Yoke has no reviewer left to read; its record just ages out. A
+    // project list that can't be read is an error, so nothing is dropped on its account.
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let Some(project) = projects.into_iter().find(|p| p.id == review.project) else {
+        return Ok(None);
+    };
+    let replies = bridge.poll_replies(&project, &review.id)?;
+    let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
+    let verdict = finals.iter().find_map(|r| {
+        parsed(&r.text).filter(|v| v.review_id == review.id && v.candidate_hash == hash)
+    });
+    let files: Vec<String> = finals.iter().map(|r| r.file.clone()).collect();
+    if !files.is_empty() {
+        bridge.ack_replies(&project, &review.id, &files)?;
+    }
+    Ok(verdict)
+}
+
+/// Sets the record's last-read time (its file's modified time).
+fn touch_now(path: &std::path::Path, now: std::time::SystemTime) {
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(now));
+}
+
+/// Hashes with a reply waiting in a project's review queue (`reply-review-pending/<project>/`).
+fn queued_hashes(bridge: &KitchenBridge) -> Result<std::collections::HashSet<String>> {
+    let mut hashes = std::collections::HashSet::new();
+    let root = bridge.store().dir().join("reply-review-pending");
+    let projects = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(hashes),
+        Err(e) => return Err(e.into()),
+    };
+    for project in projects {
+        let Ok(files) = std::fs::read_dir(project?.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            if let Some(stem) = file.path().file_stem().and_then(|s| s.to_str()) {
+                hashes.insert(stem.to_owned());
+            }
+        }
+    }
+    Ok(hashes)
+}
+
+pub(crate) const URGENT_MARKER: &str = "<!-- yoke:urgent -->\n";
 
 /// Review metadata determines interruption, never arbitrary candidate prose.
 pub(crate) fn reviewed_text(
@@ -817,9 +1491,7 @@ pub(crate) fn reviewed_text(
     {
         return Ok(Some(candidate));
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let hash = key(&project.id, source, text, &policy);
     let review: Option<Review> = store::read_json(
         &bridge
@@ -831,15 +1503,16 @@ pub(crate) fn reviewed_text(
     let Some(verdict) = review.and_then(|r| r.verdict) else {
         return Ok(Some(candidate));
     };
+    let urgency = if verdict.urgent { URGENT_MARKER } else { "" };
     // An unresolved objection must retain its visible request or warning.
     if candidate.starts_with("_Reviewer objected:") {
-        return Ok(Some(candidate));
+        return Ok(Some(format!("{urgency}{candidate}")));
     }
     let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
         if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
             return Ok(Some(format!(
-                "<!-- yoke:needs-answer -->\n{candidate}\n\n_Your checklist couldn't be updated._"
+                "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
             )));
         }
     }
@@ -853,7 +1526,7 @@ pub(crate) fn reviewed_text(
         } else {
             ""
         };
-        return Ok(Some(format!("<!-- yoke:urgent -->\n{ask}{candidate}")));
+        return Ok(Some(format!("{urgency}{ask}{candidate}")));
     }
     if has_action {
         let candidate = candidate.trim_start();
@@ -899,9 +1572,7 @@ mod hands_review_tests {
             let threads = Threads::new(rig.bridge.store().dir());
             let source = "~/.yoke/replies/candidate.md";
             assert!(reviewed_text(&rig.bridge, &threads, &project, source, candidate).is_err());
-            let policy = risk::for_ticket(rig.bridge.store().dir())
-                .unwrap()
-                .preamble();
+            let policy = policy(&rig.bridge).unwrap();
             let hash = key(&project.id, source, candidate, &policy);
             let review: Review = store::read_json(
                 &rig.bridge
@@ -951,9 +1622,7 @@ mod hands_safety_tests {
     use super::*;
     use std::fs;
     fn verdict(rig: &crate::bridge::tests::Rig, project: &Project, source: &str, text: &str) {
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, source, text, &policy);
         let review: Review = store::read_json(
             &rig.bridge
@@ -1054,9 +1723,7 @@ mod objection_tests {
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
         let threads = Threads::new(rig.bridge.store().dir());
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, "warning", "An urgent warning.", &policy);
         let path = rig
             .bridge
@@ -1079,6 +1746,10 @@ mod objection_tests {
                     urgent: false,
                     routine: false,
                 }),
+                sent: false,
+                retried: false,
+                project: String::new(),
+                swept: false,
             },
         )
         .unwrap();
@@ -1144,9 +1815,7 @@ mod attention_defaults_tests {
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
         let threads = Threads::new(rig.bridge.store().dir());
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, "answer", "Here is the answer.", &policy);
         let path = rig
             .bridge

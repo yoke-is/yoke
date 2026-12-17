@@ -122,7 +122,11 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
             b.status == "open"
                 && b.issue_type != "epic"
                 && b.assignee.as_deref().is_none_or(str::is_empty)
-                && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                // Only what agents' own pull would take, or a new agent may find nothing to do.
+                && !b
+                    .labels
+                    .iter()
+                    .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
                 && !b
                     .dependencies
                     .iter()
@@ -1959,7 +1963,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
     }
     #[test]
-    fn ready_queue_excludes_people_retros_epics_assigned_and_blocked_tasks() {
+    fn ready_queue_excludes_people_retros_very_high_epics_assigned_and_blocked_tasks() {
         fn bead(id: &str) -> crate::beads::Bead {
             serde_json::from_value(serde_json::json!({"id":id,"status":"open","issue_type":"task"}))
                 .unwrap()
@@ -1969,6 +1973,9 @@ mod tests {
         needs.labels.push("needs-you".into());
         let mut retro = bead("retro");
         retro.labels.push("retro".into());
+        // Agents' own pull never takes these, so a new agent would find nothing it may do.
+        let mut very_high = bead("very-high");
+        very_high.labels.push("risk:very-high".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");
@@ -1977,7 +1984,10 @@ mod tests {
         blocked.dependencies =
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
-        assert_eq!(ready(&[good, needs, retro, epic, assigned, blocked]), 1);
+        assert_eq!(
+            ready(&[good, needs, retro, very_high, epic, assigned, blocked]),
+            1
+        );
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {
