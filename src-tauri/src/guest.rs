@@ -399,6 +399,13 @@ pub struct GuestRoom {
     connected: bool,
     host_seen: Option<Instant>,
     problem: Option<String>,
+    /// A host frame came under an epoch newer than this guest's key, at this seq: it sends
+    /// nothing until it has that epoch's key (K6a). The label and the seq are the relay's to
+    /// write, so a relay can hold this guest here or let it out early. That is availability only
+    /// (the host still drops what it sends under an old key), and it lasts until the guest checks
+    /// the host's signed announcements, as `device::epochs::DeviceKeys` does, once it has a
+    /// pinned host key.
+    newer: Option<(u64, Option<u64>)>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
     /// Canvas parts from the host, until the window takes them.
@@ -653,6 +660,7 @@ impl GuestRoom {
             connected: false,
             host_seen: None,
             problem: None,
+            newer: None,
             closed: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
@@ -740,6 +748,9 @@ impl GuestRoom {
         if self.j.access == crate::room::RoomRole::Viewer {
             return Err(format!("{}.", crate::room::VIEWER_ONLY));
         }
+        if self.newer.is_some() {
+            return Err(crate::device::epochs::WAITING.into());
+        }
         self.j.outbox.push(Pending {
             id: new_id(),
             text: text.into(),
@@ -789,7 +800,7 @@ impl GuestRoom {
             }
             .into());
         }
-        self.let_in()?;
+        self.may_send()?;
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -1006,16 +1017,28 @@ impl GuestRoom {
         }
     }
 
+    /// `seq` is the frame's place in the room's order, None for a frame the relay doesn't store.
     fn open_body<T: serde::de::DeserializeOwned>(
         &mut self,
         kind: &str,
         body: &str,
+        seq: Option<u64>,
     ) -> Option<(String, T)> {
         match self.key.open(Sender::Host, kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
                 Ok(v) => {
                     if self.problem.as_deref() == Some(crate::seal::UPDATE_REQUIRED) {
                         self.problem = None;
+                    }
+                    // A stored frame the host sealed under this guest's key after the one labeled
+                    // newer: that label was the relay's word, not the host's. A replay of an older
+                    // frame, or one with no place in the order, doesn't count.
+                    let after = |at: Option<u64>| seq.is_some_and(|s| at.is_none_or(|a| s > a));
+                    if self.newer.is_some_and(|(_, at)| after(at)) {
+                        self.newer = None;
+                        if self.problem.as_deref() == Some(crate::device::epochs::WAITING) {
+                            self.problem = None;
+                        }
                     }
                     Some((id, v))
                 }
@@ -1175,6 +1198,17 @@ impl GuestRoom {
             // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
             return;
         }
+        if let Ok(epoch) = crate::seal::epoch_of(&body) {
+            if epoch > self.key.epoch() {
+                // Kept unread for the same reason, until the new key's row is opened. Only a label
+                // until a body opens: a frame the host seals under this guest's key clears it.
+                if self.newer.is_none_or(|(e, _)| epoch >= e) {
+                    self.newer = Some((epoch, f.seq));
+                }
+                self.problem = Some(crate::device::epochs::WAITING.into());
+                return;
+            }
+        }
         if matches!(
             f.kind.as_str(),
             "presence" | "event" | "beads" | "agents" | "yjs" | "ack"
@@ -1194,7 +1228,8 @@ impl GuestRoom {
                 return;
             }
             "presence" => {
-                if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
+                if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body, f.seq)
+                {
                     self.host_seen = Some(now);
                     if id == crate::canvas_room::CURSOR_ID {
                         self.on_cursor(v);
@@ -1205,7 +1240,7 @@ impl GuestRoom {
                 return;
             }
             "event" => {
-                if let Some((id, e)) = self.open_body::<Event>("event", &body) {
+                if let Some((id, e)) = self.open_body::<Event>("event", &body, f.seq) {
                     if let Some(n) = id.strip_prefix('e').and_then(|n| n.parse().ok()) {
                         self.j.events.entry(n).or_insert(e);
                     }
@@ -1213,13 +1248,13 @@ impl GuestRoom {
             }
             "beads" => {
                 self.j.beads = self
-                    .open_body("beads", &body)
+                    .open_body("beads", &body, f.seq)
                     .map(|(_, v)| v)
                     .or(self.j.beads.take())
             }
             "agents" => {
                 self.j.agents = self
-                    .open_body("agents", &body)
+                    .open_body("agents", &body, f.seq)
                     .map(|(_, v)| v)
                     .or(self.j.agents.take())
             }
@@ -1238,7 +1273,7 @@ impl GuestRoom {
                     id: String,
                     ack: Ack,
                 }
-                if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body) {
+                if let Some((sealed_id, a)) = self.open_body::<Acked>("ack", &body, f.seq) {
                     if a.id == sealed_id && self.asks.iter().any(|x| x.id == a.id) {
                         self.on_answer(&a.id, a.ack);
                     } else if let Some(p) = self
@@ -1302,6 +1337,14 @@ impl GuestRoom {
         std::mem::take(&mut self.rejoin)
     }
 
+    /// Let in, and not waiting for a newer room key.
+    fn may_send(&self) -> Result<(), String> {
+        if self.newer.is_some() {
+            return Err(crate::device::epochs::WAITING.into());
+        }
+        self.let_in()
+    }
+
     /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
     /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
     /// sealed without it.
@@ -1348,7 +1391,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         c.check()?;
-        if self.connected && self.let_in().is_ok() {
+        if self.connected && self.may_send().is_ok() {
             self.cursor_out = Some(crate::canvas_room::seal_cursor(
                 &self.key,
                 Sender::Guest,
@@ -1409,7 +1452,7 @@ impl GuestRoom {
         if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
-        self.let_in()?;
+        self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
@@ -1529,6 +1572,10 @@ impl GuestRoom {
                 ..Frame::default()
             };
             return vec![(Some(KEY_ASK_ID.into()), ask)];
+        }
+        if self.newer.is_some() {
+            // Under the old key the host would drop it: it waits in the outbox instead.
+            return Vec::new();
         }
         let mut out: Vec<(Option<String>, Frame)> = self
             .take_canvas_out()
@@ -2641,6 +2688,59 @@ pub(crate) mod tests {
         beat.from = Some(HOST.into());
         g.on_frame(beat, Instant::now());
         assert!(g.problem.is_none(), "a matching host can recover");
+    }
+
+    #[test]
+    fn a_frame_under_a_newer_room_key_waits_and_stops_sending() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.j.admitted = true;
+        g.connected = true;
+        g.queue("before", None).unwrap();
+        let newer = RoomKey::random().at(1);
+        g.on_frame(
+            Frame {
+                kind: "event".into(),
+                from: Some(HOST.into()),
+                seq: Some(10),
+                body: Some(newer.seal(Sender::Host, "event", ROOM, "e1", b"{}")),
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        // Unread, so the relay replays it once the new key is in.
+        assert_eq!(g.j.last_seq, 0);
+        assert_eq!(g.problem.as_deref(), Some(crate::device::epochs::WAITING));
+        assert_eq!(
+            g.queue("after", None),
+            Err(crate::device::epochs::WAITING.into())
+        );
+        // What was queued before waits in the outbox; nothing goes under the old key.
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+        assert_eq!(g.j.outbox.len(), 1);
+        // The epoch in a body is only a label until it opens. A replay of an older frame, or one
+        // with no place in the order, doesn't settle it.
+        let key = RoomKey::decode(&h.room.key).unwrap();
+        let beads = |seq: u64, id: &str| Frame {
+            kind: "beads".into(),
+            from: Some(HOST.into()),
+            seq: Some(seq),
+            body: Some(key.seal(Sender::Host, "beads", ROOM, id, b"{}")),
+            ..Default::default()
+        };
+        g.j.last_seq = 5;
+        g.on_frame(beads(9, "b0"), Instant::now());
+        let mut beat = h.presence();
+        beat.from = Some(HOST.into());
+        g.on_frame(beat, Instant::now());
+        assert_eq!(g.problem.as_deref(), Some(crate::device::epochs::WAITING));
+        assert!(g.queue("still", None).is_err());
+        // Once the host is heard sealing under this guest's key after that frame, a label the
+        // relay forged stops holding it up.
+        g.on_frame(beads(11, "b1"), Instant::now());
+        assert!(g.problem.is_none());
+        g.queue("after", None).unwrap();
+        assert!(!g.outgoing(&HashSet::new()).is_empty());
     }
 
     #[test]

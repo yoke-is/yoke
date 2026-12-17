@@ -101,7 +101,7 @@
       "sender": "host",
       "kind": "event",
       "room": "0123456789abcdef0123456789abcdef",
-      "body": "e1.v3.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "body": "e1.v9.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
       "error": "version"
     },
     {
@@ -175,6 +175,35 @@
       "room": "0123456789abcdef0123456789abcdef",
       "body": "e1.v2.",
       "error": "malformed"
+    }
+  ],
+  "seal_v3": [
+    {
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "e3",
+      "plain": "{\"text\":\"hello\"}",
+      "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+      "body": "e3.v3.3.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH79lWRXBGHGE6HMLOV3goNyI",
+      "epoch": 3
+    },
+    {
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "e4",
+      "plain": "{\"text\":\"hello\"}",
+      "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+      "body": "e4.v3.1.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH73lKtRfTVUgGcXSssiuH5M8",
+      "epoch": 1
+    },
+    {
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "e5",
+      "plain": "{\"text\":\"hello\"}",
+      "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+      "body": "e5.v3.4294967296.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH74zkW6oLfmwbjhoLScSvQn0",
+      "epoch": 4294967296
     }
   ]
 }
