@@ -2070,6 +2070,7 @@ mod tests {
             is_final,
             request_hash: None,
             resend_of: None,
+            thread: None,
             activity,
             observed: activity
                 .is_some_and(|a| {
