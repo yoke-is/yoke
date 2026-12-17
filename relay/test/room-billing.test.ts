@@ -96,13 +96,25 @@ it("refuses a guest's key ask past the day's cap without counting the backlog ag
       } finally {
         inner.sql = sql;
       }
-      expect(JSON.parse(sent.pop()!)).toEqual({ v: 1, type: "error", error: "held_full" });
       return cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
     };
+    const refused = () => expect(sent.splice(0).map((text) => JSON.parse(text))).toEqual([{ v: 1, type: "error", error: "held_full" }]);
 
     // The first refusal counts the backlog; the ones after it don't.
     expect(await ask()).toBeGreaterThanOrEqual(BACKLOG_MAX);
-    for (let i = 0; i < 3; i++) expect(await ask(), `refusal ${i + 2} billed reads`).toBeLessThan(20);
+    refused();
+    for (let i = 0; i < 3; i++) {
+      expect(await ask(), `refusal ${i + 2} billed reads`).toBeLessThan(20);
+      refused();
+    }
     expect(sql.exec("SELECT count(*) AS n FROM frames").one().n).toBe(BACKLOG_MAX);
+
+    // Well within the day, the host's frames push the guest's oldest ask out of the backlog: the same
+    // socket's next ask goes through.
+    for (let i = 0; i <= BACKLOG_MAX - HELD_MAX; i++) inner.forward({ v: 1, from: owner, type: "event", body: `more ${i}` });
+    await ask();
+    expect(sent).toEqual([]);
+    expect(sql.exec("SELECT json_extract(frame, '$.from') AS from_, json_extract(frame, '$.body') AS body FROM frames ORDER BY seq DESC LIMIT 1").one())
+      .toEqual({ from_: guest, body: keyAsk.body });
   });
 });
