@@ -12,7 +12,6 @@ import { registerTextSelection } from "../drag/textSelection";
 import type { Project } from "../logic";
 import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
-import { TALK_KEY } from "../voice/pushToTalk";
 import { icon, iconButton } from "./icons";
 import type { CodeAction } from "./markdownView";
 
@@ -370,7 +369,7 @@ function build() {
   const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
   // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), never Push to talk.
   el.addEventListener("keydown", (e) => {
-    if (e.key === TALK_KEY) e.stopPropagation();
+    if (e.key === "Meta") e.stopPropagation();
   });
   grip.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
