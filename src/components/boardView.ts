@@ -14,7 +14,7 @@ import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { secretLinkButton } from "./secretLinkButton";
 
@@ -66,5 +66,5 @@ export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, content(p));
 }

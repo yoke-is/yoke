@@ -26,7 +26,7 @@ import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, loadBots, startPolling } from "./chat";
+import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
@@ -209,6 +209,7 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
+  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
