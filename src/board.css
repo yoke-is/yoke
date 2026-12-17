@@ -364,6 +364,12 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
+/* A person in a people field reads like their @mention in chat: face, name, the same soft pill.
+   Its x waits for the pointer, and still shows for the keyboard when it takes focus. */
+.drawer .arci-chip.person-pill-chip { gap: 4px; border: 0; border-radius: 4px; padding: 1px 2px 1px 3px; background: rgb(21 20 15 / 0.07); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.07); font-weight: 600; }
+.drawer .person-pill-chip .member-avatar { flex: none; width: 16px; height: 16px; font-size: 8px; }
+.drawer .person-pill-chip .arci-remove { opacity: 0; }
+.drawer .person-pill-chip:hover .arci-remove, .drawer .person-pill-chip .arci-remove:focus-visible { opacity: 1; }
 .drawer .arci-note { flex-basis: 100%; font-size: 11px; }
 .drawer .task-person-input, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

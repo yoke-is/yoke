@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { optionTexts, peoplePicker, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
+import { optionTexts, peoplePicker, selectPerson, selectedPerson, shownPeople } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => ({ state: { relayUp: true } }));
@@ -145,6 +145,11 @@ it("a task an agent filed from someone's chat message defaults to that person", 
   const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
   await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Ana"]));
   expect(selectedPerson(acc())).toBe("Ana (asked in chat)");
+  // The pill shows the person, not where the default came from: that is its tooltip.
+  expect(shownPeople(peoplePicker(acc()))).toEqual(["Ana"]);
+  const pill = peoplePicker(acc())!.querySelector(".arci-chip")!;
+  expect(pill.getAttribute("title")).toBe("Ana (asked in chat)");
+  expect(pill.querySelector(".member-avatar")?.textContent).toBe("A");
 });
 
 it.each([

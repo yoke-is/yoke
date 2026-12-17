@@ -1,4 +1,44 @@
 import { focusKeyed, h } from "../dom";
+import { initials } from "../memberAvatarsLogic";
+import { memberAvatar, photoAt } from "../photos";
+
+/** Who a pill shows: the plain name, and where their photo is when they have one. */
+export interface PersonFace {
+  name: string;
+  /** The relay's address for a member's photo. */
+  photo?: string | null;
+  /** A photo already read, such as the signed-in person's own. */
+  src?: string | null;
+}
+
+interface PersonPill {
+  /** The full label, such as a namesake's role or where a default came from: the pill's tooltip. */
+  label: string;
+  /** The person drawn; without one the label is shown as plain text, with no face. */
+  face?: PersonFace;
+  /** The field it sits in, for the remove button's name. */
+  field: string;
+  remove?: () => void;
+  busy?: boolean;
+  muted?: boolean;
+  title?: string;
+}
+
+/** One person in a people field, drawn like a person's @mention in chat: their face and name.
+ *  The x that removes them shows while the pointer is over the pill or the x has focus. */
+export function personPill({ label, face, field, remove, busy, muted, title }: PersonPill): HTMLElement {
+  const shown = face?.name.trim() ? face.name : label;
+  const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? label, "data-label": label },
+    face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null) : null,
+    h("span", { class: "arci-person" }, shown));
+  if (remove) {
+    const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${label} from ${field}`, title: `Remove ${shown}` }, "×");
+    x.disabled = !!busy;
+    x.addEventListener("click", remove);
+    pill.append(x);
+  }
+  return pill;
+}
 
 interface Choice {
   name: string;
@@ -11,6 +51,9 @@ interface PeoplePicker {
   label: string;
   inputClass: string;
   names: readonly string[];
+  /** Who each of `names` is, by position: the pill shows that face and name, with the name in
+   *  `names` as its tooltip. */
+  faces?: readonly (PersonFace | undefined)[];
   choices: readonly Choice[];
   remove?: (name: string, index: number) => void;
   busy?: boolean;
@@ -26,7 +69,7 @@ export function restorePeopleSuggestions(input: HTMLElement, activeId: string | 
   restore.get(input)?.(activeId);
 }
 
-export function taskPeoplePicker({ key, label, inputClass, names, choices, remove, busy, readOnly, title, chipTitle }: PeoplePicker): HTMLElement {
+export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle }: PeoplePicker): HTMLElement {
   const root = h("div", { class: "task-people-picker", ...(title ? { title } : {}) });
   const input = focusKeyed(h("input", {
     type: "text", id: key, class: `task-person-input ${inputClass}`, name: encodeURIComponent(key), role: "combobox",
@@ -35,17 +78,13 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
   }), key);
   input.readOnly = !!busy;
   for (const [index, name] of names.entries()) {
-    const chip = h("span", { class: `arci-chip${remove ? "" : " arci-default"}`, title: chipTitle ?? name }, h("span", { class: "arci-person" }, name));
-    if (remove && !readOnly) {
-      const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${name} from ${label}` }, "×");
-      x.disabled = !!busy;
-      x.addEventListener("click", () => {
+    root.append(personPill({
+      label: name, face: faces?.[index], field: label, busy, muted: !remove, title: chipTitle ?? name,
+      remove: remove && !readOnly ? () => {
         input.focus({ preventScroll: true });
         remove(name, index);
-      });
-      chip.append(x);
-    }
-    root.append(chip);
+      } : undefined,
+    }));
   }
   if (readOnly) return root;
 

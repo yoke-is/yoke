@@ -29,7 +29,7 @@ try {
   await drawer.screenshot({ path: `${out}/accountable-namesakes-open.png` });
   await options.filter({ hasText: sams[1] }).click();
   await page.getByText('Sam Ortiz is Accountable now.').waitFor();
-  const chip = (await drawer.locator('.accountable-label .arci-person').first().textContent())?.trim();
+  const chip = (await drawer.locator('.accountable-label .arci-chip').first().getAttribute('data-label'))?.trim();
   assert.equal(chip, sams[1], 'the second one stays picked');
   await drawer.locator('.accountable-label').screenshot({ path: `${out}/accountable-namesakes-picked.png` });
   assert.deepEqual(errors, []);
