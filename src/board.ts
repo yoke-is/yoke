@@ -4,6 +4,9 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
+import { focusAgain } from "./dom";
+import { browserGuest } from "./platform";
+import { restorePeopleSuggestions, taskPeoplePicker } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -12,8 +15,9 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, sentDefaults, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -66,6 +70,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { CanvasIcon, icon } from "./components/icons";
+import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -84,7 +89,10 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
+import type { PageAccess } from "./components/pagePreview";
+import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
+import { beadsRead } from "./beadsReads";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -94,11 +102,13 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
   messageAuthor?: MessageAuthor;
@@ -143,7 +153,7 @@ class Board {
   private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
-  /** The open card's canvas, if its Canvas tab is open. */
+  /** The open card's canvas, if Canvas is active. */
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
@@ -177,9 +187,12 @@ class Board {
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
-  private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
+  private people: { host: string; hostId?: string; members: Member[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable; the rest use the default. */
   private accountable: Record<string, string> = {};
+  /** A guest's room: the host's name and who may be Accountable, as the host sent them with
+   *  the tasks, and whether this guest may change it; null until the host has. */
+  private roomAccountable: { host: string; people: string[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -246,6 +259,7 @@ class Board {
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
+  private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
   constructor(
     readonly project: Project,
@@ -254,7 +268,7 @@ class Board {
     private readonly room = false,
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
-    private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly onBeads: (beads: Bead[], read: number) => void = () => {},
     private readonly links: ChatLinks = NO_LINKS,
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
@@ -309,6 +323,7 @@ class Board {
     const gen = this.generation;
     try {
       const known = this.listed?.version ?? null;
+      const read = beadsRead();
       const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
       // Unchanged: the list already held, taken as if it had come again.
@@ -330,7 +345,12 @@ class Board {
       this.error = null;
       if (changed) this.render();
       this.land(beads);
-      this.onBeads(beads);
+      this.landShared(beads);
+      this.onBeads(beads, read);
+      // The host's latest Accountable choices came with these tasks.
+      if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
+      // A guest may have changed who is Accountable since the host's open task was drawn.
+      else if (this.detail) void this.reloadAccountable();
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
       if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
@@ -345,6 +365,7 @@ class Board {
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
       if (!same) this.render();
+      this.missShared();
     } finally {
       if (this.inflight === token) this.inflight = null;
     }
@@ -358,6 +379,7 @@ class Board {
   }
 
   async open(id: string) {
+    this.sharedItem = null;
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
@@ -377,7 +399,11 @@ class Board {
     this.focusDrawer = true;
     taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
-    if (this.room) return this.render();
+    if (this.room) {
+      // Who is Accountable came with the host's tasks.
+      void this.loadRoomAccountable().then((changed) => changed && this.detail?.id === id && this.render());
+      return this.render();
+    }
     void this.loadPeople();
     const read = this.readDetail(id);
     this.render();
@@ -429,18 +455,39 @@ class Board {
   private async loadPeople() {
     const gen = this.accountableGen;
     const lgen = this.listGen;
-    const [host, room, relayUp, chosen, lists] = await Promise.all([
+    const [host, room, relayUp, chosen, lists, hostId] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
-      this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
+      this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
       this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
+      this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
-    this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
+    this.people = { host: typeof host === "string" ? host : "", hostId, members, memberNames: room?.member_names, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
+  }
+
+  /** A guest's Accountable choices, from the host's latest tasks; true when they changed. */
+  private async loadRoomAccountable(): Promise<boolean> {
+    const gen = this.accountableGen;
+    const [sent, access] = await Promise.all([
+      this.call<{ host?: unknown; people?: unknown; chosen?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      import("./app").then((m) => m.state?.joined?.access, () => undefined),
+    ]);
+    const before = JSON.stringify([this.roomAccountable, this.accountable]);
+    if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
+    else {
+      const people = sent.people.filter((n): n is string => typeof n === "string");
+      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
+      const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
+      if (gen === this.accountableGen && !this.accounting.size) {
+        this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
+      }
+    }
+    return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
@@ -466,58 +513,68 @@ class Board {
     this.reread();
   }
 
-  private assigneePicker(b: Bead): HTMLElement {
+  private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
     const p = this.people;
     const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
-    const INVITE = "\u0000invite";
-    const options = (names: string[]) => names.map((name) => h("option", { value: name }, name));
-    const pick = h(
-      "select",
-      { class: "assignee-pick", "aria-label": "Responsible" },
-      h("option", { value: "" }, "Nobody"),
-      ...(agents.length || others.length
-        ? [
-            h("optgroup", { label: "People" }, ...options(people)),
-            agents.length ? h("optgroup", { label: "Agents" }, ...options(agents)) : null,
-            others.length ? h("optgroup", { label: "Other" }, ...options(others)) : null,
-          ]
-        : options(people)),
-      invite ? h("option", { value: INVITE }, "+ Invite people") : null,
-    );
-    const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
-    pick.value = current;
-    pick.disabled = this.assigning.has(b.id);
-    pick.addEventListener("change", () => {
-      if (pick.value === INVITE) {
-        pick.value = current;
-        void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id));
-        return;
-      }
-      void this.assign(b, pick.value);
+    const options = (names: string[], group?: string) => names.map((name) => ({ name, group, pick: () => void this.assign(b, name) }));
+    const choices = [
+      ...options(people, agents.length || others.length ? "People" : undefined),
+      ...options(agents, "Agents"),
+      ...options(others, "Other"),
+      ...(invite ? [{ name: "+ Invite people", pick: (input: HTMLInputElement) => {
+        // The dialog returns focus to the replacement input if the drawer has redrawn.
+        void import("./components/dialogs").then((m) => (focusAgain(input), m.openDialog("invite", this.project.id)));
+      } }] : []),
+    ];
+    const current = [...people, ...agents, ...others].find((name) => name.toLowerCase() === (b.assignee ?? "").trim().toLowerCase());
+    const key = `assignee-pick:${b.id}`;
+    const pick = taskPeoplePicker({
+      key, label: "Responsible", inputClass: "assignee-pick",
+      names: current ? [current] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
+      chipTitle: worker ? workerLine([worker]) : undefined,
     });
-    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
+    if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
+    return h("div", { class: "assignee-label" }, h("label", { for: key, class: "muted" }, "Responsible"), pick);
   }
 
-  /** Who is Accountable for `b`, picked by the host among the project's people. A guest's board
-   *  doesn't hold the host's choice, so it shows no row rather than a guess. */
+  /** Who is Accountable for `b`, picked among the project's people. A guest's board shows the
+   *  host's choice as the host sent it, and no row before it has rather than a guess; only an
+   *  Owner or Collaborator may change it there. */
   private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement | null {
     const p = this.people;
-    if (this.room || !p) return null;
-    const host = p.host;
-    const people = accountablePeople(host, p.members);
+    const sent = this.roomAccountable;
+    if (this.room ? !sent : !p) return null;
+    const host = sent && this.room ? sent.host : p!.host;
+    const people = sent && this.room ? sent.people : accountablePeople(host, p!.members);
     const chosen = this.accountable;
-    const label = h("span", { class: "muted" }, "Accountable");
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, this.links.messageAuthor);
-    const pick = h(
-      "select",
-      { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, defaultLabel(fallback)),
-      ...people.map((name) => h("option", { value: name }, name)),
-    );
-    pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
-    pick.disabled = this.accounting.has(b.id);
-    pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
-    return h("label", { class: "assignee-label accountable-label" }, label, pick);
+    // A guest's copy of the chat can lack the message a task was filed from, or read its author
+    // differently, so a default that would come from one is left to the host's Mac, not guessed.
+    let cites = false;
+    const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
+    const identity = !this.room && p ? { members: p.members, priorNames: p.memberNames, hostId: p.hostId } : undefined;
+    const guessed = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it:
+    // the host's Mac sends its own answer for those, and a host that doesn't is left to.
+    const told = this.room && cites && sent && Object.hasOwn(sent.defaults, b.id) ? sent.defaults[b.id] : undefined;
+    const fallback = told ?? guessed;
+    const unsure = this.room && cites && !told;
+    const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
+    const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
+    const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());
+    const readOnly = !!this.room && !sent?.canChange;
+    const key = `accountable-pick:${b.id}`;
+    const label = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
+    const pick = taskPeoplePicker({
+      key, label: "Accountable", inputClass: "accountable-pick",
+      names: [selected ?? defaultOption],
+      choices: people.map((name) => ({ name, pick: () => void this.makeAccountable(b, name) })),
+      // Removing a manual choice restores the inherited default.
+      remove: selected ? () => void this.makeAccountable(b, "") : undefined,
+      busy: this.accounting.has(b.id), readOnly,
+      title: readOnly ? "Accountable: always a person. Only Owners and Collaborators can change it."
+        : "Accountable: always a person. Agents can't change it.",
+    });
+    return h("div", { class: "assignee-label accountable-label" }, label, pick);
   }
 
   /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
@@ -536,7 +593,10 @@ class Board {
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
-  private async makeAccountable(b: Bead, to: string) {
+  /** The change goes through only if the task's choice is still what this window showed, so
+   *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes, and `version`, the
+   *  task's change count after it) takes away a change someone made since. */
+  private async makeAccountable(b: Bead, to: string, undoOf?: string, version?: number) {
     const before = this.accountable[b.id] ?? "";
     if (to === before || this.accounting.has(b.id)) return;
     const set = (who: string) => {
@@ -550,8 +610,9 @@ class Board {
     set(to);
     this.render();
     let ok = true;
+    let done: { changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null = null;
     try {
-      await this.call<string>("accountable_set", { id: this.project.id, bead: b.id, name: to });
+      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -559,9 +620,33 @@ class Board {
     this.accounting.delete(b.id);
     this.accountableGen++;
     if (!ok) set(before);
-    else await this.readAccountableChanges(b.id);
+    // The change history stays on the host's Mac: a guest's board doesn't read it.
+    else if (!this.room) await this.readAccountableChanges(b.id);
     this.render();
-    if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
+    if (!ok) {
+      // Someone may have changed it since: show who it is now rather than this window's guess.
+      void (this.room ? this.loadRoomAccountable().then((c) => c && this.render()) : this.reloadAccountable());
+      return;
+    }
+    // Someone else had already made the same choice: there's nothing of this window's to undo.
+    if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
+    const message = to ? `${to} is Accountable now.` : "Accountable is back to the default.";
+    // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
+    if (done?.undo === false) return this.toast(message);
+    // Undo puts back what the host had, which may not be what this window last showed.
+    const was = typeof done?.before === "string" ? done.before : before;
+    const changes = typeof done?.version === "number" ? done.version : undefined;
+    this.toast(message, () => void this.makeAccountable(b, was, to, changes));
+  }
+
+  /** The host's own picks, read again; a pick being saved here keeps what this window shows. */
+  private async reloadAccountable() {
+    const gen = this.accountableGen;
+    const chosen = await this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null);
+    if (!chosen || typeof chosen !== "object" || gen !== this.accountableGen || this.accounting.size) return;
+    if (JSON.stringify(chosen) === JSON.stringify(this.accountable)) return;
+    this.accountable = { ...chosen };
+    if (this.detail) this.render();
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
@@ -688,7 +773,7 @@ class Board {
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
     const bead = this.beads.find((b) => b.id === id);
-    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
+    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
   }
 
   get openTask(): string | null {
@@ -716,10 +801,8 @@ class Board {
   private async openCanvas(id: string, canvas?: string) {
     if (this.room && canvas === undefined) return;
     if (this.opening || (this.canvas?.bead === id && (canvas === undefined || this.canvas.canvas === canvas))) return;
+    const active = document.activeElement;
     if (this.canvas && !(await this.closeCanvas())) return;
-    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => void this.close());
-    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
     const kind = (this.beads ?? []).find((b) => b.id === id)?.issue_type === "epic" ? "epic" : "task";
     const name = canvas ?? newCanvasId();
     const opening = (this.opening = {});
@@ -728,6 +811,8 @@ class Board {
       .then(([{ CanvasPanel }, , live]) => {
         if (this.opening !== opening || this.stopped) return;
         this.opening = null;
+        const data = this.room ? this.shared(id) : this.detail?.id === id ? this.detail.data : null;
+        const head = this.taskHeader(id, data, true);
         const panel = new CanvasPanel(id, this.project.id, this.call, head, {
           canvas: name,
           attached: canvas !== undefined,
@@ -739,13 +824,17 @@ class Board {
           onDiscard: () => void this.closeCanvas(true),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
-          askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
-          // Invite people, from this card: its link opens on this card.
-          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id)),
+          askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
+          // Invite people, from this canvas: its link opens on this canvas of this card.
+          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
         });
         this.canvas = panel;
+        closesOnEscape(panel.el, () => void this.close());
         this.el.append(panel.el);
+        const transferFocus = active instanceof HTMLElement && this.content.contains(active) && document.activeElement === active;
+        this.render();
+        if (transferFocus) head.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
         void panel.start();
       })
       .catch((e) => {
@@ -767,7 +856,7 @@ class Board {
 
   /** In a room an added canvas is shared live: a guest's always, the host's when this project has a room open. */
   private async liveCanvas(bead: string, canvas: string): Promise<LivePanel | null> {
-    if (this.room) return (await import("./canvas/live")).guestPanel(this.call, bead, canvas);
+    if (this.room) return (await import("./canvas/live")).guestPanel(this.project.id, this.call, bead, canvas);
     const room = await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null);
     return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead, canvas) : null;
   }
@@ -784,13 +873,38 @@ class Board {
     void this.open(id);
   }
 
+  openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
+    const target = { id, kind, onMissing };
+    this.sharedItem = target;
+    if (this.beads && !this.stale) this.landShared(this.beads);
+    else void this.refresh();
+    setTimeout(() => {
+      if (!this.stopped && this.sharedItem === target) this.missShared();
+    }, 10_000);
+  }
+
+  private missShared() {
+    const target = this.sharedItem;
+    this.sharedItem = null;
+    target?.onMissing();
+  }
+
+  private landShared(beads: Bead[]) {
+    // An empty guest list can mean the host's snapshot hasn't arrived yet.
+    if (!this.sharedItem || (this.room && !beads.length)) return;
+    const { id, kind, onMissing } = this.sharedItem;
+    this.sharedItem = null;
+    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
+    else onMissing();
+  }
+
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
   private hostCanvasesSection(bead: string): HTMLElement | null {
     const ids = this.hostCanvases.get(bead);
     if (ids === undefined) {
       this.hostCanvases.set(bead, "asking");
       void import("./canvas/live")
-        .then((m) => m.guestCanvases(this.call, bead))
+        .then((m) => m.guestCanvases(this.project.id, this.call, bead))
         .catch(() => null)
         .then((got) => {
           if (this.stopped || this.hostCanvases.get(bead) !== "asking") return;
@@ -798,12 +912,14 @@ class Board {
           this.render();
           if (this.landingCanvas === bead) {
             this.landingCanvas = null;
-            if (got?.length) void this.openCanvas(bead, got[0]);
+            // The link's canvas only if the host lists it: the link is anyone's to edit.
+            if (got?.length) void this.openCanvas(bead, got.find((c) => c === landingCanvasId) ?? got[0]);
+            landingCanvasId = null;
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the host for this task's canvases…");
-    if (ids === null) return h("p", { class: "muted" }, "The host didn't say which canvases this task has. Open it again to ask again.");
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the project owner for this task's canvases…");
+    if (ids === null) return h("p", { class: "muted" }, "The project owner didn't say which canvases this task has. Open it again to ask again.");
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
@@ -904,18 +1020,30 @@ class Board {
     this.render();
   }
 
-  private tabs(id: string, on: "details" | "canvas"): HTMLElement {
-    const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
-      b.addEventListener("click", go);
-      return b;
-    };
-    return h(
-      "div",
-      { class: "bead-tabs", role: "tablist" },
-      tab("details", "Details", () => void this.closeCanvas()),
-      tab("canvas", "Canvas", () => void this.openCanvas(id)),
-    );
+  private taskHeader(id: string, data: BeadDetail | UiError | null, canvasOpen = false): HTMLElement {
+    const bead = data && !("kind" in data) ? data.bead : canvasOpen ? this.beads?.find((b) => b.id === id) : undefined;
+    const title = bead?.title.replace(/[\r\n]+/g, " ") ?? "";
+    const heading = bead && !this.room && !canvasOpen ? this.titleField(bead, title)
+      : title ? h("h2", { class: "task-title", title: bead?.title ?? title }, title)
+      : h("span", { class: "task-title" });
+    const canvas = canvasOpen || (!this.room && bead && hasCanvas(bead.issue_type))
+      ? h("button", { type: "button", class: "task-canvas-toggle", "aria-label": "Canvas", "aria-pressed": String(canvasOpen), title: "Canvas" }, icon(CanvasIcon, 14), h("span", { class: "task-canvas-label" }, "Canvas")) : null;
+    canvas?.addEventListener("click", async () => {
+      if (!canvasOpen) return void this.openCanvas(id);
+      if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
+    });
+    const refer = !canvasOpen && this.links.refer;
+    const talk = refer ? h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15)) : null;
+    if (refer) talk?.addEventListener("click", () => refer(id));
+    const secretLink = !canvasOpen && !this.room && bead?.id === id ? this.links.secretLink?.(() => ({
+      kind: isEpic(bead) ? "epic" : "task",
+      id: bead.id,
+      title: bead.title,
+      text: bead.description ?? "",
+    })) : null;
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
+    close.addEventListener("click", () => void this.close());
+    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -977,7 +1105,11 @@ class Board {
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
-    const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    const keep = field && this.el.contains(field) ? {
+      name: field.name, value: field.value,
+      start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+      suggestions: field.getAttribute("aria-expanded") === "true" ? { activeId: field.getAttribute("aria-activedescendant") } : null,
+    } : null;
     this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
@@ -985,10 +1117,11 @@ class Board {
     if (again && keep) {
       again.value = keep.value;
       again.focus({ preventScroll: true });
-      again.setSelectionRange(keep.at, keep.at);
+      if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
+      if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
     }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
-    if (drawer) {
+    if (drawer && !drawer.hidden) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
       else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
@@ -1351,18 +1484,23 @@ class Board {
     return el;
   }
 
-  private riskPill(b: Bead): HTMLElement | null {
+  private riskPill(b: Bead, inDetails = false): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
     if (!risk) return null;
     this.askRiskMeanings();
-    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-risk-epic": "" } : {}) }, `${risk.name} risk`);
+    const pill = h("span", {
+      class: inDetails ? "risk-pill task-risk" : "risk-pill",
+      "data-risk": risk.code,
+      ...(isEpic(b) ? { "data-risk-epic": "" } : {}),
+    }, inDetails ? risk.name : `${risk.name} risk`);
     pill.title = this.riskTitle(pill);
     return pill;
   }
 
   private riskTitle(pill: HTMLElement): string {
     const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
-    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+    const label = pill.classList.contains("task-risk") ? `${pill.textContent} risk` : pill.textContent;
+    return `${label}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
   }
 
   /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
@@ -1495,13 +1633,16 @@ class Board {
   private readonly starting = new Set<string>();
 
   /** Who has the task, and for an unassigned one a way to start it. */
-  private assigneeRow(b: Bead): Node | string {
+  private assigneeRow(b: Bead, worker?: Worker): Node | string {
     // The host picks who has a task; a guest sees who does.
     if (!this.room && b.issue_type !== "epic" && b.status !== "closed") {
-      const pick = this.assigneePicker(b);
+      const pick = this.assigneePicker(b, worker);
       if (b.assignee || this.onCards.get(b.id)?.length) return pick;
       const start = this.startRow(b);
-      return h("span", { class: "assignee-row" }, pick, start);
+      return h("div", { class: "assignee-row" }, pick, start);
+    }
+    if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
+      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
     }
     if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
@@ -1522,7 +1663,7 @@ class Board {
       });
       return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
     }
-    const why = this.room ? "Only the host can start this task." : "";
+    const why = this.room ? "Only the project owner can start this task." : "";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why;
     start.addEventListener("click", async () => {
@@ -1545,9 +1686,8 @@ class Board {
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => this.close());
     let body: Node[];
+    let needsYouSection: HTMLElement | null = null;
     // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
     // Its comments aren't known, so neither is what depends on them; each poll reads it again.
     const failed = data && "kind" in data ? data : null;
@@ -1566,36 +1706,39 @@ class Board {
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
       const assignee = { ...known, assignee: b.assignee || known.assignee };
-      const lane = COLUMNS.find((c) => c.key === statusColumn(known, this.beads ?? [], byId))?.title ?? b.status;
+      const status = statusColumn(known, this.beads ?? [], byId);
       const parent = known.parent ? byId.get(known.parent) : undefined;
-      const on = this.onCards.get(b.id);
-      const worked = on?.length ? workerLine(on) : null;
+      const workers = this.onCards.get(b.id) ?? [];
+      const responsible = workers.find((w) => w.agent.toLowerCase() === assignee.assignee?.trim().toLowerCase());
+      const otherWorkers = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill({ ...known, labels: b.labels });
+      const risk = this.riskPill({ ...known, labels: b.labels }, true);
+      const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
+      const waitsForPerson = needsYou(known);
+      if (waitsForPerson) needsYouSection = unblock;
       body = [
-        this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
+        h("div", { class: "task-assignee" }, this.accountableRow(assignee, byId), this.assigneeRow(assignee, responsible), this.startAvailability(assignee)),
         this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
-          h("dd", { title: `bd status: ${b.status}` }, lane),
+          h("dd", { "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status)),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           risk ? h("dt", {}, "Risk") : null,
           risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
-          worked ? h("dt", {}, "Agent") : null,
-          worked ? h("dd", { class: "worker" }, worked) : null,
+          otherWorkers.length ? h("dt", {}, otherWorkers.length === 1 ? "Agent" : "Agents") : null,
+          otherWorkers.length ? h("dd", { class: "worker" }, ...otherWorkers.map((w) => taskAgent(w))) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
           ...this.arciRows(known, byId),
         )),
-        this.unblockSection(known, byId, data.comments, !!fromList),
+        waitsForPerson ? null : unblock,
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
@@ -1609,26 +1752,18 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the host's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
       ].filter((n): n is HTMLElement => n !== null);
     }
-    // A guest's canvas arrives with live rooms; until then only the host draws.
-    const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
-    const refer = this.links.refer;
-    let talk: HTMLButtonElement | null = null;
-    if (refer) {
-      talk = h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15));
-      talk.addEventListener("click", () => refer(id));
-    }
-    const actions = h("span", { class: "drawer-actions" }, talk, close);
-    const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
+    const head = this.taskHeader(id, data);
     const held = !this.room && !fromList && data && !("kind" in data);
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, needsYouSection, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    closesOnEscape(panel, () => void this.close());
+    if (this.canvas) panel.hidden = true;
+    else closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
@@ -1675,22 +1810,22 @@ class Board {
   }
 
   /** The header uses the same identity and metadata as a Board card. */
-  private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
+  private idChip(id: string, data: BeadDetail | UiError | null, heading: HTMLElement, canvasOpen: boolean): HTMLElement {
+    const hasTitle = heading.matches("input, h2");
     const focus = () => {
-      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
-      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      const target = hasTitle ? heading : this.el.querySelector<HTMLElement>(canvasOpen ? ".canvas-panel .canvas-status" : ".drawer .error, .task-panel-content > p.muted");
+      if (target && !target.matches("input")) target.tabIndex = -1;
       target?.focus({ preventScroll: true });
     };
-    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
     const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
       ? this.identityPill(known, byId, { open: focus, action })
       : taskIdPill({ id }, focus, { action });
   }
 
-  /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
-   *  Its text may hold a code block, so it sits in divs, not paragraphs. */
+  /** Its instructions may contain code blocks, so the text sits in divs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
@@ -1698,59 +1833,114 @@ class Board {
     if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
+      // A long label is cut short on one line; the tooltip carries all of it.
+      const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
+      const open = h("button", { type: "button", title: label }, label);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    if (plan.approve && !this.room) {
+    const canApprove = plan.approve && !this.room;
+    if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
       actions.push(approve);
     }
+    const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
+    const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
+    const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
+    if (needsYou(b)) {
+      const missing = unread || this.room ? "—" : null;
+      const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
+      const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
+      return h("section", { class: "unblock needs-you", "aria-label": "What it needs from you" },
+        h("h3", {}, "Needs you"),
+        h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
+        h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
+        h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
+          h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
+      );
+    }
     return h(
       "section",
-      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
-      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
-      // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blockers.length || b.labels.includes("stalled") ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
-      plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null,
+      { class: "unblock", "aria-label": "Why it's blocked" },
+      h("h3", {}, "Blocked"),
+      // A structured note's blocker and fix show as they do under Needs you; an open dependency's
+      // reason stays beside them.
+      plan.blocker ? h("div", { class: "why" }, ...this.references(plan.blocker)) : null,
+      knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      plan.proposal ? h("div", { class: "proposal" }, h("b", {}, "Proposed fix: "), ...this.references(plan.proposal)) : null,
+      explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
-      actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
+      buttons,
     );
   }
 
   /** Consulted and Informed, each a list of people and agents the host edits. Under Informed, who
-   *  is really told when it's blocked or done: for now only this Mac's own person. A guest's board
-   *  doesn't hold the lists, so it shows neither row. */
+   *  of those who should be isn't told yet when it's blocked or done. A guest's board doesn't hold
+   *  the lists, so it shows neither row. */
   private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
     const p = this.people;
     if (this.room || !p) return [];
     const people = accountablePeople(p.host, p.members);
-    const everyone = [...people];
-    for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
-      if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
-    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
+    const hostId = p.hostId;
+    const host = arciPerson(p.host, hostId);
+    const guests = p.members.filter((m) => m.admitted).map((m) => arciPerson(m.name, m.id));
+    const everyone: ArciEntry[] = [];
+    for (const entry of [host, ...guests, ...this.roster().map((n) => n.trim())]) {
+      if (!arciName(entry)) continue;
+      // A person is listed once per ID; a roster name already a person's isn't listed again.
+      const exists = everyone.some((p) => typeof entry === "string"
+        ? arciName(p).toLowerCase() === entry.toLowerCase()
+        : typeof p !== "string" && p.id === entry.id);
+      if (!exists) everyone.push(entry);
+    }
+    // People who share a name are told apart by their role, so each option names who it saves;
+    // someone saved on a list who is no longer in the project counts too, as having left.
+    const roles = new Map(p.members.map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const saved = [...(this.lists[b.id]?.consulted ?? []), ...(this.lists[b.id]?.informed ?? [])];
+    const gone: ArciEntry[] = [];
+    for (const e of saved) if (typeof e !== "string" && !resolveArci(e, everyone) && !gone.some((g) => arciKey(g) === arciKey(e))) gone.push(e);
+    const label = arciLabeller([...everyone, ...gone], (entry) => {
+      if (entry === host) return "project owner";
+      if (typeof entry === "string") return undefined;
+      const role = roles.get(entry.id);
+      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+    });
+    const identity = { members: p.members, priorNames: p.memberNames, hostId };
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
-      const chips = names.map((n) => {
+      const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
+      const left = everyone.filter((entry) => !selected.includes(entry));
+      const labels = names.map((entry, i) => label(selected[i] ?? entry));
+      const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
+      if (which === "consulted") {
+        const key = `consulted-pick:${b.id}`;
+        const pick = taskPeoplePicker({
+          key, label: title, inputClass: "consulted-pick", names: labels, busy,
+          choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
+          remove: (_, index) => remove(index),
+        });
+        return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
+      }
+      const chips = labels.map((n, i) => {
         const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
         x.disabled = busy;
-        x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
+        x.addEventListener("click", () => remove(i));
         return h("span", { class: "arci-chip" }, n, x);
       });
-      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
       const add = left.length
-        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;
       if (add) {
         add.disabled = busy;
         add.addEventListener("change", () => {
-          if (add.value) void this.setList(b, which, [...names, add.value]);
+          if (add.value) void this.setList(b, which, [...names, left[Number(add.value)]]);
         });
       }
-      const said = which === "informed" ? informedNote(p.host, accountable, names) : null;
+      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), names, p.memberNames);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -1758,10 +1948,10 @@ class Board {
   }
 
   /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
-  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+  private async setList(b: Bead, which: "consulted" | "informed", names: ArciEntry[]) {
     if (this.listing.has(b.id)) return;
     const before = this.lists[b.id]?.[which] ?? [];
-    const put = (list: string[]) => {
+    const put = (list: ArciEntry[]) => {
       const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
       this.lists = next;
     };
@@ -1780,8 +1970,8 @@ class Board {
     this.listGen++;
     if (!ok) put(before);
     this.render();
-    const added = names.find((n) => !before.includes(n));
-    const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
+    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
@@ -1828,14 +2018,16 @@ class Board {
 
   private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
-    return this.links.media?.(data.bead.id, sources)
+    const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+    const publications = this.links.pageAccess?.().publications ?? [];
+    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1953,9 +2145,9 @@ class Board {
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
-  private titleField(b: Bead): HTMLElement {
-    const t = h("textarea", { name: "title", class: "title-edit", "aria-label": "Title", rows: "1" });
-    t.value = b.title;
+  private titleField(b: Bead, title: string): HTMLElement {
+    const t = h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title });
+    t.value = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -1963,12 +2155,12 @@ class Board {
       }
       if (e.key === "Escape") {
         e.stopPropagation();
-        t.value = b.title;
+        t.value = title;
         t.blur();
       }
     });
     // A re-render takes the field away mid-edit; only a real blur saves.
-    t.addEventListener("blur", () => t.isConnected && void this.rename(b, t.value));
+    t.addEventListener("blur", () => t.isConnected && t.value !== title && void this.rename(b, t.value));
     return t;
   }
 
@@ -2070,10 +2262,13 @@ let current: Board | null = null;
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
 let landingInvite = false;
+/** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
+let landingCanvasId: string | null = null;
 
-export function landOn(bead: string, invite = true) {
+export function landOn(bead: string, invite = true, canvas: string | null = null) {
   landing = bead;
   landingInvite = invite;
+  landingCanvasId = canvas;
 }
 
 let taskMoved: () => void = () => {};
@@ -2102,7 +2297,7 @@ export function boardView(
   call: Call,
   room = false,
   tell?: Tell,
-  onBeads?: (beads: Bead[]) => void,
+  onBeads?: (beads: Bead[], read: number) => void,
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
@@ -2127,10 +2322,21 @@ export function openBead(id: string) {
   current?.open(id);
 }
 
+export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {
+  if (current?.project.id === project) current.openShared(id, kind, onMissing);
+  else onMissing();
+}
+
 window.addEventListener("focus", () => current?.refresh());
 
 function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
+}
+
+function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
+  const details = workerLine([{ ...worker, agent: name }]);
+  return h("span", { class: "task-agent", role: "group", "aria-label": details, title: details },
+    h("span", { "aria-hidden": "true" }, name));
 }
 
 

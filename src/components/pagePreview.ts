@@ -3,6 +3,8 @@ import { button, h } from "../dom";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
+import { publishedPage } from "../pagePublicationLogic";
+import { browserGuest } from "../platform";
 
 export interface PageAccess {
   guest: boolean;
@@ -11,6 +13,8 @@ export interface PageAccess {
   open: (url: string) => Promise<unknown>;
   frame: (url: string) => Promise<string>;
   show?: (message: string) => void;
+  publications?: PageMedia[];
+  deploy?: (page: PageMedia) => Promise<void>;
 }
 
 const live = new Map<string, Viewer>();
@@ -36,6 +40,16 @@ function watch() {
 onStop(() => { generation++;for(const viewer of [...live.values()]) viewer.destroy("Stopped. Load the page again after Resume."); });
 const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".page-surface[data-page-key]")].filter(surface=>surface.dataset.pageKey===key);
 const write = (element: HTMLElement, text: string) => { if(element.textContent!==text)element.textContent=text; };
+
+function deploymentButton(page: PageMedia, access: PageAccess, status: HTMLElement): HTMLButtonElement | null {
+  if (access.guest || !access.deploy || !hostOnlyPage(page.publishedFrom ?? page.src)) return null;
+  const deploy = button(page.publishedFrom ? "Deploy again" : "Deploy preview", () => {
+    if (!access.running()) { write(status, connectionPauseReason("deploying a preview")); return; }
+    deploy.disabled = true;
+    void access.deploy!(page).catch(() => write(status, "Couldn't share the preview. Try again.")).finally(() => { deploy.disabled = false; });
+  }, "btn page-deploy");
+  return deploy;
+}
 
 /** A live frame stays outside redrawable messages. Moving an iframe, even into a new parent,
  *  destroys its browsing context and would consume its private one-use address again. */
@@ -65,7 +79,7 @@ class Viewer {
     load.disabled=hostOnly;reload.disabled=hostOnly;external.disabled=hostOnly;
     this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
       h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
-      h("div",{class:"page-live-tools"},load,reload,still,expand,external,this.close),this.surface,this.status);
+      h("div",{class:"page-live-tools"},load,reload,still,expand,external,deploymentButton(page,access,this.status),this.close),this.surface,this.status);
     this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
     live.set(key,this);document.body.append(this.viewer);watch();
     if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
@@ -154,20 +168,23 @@ class Viewer {
 
 /** A still stays local; requesting the named origin is always a separate action. */
 export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
+  page=publishedPage(page,access.publications??[]);
   const key=JSON.stringify([access.scope??"window",access.guest,page.id,page.revision??"",page.src]);
   const hostOnly=access.guest&&hostOnlyPage(page.src);
-  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · this server runs on the host's network.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
+  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · ask the host to deploy a preview.":browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
   const get=()=>live.get(key)??new Viewer(key,page,access);
   const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
   const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");
   const reload=button("Reload",()=>{if(!hostOnly&&access.running())void get().load();},"btn");
   const expand=button("Expand",()=>get().expand(),"btn page-expand");
   const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(status,"Couldn't open the page in your browser."));},"btn");external.disabled=hostOnly;
+  const deploy=deploymentButton(page,access,status);
   const surface=h("div",{class:"page-surface","data-page-key":key},page.snapshot?h("img",{src:page.snapshot,alt:page.alt}):h("p",{class:"page-placeholder"},page.alt));
   const card=h("article",{class:"page-preview","data-media-id":page.id},h("header",{},h("strong",{},page.alt),h("span",{class:"page-origin"},new URL(page.src).origin)),
+    page.publishedFrom?h("small",{},"Published build · newer changes need another deploy."):null,
     page.source?.author?h("small",{},`From ${page.source.author}`):null,
     page.source?.message&&access.show?messagePill(page.source.message,(message)=>{live.get(key)?.collapse();access.show?.(message);}):null,
-    h("div",{class:"page-tools"},load,still,reload,expand,external),surface,status,
+    h("div",{class:"page-tools"},...(browserGuest ? [external] : [load,still,reload,expand,external,deploy])),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
   live.get(key)?.adopt(card);
   schedule();return card;

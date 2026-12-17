@@ -3,6 +3,8 @@
 export interface AvatarMember {
   id: string;
   name: string;
+  /** Where their photo is, when they have one. */
+  photo?: string | null;
   admitted: boolean;
 }
 

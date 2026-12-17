@@ -35,7 +35,7 @@ fi
 exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
-export YOKE_CARGO="$stub"
+export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
 most() { sort -n "$1/seen" | tail -1; }
 
 fresh
@@ -94,6 +94,16 @@ expect "CI takes no slot" "" "$(ls -A "$tmp/home")"
 fresh
 out=$(CI=1 bash "$script" test 2>/dev/null)
 expect "CI with YOKE_CARGO_SLOT_DIR set still caps builds" "jobs: 4 threads: 4" "$(echo "$out" | sed -n 2p)"
+
+# A non-login shell may not have ~/.cargo/bin on PATH: cargo there is found, and none anywhere fails at once.
+mkdir -p "$tmp/rusty/.cargo/bin" "$tmp/bare"; cp "$stub" "$tmp/rusty/.cargo/bin/cargo"
+fresh
+out=$(env -u YOKE_CARGO HOME="$tmp/rusty" PATH=/usr/bin:/bin bash "$script" metadata 2>/dev/null); st=$?
+expect "cargo in ~/.cargo/bin runs when PATH lacks it" "args: metadata|0" "$(echo "$out" | head -1)|$st"
+fresh
+out=$(env -u YOKE_CARGO HOME="$tmp/bare" PATH=/usr/bin:/bin bash "$script" metadata 2>&1); st=$?
+expect "no cargo anywhere fails at once, with the hint" "127|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: cargo is not on PATH or in ~/.cargo/bin' && echo yes)"
+expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

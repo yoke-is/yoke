@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), state: {} }));
+const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat" }, toast: vi.fn() }));
+vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
+vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-const { Attention, QUIET_MS, firstLine, itemsIn } = await import("./attention");
+const { Attention, QUIET_MS, firstLine, itemsIn, tellAboutTask } = await import("./attention");
 import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
@@ -30,6 +32,64 @@ describe("firstLine", () => {
   });
 });
 
+it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+  let front = true;
+  const main = { inert: false };
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
+  const news = { title: "Done: Ship it · Proj", body: "You're Accountable for it." };
+  const said = ["Done: Ship it · Proj: You're Accountable for it."];
+  const tell = () => {
+    for (const f of [call, showNotice, toast]) f.mockClear();
+    tellAboutTask("p", news.title, news.body);
+    return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
+  };
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
+  // open in its place.
+  state.view = "board";
+  expect(tell()).toEqual({ line: [said], note: [], banner: [] });
+  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
+  main.inert = true;
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  main.inert = false;
+  state.mode.kind = "settings";
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  front = false;
+  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  vi.unstubAllGlobals();
+});
+
+it("news told only by banner while Yoke was in the background is said in the window once it's back in front", async () => {
+  let front = false;
+  const listeners = new Map<string, () => void>();
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }), addEventListener: (t: string, f: () => void) => listeners.set(t, f) });
+  vi.stubGlobal("window", { addEventListener: (t: string, f: () => void) => listeners.set(`w:${t}`, f) });
+  const { watchBanners } = await import("./attention");
+  watchBanners(() => []);
+  state.mode.kind = "view";
+  state.view = "chat";
+  // What an earlier test left unsaid goes first.
+  front = true;
+  listeners.get("w:focus")!();
+  front = false;
+  for (const f of [call, showNotice, toast]) f.mockClear();
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  tellAboutTask("p", "Blocked: Test it · Proj", "You're on its Informed list.");
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  expect([showNotice.mock.calls, toast.mock.calls, call.mock.calls.length]).toEqual([[], [], 3]);
+  // Still away: nothing is said yet.
+  listeners.get("w:focus")!();
+  expect(showNotice).not.toHaveBeenCalled();
+  front = true;
+  listeners.get("w:focus")!();
+  const both = "Done: Ship it · Proj: You're Accountable for it. Blocked: Test it · Proj: You're on its Informed list.";
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both]]]);
+  // Said once.
+  listeners.get("visibilitychange")!();
+  expect(showNotice).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});
+
 describe("Attention", () => {
   it("takes a thread's first look as history, then counts and announces what is new", () => {
     const a = new Attention();
@@ -53,6 +113,19 @@ describe("Attention", () => {
     expect(a.count()).toBe(1);
   });
 
+  it("tells the viewer they were mentioned, even right after another banner", () => {
+    const a = new Attention();
+    const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+    const me = { ...away, me: ["Mark", "Mark-Smith"] };
+    a.observe("Y", [], HOST, me);
+    expect(a.observe("Y", [said("a", "hello")], HOST, me)?.title).toBe("Sam");
+    const events = [said("a", "hello"), said("b", "Can @mark check the copy?")];
+    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?" });
+    // A handle in code, or someone else's, is no mention of the viewer.
+    expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
+    expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
     const a = new Attention();
     a.observe("Y", [], HOST, away);
@@ -63,4 +136,28 @@ describe("Attention", () => {
     a.keepOnly(new Set());
     expect(a.count()).toBe(0);
   });
+});
+
+describe("daily checklist interruptions", () => {
+  it("keeps quiet routine replies and checklist pointers out of banners, preserving urgent asks", () => {
+    const quiet = "<!-- yoke:quiet -->";
+    const events: ChatEvent[] = [sent("routine"), reply("routine", `${quiet}\nDone.`), { type: "posted", id: "list", at: 3, file: "list.md", text: `${quiet}\nAdded to your Hands list.` }, sent("urgent"), reply("urgent", "<!-- yoke:needs-answer -->\nA decision cannot wait.")];
+    expect(itemsIn(events, HOST).map(i => i.key)).toEqual(["reply|urgent|urgent.md"]);
+    expect(firstLine(`${quiet}\nDone.`)).toBe("Done.");
+  });
+});
+
+it("keeps a preserved Hands reply quiet without requesting an immediate answer", async () => {
+  const { isQuiet, needsAnswer } = await import("./thread");
+  const text = "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._";
+  expect(isQuiet(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
+  expect(itemsIn([sent("hands"), reply("hands", text)], HOST)).toEqual([]);
+});
+
+it("urgent warnings override quiet without pretending to require a reply", async () => {
+  const { isQuiet, isUrgent, needsAnswer } = await import("./thread");
+  const text = "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\nUrgent warning.";
+  expect(isQuiet(text)).toBe(false); expect(isUrgent(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
+  expect(itemsIn([sent("warning"), reply("warning", text)], HOST)).toHaveLength(1);
+  expect(itemsIn([{ type: "sent", id: "guest", at: 1, to: "Y", label: "AD", author: sam, text: "<!-- yoke:quiet -->\nA person's message." }], HOST)).toHaveLength(1);
 });

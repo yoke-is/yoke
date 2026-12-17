@@ -98,7 +98,7 @@ impl LogFile {
     }
 }
 
-/// Local time to the second, e.g. "2026-12-11 21:50:07".
+/// Local time to the second with its UTC offset, e.g. "2026-12-11 21:50:07 +0800".
 fn stamp() -> String {
     // SAFETY: localtime_r and strftime fill buffers this function owns, of the sizes given.
     unsafe {
@@ -109,7 +109,7 @@ fn stamp() -> String {
         let n = libc::strftime(
             buf.as_mut_ptr().cast(),
             buf.len(),
-            c"%Y-%m-%d %H:%M:%S".as_ptr(),
+            c"%Y-%m-%d %H:%M:%S %z".as_ptr(),
             &tm,
         );
         String::from_utf8_lossy(&buf[..n]).into_owned()
@@ -225,8 +225,14 @@ mod tests {
             text.ends_with(" yoke: sent with Authorization: «redacted»\n"),
             "{text}"
         );
+        // "2026-12-11 21:50:07 +0800": local time with its UTC offset.
         assert_eq!(text.as_bytes()[4], b'-');
-        assert_eq!(text.find(" yoke:"), Some(19));
+        let zone = &text[20..25];
+        assert!(
+            zone.starts_with(['+', '-']) && zone[1..].bytes().all(|b| b.is_ascii_digit()),
+            "{text}"
+        );
+        assert_eq!(text.find(" yoke:"), Some(25));
     }
 
     #[test]

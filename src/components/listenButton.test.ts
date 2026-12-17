@@ -326,3 +326,28 @@ describe("listenButton", () => {
     expect(document.querySelectorAll(".toast")).toHaveLength(1);
   });
 });
+
+it("applies the Speak mute preference to manual Listen too", async () => {
+  const { listenButton } = await load(ON), playback = await import("../speech/playback");
+  playback.setSpeakMode(true); playback.setRepliesMuted(true);
+  const button = listenButton("p:muted#0", () => body("Read this quietly."))!;
+  document.body.append(button); button.click();
+  await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+  expect(spoken()[0][1]).toMatchObject({ muted: true });
+  // While it plays, the button says the reading is muted and still uses credits.
+  expect([button.getAttribute("aria-label"), button.dataset.tip, button.title]).toEqual(["Stop (muted)", "Stop (muted)", "Stop reading aloud. It's muted and uses credits as usual."]);
+  playback.setSpeakMode(false);
+});
+
+it("keeps the manual Listen mute context captured before asynchronous status checks", async () => {
+  const { listenButton } = await load(ON), playback = await import("../speech/playback");
+  playback.setSpeakMode(true); playback.setRepliesMuted(true);
+  let release!: (r: unknown) => void;
+  answer(new Promise(resolve => { release = resolve; }));
+  const button = listenButton("delayed", () => body("Keep this private."))!;
+  document.body.append(button); button.click();
+  playback.setSpeakMode(false);
+  release(ON);
+  await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+  expect(spoken()[0][1]).toMatchObject({ muted: true });
+});

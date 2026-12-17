@@ -3,8 +3,8 @@
 //! own member record and answers. Each message is a JSON header line, then the item's bytes
 //! if it carries any, base64'd and cut into parts that each fit one relay frame. The parts are
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
-//! passes presence only to members online and let in, and never stores it, so Library content
-//! never sits in the relay or pushes chat and canvas history out of its backlogs.
+//! passes a guest's parts only to the host. It delivers each host reply only to its admitted
+//! requester as transient presence. A guest also checks the sealed recipient before using it.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 /// The relay frame type the parts travel as.
 pub const KIND: &str = "presence";
-/// Every Library part's sealed id starts with this, so it is told from a cursor unopened.
+/// The host submits a separate type so an old relay cannot broadcast a reply without its target.
+pub const REPLY_KIND: &str = "library-reply";
+/// Every Library part's id starts with this. The relay uses it to route guest parts to the host.
 pub const PREFIX: &str = "lib-";
 /// Base64 characters in one part: with its JSON around it, well under a frame's plaintext.
 pub const PART_CHARS: usize = 160_000;
@@ -106,11 +108,37 @@ pub enum Reply {
     },
 }
 
+impl Reply {
+    /// The reply as a guest receives it: without whether an item is still the host's own or its
+    /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
+    /// agents use.
+    pub fn for_guests(mut self) -> Self {
+        match &mut self {
+            Reply::Items { items } => {
+                for item in items {
+                    (item.host_added, item.titled) = (false, false);
+                }
+            }
+            Reply::Added { item } | Reply::Changed { item } => {
+                (item.host_added, item.titled) = (false, false);
+            }
+            _ => {}
+        }
+        self
+    }
+}
+
 /// One part of a Library message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
     pub req: String,
+    /// Who should receive the answer. Older guests omit it from their asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    /// Older hosts reject this field before acting on an ask that needs a private reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_reply: Option<bool>,
     pub part: u32,
     pub parts: u32,
     pub data: String,
@@ -175,7 +203,8 @@ pub fn new_req() -> String {
     crate::store::new_id()
 }
 
-/// Seals `header` and `payload` as the parts of request `req`.
+/// Builds a legacy frame for testing, without a recipient.
+#[cfg(test)]
 pub fn seal(
     key: &RoomKey,
     sender: Sender,
@@ -183,6 +212,57 @@ pub fn seal(
     req: &str,
     header: &impl Serialize,
     payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, sender, room, req, header, payload, None)
+}
+
+/// Carries the expected recipient of the answer. Older hosts refuse the extra field before
+/// applying an ask that they couldn't confirm with an addressed reply.
+pub fn seal_ask(
+    key: &RoomKey,
+    room: &str,
+    req: &str,
+    member: &str,
+    ask: &Ask,
+    payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, Sender::Guest, room, req, ask, payload, Some(member))
+}
+
+/// Uses one authenticated member for both private delivery and the sealed recipient.
+pub fn seal_reply(
+    key: &RoomKey,
+    room: &str,
+    req: &str,
+    member: &str,
+    addressed: bool,
+    reply: &Reply,
+    payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    let mut frames = seal_parts(
+        key,
+        Sender::Host,
+        room,
+        req,
+        reply,
+        payload,
+        addressed.then_some(member),
+    )?;
+    for frame in &mut frames {
+        frame.kind = REPLY_KIND.into();
+        frame.to = Some(member.into());
+    }
+    Ok(frames)
+}
+
+fn seal_parts(
+    key: &RoomKey,
+    sender: Sender,
+    room: &str,
+    req: &str,
+    header: &impl Serialize,
+    payload: &[u8],
+    recipient: Option<&str>,
 ) -> Result<Vec<Frame>, String> {
     let mut message = serde_json::to_vec(header).expect("serializable");
     if message.len() > HEADER_MAX {
@@ -206,6 +286,9 @@ pub fn seal(
         .map(|(i, d)| {
             let p = Part {
                 req: req.into(),
+                recipient: recipient.map(str::to_owned),
+                private_reply: (matches!(sender, Sender::Guest) && recipient.is_some())
+                    .then_some(true),
                 part: i as u32,
                 parts,
                 data: d.into(),
@@ -231,6 +314,13 @@ pub fn seal(
 /// Whether a `presence` body is a Library part, read without opening it.
 pub fn is_library(body: &str) -> bool {
     body.starts_with(PREFIX)
+}
+
+/// Reads the request id from a Library part's wire id without opening it, so it is unverified.
+pub fn request_id(body: &str) -> Option<&str> {
+    let (id, _) = body.split_once('.')?;
+    let (req, _) = id.strip_prefix(PREFIX)?.rsplit_once('-')?;
+    Some(req)
 }
 
 /// Opens a sealed Library part from `sender`.
@@ -389,7 +479,7 @@ pub fn room_for_guest_bytes(
 }
 
 const FULL_FOR_GUESTS: &str =
-    "The Library is full for guests (1 GB or 5,000 items); ask the host to make room.";
+    "The Library is full for invited people (1 GB or 5,000 items); ask the host to make room.";
 
 fn decode(data: &str) -> Result<Message, String> {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -405,6 +495,40 @@ fn decode(data: &str) -> Result<Message, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::library::Library::of(dir.path(), "P1").unwrap();
+        let item = lib
+            .add(
+                crate::library::NewItem {
+                    kind: Some(crate::library::Kind::Url),
+                    url: Some("https://example.com".into()),
+                    title: "Site".into(),
+                    titled: true,
+                    ..Default::default()
+                },
+                "Pat",
+                1,
+            )
+            .unwrap();
+        assert!(item.host_added && item.titled);
+        for reply in [
+            Reply::Items {
+                items: vec![item.clone()],
+            },
+            Reply::Added { item: item.clone() },
+            Reply::Changed { item: item.clone() },
+        ] {
+            let sent = serde_json::to_string(&reply.for_guests()).unwrap();
+            assert!(
+                !sent.contains("host_added") && !sent.contains("titled"),
+                "{sent}"
+            );
+            assert!(sent.contains("https://example.com"), "{sent}");
+        }
+    }
     use crate::seal::RoomKey;
 
     fn parts_of(key: &RoomKey, sender: Sender, frames: &[Frame]) -> Vec<Part> {
@@ -421,17 +545,21 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal(&key, Sender::Host, "r1", "q1", &header, &bytes).unwrap();
+        let req = new_req();
+        let frames = seal_reply(&key, "r1", &req, "m1", true, &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
-            assert_eq!(f.kind, "presence");
+            assert_eq!(f.kind, REPLY_KIND);
+            assert_eq!(f.to.as_deref(), Some("m1"));
             // The relay refuses a body over 256 KB.
             assert!(f.body.as_ref().unwrap().len() < 256 * 1024);
             assert!(is_library(f.body.as_ref().unwrap()));
+            assert_eq!(request_id(f.body.as_ref().unwrap()), Some(req.as_str()));
         }
         let mut a = Assembler::default();
         let now = Instant::now();
         let mut parts = parts_of(&key, Sender::Host, &frames);
+        assert!(parts.iter().all(|p| p.recipient.as_deref() == Some("m1")));
         // Out of order, and with a part repeated, it still comes back whole once.
         parts.reverse();
         let last = parts.pop().unwrap();
@@ -441,6 +569,10 @@ mod tests {
         let (h, payload) = a.take("host", last, now).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Reply>(&h).unwrap(), header);
         assert_eq!(payload, bytes);
+
+        let legacy = seal_reply(&key, "r1", "q1", "m1", false, &header, &[]).unwrap();
+        assert_eq!(legacy[0].to.as_deref(), Some("m1"));
+        assert!(parts_of(&key, Sender::Host, &legacy)[0].recipient.is_none());
     }
 
     #[test]
@@ -455,6 +587,8 @@ mod tests {
         // Relabelled as another request's part.
         let p = Part {
             req: "q2".into(),
+            recipient: None,
+            private_reply: None,
             part: 0,
             parts: 1,
             data: "AAAA".into(),
@@ -555,6 +689,8 @@ mod tests {
             added_by: "Sam".into(),
             added_at: 0,
             inline_text: false,
+            host_added: false,
+            titled: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

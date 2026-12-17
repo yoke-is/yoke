@@ -32,13 +32,14 @@ describe("the Library page at each role", () => {
     call.mockReset().mockImplementation(answer);
   });
 
-  it("gives a Viewer the items to open, with nothing to add or remove", async () => {
+  it("gives a Viewer the items to look at, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
     expect(el.textContent).toContain("Meeting notes");
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
     expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("As a Viewer you can look at and open items.");
+    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the note says nothing of opening.
+    expect(el.querySelector(".lib-guest")?.textContent).not.toMatch(/\bopen\b/i);
     // Open and Download act on the host's Mac: not a guest's.
     expect(el.querySelector('[aria-label^="Download"]')).toBeNull();
     expect(el.querySelector('[aria-label="Open Meeting notes"]')).toBeNull();
@@ -60,12 +61,56 @@ describe("the Library page at each role", () => {
     expect(el.textContent).toContain("as an Owner you can also edit and remove items");
   });
 
+  it.each([
+    ["viewer", "Kept on the project owner's Mac."],
+    ["collaborator", "Kept on the project owner's Mac. What you add is saved there under your name."],
+    ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items."],
+  ])("tells an invited %s where the Library is kept, naming the project owner", async (access, note) => {
+    const el = await page("guest", access);
+    expect(el.querySelector(".lib-guest")?.textContent).toBe(note);
+  });
+
   it("gives the host everything, with no guest note", async () => {
     const el = await page("host");
     expect(el.querySelector(".lib-adders")).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
     expect(el.querySelector('[aria-label="Download Meeting notes"]')).not.toBeNull();
     expect(el.querySelector(".lib-guest")).toBeNull();
+  });
+
+  it("offers finding memories only to the host when the project is enabled", async () => {
+    call.mockImplementation(async (cmd) => cmd === "library_memory_available" ? true : answer(cmd));
+    const guest = await page("guest", "owner");
+    expect(call).not.toHaveBeenCalledWith("library_memory_available", { id: "p" });
+    expect(guest.querySelector(".lib-find")).toBeNull();
+
+    const host = await page("host");
+    expect(host.querySelector(".lib-find")).not.toBeNull();
+
+    call.mockImplementation(answer);
+    const disabled = await page("host");
+    expect(disabled.querySelector(".lib-find")).toBeNull();
+  });
+
+  it("reports the Library save even when finding memories fails", async () => {
+    call.mockImplementation(async (cmd) => {
+      if (cmd === "library_memory_available") return true;
+      if (cmd === "library_add") return item;
+      if (cmd === "library_make_memories") throw { message: "Sparkle timed out." };
+      return answer(cmd);
+    });
+    const el = await page("host");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    el.querySelector<HTMLButtonElement>('.lib-adders button[aria-expanded="false"]')!.click();
+    const { libraryView } = await import("./libraryView");
+    const panel = libraryView(p as never);
+    panel.querySelector<HTMLTextAreaElement>('.lib-paste')!.value = "meeting notes";
+    panel.querySelector<HTMLInputElement>(".lib-title")!.value = "Meeting notes";
+    [...panel.querySelectorAll<HTMLButtonElement>(".lib-panel button")].find((button) => button.textContent === "Add and find memories")!.click();
+    await vi.waitFor(() => expect(libraryView(p as never).querySelector('[role="alert"]')?.textContent).toContain("Added Meeting notes to the Library. Finding memories failed. Sparkle timed out."));
+    // The title the person typed is marked as theirs, so agents may see it.
+    expect(call).toHaveBeenCalledWith("library_add", { id: "p", item: { kind: "text", title: "Meeting notes", titled: true, text: "meeting notes" } });
   });
 
   it("edits a text item's title and words, and Undo puts both back", async () => {

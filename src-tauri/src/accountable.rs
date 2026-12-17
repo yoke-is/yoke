@@ -7,15 +7,21 @@
 //! name or a setter that isn't one of the project's people. Each change is a
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
-//! when that's a person, then the host's (worked out by the board).
+//! when that's a person, then whoever wrote the chat message it was filed
+//! from, then the host's: the board works that out for the page, and
+//! `person_for` for which of a room's members to tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
+use crate::chat::{Author, Role};
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
 
@@ -47,10 +53,267 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
+/// Someone in `project` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each a line in the log that says they were renamed. Their
+/// role doesn't matter: as when only that changes, a Viewer's choices are kept and
+/// count again once they may be Accountable. It is left as it was when one of
+/// `others`, the rest of the project's people, goes by either name: whose is
+/// whose couldn't be told.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if others.iter().any(|p| is(p, old) || is(p, new)) {
+        return Ok(());
+    }
+    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
+        record(
+            dir,
+            project,
+            bead,
+            Some(new.into()),
+            new.into(),
+            true,
+            Expect::default(),
+        )?;
+    }
+    Ok(())
+}
+
 /// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
+}
+
+pub type MemberNames = BTreeMap<String, Vec<String>>;
+
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Only fall back to a name for an older record that has no member id. A name means whoever has it
+/// now; an earlier name counts only while no one has it and only one person has had it.
+pub fn member_for_identity<'a>(
+    members: impl IntoIterator<Item = &'a Member>,
+    prior_names: &MemberNames,
+    name: &str,
+    id: Option<&str>,
+) -> Option<&'a Member> {
+    let members: Vec<_> = members.into_iter().filter(|m| m.admitted).collect();
+    if let Some(id) = id.filter(|id| !id.is_empty()) {
+        return members.into_iter().find(|m| m.id == id);
+    }
+    let name = name_key(name);
+    if name.is_empty() {
+        return None;
+    }
+    let one = |mut found: Vec<&'a Member>| (found.len() == 1).then(|| found.remove(0));
+    let now: Vec<_> = members
+        .iter()
+        .copied()
+        .filter(|m| name_key(&m.name) == name)
+        .collect();
+    if !now.is_empty() {
+        return one(now);
+    }
+    let had: Vec<_> = (prior_names.iter())
+        .filter(|(_, names)| names.iter().any(|n| name_key(n) == name))
+        .collect();
+    let person = one(members
+        .into_iter()
+        .filter(|m| had.iter().any(|(id, _)| **id == m.id))
+        .collect())?;
+    (had.len() == 1).then_some(person)
+}
+
+/// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
+/// does not identify a member to notify, nor does a pick of a current name that two members have
+/// had.
+pub fn person_for<'a>(
+    bead: &Bead,
+    by_id: &HashMap<&str, &Bead>,
+    chosen: &BTreeMap<String, String>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Option<&'a Member> {
+    enum Person<'a> {
+        Host,
+        Member(&'a Member),
+        Unknown,
+    }
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    let host = name_key(host);
+    let person = |name: &str, id: Option<&str>| {
+        if id.is_none() && !host.is_empty() && name_key(name) == host {
+            return Some(Person::Host);
+        }
+        // A Viewer is never Accountable, so a name is matched among those who may be.
+        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+        member_for_identity(eligible, prior_names, name, id).map(Person::Member)
+    };
+    // The task, its epic, and so on up.
+    let mut line = vec![bead];
+    while let Some(up) = (line.last()).and_then(|b| by_id.get(b.parent.as_deref()?)) {
+        if line.iter().any(|b| b.id == up.id) {
+            break;
+        }
+        line.push(up);
+    }
+    let eligible = |m: &&Member| m.admitted && m.role != RoomRole::Viewer;
+    let picked = line.iter().find_map(|b| {
+        let name = chosen.get(&b.id)?;
+        let shared = || {
+            members
+                .iter()
+                .filter(eligible)
+                .any(|m| name_key(&m.name) == name_key(name))
+        };
+        person(name, None)
+            .or_else(|| (!name_key(name).is_empty() && shared()).then_some(Person::Unknown))
+    });
+    let accountable = picked.or_else(|| {
+        line.iter().rev().find_map(|b| {
+            let mut asked = CITED.captures_iter(&b.description);
+            // bd records the creator by name (its --actor), never by sign-in id.
+            let creator = b.created_by.as_deref().and_then(|name| person(name, None));
+            creator.or_else(|| {
+                asked.find_map(|m| {
+                    let by = author(&m[1])?;
+                    if by.role == Role::Host {
+                        Some(Person::Host)
+                    } else {
+                        person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
+                    }
+                })
+            })
+        })
+    });
+    match accountable {
+        Some(Person::Member(m)) => Some(m),
+        _ => None,
+    }
+}
+
+/// Where a task's Accountable person comes from, as the Board names it (`AccountableFrom` in
+/// src/accountableLogic.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Chosen,
+    Epic,
+    Creator,
+    Message,
+    Host,
+}
+
+/// A task's default Accountable person, by name, and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DefaultPerson {
+    pub name: String,
+    pub from: Source,
+}
+
+/// Who would be Accountable for `bead` without its own pick, with the Board's precedence
+/// (`accountableFor` in src/accountableLogic.ts), and whether working it out read a cited
+/// message: only then can a guest's copy of the chat, which may lack it, get it wrong.
+pub fn default_for<'a>(
+    bead: &Bead,
+    by_id: &HashMap<&str, &Bead>,
+    chosen: &BTreeMap<String, String>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> (DefaultPerson, bool) {
+    let owner = || host.to_string();
+    let person = |name: &str, id: Option<&str>| -> Option<String> {
+        if id.is_none() && !name_key(host).is_empty() && name_key(name) == name_key(host) {
+            return Some(owner());
+        }
+        // A Viewer is never Accountable, so a name is matched among those who may be.
+        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+        member_for_identity(eligible, prior_names, name, id).map(|m| m.name.clone())
+    };
+    let asked = |id: &str| {
+        let by = author(id)?;
+        if by.role == Role::Host {
+            Some(owner())
+        } else {
+            person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
+        }
+    };
+    let walk = Walk {
+        top: &bead.id,
+        by_id,
+        chosen,
+        members,
+        person: &person,
+        asked: &asked,
+        owner: &owner,
+    };
+    let mut cites = false;
+    let found = walk.of(bead, &mut Vec::new(), &mut cites);
+    (found, cites)
+}
+
+/// What `default_for` looks a task up with.
+struct Walk<'w, 'b> {
+    top: &'w str,
+    by_id: &'w HashMap<&'b str, &'b Bead>,
+    chosen: &'w BTreeMap<String, String>,
+    members: &'w [Member],
+    person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
+    asked: &'w dyn Fn(&str) -> Option<String>,
+    owner: &'w dyn Fn() -> String,
+}
+
+impl<'b> Walk<'_, 'b> {
+    fn of(&self, t: &'b Bead, seen: &mut Vec<&'b str>, cites: &mut bool) -> DefaultPerson {
+        static CITED: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+        let at = |name: String, from| DefaultPerson { name, from };
+        seen.push(t.id.as_str());
+        let pick = if t.id == self.top {
+            ""
+        } else {
+            self.chosen.get(&t.id).map_or("", String::as_str)
+        };
+        if let Some(name) = (self.person)(pick, None) {
+            return at(name, Source::Chosen);
+        }
+        // A pick of a current name that can't say whom it means (two have it) still stands.
+        let shared = self.members.iter().find(|m| {
+            m.admitted
+                && m.role != RoomRole::Viewer
+                && !name_key(pick).is_empty()
+                && name_key(&m.name) == name_key(pick)
+        });
+        if let Some(m) = shared {
+            return at(m.name.clone(), Source::Chosen);
+        }
+        let epic = (t.parent.as_deref()).and_then(|id| self.by_id.get(id).copied());
+        if let Some(epic) = epic.filter(|e| !seen.contains(&e.id.as_str())) {
+            let up = self.of(epic, seen, cites);
+            // An epic that only falls back to the host leaves the task its own creator or message.
+            if up.from != Source::Host {
+                return at(up.name, Source::Epic);
+            }
+        }
+        // bd records the creator by name (its --actor), never by sign-in id.
+        if let Some(name) = t.created_by.as_deref().and_then(|n| (self.person)(n, None)) {
+            return at(name, Source::Creator);
+        }
+        // The first cited message whose author can be Accountable.
+        for m in CITED.captures_iter(&t.description) {
+            *cites = true;
+            if let Some(name) = (self.asked)(&m[1]) {
+                return at(name, Source::Message);
+            }
+        }
+        at((self.owner)(), Source::Host)
+    }
 }
 
 /// One change of who is Accountable for a task.
@@ -60,6 +323,9 @@ pub struct Change {
     pub by: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// The same person, who goes by another name now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
 }
 
 /// A line of `accountable.jsonl`.
@@ -72,7 +338,10 @@ struct Logged {
 }
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
-/// default. Both must be among `people`: an agent can neither be chosen nor choose.
+/// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
+/// choice before and after, read under the same lock: the same when nothing changed. With
+/// `expect` ("" for the default), nothing changes unless the task's choice is still that one,
+/// so a change from a stale view, or an Undo, never takes away one someone made since.
 pub fn set(
     dir: &Path,
     project: &str,
@@ -80,7 +349,8 @@ pub fn set(
     name: &str,
     by: &str,
     people: &[String],
-) -> Result<()> {
+    expect: Expect,
+) -> Result<Changed> {
     crate::beads::check_bead_id(bead)?;
     let person = |n: &str| {
         people
@@ -101,16 +371,68 @@ pub fn set(
             ))
         })?)
     };
+    record(dir, project, bead, after, by, false, expect)
+}
+
+/// What a window expects of a task's choice before changing it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Expect<'a> {
+    /// Who it showed ("" for the default): a pick from a stale view changes nothing.
+    pub shown: Option<&'a str>,
+    /// How many changes the task had then, from the change being undone: an Undo changes
+    /// nothing if any change came after it, even one back to the same person.
+    pub version: Option<usize>,
+}
+
+/// A task's choice before and after a change (the same when nothing changed), and how many
+/// changes it has had since then, read under the same lock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Changed {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub version: usize,
+}
+
+/// Why a change is refused when the task's choice isn't what the window expected. It names no
+/// one: the window reads who it is now.
+pub const CHANGED_SINCE: &str = "Someone changed who is Accountable since";
+
+/// Keep `after` as the person Accountable for `bead`, or the default when there is
+/// none, and log it as `by`'s change, if the task is still as `expect` says.
+fn record(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    after: Option<String>,
+    by: String,
+    renamed: bool,
+    expect: Expect,
+) -> Result<Changed> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
     let beads = saved.entry(project.to_string()).or_default();
+    let version = history(dir, project, bead)?.len();
+    let shown_now = |shown: &str| {
+        beads
+            .get(bead)
+            .map(String::as_str)
+            .unwrap_or("")
+            .eq_ignore_ascii_case(shown.trim())
+    };
+    if expect.shown.is_some_and(|s| !shown_now(s)) || expect.version.is_some_and(|v| v != version) {
+        return Err(BridgeError::Invalid(CHANGED_SINCE.into()));
+    }
     let before = match &after {
         Some(a) => beads.insert(bead.to_string(), a.clone()),
         None => beads.remove(bead),
     };
     if before == after {
-        return Ok(());
+        return Ok(Changed {
+            before,
+            after,
+            version,
+        });
     }
     if beads.is_empty() {
         saved.remove(project);
@@ -122,8 +444,9 @@ pub fn set(
         change: Change {
             at: crate::chat::now_ms(),
             by,
-            before,
-            after,
+            before: before.clone(),
+            after: after.clone(),
+            renamed,
         },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
@@ -132,7 +455,11 @@ pub fn set(
         .append(true)
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    Ok(Changed {
+        before,
+        after,
+        version: version + 1,
+    })
 }
 
 /// Every change of who is Accountable for `bead` in `project`, oldest first. A line that
@@ -161,6 +488,7 @@ mod tests {
             name: name.into(),
             admitted,
             role,
+            ..Default::default()
         }
     }
 
@@ -177,6 +505,136 @@ mod tests {
     }
 
     #[test]
+    fn who_is_accountable_is_who_the_board_says() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let of = |key: &str| shared[key].clone();
+        let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
+        let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let host: String = serde_json::from_value(of("host")).unwrap();
+        let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let mut members: Vec<Member> = (people.iter().filter(|p| **p != host))
+            .map(|p| member(p, RoomRole::Collaborator, true))
+            .collect();
+        members.push(member("Cy", RoomRole::Viewer, true));
+        let authors: HashMap<&str, Author> = (shared["messages"].as_object().unwrap().iter())
+            .map(|(id, name)| {
+                let name = name.as_str().unwrap();
+                let role = if name == host {
+                    Role::Host
+                } else {
+                    Role::Guest
+                };
+                let author = Author {
+                    name: name.into(),
+                    role,
+                    ..Default::default()
+                };
+                (id.as_str(), author)
+            })
+            .collect();
+        let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let none = MemberNames::new();
+        let author = |id: &str| authors.get(id);
+        let of = |b| {
+            person_for(b, &by_id, &chosen, &host, &members, &none, author)
+                .map_or("Dan", |m| m.name.as_str())
+        };
+        let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
+        assert_eq!(serde_json::json!(found), shared["accountable"]);
+    }
+
+    #[test]
+    fn a_default_that_turns_on_a_cited_message_is_the_boards() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let of = |key: &str| shared[key].clone();
+        let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
+        let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let host: String = serde_json::from_value(of("host")).unwrap();
+        let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let mut members: Vec<Member> = (people.iter().filter(|p| **p != host))
+            .map(|p| member(p, RoomRole::Collaborator, true))
+            .collect();
+        members.push(member("Cy", RoomRole::Viewer, true));
+        let authors: HashMap<&str, Author> = (shared["messages"].as_object().unwrap().iter())
+            .map(|(id, name)| {
+                let name = name.as_str().unwrap();
+                let role = if name == host {
+                    Role::Host
+                } else {
+                    Role::Guest
+                };
+                let author = Author {
+                    name: name.into(),
+                    role,
+                    ..Default::default()
+                };
+                (id.as_str(), author)
+            })
+            .collect();
+        let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let none = MemberNames::new();
+        let found: BTreeMap<_, _> = tasks
+            .iter()
+            .filter_map(|b| {
+                let (d, cites) = default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
+                    authors.get(id)
+                });
+                cites.then(|| (b.id.clone(), d))
+            })
+            .collect();
+        assert_eq!(serde_json::json!(found), shared["defaults"]);
+    }
+
+    #[test]
+    fn a_pick_of_a_name_two_members_share_stands_but_tells_neither() {
+        let sam = |id: &str| Member {
+            id: id.into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [sam("s1"), sam("s2"), member("Ben", RoomRole::Owner, true)];
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Ben"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let pick = |name: &str| BTreeMap::from([("t".to_string(), name.to_string())]);
+        let none = MemberNames::new();
+        let of = |chosen| person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
+        assert!(of(pick("sam")).is_none());
+        assert_eq!(of(pick("Zoe")).map(|m| m.id.as_str()), Some("ben"));
+    }
+
+    #[test]
+    fn someone_new_who_takes_a_name_another_member_gave_up_is_the_one_it_means() {
+        let samuel = Member {
+            id: "m1".into(),
+            ..member("Samuel", RoomRole::Collaborator, true)
+        };
+        let sam = Member {
+            id: "m3".into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [samuel, sam];
+        let earlier = MemberNames::from([("m1".to_string(), vec!["Sam".to_string()])]);
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Sam"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let of = |chosen: &BTreeMap<String, String>| {
+            person_for(&bead, &by_id, chosen, "Dan", &members, &earlier, |_| None)
+                .map(|m| m.id.as_str())
+        };
+        assert_eq!(
+            of(&BTreeMap::from([("t".into(), "Sam".into())])),
+            Some("m3")
+        );
+        assert_eq!(of(&BTreeMap::new()), Some("m3"));
+        // A name only an earlier one is still theirs.
+        let both = MemberNames::from([("m1".to_string(), vec!["Samwise".to_string()])]);
+        let had = member_for_identity(&members, &both, "samwise", None);
+        assert_eq!(had.map(|m| m.id.as_str()), Some("m1"));
+    }
+
+    #[test]
     fn only_the_host_and_admitted_owners_and_collaborators_are_people() {
         assert_eq!(people_here(), ["DROdio", "Ana", "Ben"]);
     }
@@ -185,7 +643,16 @@ mod tests {
     fn a_person_sets_it_and_each_change_is_logged_with_the_one_before() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -193,7 +660,16 @@ mod tests {
                 .map(String::as_str),
             Some("Ana")
         );
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "",
+            "Ben",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert!(list(dir.path(), "p").unwrap().is_empty());
         let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         let lines: Vec<serde_json::Value> = log
@@ -212,9 +688,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(history(dir.path(), "p", "demo-1").unwrap().is_empty());
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
-        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl).unwrap();
-        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-2",
+            "Ben",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
+        set(
+            dir.path(),
+            "q",
+            "demo-1",
+            "Ben",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         std::fs::OpenOptions::new()
             .append(true)
             .open(dir.path().join(LOG))
@@ -225,7 +728,16 @@ mod tests {
             .open(dir.path().join(LOG))
             .and_then(|mut f| writeln!(f))
             .unwrap();
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "",
+            "Ben",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         let got: Vec<_> = history(dir.path(), "p", "demo-1")
             .unwrap()
             .into_iter()
@@ -244,12 +756,39 @@ mod tests {
     fn an_agent_can_neither_be_made_accountable_nor_change_who_is() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         // An agent named as Accountable, by a person.
-        assert!(set(dir.path(), "p", "demo-1", "cl-106", "DROdio", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "cl-106",
+            "DROdio",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
         // An agent, or a Viewer, changing it.
-        assert!(set(dir.path(), "p", "demo-1", "Ben", "cl-106", &ppl).is_err());
-        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ben",
+            "cl-106",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
+        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl, Expect::default()).is_err());
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -270,8 +809,26 @@ mod tests {
     fn projects_keep_their_own_and_a_bad_bead_id_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert!(list(dir.path(), "q").unwrap().is_empty());
-        assert!(set(dir.path(), "p", "--all", "Ana", "DROdio", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "--all",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
     }
 }

@@ -427,7 +427,7 @@ describe("unblockPlan", () => {
       blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true,
     });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });
@@ -455,6 +455,24 @@ describe("unblockPlan", () => {
     // Someone else's approval isn't the person's.
     expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);
   });
+  it("reads the three Needs-you fields and checks approval only in the requested action", () => {
+    const t = bead("t", { labels: ["needs-you"] });
+    const byId = new Map([["t", t]]);
+    const text = "Unblock:\nThe blocker: The certificate expired.\nProposed fix: Approve a new certificate.\nWhat you can do: Send the new certificate.";
+    expect(unblockPlan(t, byId, [c(text)])).toMatchObject({
+      blocker: "The certificate expired.", proposal: "Approve a new certificate.", how: "Send the new certificate.", approve: false,
+    });
+    const approval = c(text.replace("Send the new certificate.", "Approve the certificate change."));
+    expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
+    expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
+  });
+  it("reads a structured note on a blocked task without the Needs-you label too, instead of showing its labels raw", () => {
+    const t = bead("t", { status: "blocked" });
+    const note = "The blocker: Staging is out of date.\nProposed fix: Deploy the new build.\nWhat you can do: Approve the deploy.";
+    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({
+      blocker: "Staging is out of date.", proposal: "Deploy the new build.", how: "Approve the deploy.", approve: true,
+    });
+  });
   it("reads instructions on the next line, across lines up to a blank one, and with Windows line ends", () => {
     const t = bead("t", { status: "blocked" });
     const byId = new Map([["t", t]]);
@@ -464,7 +482,7 @@ describe("unblockPlan", () => {
   });
   it("tells a guest, who sees no comments, to ask the host", () => {
     const t = bead("t", { status: "blocked" });
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
     const a = bead("a");
     const waiting = bead("w", { dependencies: [blocks("a")] });
     expect(unblockPlan(waiting, new Map([["a", a], ["w", waiting]]), [], false)!.how).toBe("Finish a, or remove an obsolete dependency.");

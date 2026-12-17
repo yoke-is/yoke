@@ -1,7 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
+
+describe("Library memory sources", () => {
+  it("uses the saved file type and requires a bounded, nonempty file", () => {
+    expect(isMemorySource(item({ kind: "text", file: "1.txt" }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.md", title: "Renamed document" }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.png", title: "Renamed document.md" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "audio", file: "1.txt" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "url", title: "a.txt" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "text", file: "1.txt", size: 0 }))).toBe(false);
+    expect(isMemoryTextFile("notes.TXT", MEMORY_MAX_CHARS * 4)).toBe(true);
+    expect(isMemoryTextFile("notes.txt", MEMORY_MAX_CHARS * 4 + 1)).toBe(false);
+  });
+
+  it("recognizes a saved PDF by filename within the Library's file limit", () => {
+    expect(isMemorySource(item({ file: "1.PDF", title: "Renamed document", size: MAX_BYTES }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.pdf", size: MAX_BYTES + 1 }))).toBe(false);
+    expect(isMemorySource(item({ file: "1.pdf", size: 0 }))).toBe(false);
+    expect(isMemorySource(item({ file: "1.png", title: "Renamed document.pdf", mime: "application/pdf" }))).toBe(false);
+  });
+
+  it("limits Unicode characters and allows only plain, nonblank text", () => {
+    const full = "🌿".repeat(MEMORY_MAX_CHARS);
+    expect(isMemoryText(full)).toBe(true);
+    expect(isMemoryText(` ${full}`)).toBe(false);
+    expect(isMemoryText("line\r\n\tnext line")).toBe(true);
+    expect(isMemoryText(" \r\n\t")).toBe(false);
+    expect(isMemoryText("one\0two")).toBe(false);
+    expect(isMemoryText("one\u0080two")).toBe(false);
+  });
+});
 
 describe("library logic", () => {
   it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
@@ -45,12 +75,19 @@ describe("library logic", () => {
     expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
   });
 
+  it("uses the saved MIME first when deciding which files get a local thumbnail", () => {
+    expect(localThumbnailKind(item({ file: "1.bin", mime: "image/heic" }))).toBe("image");
+    expect(localThumbnailKind(item({ file: "1.PNG", mime: "text/plain" }))).toBeNull();
+    expect(localThumbnailKind(item({ file: "1.PDF", mime: "application/octet-stream" }))).toBe("pdf");
+    expect(localThumbnailKind(item({ file: "1.svg", mime: "image/svg+xml" }))).toBeNull();
+  });
+
   it("reads content only when the preview needs more than the list has", () => {
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "short", size: 5 }))).toBe(false);
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
     expect(loadsContent(item({ kind: "url" }))).toBe(false);
     expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
-    // A PDF isn't drawn yet, so its bytes aren't read.
+    // The local thumbnail path handles PDFs separately from full-content reads.
     expect(loadsContent(item({ mime: "application/pdf" }))).toBe(false);
   });
 
@@ -147,5 +184,21 @@ describe("the item editor", () => {
     // Already answered, whether the words came or the read failed.
     expect(readAnswers({ ...open, words: { saved: "x" } }, "a", 2)).toBe(false);
     expect(readAnswers({ ...open, words: { failed: "x" } }, "a", 2)).toBe(false);
+  });
+});
+
+describe("a list read that started before local changes", () => {
+  const named = (id: string, title = id) => item({ id, title });
+  it("keeps adds, edits and removals confirmed after the read started, and drops older ones", () => {
+    const list = [named("a"), named("b"), named("t", "teammate's")];
+    const changes = [
+      { turn: 1, put: named("old") },
+      { turn: 2, put: named("n") },
+      { turn: 2, put: named("a", "renamed") },
+      { turn: 3, gone: "b" },
+    ];
+    const { items, pending } = withLocalChanges(list, changes, 2);
+    expect(items.map((i) => `${i.id}:${i.title}`)).toEqual(["n:n", "a:renamed", "t:teammate's"]);
+    expect(pending).toEqual(changes.slice(1));
   });
 });

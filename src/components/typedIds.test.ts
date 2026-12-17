@@ -2,7 +2,7 @@
 import { memoryId } from "../memoryIdLogic";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
@@ -10,6 +10,8 @@ const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local",
 const bead = (id: string, issue_type = "task"): Bead => ({ id, issue_type, title: id, description: "", status: "open", priority: 1, labels: ["size:S"], parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 beforeEach(() => { app.state.projects = [project]; openBead.mockClear(); });
 afterEach(async () => {
+ const { clearChatTask } = await import("./chatTaskPanel");
+ clearChatTask();
  app.state.role="host";
  app.call.mockImplementation(async()=>null);
  const {chat}=await import("../chat");
@@ -18,6 +20,7 @@ afterEach(async () => {
 it("renders typed and stray canonical ids by looked-up kind, even inside bold prose", async () => {
  const { chat, noteBeads } = await import("../chat");
  const { chatView } = await import("./chatView");
+ const { chatTask } = await import("./chatTaskPanel");
  noteBeads("p", [bead("yoke-760w", "epic"), bead("yoke-760w.1")]);
  chat.threads.set("p", [{ type: "sent", id: "ask", at: 1, text: "Status", to: "p", label: "Concierge" }, { type: "reply", id: "ask", at: 2, file: "ask.md", seq: null, is_final: true, text: "**task-760w.1** belongs to epic-760w. Stray yoke-760w and yoke-760w.1. Unknown task-missing. `task-760w.1`" }] as never);
  const view = chatView(project as never);
@@ -29,8 +32,9 @@ it("renders typed and stray canonical ids by looked-up kind, even inside bold pr
  expect(pills[0].querySelector(".prio")?.textContent).toBe("P1");
  expect(view.textContent).toContain("Unknown task-missing");
  expect(view.querySelector("code .bead-pill")).toBeNull();
- pills[0].click(); expect(openBead).toHaveBeenCalledWith("yoke-760w.1");
- pills[1].click(); expect(openBead).toHaveBeenCalledWith("yoke-760w");
+ pills[0].click(); expect(chatTask(project.id)).toBe("yoke-760w.1");
+ pills[1].click(); expect(chatTask(project.id)).toBe("yoke-760w");
+ expect(openBead).not.toHaveBeenCalled();
 });
 it("renders typed memory and full message references as clickable pills", async () => {
  const { chat } = await import("../chat");

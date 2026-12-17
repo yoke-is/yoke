@@ -23,6 +23,8 @@ export interface Bead {
   closed_at: string | null;
   /** Who created it, as bd recorded them: a person or an agent. */
   created_by?: string | null;
+  /** What the closer wrote when closing it: for shipped work, the pull request or release. */
+  close_reason?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }
@@ -103,6 +105,8 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  blocker?: string;
+  proposal?: string;
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
 }
@@ -110,6 +114,7 @@ export interface UnblockPlan {
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
 const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
+const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
 export const APPROVED = "Approved. Go ahead.";
@@ -124,19 +129,27 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
-    const how = UNBLOCK.exec(texts[at])![1].trim();
-    const prose = how.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+    const note = UNBLOCK.exec(texts[at])![1].trim();
+    const fields = NEEDS_YOU_FIELDS.exec(note);
+    const action = fields?.[3].trim() ?? note;
+    const prose = note.replace(/```[\s\S]*?```|`[^`]*`/g, "");
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
-    // Only instructions that start with the word "approve" ask the person for a one-click
-    // approval, and only until the button's own approval follows them.
+    // A one-click request starts with "approve". A later matching comment hides the
+    // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
+    const asksApproval = /^approve(\s|$)/i.test(action);
+    return {
+      blocked, why, how: action, blockers, approve: asksApproval && !approved,
+      // Agents write the three fields on any blocked task, not only one that needs the person.
+      ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
+      ...(needsExplanation ? { needsExplanation: true } : {}),
+    };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
       ? "No unblock instructions yet. Ask the Concierge in Comments."
-      : "Comments stay on the host's Mac. Ask the host.";
+      : "Comments stay on the project owner's Mac. Ask the project owner.";
   return { blocked, why, how, blockers, approve: false };
 }
 
@@ -559,6 +572,8 @@ export interface AccountableChange {
   by: string;
   before: string | null;
   after: string | null;
+  /** The same person, who goes by another name now. */
+  renamed?: boolean;
 }
 
 /** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
@@ -588,7 +603,8 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
 /** A task's audit log, newest first: its log notes and each change of who is Accountable. */
 export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
   const accountable = (c: AccountableChange) =>
-    c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+    c.renamed ? `Changed their name from ${c.before}`
+    : c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),

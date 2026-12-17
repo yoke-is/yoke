@@ -21,7 +21,7 @@ export interface StopState {
   running: string[];
   /** Each project kitchen and where the stop left it. */
   kitchens?: KitchenStop[];
-  /** Every kitchen has answered: Resume may run. */
+  /** Local cleanup is complete and every kitchen has answered: Resume may run. */
   settled?: boolean;
   /** A pass over the project kitchens has finished during this stop. */
   checked?: boolean;
@@ -123,7 +123,7 @@ export function canRetry(k: KitchenStop): boolean {
   return k.result === "running" || k.result === "unreachable";
 }
 
-/** Resume waits until every kitchen has answered. */
+/** Resume waits for Stop to finish. */
 export function canResume(s: StopState): boolean {
   return s.settled !== false;
 }

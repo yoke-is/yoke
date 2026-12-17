@@ -111,7 +111,8 @@ fn spawn_pty(
             &mut s,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            // macOS takes `*mut winsize` and Linux `*const`: a raw `*mut` suits both.
+            &mut ws as *mut libc::winsize,
         )
     } != 0
     {

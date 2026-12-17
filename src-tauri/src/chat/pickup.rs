@@ -1,6 +1,7 @@
 //! Whether the agent a message went to has taken it up, by its swarm's own record. A message with
 //! nothing ahead of it and nobody on it after `PICKUP_MS` gets one note that needs the person. If
-//! its agent takes it up after all, another line takes the note back.
+//! its agent takes it up after all, another line takes the note back. A connected session is in no
+//! swarm: a request to one waits for as long as it is in the session's inbox.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -49,6 +50,8 @@ struct Waiting {
     at: u64,
     to: String,
     ticket: Option<String>,
+    /// The connected session it went to.
+    session: Option<String>,
     replacement: Option<String>,
     noted: bool,
 }
@@ -69,6 +72,7 @@ impl OpenIndex {
                 at: m.at,
                 to: m.to.clone(),
                 ticket: m.ticket.clone(),
+                session: m.session.clone(),
                 replacement: None,
                 noted: self.noted.contains(&m.id),
             })
@@ -117,12 +121,46 @@ enum Pickup {
 enum Why {
     /// Its agent is free and hasn't taken it.
     Idle,
+    /// Its agent is in a turn that names no ticket, so nothing shows when that turn will end.
+    Busy,
     /// Its agent is "blocked" or "paused".
     Held(&'static str),
     /// Its agent is no longer in the swarm.
     Left,
-    /// The swarm can't be read, or doesn't say whether the agent took it.
+    /// Its session hasn't taken it from the inbox.
+    InInbox,
+    /// Its session was disconnected before taking it.
+    Disconnected,
+    /// The swarm or the inbox can't be read, or the swarm doesn't say whether the agent took it.
     Unclear,
+}
+
+/// What the recipients' Mac says of their messages.
+enum Found {
+    Swarm(Record),
+    /// The messages still in an inbox, and the sessions connected now.
+    Inboxes(HashSet<String>, Vec<String>),
+}
+
+impl Found {
+    fn pickup(&self, m: &Waiting, ticket: &str) -> Pickup {
+        let (unread, connected) = match self {
+            Found::Swarm(record) => return record.pickup(ticket),
+            Found::Inboxes(unread, connected) => (unread, connected),
+        };
+        if !unread.contains(&m.id) {
+            return Pickup::Taken;
+        }
+        let here = m.session.as_ref().is_some_and(|s| connected.contains(s));
+        Pickup::Stuck {
+            why: if here {
+                Why::InInbox
+            } else {
+                Why::Disconnected
+            },
+            over: false,
+        }
+    }
 }
 
 impl Record {
@@ -145,11 +183,18 @@ impl Record {
             Some(a) if a.paused.is_some() => Some(Why::Held("paused")),
             _ => None,
         };
-        // Being handed this very ticket isn't other work. The lead agent's turn names no ticket.
-        let elsewhere =
-            agent.is_some_and(|a| a.active.as_ref().map_or(a.busy, |active| *active != t.id));
+        // Being handed this very ticket isn't other work.
+        let elsewhere = agent.is_some_and(|a| a.active.as_ref().is_some_and(|a| *a != t.id));
+        // A turn that names no ticket, as the lead agent's always do, isn't work the message can
+        // be behind: such turns can follow one another for hours, and the swarm may go on calling
+        // the agent busy when it isn't. The message has waited since it was sent.
+        let unnamed = agent.is_some_and(|a| a.active.is_none() && a.busy);
         match (t.status.as_str(), hindered) {
             ("queued" | "delivering", None) if elsewhere => Pickup::Behind,
+            ("queued" | "delivering", None) if unnamed => Pickup::Stuck {
+                why: Why::Busy,
+                over: false,
+            },
             // Held because nothing confirmed the delivery: the message may have gone through.
             ("delivering", Some(_)) => unclear(false),
             ("queued" | "delivering", why) => Pickup::Stuck {
@@ -165,6 +210,26 @@ impl Record {
             _ => unclear(true),
         }
     }
+}
+
+/// Asks `project`'s Mac about `messages`, which all went to its swarm or all to its sessions.
+fn look_up(
+    bridge: &KitchenBridge,
+    project: &Project,
+    messages: &[(Waiting, String)],
+) -> Result<Found> {
+    let sessions = messages
+        .iter()
+        .filter_map(|(m, _)| Some((m.session.as_deref()?, m.id.as_str())))
+        .collect::<Vec<_>>();
+    if sessions.is_empty() {
+        let tickets = messages.iter().map(|(_, ticket)| ticket.clone()).collect();
+        return record(bridge, project, tickets).map(Found::Swarm);
+    }
+    let unread = crate::session_inbox::unread(bridge, project, &sessions)?;
+    let connected = crate::session_members::list(bridge.store(), &project.id)?;
+    let connected = connected.into_iter().map(|s| s.name).collect();
+    Ok(Found::Inboxes(unread, connected))
 }
 
 /// What the project's swarm says of `tickets`, less any it doesn't have.
@@ -225,10 +290,17 @@ impl Threads {
             return Ok(());
         }
         looks.last = now;
-        let mut swarms: BTreeMap<String, Vec<(Waiting, String)>> = BTreeMap::new();
+        // By project, and whether to its connected sessions or its swarm.
+        let mut sent: BTreeMap<(String, bool), Vec<(Waiting, String)>> = BTreeMap::new();
         for mut m in waiting {
-            // Without a ticket (sent before Yoke kept them) there is nothing to look up.
-            let Some(mut ticket) = m.ticket.take().or_else(|| self.dispatch_ticket(&m.id)) else {
+            let ticket = if m.session.is_some() {
+                // A session has no ticket. One that Yoke couldn't confirm leaving has its own note.
+                self.dispatch_confirmed(&m.id).then(String::new)
+            } else {
+                // Without a ticket (sent before Yoke kept them) there is nothing to look up.
+                m.ticket.take().or_else(|| self.dispatch_ticket(&m.id))
+            };
+            let Some(mut ticket) = ticket else {
                 continue;
             };
             if let Some(route) = crate::limit_move::ticket_route(bridge.store(), &m.to, &ticket) {
@@ -236,7 +308,10 @@ impl Threads {
                 m.at = m.at.max(route.at);
                 m.replacement = Some(route.cook);
             }
-            let wait = looks.waits.entry(m.id.clone()).or_default();
+            let wait = looks.waits.entry(m.id.clone()).or_insert_with(|| Wait {
+                since: m.at,
+                ..Default::default()
+            });
             if wait.ticket != ticket {
                 *wait = Wait {
                     ticket: ticket.clone(),
@@ -245,19 +320,19 @@ impl Threads {
                 };
             }
             if !wait.taken {
-                swarms.entry(m.to.clone()).or_default().push((m, ticket));
+                let to = (m.to.clone(), m.session.is_some());
+                sent.entry(to).or_default().push((m, ticket));
             }
         }
-        for (to, messages) in swarms {
+        for ((to, _), messages) in sent {
             // Removed from Yoke: its swarm is no longer Yoke's to ask.
             let Ok(project) = bridge.store().get_project(&to) else {
                 continue;
             };
-            let record = if unanswered.contains(&to) {
+            let found = if unanswered.contains(&to) {
                 None
             } else {
-                let tickets = messages.iter().map(|(_, ticket)| ticket.clone()).collect();
-                record(bridge, &project, tickets)
+                look_up(bridge, &project, &messages)
                     .inspect_err(|e| eprintln!("yoke: checking what {to} picked up: {e}"))
                     .ok()
             };
@@ -266,14 +341,14 @@ impl Threads {
                     continue;
                 };
                 let lasting = |from: u64| now.saturating_sub(from.max(looks.stopped)) >= PICKUP_MS;
-                let Some(record) = &record else {
+                let Some(found) = &found else {
                     if lasting(*wait.unread.get_or_insert(now)) && !m.noted {
                         self.not_picked_up(thread, &m, now, Why::Unclear, false)?;
                     }
                     continue;
                 };
                 wait.unread = None;
-                match record.pickup(&ticket) {
+                match found.pickup(&m, &ticket) {
                     Pickup::Taken => {
                         wait.taken = true;
                         if m.noted {
@@ -314,11 +389,18 @@ impl Threads {
             (NOT_PICKED_UP, "Not picked up: ")
         };
         self.pickup_line(thread, m, now, id, |agent, message| {
-            let screen = format!("Check {agent}'s live screen.");
+            // Yoke has no screen of a session.
+            let screen = match m.session {
+                Some(_) => format!("Check {agent}'s session."),
+                None => format!("Check {agent}'s live screen."),
+            };
             let text = match why {
                 Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
+                Why::Busy => format!("{label}{agent} is busy and hasn't started on {message}. {screen}"),
                 Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
                 Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
+                Why::InInbox => format!("{label}{message} is still in {agent}'s inbox. {screen}"),
+                Why::Disconnected => format!("{label}{agent} was disconnected with {message} still in its inbox. Send it to another agent."),
                 Why::Unclear => format!("Can't tell whether {agent} picked up {message}. {screen}"),
             };
             format!("{NEEDS_ANSWER}\n{text}")
@@ -354,10 +436,11 @@ impl Threads {
                     name: "you".into(),
                     project: thread.into(),
                     mac: None,
+                    session: false,
                 };
                 let whose = match (author.role, author.name.as_str()) {
                     (Role::Host, _) => "your message".into(),
-                    (_, "") => "a guest's message".into(),
+                    (_, "") => "an invited person's message".into(),
                     (_, name) => format!("{name}'s message"),
                 };
                 Some((label, whose, text, peer))
@@ -388,6 +471,7 @@ impl Threads {
                     name: "Yoke".into(),
                     project: thread.into(),
                     mac: None,
+                    session: false,
                 },
                 to,
                 text: say(m.replacement.as_deref().unwrap_or(agent), &message),
@@ -407,6 +491,48 @@ impl Threads {
 
 /// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
 const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
+
+/// `note` as a text to the person's phone, when it is Yoke's own line in `thread`, needs them, and
+/// is the last word on the message it's about (as `waitingAsks` in src/thread.ts has it). What that
+/// message said stays in Yoke.
+pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option<String> {
+    // Only Yoke's own lines about a message name no file. An agent can be called Yoke too.
+    let Event::AgentChat {
+        id,
+        from,
+        text,
+        reply_to: Some(about),
+        file: None,
+        activity: None,
+        ..
+    } = note
+    else {
+        return None;
+    };
+    let text = text.strip_prefix(NEEDS_ANSWER)?.trim_start();
+    let last = events.iter().rev().find(|e| match e {
+        Event::Reply { id, .. }
+        | Event::Cancelled { id, .. }
+        | Event::AgentChat {
+            reply_to: Some(id), ..
+        } => id == about,
+        _ => false,
+    });
+    if from.name != "Yoke"
+        || from.project != thread
+        || from.mac.is_some()
+        || !matches!(last, Some(Event::AgentChat { id: last, .. }) if last == id)
+    {
+        return None;
+    }
+    Some(match text.split_once(" “") {
+        Some((before, quoted)) => {
+            let after = quoted.rsplit_once('”').map_or("", |(_, after)| after);
+            format!("{before}{after}")
+        }
+        None => text.into(),
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -514,7 +640,54 @@ mod tests {
                 context: None,
                 author: Author::default(),
                 ticket: Some(ticket.into()),
+                group_id: None,
             });
+        }
+
+        /// AP's request `id` to the connected session Dragon, left in its inbox when its Mac is up.
+        fn ask_session(&self, id: &str) {
+            let peer = |name: &str, session: bool| AgentPeer {
+                name: name.into(),
+                project: self.project.id.clone(),
+                mac: None,
+                session,
+            };
+            let request = Event::AgentChat {
+                id: id.into(),
+                at: self.sent,
+                from: peer("AP", false),
+                to: peer("Dragon", true),
+                text: "@Dragon Review the relay".into(),
+                file: Some(format!("{id}.md")),
+                reply_to: None,
+                is_final: false,
+                request_hash: Some("h".into()),
+                activity: None,
+                observed: None,
+                resend_of: None,
+            };
+            self.connect_dragon(true);
+            if self.project.kitchen.host != "down" {
+                let message = request.clone().try_into().unwrap();
+                crate::session_inbox::leave_request(&self.rig.bridge, &self.project, &message)
+                    .unwrap();
+            }
+            crate::store::write_json(&self.threads.dispatch_path(id), &true).unwrap();
+            self.add(request);
+        }
+
+        fn connect_dragon(&self, yes: bool) {
+            let dragon = serde_json::json!([{"name": "Dragon", "by": "Ana", "at": 1}]);
+            let list = if yes { dragon } else { serde_json::json!([]) };
+            let file = self.rig.bridge.store().dir().join("session-members.json");
+            crate::store::write_json(&file, &serde_json::json!({ &self.project.id: list }))
+                .unwrap();
+        }
+
+        /// Dragon takes request `id`.
+        fn session_takes(&self, id: &str) {
+            let file = format!("{id}.json");
+            crate::session_inbox::tests::take(&self.rig, &self.project, "Dragon", &file);
         }
 
         /// Looks `seconds` after the first message was sent.
@@ -583,6 +756,7 @@ mod tests {
             context: None,
             author: Author::default(),
             ticket: Some("t1".into()),
+            group_id: None,
         });
         s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
         s.look(270);
@@ -656,20 +830,57 @@ mod tests {
 
     #[test]
     fn a_message_behind_other_work_is_left_alone_until_that_work_is_five_minutes_past() {
-        // The lead agent's own turn shows only as busy; any other agent's names its ticket.
-        for (cook, other) in [
-            ("sous", serde_json::json!({"busy": true})),
-            ("basil", serde_json::json!({"busy": true, "active": "t0"})),
-        ] {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        let other = serde_json::json!({"busy": true, "active": "t0"});
+        s.says(&[("basil", other)], &[("t1", "basil", "queued")]);
+        s.looks(270, 2400);
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
+        s.looks(2430, 2670);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        s.looks(2700, 2730);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_message_waiting_on_an_agent_busy_with_no_ticket_is_called_out_after_five_minutes() {
+        // The lead agent's turns name no ticket, and its turns for cooks' reports and other
+        // prompts can follow one another for hours, or the swarm can go on showing it busy when it
+        // isn't. Either way the message has waited, so the five minutes count from when it was sent.
+        for cook in ["sous", "basil"] {
             let s = Swarm::on(LOCAL);
             s.message("m1", "t1");
-            s.says(&[(cook, other)], &[("t1", cook, "queued")]);
-            s.looks(270, 2400);
-            s.says(&[(cook, idle())], &[("t1", cook, "queued")]);
-            s.looks(2430, 2670);
+            s.says(
+                &[(cook, serde_json::json!({"busy": true}))],
+                &[("t1", cook, "queued")],
+            );
+            s.looks(270, 299);
             assert_eq!(s.notes(), Vec::<String>::new(), "{cook}");
-            s.looks(2700, 2730);
-            assert_eq!(s.notes().len(), 1, "{cook}");
+            s.looks(300, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{cook}: {notes:?}");
+            assert!(
+                notes[0].starts_with(
+                    "<!-- yoke:needs-answer -->\nNot picked up: AP is busy and hasn't started on your message “Fix the login page”"
+                ),
+                "{cook}: {notes:?}"
+            );
+            assert_eq!(
+                crate::preamble::kitchen_words(&notes[0]),
+                Vec::<String>::new()
+            );
+            // Once the agent gets to it, the note is taken back.
+            s.says(
+                &[(cook, serde_json::json!({"busy": true}))],
+                &[("t1", cook, "completed")],
+            );
+            s.looks(930, 960);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 2, "{cook}: {notes:?}");
+            assert!(
+                notes[1].starts_with("AP has now picked up your message"),
+                "{notes:?}"
+            );
         }
     }
 
@@ -786,6 +997,31 @@ mod tests {
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+    }
+
+    #[test]
+    fn a_note_reaches_the_phone_without_the_message_until_something_more_is_said_on_it() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
+        s.looks(270, 600);
+        let texts = || {
+            let events = s.threads.load(&s.project.id).unwrap();
+            let text = |e| phone_text(&s.project.id, &events, e);
+            events.iter().filter_map(text).collect::<Vec<_>>()
+        };
+        assert!(s.notes()[0].contains("“Fix the login page”"));
+        assert_eq!(
+            texts(),
+            ["Not picked up: AP isn't working on your message. Check AP's live screen."]
+        );
+        s.says(
+            &[("basil", serde_json::json!({"busy": true, "active": "t1"}))],
+            &[("t1", "basil", "delivered")],
+        );
+        s.looks(630, 700);
+        assert_eq!(s.notes().len(), 2, "it has been picked up");
+        assert!(texts().is_empty());
     }
 
     #[test]
@@ -911,7 +1147,10 @@ mod tests {
 
     #[test]
     fn a_guests_message_is_named_as_theirs() {
-        for (name, whose) in [("Sam", "Sam's message"), ("", "a guest's message")] {
+        for (name, whose) in [
+            ("Sam", "Sam's message"),
+            ("", "an invited person's message"),
+        ] {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
                 id: "m1".into(),
@@ -927,6 +1166,7 @@ mod tests {
                     role: Role::Guest,
                 },
                 ticket: Some("t1".into()),
+                group_id: None,
             });
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             s.looks(270, 330);
@@ -1045,6 +1285,7 @@ mod tests {
             name: name.into(),
             project: s.project.id.clone(),
             mac: None,
+            session: false,
         };
         s.add(Event::AgentChat {
             id: "r1".into(),
@@ -1088,6 +1329,97 @@ mod tests {
     }
 
     #[test]
+    fn a_request_left_in_a_sessions_inbox_is_called_out_once_and_taken_back() {
+        let s = Swarm::on("box");
+        s.ask_session("r1");
+        s.looks(60, 270);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        s.looks(300, 900);
+        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nNot picked up: AP's request “@Dragon Review the relay” is still in Dragon's inbox. Check Dragon's session."]);
+        s.session_takes("r1");
+        s.looks(930, 1200);
+        assert_eq!(
+            s.notes()[1..],
+            ["Dragon has now picked up AP's request “@Dragon Review the relay”."]
+        );
+        // Its own project's swarm has nothing to say about it.
+        assert_eq!(s.status_reads(), 0);
+        let request = &s.threads.agent_requests(&s.project.id).unwrap()[0];
+        assert_eq!((request.id.as_str(), request.state), ("r1", "open"));
+    }
+
+    #[test]
+    fn a_session_and_an_agent_are_each_looked_up_where_their_message_went() {
+        let s = Swarm::on("box");
+        s.message("m1", "t1");
+        s.ask_session("r1");
+        s.ask_session("r2");
+        s.says(&[("sous", idle())], &[("t1", "sous", "delivered")]);
+        s.look(240);
+        s.session_takes("r1");
+        s.looks(270, 600);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1, "only r2 was left waiting: {notes:?}");
+        assert!(notes[0].contains("Dragon's inbox"), "{notes:?}");
+    }
+
+    #[test]
+    fn time_under_stop_does_not_count_for_a_session_either() {
+        let s = Swarm::on("box");
+        s.ask_session("r1");
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        s.looks(60, 1800);
+        fs::remove_file(&stop).unwrap();
+        s.looks(1830, 2070);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        s.looks(2100, 2130);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_request_to_a_session_disconnected_since_says_so() {
+        let s = Swarm::on("box");
+        s.ask_session("r1");
+        s.connect_dragon(false);
+        s.looks(270, 600);
+        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nNot picked up: Dragon was disconnected with AP's request “@Dragon Review the relay” still in its inbox. Send it to another agent."]);
+    }
+
+    #[test]
+    fn a_sessions_inbox_that_stays_unreadable_is_said_to_be_unknown() {
+        let s = Swarm::on("down");
+        s.ask_session("r1");
+        s.looks(270, 540);
+        assert_eq!(s.notes(), Vec::<String>::new(), "a short outage isn't news");
+        s.looks(570, 900);
+        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nCan't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
+    }
+
+    #[test]
+    fn a_session_is_not_said_to_be_disconnected_when_the_list_of_them_cant_be_read() {
+        let s = Swarm::on("box");
+        s.ask_session("r1");
+        let list = s.rig.bridge.store().dir().join("session-members.json");
+        fs::write(list, "{").unwrap();
+        s.looks(270, 900);
+        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nCan't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
+    }
+
+    #[test]
+    fn a_request_that_may_not_have_reached_its_session_is_not_said_to_be_picked_up() {
+        let s = Swarm::on("box");
+        s.ask_session("r1");
+        s.looks(270, 300);
+        assert_eq!(s.notes().len(), 1);
+        // Yoke has already said that it couldn't confirm this one, and its file isn't there.
+        crate::store::write_json(&s.threads.dispatch_path("r1"), &false).unwrap();
+        s.session_takes("r1");
+        s.looks(330, 900);
+        assert_eq!(s.notes().len(), 1, "{:?}", s.notes());
+    }
+
+    #[test]
     fn a_message_without_a_ticket_or_no_longer_open_is_not_looked_up() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t1");
@@ -1105,6 +1437,7 @@ mod tests {
             context: None,
             author: Author::default(),
             ticket: None,
+            group_id: None,
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
@@ -1114,10 +1447,10 @@ mod tests {
     fn looks_that_overlap_ask_once_and_lose_nothing() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t1");
-        let busy = serde_json::json!({"busy": true});
-        s.says(&[("sous", busy)], &[("t1", "sous", "queued")]);
+        let busy = serde_json::json!({"busy": true, "active": "t0"});
+        s.says(&[("basil", busy)], &[("t1", "basil", "queued")]);
         s.looks(270, 570);
-        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
         let before = s.status_reads();
         // Hold each read of the swarm until the test lets it go on.
         let dir = s.rig.dir.path();
@@ -1192,11 +1525,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_cannot_be_shown_does_not_make_its_swarm_unreadable() {
+    fn invalid_review_settings_do_not_hold_replies_or_stop_pickup_checks() {
         let mut s = Swarm::on("box");
         s.sent = now_ms() - 5 * MINUTE;
         s.message("m1", "t1");
-        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        s.message("m2", "t2");
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "completed"), ("t2", "sous", "completed")],
+        );
         let replies = s.rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         fs::write(replies.join("m1.1.md"), "On it").unwrap();
@@ -1209,7 +1546,20 @@ mod tests {
         fs::write(settings, "not JSON").unwrap();
         s.rig.review_replies();
         let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
-        assert_eq!(polled.errors.len(), 1, "{:?}", polled.errors);
-        assert_eq!(s.status_reads(), 1);
+        assert!(matches!(&polled.errors[..], [(id, why)]
+            if id == "m1" && why.contains("Autonomy instructions could not be read")));
+        assert!(polled.events.iter().any(|event| {
+            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text.contains("On it"))
+        }));
+        let asked: Vec<_> = s
+            .rig
+            .calls()
+            .into_iter()
+            .filter(|call| call[0] == "status")
+            .collect();
+        assert_eq!(
+            asked,
+            [["status", "--kitchen", "k", "--full", "--tickets", "t2"]]
+        );
     }
 }

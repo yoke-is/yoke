@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2 } from "lucide";
 import { maskUrl } from "./icons";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
@@ -13,7 +13,9 @@ import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from ".
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
+import { guestHere } from "../role";
 import { followAlong } from "../speech/followAlong";
+import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -21,6 +23,7 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
+onRepliesMuted(muted => player?.setMuted(muted));
 const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
@@ -33,14 +36,17 @@ let announced: string | null = null;
 /** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
 let readingBody: { key: string; body: () => Element | null } | null = null;
 
-/** Every status read's answer, for controls gated on it. */
-const statusListeners = new Set<(s: AiStatus | null) => void>();
-export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+/** Every status read's answer, for controls gated on it, with the read's place in the order reads
+ *  began: compare it with `statusReadsBegun()` to tell an answer from a read begun after a moment. */
+const statusListeners = new Set<(s: AiStatus | null, read: number) => void>();
+export function onAiStatus(fn: (s: AiStatus | null, read: number) => void): () => void {
   statusListeners.add(fn);
   return () => void statusListeners.delete(fn);
 }
 /** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
 export const aiStatusNow = (): AiStatus | null | undefined => status;
+/** How many status reads have begun: a later answer whose read number is greater began after now. */
+export const statusReadsBegun = (): number => reads;
 
 /** The window's one read-aloud player. */
 export function shared(): Player {
@@ -53,6 +59,7 @@ export function shared(): Player {
   p.bindKeys(document);
   onStop(() => p.stop());
   document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
+  p.subscribe(updateSpeechOutput);
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
@@ -78,7 +85,7 @@ export function readStatus(fresh = false): Promise<boolean> {
       reading = null;
       const now = readAloudOffered(status);
       // Before the stop, so a control turned off by this status can say why.
-      for (const fn of [...statusListeners]) fn(s);
+      for (const fn of [...statusListeners]) fn(s, id);
       if (!now) player?.stop();
       if (was !== now) render();
       return now;
@@ -130,9 +137,12 @@ document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square)
 function draw(button: HTMLElement, s: PlayerState) {
   const key = button.dataset.listen!;
   const on = playing(s, key);
-  button.setAttribute("aria-label", on ? "Stop" : "Listen");
-  button.dataset.tip = on ? "Stop" : "Listen";
-  button.title = on ? "Stop reading aloud" : "Read this reply aloud";
+  // A reading started in Speak with reply audio muted plays silently, and is charged all the same.
+  const muted = on && !!s.muted;
+  const stop = muted ? "Stop (muted)" : "Stop";
+  button.setAttribute("aria-label", on ? stop : "Listen");
+  button.dataset.tip = on ? stop : "Listen";
+  button.title = on ? (muted ? "Stop reading aloud. It's muted and uses credits as usual." : "Stop reading aloud") : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";
@@ -156,7 +166,7 @@ function redraw(s: PlayerState) {
  *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
  *  read and charge). `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestHere()) return null;
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
@@ -174,12 +184,13 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
+    const fromSpeak = speakModeActive();
     void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0 });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: fromSpeak && repliesMuted() });
       })
       .finally(() => pending.delete(key));
   });

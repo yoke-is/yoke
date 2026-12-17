@@ -70,6 +70,105 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a message sent to several agents", () => {
+  const sent = (at: number) => {
+    const shared = { type: "sent" as const, at, text: "Check the relay", to: "p", group_id: "relay-check" };
+    return [
+      { ...shared, id: "to-build", label: "Build", cook: "build" },
+      { ...shared, id: "to-ops", label: "Operations", cook: "ops" },
+    ];
+  };
+
+  it("shows one bubble and can cancel one recipient while the other still waits", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    chat.threads.set("p", [build, ops]);
+    app.call.mockClear();
+    app.call.mockImplementation((async (cmd: string) => cmd === "chat_cancel" ? [build, ops, { type: "cancelled", id: ops.id, at: Date.now() }] : null) as never);
+
+    const view = chatView(p as never);
+    expect(view.querySelectorAll(".msg.me")).toHaveLength(1);
+    expect([...view.querySelectorAll(".working .cancel")].map((b) => b.getAttribute("aria-label"))).toEqual(["Cancel message to Build", "Cancel message to Operations"]);
+    view.querySelector<HTMLButtonElement>('[aria-label="Cancel message to Operations"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: ops.id });
+    const after = chatView(p as never);
+    expect(after.querySelector(".working.cancelled")?.textContent).toBe("Cancelled for Operations");
+    expect(after.querySelector('[aria-label="Cancel message to Build"]')).not.toBeNull();
+  });
+
+  it("marks only the addressed occurrence when code splits the same handle into two text runs", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "touch`readme`@yoke and then @yoke";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".msg.me .bubble .mention")].map((n) => n.textContent)).toEqual(["@yoke"]);
+  });
+
+  it("keeps literal mentions in links and image captions intact", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "[Ask @yoke now](https://example.com)\n\n![Diagram by @yoke](data:image/png;base64,YQ==)";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const bubble = chatView(p as never).querySelector(".msg.me .bubble");
+    expect(bubble?.querySelector("[role=link]")?.textContent).toBe("Ask @yoke now");
+    expect(bubble?.querySelector("img")?.alt).toBe("Diagram by @yoke");
+    expect(bubble?.querySelector(".media-caption")?.textContent).toBe("Diagram by @yoke");
+  });
+
+  it("distinguishes cancellation controls for recipients that share a display name", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    chat.threads.set("p", [build, { ...ops, label: build.label }]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".working .cancel")].map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Cancel message to Build (@build)",
+      "Cancel message to Build (@ops)",
+    ]);
+  });
+
+  it("keeps a late recipient reply beneath its shared bubble when another message was sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const at = Date.now() - 1000;
+    const [build, ops] = sent(at);
+    app.state.projects = [p];
+    const later = { type: "sent" as const, id: "later", to: "p", label: "AD", at: at + 100, text: "Another question" };
+    chat.threads.set("p", [build, ops, later, { type: "reply", id: ops.id, at: at + 200, file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".msg[data-msg]")].map((node) => node.getAttribute("data-msg"))).toEqual([build.id, `${ops.id}#0`, later.id]);
+  });
+
+  it("names the agent who replied and asks only its unanswered sibling again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now() - 11 * 60_000);
+    app.state.projects = [p];
+    chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+    app.call.mockClear();
+    app.call.mockImplementation((async () => ({ ...build, id: "second-check" })) as never);
+
+    const view = chatView(p as never);
+    expect(view.querySelector('[data-msg="to-ops#0"] .who b')?.textContent).toBe("Operations");
+    const again = [...view.querySelectorAll<HTMLButtonElement>(".working button")].filter((b) => b.textContent?.includes("again"));
+    expect(again.map((b) => b.textContent)).toEqual(["Ask Build again"]);
+    again[0].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledOnce();
+    expect(app.call.mock.calls[0]).toEqual(["chat_send", expect.objectContaining({ to: "p", cook: "build", text: "Check the relay" })]);
+  });
+});
+
 describe("a message Yoke says wasn't picked up", () => {
   it("isn't also shown as being worked on while its agent looks busy", async () => {
     const { chat } = await import("../chat");
@@ -196,6 +295,28 @@ describe("the user's own message bubble", () => {
   });
 });
 
+it("draws a clickable agent mention next to a role badge in a reply", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  app.state.status.set(p.id, { agents: [{ name: "aspen", role: "cook", state: "idle", active: null, backend: "claude" }] });
+  const text = "[R] @aspen had built it. Ask @aspen. Email team@aspen.dev. Keep `@aspen` literal.";
+  chat.threads.set(p.id, [
+    { type: "sent", id: "arci", at: 1, text: "Who built it?", to: p.id, label: "Concierge" },
+    { type: "reply", id: "arci", at: 2, text, file: "arci.md", seq: null, is_final: true },
+  ]);
+  try {
+    const reply = chatView(p as never).querySelector('[data-msg^="arci#"]')!;
+    expect(reply.querySelector(".arci-r")?.getAttribute("title")).toBe("Responsible");
+    expect(reply.querySelector(".arci-r + button.agent-pill[data-agent=aspen]")?.textContent).toBe("@aspen");
+    expect([...reply.querySelectorAll(".agent-pill")].map((pill) => pill.textContent)).toEqual(["@aspen", "@aspen"]);
+    expect(reply.querySelector("code")?.textContent).toBe("@aspen");
+    expect(reply.textContent).toContain("team@aspen.dev");
+  } finally {
+    app.state.status.delete(p.id);
+  }
+});
+
 describe("a bot's answer", () => {
   it("says via Plow only while its alias still reaches a Plow chat", async () => {
     const { chat } = await import("../chat");
@@ -253,12 +374,12 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
+      expect([...menus[0].querySelectorAll("button[data-app]")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
+      menus[0].querySelector<HTMLButtonElement>('button[data-app="grok"]')!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
+      menus[1].querySelector<HTMLButtonElement>('button[data-app="codex"]')!.click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([
@@ -435,7 +556,7 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
 });
 
 describe("a project with an empty chat", () => {
-  it("offers Add agent, and Invite people while the relay is up, to the host only", async () => {
+  it("offers Add agents, and Invite people while the relay is up, to the host only", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -444,10 +565,10 @@ describe("a project with an empty chat", () => {
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
-    expect(labels()).toEqual(["Add agent"]);
+    expect(labels()).toEqual(["Add agents"]);
     expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
     (app.state as { relayUp?: boolean }).relayUp = true;
-    expect(labels()).toEqual(["Add agent", "Invite people"]);
+    expect(labels()).toEqual(["Add agents", "Invite people"]);
     expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
     Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
     expect(start()).toBeNull();

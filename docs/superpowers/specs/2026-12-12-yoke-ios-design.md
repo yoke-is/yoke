@@ -40,7 +40,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 - **D1. Control room.** "Pair iPhone" on the Mac creates one **control room per host Mac** (`kind: "control"`). Only its creator's Clerk `sub` may join it; it has no invites. Every project is multiplexed into it: frame bodies carry `project`.
 - **D2. Pairing by QR.** The Mac shows `yoke://pair/<roomId>#k=<roomKey>` as a QR code. The phone scans it, signs in with Clerk, and stores the room key in the iOS Keychain. The relay refuses the phone unless its `sub` equals the room's creator.
 - **D3. Device role.** The `auth` frame gains `device: "host" | "remote"`, which the relay stamps on every frame. Host frame types (`event`, `beads`, `agents`, `ack`, and the new `ask` and `notify`) are accepted only from the `host` device. The host app accepts the new `control` frame only from a `remote` device whose `from` is the creator.
-- **D4. Bounded powers.** A `control` frame is one of `send{project, text}` (mentions are written in the text, as on the Mac), `move{project, bead, to}` and `answer{ask, option | text}`. The host runs each through its existing paths, as the host (no guest preamble). The phone never gets Take control, live view, free keystrokes, Add project, `bd init` or tool paths (multiplayer D9). `answer` presses only keys the host itself parsed for that ask, and only after it checks the ask is still current.
+- **D4. Bounded powers.** A `control` frame is one of `send{project, text}` (mentions are written in the text, as on the Mac), `move{project, bead, to}` and `answer{ask, option | text}`. The host runs each through its existing paths, as the host, without the preamble Yoke adds to an invited person's message. The phone never gets Take control, live view, free keystrokes, Add project, `bd init` or tool paths (multiplayer D9). `answer` presses only keys the host itself parsed for that ask, and only after it checks the ask is still current.
 - **D5. Asks** are a new host-side model: `{id, project, kind: "prompt" | "task", agent?, bead?, question, excerpt, options}`. A `prompt` is a numbered choice (a permission prompt, a picker) parsed from a blocked cook's screen (`kitchen peek`); answering it is `kitchen press` of the option's number. A `task` is an open bead labelled `needs-you` (the amber state); answering it comments on the bead and passes the comment to the Concierge, as the desktop board does. (Cook reports go to the Concierge, not to the person, so they are not a source.) The desktop shows the same asks, so this pays off on the Mac too.
 - **D6. Push, "waiting on you" only.** The host sends `notify{askId | mentionId}` when a new ask opens or a person @mentions you. The relay sends an APNs alert to that user's registered devices with **generic text** ("An agent is waiting on you") and a payload of only `{room, seq}`: the ask's id is inside the sealed frame, which the app reads after catching up to `seq`. So no plaintext leaves E2E. Nothing else pushes. Later: a Notification Service Extension that decrypts a sealed preview.
 - **D7. Push sender.** The relay signs APNs requests with the team's `.p8` key, held as a Worker secret, and calls APNs directly. Checked 2026-12-12: a deployed Worker's `fetch` to `api.sandbox.push.apple.com` gets APNs' own HTTP/2 answer (`403 MissingProviderToken`), which an HTTP/1.1 client can't get, so no FCM hop is needed.
@@ -49,7 +49,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 
 | | Tauri 2 iOS (same repo) | Native SwiftUI |
 |---|---|---|
-| Reuse | Chat and thread rendering, markdown, board logic, `agentLogic` tones, guest-mode frame rendering, voice controller UI; the Rust `seal`, `room` and frame code compile for iOS unchanged. | None. Everything is rewritten, including XChaCha20 (CryptoKit lacks it: libsodium or a Rust FFI). |
+| Reuse | Chat and thread rendering, markdown, board logic, `agentLogic` tones, frame rendering from the invited person's view, voice controller UI; the Rust `seal`, `room` and frame code compile for iOS unchanged. | None. Everything is rewritten, including XChaCha20 (CryptoKit lacks it: libsodium or a Rust FFI). |
 | Feel | WKWebView: needs care with the keyboard, safe areas and scroll; there are no widgets or Live Activities. | Best. |
 | Native needs | Small Swift plugins: APNs registration, ASWebAuthenticationSession for Clerk, Speech. QR scanning has an official plugin (`barcode-scanner`). | First-class. |
 | Velocity | One codebase the swarm already works in daily, and the desktop and phone can't drift. | A second app to keep in step with every protocol change. |
@@ -59,7 +59,7 @@ The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings
 
 **Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. Tokens go in the Keychain.
 
-**Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for guests, D10). The desktop's whisper model is too big to ship in the app.
+**Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for invited people, D10). The desktop's whisper model is too big to ship in the app.
 
 ## 3. v1 scope
 
@@ -70,7 +70,7 @@ The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings
 5. **Push**: only for "waiting on you" (D6).
 6. **Waiting tab and Ask card**: every open ask; one tap on an option answers it; free text answers a `report` ask.
 
-Not in v1: live terminal view, Take control, adding projects or agents, guest join from the phone, iPad layout, Android.
+Not in v1: live terminal view, Take control, adding projects or agents, joining someone else's project from the phone, iPad layout, Android.
 
 ## 4. Distribution: TestFlight under the existing Apple team
 
@@ -99,7 +99,7 @@ What DROdio must do (about 30 minutes):
 - The phone never gets the host-only powers in D4, not even by a crafted frame; the **host** enforces this, not just the phone UI.
 - No secrets (Clerk, APNs .p8, ASC key, room keys, tokens) in logs, commits or reports. Apple Team, Key and Issuer IDs stay out of the public repo: CI reads them from secrets.
 - Never open a Yoke window on DROdio's desktop: verify the mobile UI with `dev/mock.html` at a 390×844 viewport in headless Chrome, and the iOS build in a headless simulator (`simctl` screenshots) on CI or a machine with Xcode.
-- Single-player and the multiplayer guest path stay unchanged; existing tests stay green.
+- Single-player and the multiplayer path for invited people stay unchanged; existing tests stay green.
 
 ### Chunk 1: Control room and device role (relay)
 Implements: D1–D3 (relay side), D6 (device token registry)
@@ -109,7 +109,7 @@ Done when: vitest shows that a control room refuses invites and any `sub` but it
 ### Chunk 2: Host side: pairing, multiplexing, control ops, asks
 Implements: D1, D2 (Mac side), D4, D5, D6 (host side)
 Interfaces: consumes chunk 1 and the existing room client · produces "Pair iPhone" (a QR code), a paired-devices list with Unpair, per-project `event`/`beads`/`agents` frames in the control room, the ask detector, `ask` and `notify` frames, and handlers for `control` ops
-Done when: tests with a fake Mac show that `send` lands as a host message with no guest preamble; `move` runs the desktop's move path (status, comment, ticket); `answer` on a parsed prompt calls `kitchen press` with that option's key only after a fresh peek still shows the prompt, and a stale ask returns "already handled"; a `control` frame asking for anything outside D4 is refused; a `control` frame replayed after a relaunch (low `since`) or resent with the same command id acts once; a Claude Code choice prompt fixture parses into options; a `needs-you` bead becomes a `task` ask; one `notify` per new ask or mention, none for anything else. Budget about 600 net LOC including tests.
+Done when: tests with a fake Mac show that `send` lands as a host message without the preamble Yoke adds to an invited person's message; `move` runs the desktop's move path (status, comment, ticket); `answer` on a parsed prompt calls `kitchen press` with that option's key only after a fresh peek still shows the prompt, and a stale ask returns "already handled"; a `control` frame asking for anything outside D4 is refused; a `control` frame replayed after a relaunch (low `since`) or resent with the same command id acts once; a Claude Code choice prompt fixture parses into options; a `needs-you` bead becomes a `task` ask; one `notify` per new ask or mention, none for anything else. Budget about 600 net LOC including tests.
 
 ### Chunk 3: Push sender
 Implements: D6, D7

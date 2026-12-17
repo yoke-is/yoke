@@ -26,6 +26,18 @@ describe("Settings section navigation", () => {
       expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Done")).toBe(false);
       const buttons = () => [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
       const sections = () => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].filter((s) => !s.hidden && s.querySelector("h2"));
+      const loadingSection = document.createElement("section");
+      const inner = document.createElement("div");
+      loadingSection.append(inner);
+      el.querySelector(".settings-content")!.append(loadingSection);
+      await flush();
+      const loadedHeading = document.createElement("h2");
+      loadedHeading.textContent = "Integration ready";
+      inner.append(loadedHeading);
+      await flush();
+      expect(buttons().some((b) => b.textContent === "Integration ready")).toBe(true);
+      loadingSection.remove();
+      await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
@@ -205,7 +217,7 @@ describe("Settings: Memory", () => {
       expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("It sends only when someone opens Memory.");
+      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
@@ -336,15 +348,17 @@ describe("Settings > Agents: an accepted update", () => {
 describe("Settings switch threshold", () => {
   it("shows the saved threshold, and saves a new one or Off", async () => {
     let saved = 90;
+    let finishSave: () => void;
+    const onSwitchAtSaved = vi.fn();
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, switch_at: saved, guidelines: "", instructions: "" };
-      if (cmd === "set_switch_at") saved = Number(a?.percent);
+      if (cmd === "set_switch_at") return new Promise<number>((resolve) => { finishSave = () => resolve(saved = Number(a?.percent)); });
       if (cmd === "accounts_list") return [];
       return null;
     }) as never;
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
-    const el = settingsView(call);
+    const el = settingsView(call, onSwitchAtSaved);
     document.body.append(el);
     try {
       await flush();
@@ -353,13 +367,20 @@ describe("Settings switch threshold", () => {
       expect([pick().value, [...pick().options].map((o) => o.textContent)]).toEqual(["90", ["Off", "70%", "80%", "85%", "90%", "95%"]]);
       pick().value = "80";
       pick().dispatchEvent(new Event("change"));
+      expect(pick().disabled).toBe(true);
+      expect(onSwitchAtSaved).not.toHaveBeenCalled();
+      finishSave!();
       await flush();
       expect([saved, pick().value]).toEqual([80, "80"]);
+      expect(pick().disabled).toBe(false);
+      expect(onSwitchAtSaved).toHaveBeenLastCalledWith(80);
       expect(el.textContent).toContain("Yoke will move running agents at 80% of an account's limit.");
       pick().value = "0";
       pick().dispatchEvent(new Event("change"));
+      finishSave!();
       await flush();
       expect([saved, pick().value]).toEqual([0, "0"]);
+      expect(onSwitchAtSaved).toHaveBeenLastCalledWith(0);
       expect(el.textContent).toContain("Yoke will move only agents already paused on a limit.");
     } finally {
       closeSettings();
@@ -389,6 +410,9 @@ describe("Settings backlog sweep", () => {
       expect(box().disabled).toBe(true);
       await flush();
       expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Idle agents");
+      // Keep lives in the agent's ⋯ menu; hovering shows only the countdown and Retire now.
+      expect(box().closest("section")?.textContent).toContain("Open its ⋯ menu and choose Keep to pin it.");
+      expect(box().closest("section")?.textContent).not.toContain("Hover an agent");
       expect(box().checked).toBe(false);
       box().click();
       expect(box().disabled).toBe(true);

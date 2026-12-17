@@ -34,3 +34,31 @@ it("keeps file-shaped paths literal regardless of directory", () => {
   }
   expect(prReferences("PR #12 and #14").filter(r=>r.kind === "pr").map(r=>r.number)).toEqual([12, 14]);
 });
+
+it("in an agent's message, offers a bare number of 3 or more digits as a pull request to confirm", () => {
+  const prs = (text: string, agent = true) => prReferences(text, false, agent).filter(r => r.kind === "pr");
+  expect(prs("Second look at #955, then #1200.")).toEqual([
+    { kind: "pr", text: "#955", repo: null, number: 955, confirm: true },
+    { kind: "pr", text: "#1200", repo: null, number: 1200, confirm: true },
+  ]);
+  // A person's message keeps a bare number as text.
+  expect(prs("Second look at #955", false)).toEqual([]);
+  // Short numbers are ranks and counts; named issues and tasks stay theirs.
+  for (const text of ["#1 priority, #12 next", "issue #955", "task #955"]) expect(prs(text)).toEqual([]);
+  // With the word PR, a bare number is one as before, with no check first.
+  expect(prs("PR #955 and #956")).toEqual([
+    { kind: "pr", text: "PR #955", repo: null, number: 955 },
+    { kind: "pr", text: "#956", repo: null, number: 956 },
+  ]);
+});
+
+it("in an agent's message, reads a bare number after another repository's name as that repository's", () => {
+  const prs = (text: string) => prReferences(text, false, true).filter(r => r.kind === "pr").map(r => [r.repo, r.number, r.kind === "pr" && r.confirm]);
+  expect(prs("Merged yoke-site #67 and plow-pbc/kitchen #255; **yoke-site #68")).toEqual([
+    ["yoke-site", 67, true], ["plow-pbc/kitchen", 255, true], ["yoke-site", 68, true],
+  ]);
+  // Even when the message says PR, and for a short number, it is never the project's.
+  expect(prs("PR: yoke-is/yoke-site #9")).toEqual([["yoke-is/yoke-site", 9, true]]);
+  // An ordinary word before it names no repository.
+  expect(prs("Review #955")).toEqual([[null, 955, true]]);
+});

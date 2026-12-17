@@ -184,3 +184,13 @@ describe("a prompt asked again", () => {
     expect(prompts.open.get("p")).toEqual([ask]);
   });
 });
+
+it("prepares the selected route before opening a prompt live view", async () => {
+  const { prompts } = await import("../agentPrompts"), { promptCards } = await import("./promptCard"), { liveCook, closeLive } = await import("./liveView");
+  const target = { ...p, id: "q" };
+  prompts.open.set("q", [{ ...ask, project: "q", options: undefined }]);
+  const before = vi.fn(() => { app.state.selected = "q"; app.setView("chat"); });
+  promptCards(target as never, before)[0].querySelector<HTMLButtonElement>("button")!.click();
+  expect(before).toHaveBeenCalledOnce();
+  expect(liveCook()).toEqual({ project: "q", cook: "sous" }); closeLive();
+});

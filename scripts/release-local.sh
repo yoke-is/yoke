@@ -89,14 +89,20 @@ fi
 echo "release-local: notarizing with the $notary_desc" >&2
 [ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
-# Clerk's issuer and the "Yoke desktop" OAuth client id are public and compiled into the app
+# Clerk's issuer and the Mac's OAuth client id are public and compiled into the app
 # (src-tauri/src/auth.rs): both from the environment, else both from this repository's variables.
+# There the Mac's own client (YOKE_CLERK_MAC_CLIENT_ID) wins over the one the iPhone and web share.
 if [ "${YOKE_CLERK_ISSUER:+set}" != "${YOKE_CLERK_CLIENT_ID:+set}" ]; then
   echo "release-local: set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither" >&2; exit 1
 fi
-for v in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID; do
-  [ -n "${!v:-}" ] || export "$v=$(gh variable get "$v" --repo yoke-is/yoke 2>/dev/null || true)"
-done
+repo_var() { gh variable get "$1" --repo yoke-is/yoke 2>/dev/null || true; }
+if [ -z "${YOKE_CLERK_ISSUER:-}" ]; then
+  YOKE_CLERK_ISSUER="$(repo_var YOKE_CLERK_ISSUER)"
+  YOKE_CLERK_CLIENT_ID="$(repo_var YOKE_CLERK_MAC_CLIENT_ID)"
+  [ -n "$YOKE_CLERK_CLIENT_ID" ] || YOKE_CLERK_CLIENT_ID="$(repo_var YOKE_CLERK_CLIENT_ID)"
+  export YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID
+fi
+[ -z "$YOKE_CLERK_CLIENT_ID" ] || echo "release-local: Clerk client $YOKE_CLERK_CLIENT_ID" >&2
 if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: WARNING: no YOKE_CLERK_ISSUER or YOKE_CLERK_CLIENT_ID (environment or repository variables):" >&2
   echo "release-local: this build can't sign in, so rooms won't work" >&2

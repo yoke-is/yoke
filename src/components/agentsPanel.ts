@@ -2,9 +2,9 @@ import "../agents.css";
 import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, chooseFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -13,17 +13,21 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
+import { isGuestIn } from "../role";
 import { ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { sessionGroup } from "./sessionMembers";
 import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { openInstructions } from "./dialogs";
+import { openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
@@ -42,11 +46,12 @@ export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   let body: Node;
+  let frontDesk: HTMLElement | null = null;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role === "guest") {
+    if (isGuestIn(p.id)) {
       // The host's tickets stay the host's: the room's agents name each task by its bead,
       // and the Board the room shares has the bead's title.
       const last = beadsReadFor.get(p.id);
@@ -55,6 +60,7 @@ export function agentsPanel(p: Project): HTMLElement {
         void loadBeadIds(p.id);
       }
     } else {
+      frontDesk = frontDeskPicker(p, st.agents);
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
       // New tickets may name a bead filed since the ids were read, and claims change: read
@@ -68,38 +74,73 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
+    const ordered = orderAgents(st.agents);
+    const hasLead = ordered[0]?.role === "sous";
+    for (const a of ordered) {
+      const agent = row(p, a);
+      if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+      ul.append(withContext(agent, agentContext(p, a)));
+    }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, remoteAgentRow));
+  // The room never carries what agents say to each other, so a guest's log would always be empty.
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, (r, a) => remoteAgentRow(r, a, p.id)));
 }
 
-/** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
- *  (read over SSH every few seconds) or the actions that run on that Mac. */
-export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
-  return withContext(row(r, a, true), agentContext(r, a));
+/** Choose the existing agent that handles incoming chat in this project. */
+function frontDeskPicker(p: Project, roster: AgentState[]): HTMLElement | null {
+  const selected = agents.frontDesks[p.id] ?? "";
+  const options = roster.filter(a => a.role !== "sous");
+  if (!options.length && !selected) return null;
+  const picker = h("select", { "aria-label": "Front desk" },
+    h("option", { value: "" }, "Project lead"),
+    ...options.map(a => h("option", { value: a.name }, agentName(p, a, agents.aliases[p.id]))),
+  ) as HTMLSelectElement;
+  if (selected && !options.some(a => a.name === selected)) {
+    picker.append(h("option", { value: selected, disabled: "" }, `${selected} is unavailable`));
+  }
+  picker.value = selected;
+  picker.disabled = agents.updatingFrontDesk.has(p.id);
+  picker.addEventListener("change", () => void chooseFrontDesk(p.id, picker.value));
+  return h("label", { class: "keep-improving" }, "Front desk", picker);
 }
 
-function row(p: Project, a: AgentState, remote = false): HTMLElement {
+/** A row for an agent on another Mac, under Remote: a local row, live screen and ⋯ actions included.
+ *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
+export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
+  return withContext(row(r, a, true, panel), agentContext(r, a));
+}
+
+/** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
+function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
+  const guest = isGuestIn(p.id);
   const kind = kindOf(a.backend);
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
-  const bead = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
   const first = a.active ? tickets?.[a.active] : undefined;
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
+  const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const watchable = state.role !== "guest" && !remote;
+  const watchable = !guest;
+  // The live view and dialogs close unless their project is the selected one, so a remote row
+  // selects its Mac's project before opening either, as its task pill does.
+  const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -111,31 +152,38 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
   const live = (...parts: (HTMLElement | null)[]) => {
-    const b = button(parts, () => openLive(p, a.name), "peek");
+    const b = button(parts, () => { selectMac(); openLive(p, a.name); }, "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
-  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
-  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const tone = agentTone(a);
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
-  // The mark takes the project square's colours, its task bead's state included.
-  const { color, why } = markColor(p, a);
+  const status = !opened && tone === "ok"
+    ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
+    : null;
+  // The mark takes the project square's colours, its task bead's state included; a borrowed task's
+  // state comes from the panel's board, so another Mac's square can stay a calmer colour.
+  const { color, why } = markColor(p, a, borrowed && task ? task : undefined);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
-  const host = state.role !== "guest" && !sous && !remote;
+  const host = !guest && !sous;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
   // inside a ring that empties over the delay. A row that shows work now shows no countdown.
-  const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
+  const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
+  const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
@@ -147,10 +195,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
         [
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+          keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
-          menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+          menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
+          menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
@@ -167,7 +215,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -215,10 +263,19 @@ export function countdownRing(share: number): HTMLElement {
   const left = Math.min(1, Math.max(0, share));
   const f = left && Math.max(left, RING_FLOOR);
   const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  // Only numbers computed here go into the markup.
-  ring.innerHTML = f
-    ? `<svg viewBox="0 0 22 22"><circle class="arc" cx="11" cy="11" r="${RING_R}" stroke-dasharray="${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}" transform="rotate(-90 11 11)"/></svg>`
-    : "";
+  if (f) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 22 22");
+    const arc = document.createElementNS(svg.namespaceURI, "circle");
+    arc.setAttribute("class", "arc");
+    arc.setAttribute("cx", "11");
+    arc.setAttribute("cy", "11");
+    arc.setAttribute("r", String(RING_R));
+    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
+    arc.setAttribute("transform", "rotate(-90 11 11)");
+    svg.append(arc);
+    ring.append(svg);
+  }
   return ring;
 }
 
@@ -255,7 +312,7 @@ function roleText(text: string): HTMLElement {
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
-  if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
+  if (isGuestIn(p.id)) return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);
   pencil.classList.add("pencil");

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -93,7 +93,7 @@ describe("not filed yet", () => {
       expect(pills.map(b => b.querySelector(".pill-open")?.nextElementSibling?.firstElementChild?.className)).toEqual(["prio", "prio", "prio"]);
       expect(pills.map((b) => [b.querySelector(".prio")!.textContent, b.querySelector(".pill-id")!.textContent])).toEqual([["P0", "task-a1"], ["P2", "task-b2"], ["P–", "task-c3"]]);
       expect(pills.map((b) => b.querySelector<HTMLElement>(".dot")!.style.background)).toEqual(["var(--ok, #2f9e5b)", "var(--bad, #a61b1b)", "var(--idle, #a8a69f)"]);
-      expect(pills.map((b) => b.title)).toEqual(["yoke-a1 · In progress · P0 Urgent · open on the board", "yoke-b2 · Blocked, needs you · P2 Medium · open on the board", "yoke-c3 · Backlog · No priority · open on the board"]);
+      expect(pills.map((b) => b.title)).toEqual(["yoke-a1 · In progress · P0 Urgent · open task details", "yoke-b2 · Blocked, needs you · P2 Medium · open task details", "yoke-c3 · Backlog · No priority · open task details"]);
       // A priority change is news: the chat redraws its pills.
       expect(noteBeads("p", [bead("yoke-a1", "in_progress", 1), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)])).toBe(true);
     } finally {
@@ -116,7 +116,7 @@ describe("not filed yet", () => {
       const [epic, task] = [...chatView(p as never).querySelectorAll<HTMLElement>(".msg .bead-pill")];
       expect(epic.querySelector(".dot")).toBeNull();
       expect(epic.querySelector<SVGElement>("svg.epic-mark")!.style.color).toBe("var(--bad, #a61b1b)");
-      expect(epic.title).toBe("yoke-ep · Epic, needs you · P1 High · open on the board");
+      expect(epic.title).toBe("yoke-ep · Epic, needs you · P1 High · open task details");
       expect(task.querySelector("svg.epic-mark")).toBeNull();
       expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2f9e5b)");
       // An epic's colour follows its tasks: a task no longer needing you is news, and redraws it.

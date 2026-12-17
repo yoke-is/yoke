@@ -48,6 +48,10 @@ pub struct Bead {
     /// Who created it, as bd recorded them: a person or an agent.
     #[serde(default)]
     pub created_by: Option<String>,
+    /// What the closer wrote when closing it (bd `close_reason`): for most shipped work, the
+    /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -127,6 +131,50 @@ pub(crate) fn blocked_ids(
     Ok(parse_list(&bd_read(b, project, &["blocked", "--json"])?)?
         .into_iter()
         .map(|bead| bead.id)
+        .collect())
+}
+
+/// Transfer the retired agent's unfinished tasks on the project's tracker.
+pub(crate) fn transfer_tasks(
+    b: &KitchenBridge,
+    project: &Project,
+    from: &str,
+    to: &str,
+    before_write: impl FnOnce() -> Result<()>,
+) -> Result<Vec<String>> {
+    if !b.has_beads(project)? {
+        return Ok(Vec::new());
+    }
+    let who = format!("--assignee={from}");
+    let tasks: Vec<_> = parse_list(&bd_read(
+        b,
+        project,
+        &["list", &who, "--limit", "0", "--json"],
+    )?)?
+    .into_iter()
+    .filter(|task| {
+        task.assignee.as_deref() == Some(from)
+            && task.status != "closed"
+            && task.issue_type != "epic"
+    })
+    .collect();
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut args = vec!["update"];
+    for task in &tasks {
+        check_bead_id(&task.id)?;
+        args.push(&task.id);
+    }
+    let assignee = assignee_arg(to)?;
+    let actor = b.host_author().name;
+    args.extend([assignee.as_str(), "--actor", actor.as_str()]);
+    before_write()?;
+    bd(b, project, &args)?;
+    Ok(tasks
+        .iter()
+        .map(|task| format!("task-{}", task.id.rsplit('-').next().unwrap_or(&task.id)))
         .collect())
 }
 
@@ -282,11 +330,22 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
+    show_checked(b, project, id, || Ok(()))
+}
+
+/// Read a bead with a caller check between the detail and comments commands.
+pub(crate) fn show_checked(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    before_comments: impl FnOnce() -> Result<()>,
+) -> Result<BeadDetail> {
     check_bead_id(id)?;
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+    before_comments()?;
     let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
@@ -527,14 +586,26 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
-    if matches!(w, Write::Status { status } if status == "in_progress") {
+    let starts = matches!(w, Write::Status { status } if status == "in_progress");
+    let gives = match w {
+        Write::Assignee { assignee } => Some(assignee.trim()).filter(|a| !a.is_empty()),
+        _ => None,
+    };
+    // An assignment is read first only when a blocking rule could refuse it.
+    let guarded = gives.is_some()
+        && !crate::rule_check::blocking_labels(b.store().dir(), &project.id).is_empty();
+    if starts || guarded {
         let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
             .into_iter()
             .next()
             .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-        if let Some(why) = start_refusal(&bead) {
-            return Err(BridgeError::Refused(why));
+        if starts {
+            if let Some(why) = start_refusal(&bead) {
+                return Err(BridgeError::Refused(why));
+            }
         }
+        let agent = gives.or(bead.assignee.as_deref()).unwrap_or_default();
+        crate::rule_check::guard(b, project, &bead, agent, actor)?;
     }
     for args in commands {
         bd(
@@ -608,21 +679,21 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
-        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
-            return Err(BridgeError::Invalid("an assignee is one line".into()))
-        }
-        // `=` keeps a name that starts with `-` the flag's value.
-        Write::Assignee { assignee } => vec![
-            "update".into(),
-            id.into(),
-            format!("--assignee={}", assignee.trim()),
-        ],
+        Write::Assignee { assignee } => vec!["update".into(), id.into(), assignee_arg(assignee)?],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
     let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
     args.splice(at..at, s(&["--actor", actor]));
     Ok(args)
+}
+
+fn assignee_arg(assignee: &str) -> Result<String> {
+    if assignee.contains(['\n', '\r']) {
+        return Err(BridgeError::Invalid("an assignee is one line".into()));
+    }
+    // `=` keeps a name that starts with `-` the flag's value.
+    Ok(format!("--assignee={}", assignee.trim()))
 }
 
 /// How long a read of the tracker may take. On a loaded Mac, with bd syncing in the
@@ -760,6 +831,61 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_handover_updates_only_the_old_agents_unfinished_tasks() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        assert!(
+            transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || Ok(()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(rig.calls().is_empty());
+
+        std::fs::create_dir(folder.join(".beads")).unwrap();
+        std::fs::write(
+            root.join("list.json"),
+            r#"[
+                {"id":"my-project-run","issue_type":"bug","status":"in_progress","assignee":"eng"},
+                {"id":"my-project-ask.2","issue_type":"task","status":"blocked","assignee":"eng","labels":["needs-you"]},
+                {"id":"my-project-done","issue_type":"task","status":"closed","assignee":"eng"},
+                {"id":"my-project-other","issue_type":"task","status":"open","assignee":"qa"},
+                {"id":"my-project-epic","issue_type":"epic","status":"open","assignee":"eng"}
+            ]"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || Ok(())).unwrap(),
+            ["task-run", "task-ask.2"]
+        );
+        assert_eq!(
+            rig.calls(),
+            [
+                vec!["list", "--assignee=eng", "--limit", "0", "--json"],
+                vec![
+                    "update",
+                    "my-project-run",
+                    "my-project-ask.2",
+                    "--assignee=eng-moved",
+                    "--actor",
+                    "Pat",
+                ],
+            ]
+        );
+        let stopped = transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || {
+            Err(BridgeError::Refused("Stop is on".into()))
+        });
+        assert!(matches!(stopped, Err(BridgeError::Refused(_))));
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["list", "--assignee=eng", "--limit", "0", "--json"]
+        );
+    }
 
     fn task(id: &str, status: &str) -> Bead {
         serde_json::from_value(serde_json::json!({
@@ -1165,7 +1291,7 @@ mod tests {
        "dependencies":[{"issue_id":"demo-bx9.3","depends_on_id":"demo-bx9","type":"parent-child"}],
        "parent":"demo-bx9"},
       {"id":"demo-bx9.1","title":"Columns","status":"closed","issue_type":"task","closed_at":"2026-12-11T06:34:30Z",
-       "dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
+       "close_reason":"Merged in #12","dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
       {"id":"demo-bx9","title":"Board view","status":"open","issue_type":"epic","assignee":"eng1"}
     ]"#;
 
@@ -1178,6 +1304,8 @@ mod tests {
         assert_eq!(beads[1].labels, vec!["stalled"]);
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
+        assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        assert_eq!(beads[0].close_reason, None);
     }
 
     #[test]

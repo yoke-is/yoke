@@ -5,9 +5,9 @@
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::exec::{self, Spec};
 use crate::store::Project;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -76,7 +76,7 @@ const THUMB_PX: u32 = 160;
 const THUMB_MAX: usize = 256 << 10;
 /// Files sips draws a picture of: images, and a PDF's first page.
 const PICTURED_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp", "pdf",
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "avif", "tif", "tiff", "bmp", "pdf",
 ];
 
 /// A small PNG of `file` (a PDF's first page) as a data URL when macOS's sips can read it; None otherwise.
@@ -87,6 +87,36 @@ fn thumbnail(file: &Path) -> Option<String> {
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
+}
+
+/// A Library card's image or first PDF page, drawn locally. Even across windows, only one
+/// automatic preview runs at a time.
+pub(crate) fn library_preview(
+    source: fs::File,
+    ext: &str,
+    give_up: &dyn Fn() -> bool,
+) -> Option<String> {
+    static RENDERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let ext = ext.to_ascii_lowercase();
+    if !PICTURED_EXTS.contains(&ext.as_str()) || give_up() {
+        return None;
+    }
+    let _rendering = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
+    if give_up() {
+        return None;
+    }
+    // The saved file can have an arbitrary suffix. Give sips a private, correctly named copy
+    // of the already opened file so it can't follow a replaced Library entry.
+    let dir = tempfile::tempdir_in(private_dir("yoke-thumbs").ok()?).ok()?;
+    let path = dir.path().join(format!("source.{ext}"));
+    let mut input = fs::File::create(&path).ok()?;
+    let limit = crate::library::MAX_BYTES as u64;
+    let copied = io::copy(&mut source.take(limit + 1), &mut input).ok()?;
+    drop(input);
+    if !(1..=limit).contains(&copied) {
+        return None;
+    }
+    image_in(&path, dir.path(), 640, 2 << 20, "png", give_up)
 }
 
 /// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
@@ -131,11 +161,17 @@ fn image_in(
         },
         give_up,
     );
-    let bytes = fs::read(&out).ok();
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&out)
+        .and_then(|file| file.take(max_bytes as u64 + 1).read_to_end(&mut bytes));
     let _ = fs::remove_file(&out);
-    let bytes = bytes.filter(|b| {
-        ran.is_ok_and(|r| r.is_some_and(|r| r.success())) && !b.is_empty() && b.len() <= max_bytes
-    })?;
+    if read.is_err()
+        || !ran.is_ok_and(|r| r.is_some_and(|r| r.success()))
+        || bytes.is_empty()
+        || bytes.len() > max_bytes
+    {
+        return None;
+    }
     Some(format!(
         "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -255,6 +291,146 @@ function run(argv) {
   return String(total);
 }
 "#;
+
+/// Read PDFKit's selectable text a page at a time, stopping before writing oversized output.
+const PDF_TEXT_JS: &str = r#"
+ObjC.import('Quartz');
+
+function limitReaderMemory() {
+  ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'long long', 'void *', 'int']]);
+  ObjC.bindFunction('getrlimit', ['int', ['int', 'void *']]);
+  ObjC.bindFunction('setrlimit', ['int', ['int', 'void *']]);
+  // Darwin's 64-bit proc_taskinfo starts with pti_virtual_size. rlimit starts
+  // with the soft limit, followed by the hard limit, which stays untouched.
+  const PROC_PIDTASKINFO = 4;
+  const RLIMIT_AS = 5;
+  const taskInfoBytes = 96;
+  const taskInfo = $.NSMutableData.dataWithLength(taskInfoBytes);
+  const caps = $.NSMutableData.dataWithLength(16);
+  const pid = $.NSProcessInfo.processInfo.processIdentifier;
+  if ($.proc_pidinfo(pid, PROC_PIDTASKINFO, 0, taskInfo.mutableBytes, taskInfoBytes) !== taskInfoBytes ||
+      $.getrlimit(RLIMIT_AS, caps.mutableBytes) !== 0) return false;
+  const readSize = (bytes) => {
+    let value = 0n;
+    for (let i = 7; i >= 0; i--) value = (value << 8n) | BigInt(bytes[i]);
+    return value;
+  };
+  // The interpreter already maps its frameworks and heap before this script runs.
+  let softCap = readSize(taskInfo.mutableBytes) + 256n * 1024n * 1024n;
+  const bytes = caps.mutableBytes;
+  if (readSize(bytes) <= softCap) return true;
+  for (let i = 0; i < 8; i++) {
+    bytes[i] = Number(softCap & 255n);
+    softCap >>= 8n;
+  }
+  return $.setrlimit(RLIMIT_AS, bytes) === 0;
+}
+
+function run(argv) {
+  const [file, max] = argv;
+  const limit = Number(max);
+  const result = (kind, text) => JSON.stringify({kind, text});
+  try {
+    if (!limitReaderMemory()) return result('unavailable');
+  } catch {
+    return result('unavailable');
+  }
+  const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(file));
+  if (doc.isNil() || doc.isLocked) return result('unreadable');
+  if (!doc.allowsCopying) return result('copy_restricted');
+  const pages = [];
+  let size = 0;
+  for (let i = 0; i < doc.pageCount; i++) {
+    const page = doc.pageAtIndex(i);
+    if (page.isNil()) return result('unreadable');
+    // A code point fits in at most two UTF-16 units. Check before bridging to JS.
+    if (Number(page.numberOfCharacters) > 2 * limit) return result('too_long');
+    const text = ObjC.unwrap(page.string);
+    if (!text || !text.trim()) continue;
+    size += Array.from(text).length + (pages.length ? 1 : 0);
+    if (size > limit) return result('too_long');
+    pages.push(text);
+  }
+  return pages.length ? result('text', pages.join('\n')) : result('empty');
+}
+"#;
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+enum PdfText {
+    Text(String),
+    Unavailable,
+    Unreadable,
+    CopyRestricted,
+    TooLong,
+    Empty,
+}
+
+/// Extract text from the saved local file. The child only receives its path and a length limit.
+pub(crate) fn pdf_text(file: &Path, max: usize, give_up: &dyn Fn() -> bool) -> io::Result<String> {
+    let unreadable = "Couldn't read that PDF. It may be damaged or password-protected.";
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
+    // PDFKit may decompress a large page before reporting its text length.
+    // Serialize extraction so only one reader uses its process memory budget.
+    static PDF_READER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _reader = loop {
+        if give_up() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "PDF read stopped.",
+            ));
+        }
+        match PDF_READER.try_lock() {
+            Ok(reader) => break reader,
+            Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let path = file.to_str().ok_or_else(|| invalid(unreadable))?;
+    let args = [
+        "-l".into(),
+        "JavaScript".into(),
+        "-e".into(),
+        PDF_TEXT_JS.into(),
+        path.into(),
+        max.to_string(),
+    ];
+    match exec::run_until(
+        Spec {
+            program: "/usr/bin/osascript",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: None,
+            timeout: Duration::from_secs(30),
+        },
+        give_up,
+    ) {
+        Ok(None) => Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "PDF read stopped.",
+        )),
+        Ok(Some(out)) if out.success() => match serde_json::from_str(&out.stdout) {
+            Ok(PdfText::Text(text)) => Ok(text),
+            Ok(PdfText::Unavailable) => Err(invalid("Couldn't start the PDF reader.")),
+            Ok(PdfText::CopyRestricted) => Err(invalid("This PDF doesn't allow copying its text.")),
+            Ok(PdfText::TooLong) => Err(invalid(
+                "Memory can read up to 8,000 characters from this item.",
+            )),
+            Ok(PdfText::Empty) => Err(invalid("This PDF has no selectable text for Memory.")),
+            Ok(PdfText::Unreadable) => Err(invalid(unreadable)),
+            Err(_) => Err(invalid("Yoke couldn't finish reading this PDF.")),
+        },
+        Ok(Some(_)) => Err(invalid("Yoke couldn't finish reading this PDF.")),
+        Err(exec::ExecError::Spawn(_)) => Err(invalid("Couldn't start the PDF reader.")),
+        Err(exec::ExecError::Timeout { .. }) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Reading this PDF took too long.",
+        )),
+    }
+}
 
 /// Some pages of a PDF, drawn for the viewer.
 #[derive(Debug, Serialize)]

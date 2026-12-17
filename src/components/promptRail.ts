@@ -3,7 +3,7 @@
 // and sized by how much it says.
 
 import { ago } from "../agoLogic";
-import { h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 
 export { ago };
 
@@ -12,6 +12,24 @@ export interface RailPrompt {
   text: string;
   at: number;
   who: string;
+}
+
+export interface RailAnswer {
+  el: HTMLElement;
+  label: string;
+  open: () => void;
+  /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
+  mention?: boolean;
+}
+
+/** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
+ *  fading out over `fade` ms. Pressing it calls `open`. */
+export interface RailBack {
+  el: HTMLElement;
+  at: number;
+  stay: number;
+  fade: number;
+  open: () => void;
 }
 
 /** One dot on the rail: prompts `first`..`last` (one, or a cluster), at `y` px. */
@@ -103,21 +121,30 @@ export interface Rail {
   /** Measure the prompts and draw the dots; call once the thread is laid out. */
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
-  update: (next: RailPrompt[]) => void;
+  update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
+  /** Show `mark` as the place the reader came from, or none; then `layout`. */
+  back: (mark: RailBack | null) => void;
 }
 
 /** The rail for `thread`, which shows `prompts`. */
 export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const line = h("div", { class: "rail-line" });
+  const answerMarks = h("div", { class: "rail-line rail-answers" });
   const card = h("div", { class: "rail-card" });
   card.hidden = true;
-  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, card);
+  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, answerMarks, card);
+  let answers: RailAnswer[] = [];
+  let answerEls: HTMLButtonElement[] = [];
+  const opens = new WeakMap<HTMLButtonElement, () => void>();
+  let backMark: RailBack | null = null;
+  let backEl: HTMLButtonElement | null = null;
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
   let hot: HTMLElement | null = null;
   let hoverY = 0;
   let tops: number[] = [];
-  let drag: { y0: number; moved: boolean } | null = null;
+  // A press on an answer tick opens it unless it moves: then it scrubs like the rail.
+  let drag: { y0: number; moved: boolean; tick: HTMLButtonElement | null } | null = null;
 
   const layout = () => {
     tops = prompts.map((p) => p.el.offsetTop);
@@ -137,6 +164,16 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       return dot;
     });
     line.replaceChildren(...dotEls);
+    // Give each answer its own target, even where ordinary prompt marks would cluster.
+    const gap = Math.min(16, view / Math.max(1, answers.length));
+    let y = -gap / 2;
+    for (let i = 0; i < answers.length; i++) {
+      const pos = (answers[i].el.offsetTop / (total || 1)) * view;
+      y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
+      answerEls[i].style.top = `${y}px`;
+      answerEls[i].style.height = `${gap}px`;
+    }
+    if (backMark && backEl) backEl.style.top = `${(backMark.el.offsetTop / (total || 1)) * view}px`;
     mark();
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
@@ -171,7 +208,24 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
 
   el.addEventListener("pointerdown", (e) => {
-    drag = { y0: e.clientY, moved: false };
+    const target = e.target as Element;
+    if (target.closest(".rail-back")) return;
+    const tick = target.closest<HTMLButtonElement>(".rail-answer");
+    // Only a plain primary press opens a tick: a right- or Control-click is for the context menu.
+    if (tick && (e.button !== 0 || e.ctrlKey)) return;
+    drag = { y0: e.clientY, moved: false, tick };
+    // A tick takes the pointer only once it drags. Until then a release off the rail never reaches
+    // the rail, so the window ends the press; the rail's own handler runs first for one on it.
+    if (tick) {
+      const end = () => {
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        if (drag?.tick) cancel();
+      };
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
+      return;
+    }
     el.classList.add("scrub");
     el.setPointerCapture?.(e.pointerId);
     e.preventDefault();
@@ -179,18 +233,29 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
     hoverY = y;
-    showCard(nearest(y));
+    const still = drag?.tick && !drag.moved && Math.abs(e.clientY - drag.y0) <= 3;
+    showCard(still || (!drag && (e.target as Element).closest(".rail-answer, .rail-back")) ? null : nearest(y));
     if (!drag) return;
-    drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
+    if (!drag.moved && Math.abs(e.clientY - drag.y0) > 3) {
+      drag.moved = true;
+      if (drag.tick) {
+        el.classList.add("scrub");
+        el.setPointerCapture?.(e.pointerId);
+      }
+    }
     if (!drag.moved) return;
     thread.scrollTop = (y / thread.clientHeight) * thread.scrollHeight - PAD;
     mark();
   });
   el.addEventListener("pointerup", (e) => {
-    const click = drag && !drag.moved;
+    const press = drag && !drag.moved ? drag : null;
     drag = null;
     el.classList.remove("scrub");
-    if (click) jump(nearest(yOf(e))?.first ?? -1);
+    // A tick opens here, not on its click: a render moves the rail into a new box, and a browser
+    // drops the click of a press whose element left the page before its release.
+    if (press?.tick) {
+      if ((e.target as Element).closest(".rail-answer") === press.tick) opens.get(press.tick)?.();
+    } else if (press) jump(nearest(yOf(e))?.first ?? -1);
     showCard(null);
   });
   const cancel = () => {
@@ -224,9 +289,58 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     } };
   };
   claim();
-  const update = (next: RailPrompt[]) => {
+  const answerTick = (key: string | undefined) => {
+    const tick = focusKeyed(h("button", { type: "button", class: "rail-answer" }), `rail-answer:${key}`);
+    // The pointer opens a tick from the rail's pointerup; a click with no pointer behind it (Enter
+    // or Space) opens it here.
+    tick.addEventListener("click", (e) => {
+      if (e.detail === 0) opens.get(tick)?.();
+    });
+    return tick;
+  };
+  const update = (next: RailPrompt[], nextAnswers: RailAnswer[] = []) => {
     prompts = next;
+    answers = nextAnswers;
+    // The same question keeps its button through redraws: a click needs one element under both its
+    // press and its release, so a button replaced in between would lose it.
+    // Only a question with an id keeps its button: one known by its place could be another question.
+    const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
+    answerEls = answers.map((a) => {
+      const key = a.el.dataset.msg;
+      const reused = key ? kept.get(key) : undefined;
+      const tick = reused ?? answerTick(key);
+      if (key) {
+        kept.delete(key);
+        tick.dataset.key = key;
+      }
+      opens.set(tick, a.open);
+      tick.classList.toggle("mention", !!a.mention);
+      tick.setAttribute("aria-label", a.label);
+      tick.title = a.label;
+      return tick;
+    });
+    const same = answerEls.length === answerMarks.children.length && answerEls.every((tick, i) => answerMarks.children[i] === tick);
+    if (!same) answerMarks.replaceChildren(...answerEls);
     claim();
   };
-  return { el, layout, update };
+  const back = (next: RailBack | null) => {
+    // The same mark keeps its button, so its fade carries on through redraws.
+    if (next?.at !== backMark?.at) {
+      backEl?.remove();
+      backEl = null;
+      if (next) {
+        const label = "Back to where you were reading";
+        // A tab that held back the timer can leave the faded button in place: it no longer goes back.
+        backEl = button(null, () => backMark && Date.now() < backMark.at + backMark.stay + backMark.fade && backMark.open(), "rail-back");
+        backEl.setAttribute("aria-label", label);
+        backEl.title = label;
+        backEl.style.animationDuration = `${next.fade}ms`;
+        backEl.style.animationDelay = `${next.at + next.stay - Date.now()}ms`;
+        el.append(backEl);
+      }
+    }
+    backMark = next;
+    layout();
+  };
+  return { el, layout, update, back };
 }

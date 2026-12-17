@@ -31,7 +31,17 @@ and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/
 same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
 
-Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
+Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
+the ones that use what you changed and leaves the rest to CI.
+For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
+run `nvm install` once and `nvm use` from the checkout before running `npm test`.
+
+Use `scripts/mutation-check.sh PATCH -- COMMAND` to apply a Git patch to a temporary
+checkout of the current commit and run a noninteractive test from its root. The
+checkout holds only tracked files, so include any setup the test needs, such as
+`npm ci`. Check that the test passes on the unpatched commit before treating a
+failure as a caught mutation.
+
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
 Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
@@ -53,6 +63,12 @@ Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
 sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
 drives the agent live view (peek, brief, type).
+
+`target/debug/yoke-roundtrip --isolated` needs no swarm and messages no one. It makes a throwaway home
+with a stand-in `ssh` and `kitchen`, refuses to go on unless the app's scripts see that folder as their
+home, and runs them for a ticket and its reply, an agent request and its answer, and a request to a
+connected session and its answer. It exits non-zero naming the step that failed; `--keep` leaves the
+folder for a look.
 
 ## Changelog
 
@@ -113,7 +129,9 @@ blocks).
 
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
-command in `YOKE_MOCK_URL`. Its server and timed-out checker are stopped on success, failure,
+command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
+(`scripts/slot.sh`); waiting for one doesn't count toward `--timeout`.
+Its server and timed-out checker are stopped on success, failure,
 timeout or interruption. A port collision fails startup; it never adopts or stops an existing
 listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not

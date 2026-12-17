@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
-import { GRANT_MS, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
+import { GRANT_MS, keepFragment, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
 import { SignJWT, importPKCS8 } from "jose";
 
 let sequence = 0;
@@ -11,6 +11,7 @@ let owner: string;
 const meter = () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
 beforeEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   owner = `user_access${sequence++}`;
   name = await scriptName(owner, "site");
   await runInDurableObject(meter(), async (_, state) => {
@@ -47,6 +48,20 @@ describe("preview access", () => {
       expect(rows!.filter(g => g.kind === "session")).toHaveLength(1);
     });
   });
+  it("gives a screenshot a visit of minutes that never pushes out the person's own browser sessions", async () => {
+    const mine = await meter().exchangeGrant((await meter().issueGrant(owner))!);
+    let shot: string | null = null;
+    for (let n = 0; n < 12; n++) shot = await meter().exchangeGrant((await meter().issueGrant(owner, true))!);
+    expect(await meter().checkAccess(shot!)).toBe(true);
+    expect(await meter().checkAccess(mine!)).toBe(true);
+    await runInDurableObject(meter(), async (_, state) => {
+      const rows = await state.storage.get<{ expires: number; brief?: true }[]>("access_grants");
+      expect(rows!.map(g => !!g.brief)).toEqual([false, true, true, true, true, true]);
+      for (const g of rows!.slice(1)) expect(g.expires - Date.now()).toBeLessThanOrEqual(GRANT_MS);
+    });
+    await meter().setAccess(owner, "public"); await meter().setAccess(owner, "permissioned");
+    expect(await meter().checkAccess(shot!)).toBe(false);
+  });
   it("rejects forged exchanges even on public previews and expires browser sessions on the server", async () => {
     await meter().setAccess(owner, "public");
     const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
@@ -72,7 +87,7 @@ describe("preview access", () => {
     expect(page.status).toBe(200);
     const html = await page.text();
     const nonces = [...html.matchAll(/nonce="([^"]+)"/g)].map(m => m[1]);
-    expect(nonces).toHaveLength(2);
+    expect(nonces).toHaveLength(3);
     expect(new Set(nonces).size).toBe(1);
     const policy = page.headers.get("content-security-policy")!;
     expect(policy).toContain(`'nonce-${nonces[0]}'`);
@@ -82,8 +97,28 @@ describe("preview access", () => {
     const signIn = previewLogin(configured, name, false);
     const signInBody = await signIn.text();
     const captureNonce = /'nonce-([^']+)'/.exec(signIn.headers.get("content-security-policy")!)![1];
-    expect(signInBody).toContain(`<script nonce="${captureNonce}">try{const value=new URLSearchParams(location.hash`);
+    expect(signInBody).toContain(`<script nonce="${captureNonce}">(${keepFragment.toString()})(window, "${name}");</script>`);
     expect(signInBody.indexOf("history.replaceState")).toBeLessThan(signInBody.indexOf(`${env.CLERK_ISSUER}/npm/@clerk/`));
+  });
+  it("moves a link's secret and a return path from the address to this preview's storage, and clears the address even with storage off", () => {
+    const visit = (hash: string, setItem: (key: string, value: string) => void) => {
+      const page = { address: hash, paste: (_hash: string) => {} };
+      const location = { hash, pathname: `/preview/${name}`, search: "?a=1" };
+      keepFragment({
+        location, sessionStorage: { setItem },
+        history: { replaceState: (_, __, to) => { page.address = to; location.hash = ""; } },
+        addEventListener: (_, changed) => { page.paste = (next) => { page.address = location.hash = next; changed(); }; },
+      }, name);
+      return page;
+    };
+    const clean = `/preview/${name}?a=1`, kept: Record<string, string> = {};
+    const page = visit("#link=s3cret&return=%2Fdraft%3Fview%3D2", (key, value) => { kept[key] = value; });
+    expect(page.address).toBe(clean);
+    expect(kept).toEqual({ [`yoke-preview-link:${name}`]: "s3cret", [`yoke-preview-return:${name}`]: "/draft?view=2" });
+    page.paste("#link=another");
+    expect([page.address, kept[`yoke-preview-link:${name}`]]).toEqual([clean, "another"]);
+    expect(visit("#link=s3cret", () => { throw new Error("storage off"); }).address).toBe(clean);
+    expect(visit("#log-in", () => { throw new Error("nothing to keep"); }).address).toBe("#log-in");
   });
   it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
     const fresh = await scriptName(owner, "fresh");
@@ -125,6 +160,34 @@ describe("preview access", () => {
     expect((await ask(valid)).status).toBe(200);
     expect((await ask(valid, "/api/deploys/site/grant")).status).toBe(401);
   });
+  it("refuses an anonymous and a signed-in non-member's request, and admits an admitted member's", async () => {
+    const room = "c".repeat(31) + String(sequence % 10);
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
+    expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    const clerk = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: "user_visitor", first_name: "Guest" }));
+    const key = await importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
+    const signIn = async (user: string) => {
+      const token = await new SignJWT({ azp: "https://relay-staging.yoke.is", sid: "sess_preview" }).setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1m").sign(key);
+      return worker.fetch(new Request(`https://relay.test/api/preview-grants/${name}`, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env as Env);
+    };
+    const open = (token?: string, query = "") => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}${query}`, { headers: token ? { "x-yoke-preview-grant": token } : {} }), env as Env);
+    expect((await open()).status).toBe(403);
+    const refused = await signIn("user_visitor");
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "not_member" }]);
+    await runInDurableObject(stub, async (_, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 1, ?, 'viewer')", "user_visitor", Date.now());
+    });
+    const admitted = await signIn("user_visitor");
+    expect(admitted.status).toBe(200);
+    const { session } = await (await open((await admitted.json<{ token: string }>()).token, "?exchange=1")).json<{ session: string }>();
+    expect((await open(session)).status).toBe(200);
+    // Once the last answer is too old to trust, an unreachable sign-in service refuses them.
+    await runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("UPDATE people SET checked = 0"); });
+    clerk.mockRejectedValue(new TypeError("network down"));
+    expect((await open(session)).status).toBe(503);
+  });
+
   it("defaults to permissioned and never accepts an arbitrary token or unsigned identity", async () => {
     expect(await meter().access()).toBe("permissioned");
     expect(await meter().checkAccess("")).toBe(false);
@@ -166,6 +229,17 @@ describe("preview access", () => {
     expect(await meter().checkAccess("")).toBe(false);
   });
 
+  it("starts a preview deployed again after a takedown as permissioned, and keeps the setting of one that was up or paused", async () => {
+    const redeployed = async () => { await meter().beforeDeploy(owner, "site", name); return meter().access(); };
+    await meter().setAccess(owner, "public");
+    expect(await redeployed()).toBe("public");
+    await runInDurableObject(meter(), async (_, state) => { await state.storage.put("meter", { ...await state.storage.get<object>("meter"), state: "paused" }); });
+    expect(await redeployed()).toBe("public");
+    await meter().takenDown();
+    expect(await redeployed()).toBe("permissioned");
+    expect(await meter().checkAccess("")).toBe(false);
+  });
+
   it("never binds another owner's room and a block revokes both public and granted access", async () => {
     expect(await meter().setAccess(owner, "permissioned", "f".repeat(32))).toBe(false);
     const grant = await meter().issueGrant(owner);
@@ -184,7 +258,7 @@ describe("preview access", () => {
     await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "owner@example.test" }, "project", room, true);
     await runInDurableObject(stub, async (_, state) => {
       state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 0, ?, 'viewer')", "user_guest", Date.now());
-      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES (?, 'project:member', 'Guest', '', ?)", "user_guest", Date.now());
+      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?, 'project:member', 'Guest', '', ?, ?)", "user_guest", Date.now(), env.CLERK_ISSUER);
     });
     expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
     expect(await meter().issueGrant("user_guest")).toBeNull();

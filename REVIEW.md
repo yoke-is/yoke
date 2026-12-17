@@ -51,12 +51,23 @@ command per block; flag such a step where an in-app button would do.
    action runs and its own error is what the person sees. Test the signed-in, signed-out,
    unreadable and failing-check cases with stub commands, never the person's machine.
    A check that guards access or safety still fails closed.
+6. **Trace the calls behind a removed control.** List the functions its setup and handlers
+   called and find their remaining callers. When the last caller goes away, name what does
+   the work now or explain why it can be retired. The old Read aloud menu, for example,
+   loaded saved voice and speed and refreshed the Mac voice list.
 
 ## Checks
 
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
-`cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
-with them green.
+`cargo test` and `cargo clippy -D warnings` for both feature sets. On a pull request only
+the Linux jobs run, Rust formatting and Linux clippy among them: the macOS build, test and
+clippy jobs first run in the merge queue (see the comment at the top of `jobs:`). So a green
+PR says the Rust builds and lints outside macOS-only code and the voice feature, and nothing
+about its tests. When the diff touches `src-tauri/`, and above all when it adds
+`#[cfg(target_os = "macos")]` tests, run the Rust test and lint commands in `AGENTS.md`
+(CI's own, through `scripts/cargo-slot.sh`) on the PR head locally and cite the result,
+adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust
+change doesn't pass review while they fail.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
