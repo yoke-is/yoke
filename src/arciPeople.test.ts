@@ -119,4 +119,8 @@ it("a name means whoever has it now, as the host's notifier reads it, even when 
   // A name nobody has now still means the one person who had it.
   expect(resolveArci("Jo", [former], prior)).toBe(former);
   expect(resolveArci("Jo", [former, { id: "l", name: "Lee" }], { k: ["Jo"], l: ["Jo"] })).toBeUndefined();
+  // Someone who has left and had the name too makes it no one's, as on the host's Mac.
+  const departed = { k: ["Jo"], gone: ["Jo"] };
+  expect(memberForIdentity([{ id: "k", name: "Kim", admitted: true }], "Jo", undefined, departed)).toBeUndefined();
+  expect(resolveArci("Jo", [former], departed)).toBeUndefined();
 });
