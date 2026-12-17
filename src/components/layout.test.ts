@@ -234,8 +234,9 @@ describe("sidebar", () => {
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
     expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
+    // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
+    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -1313,10 +1314,10 @@ describe("toolbar", () => {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     const add = byLabel(sidebar(), "Add project");
-    expect(!!add).toBe(owner);
-    if (!owner) return;
+    expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+    if (!owner) return;
     expect((byLabel(bar, "Add agent") as HTMLButtonElement).disabled).toBe(true);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
@@ -1325,6 +1326,13 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
+  });
+
+  it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
+    app.state.role = "guest";
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    byLabel((await import("./sidebar")).sidebar(), "Add project").click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });
 
