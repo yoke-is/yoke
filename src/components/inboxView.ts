@@ -318,7 +318,10 @@ export function inboxLine(text: string, names: readonly string[], max = 160): st
   });
   const at = lines.findIndex((l) => !greeting(l));
   if (at < 0) return firstLine(text, max);
-  return withoutOwnName(lines[at], names.map((n) => n.trim().replace(/^@/, "")));
+  const line = withoutOwnName(lines[at], names.map((n) => n.trim().replace(/^@/, "")));
+  // A greeting line's [A], [R], [C] or [I] says why the viewer is addressed: it stays.
+  const letter = lines.slice(0, at).map((l) => /^\[[ARCI]\]/.exec(l)?.[0]).find(Boolean);
+  return letter && !line.startsWith("[") ? `${letter} ${line}` : line;
 }
 
 /** The viewer's own handles in `project`, as its chat's rail marks them. */

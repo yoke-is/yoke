@@ -66,7 +66,8 @@ export function mentions(text: string, names: readonly string[]): boolean {
   });
 }
 
-/** `text` without a greeting of the viewer at its start ("@Dan, ", "[A] @Dan: ", "Dan - "): the
+/** `text` without a greeting of the viewer at its start ("@Dan, ", "[A] @Dan: " keeping its "[A]",
+ *  "Dan - "): the
  *  Inbox is the viewer's own, so a line that opens by naming them says nothing. Text that only
  *  mentions them later, or is nothing but their name, is kept as it is. */
 export function withoutOwnName(text: string, names: readonly string[]): string {
@@ -75,13 +76,13 @@ export function withoutOwnName(text: string, names: readonly string[]): string {
     if (!name) continue;
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // "@Dan please" or "Dan, please"; a bare "Dan is right" is about them, not to them.
-    const re = new RegExp(`^\\s*(?:\\[[ARCI]\\]\\s*)?(?:@${escaped}(?![\\w-])\\s*[,:—–-]?|${escaped}(?![\\w-])\\s*[,:—–-])\\s+`, "i");
-    const rest = text.replace(re, "");
-    if (rest !== text && rest.trim()) return rest;
+    const re = new RegExp(`^\\s*(\\[[ARCI]\\]\\s*)?(?:@${escaped}(?![\\w-])\\s*[,:—–-]?|${escaped}(?![\\w-])\\s*[,:—–-])\\s+`, "i");
+    // An [A], [R], [C] or [I] says why they are addressed, so it stays.
+    const rest = text.replace(re, (_, letter?: string) => (letter ? `${letter.trim()} ` : ""));
+    if (rest !== text && rest.replace(/^\[[ARCI]\]/i, "").trim()) return rest;
   }
   return text;
 }
-
 
 /** The key of a thread's last event. */
 export function lastKey(events: readonly ChatEvent[]): string {

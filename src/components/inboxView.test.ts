@@ -363,7 +363,7 @@ it("doesn't open a question with your own name: the Inbox is yours", async () =>
 it("skips a row's line that is only a greeting of you, and keeps the words' own case", async () => {
   const { inboxLine } = await import("./inboxView");
   expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio\n\nnpm test fails on main: retry?", ["DROdio"])).toBe("npm test fails on main: retry?");
-  expect(inboxLine("[A] @DROdio,\nShip it?", ["DROdio"])).toBe("Ship it?");
+  expect(inboxLine("[A] @DROdio,\nShip it?", ["DROdio"])).toBe("[A] Ship it?");
   expect(inboxLine("@team, ship it?", ["DROdio", "@team"])).toBe("ship it?");
 });
 
