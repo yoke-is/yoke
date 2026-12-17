@@ -58,6 +58,38 @@ it("retries only sharing after a successful upload whose share failed", async ()
   expect(app.call.mock.calls.filter(c => c[0] === "page_preview_share")).toHaveLength(2);
 });
 
+it("labels a settings read as reading, not sharing", async () => {
+  let answer!: (value: object) => void;
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? new Promise(resolve => { answer = resolve; }) : event);
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Reading settings…").disabled).toBe(true));
+  expect(document.body.textContent).not.toContain("Sharing");
+  answer(site);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Close").click(); await done;
+});
+
+it("says closing after a failed share drops the retry, and reopening deploys again", async () => {
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") return site;
+    if (cmd === "site_deploy") return { ok: true, url };
+    throw new Error("disk unavailable");
+  });
+  const first = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry: sharing later uploads the build again.");
+  button("Close without sharing").click(); await first;
+  const second = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(button("Close")).toBeDefined();
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(app.call.mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(2);
+  button("Close without sharing").click(); await second;
+});
+
 it.each(["public", "permissioned"])("redeploys existing %s access through the current room before sharing", async access => {
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, live: url, access } : cmd === "site_deploy" ? { ok: true, url } : event);
   const done = deployPage(project, page);

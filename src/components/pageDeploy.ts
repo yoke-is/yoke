@@ -20,10 +20,12 @@ export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAc
 }
 
 /** Publishing and room sharing are separate steps: retry a failed share without paying
- * for or uploading the build again. Closing or Stop invalidates late sharing work. */
+ * for or uploading the build again. Closing or Stop invalidates late sharing work and
+ * drops that retry, which lives only in this dialog, so the dialog says so before it is
+ * dropped. An older deployment is never shared as is: its room binding may be stale. */
 export function deployPage(project: Project, page: PageMedia): Promise<void> {
   return new Promise(resolve => {
-    let site: SiteState | undefined, busy = false, cancelled = false, deployed: string | null = null;
+    let site: SiteState | undefined, busy = false, reading = false, cancelled = false, deployed: string | null = null;
     const status = h("p", { role: "status" }, "Reading preview settings…");
     const facts = h("div");
     const close = button("Close", () => finish(), "btn");
@@ -36,12 +38,13 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
     function controls() {
       deploy.disabled = busy || !site?.local || site.site === null;
       refresh.disabled = busy;
-      deploy.textContent = busy ? "Sharing…" : deployed ? "Retry sharing" : "Deploy and share";
+      deploy.textContent = reading ? "Reading settings…" : busy ? "Sharing…" : deployed ? "Retry sharing" : "Deploy and share";
+      close.textContent = deployed ? "Close without sharing" : "Close";
     }
     async function load() {
       if (cancelled) return;
       if (!connectionsRunning()) { status.textContent = connectionPauseReason("reading preview settings"); return; }
-      busy = true; controls();
+      busy = reading = true; controls();
       try {
         const value = await readSite(project.id);
         if (cancelled) return;
@@ -55,7 +58,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
           h("p", {}, packLine(value.pack, !!value.live).text));
         status.textContent = value.local ? "" : "Deploy this project from its host Mac.";
       } catch { status.textContent = "Couldn't read preview settings. Refresh to try again."; }
-      finally { busy = false; if (!cancelled) controls(); }
+      finally { busy = reading = false; if (!cancelled) controls(); }
     }
     async function act() {
       if (busy || cancelled) return;
@@ -76,7 +79,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!events.some(e => e.type === "posted" && e.id === event.id)) replaceThread(project.id, [...events, event]);
         render(); finish();
       } catch (error) {
-        if (!cancelled) status.textContent = deployed ? "Preview deployed, but its link wasn't shared. Retry sharing without deploying again." : (error as Error)?.message || "The preview wasn't deployed. Try again.";
+        if (!cancelled) status.textContent = deployed ? "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again." : (error as Error)?.message || "The preview wasn't deployed. Try again.";
       } finally { busy = false; if (!cancelled) controls(); }
     }
     dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });
