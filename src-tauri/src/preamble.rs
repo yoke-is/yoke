@@ -391,6 +391,10 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
 /// work order. It needs jq, as the work order itself does.
+/// A claim is atomic only in this Mac's tracker, and other Macs see it at the next sync, so it
+/// pulls the tracker just before choosing and pushes right after claiming: two Macs then race
+/// over seconds, not the sync's minutes. A failed pull or push claims from this Mac's copy, as
+/// before, and leaves the rest to the sync.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro",
@@ -400,6 +404,7 @@ pub fn pull_next() -> String {
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 {ROOM_OK} || {{ echo 'This Mac has no room for another task now.'; exit 0; }}; \
+p=$(bd dolt pull --remote origin 2>&1) || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$(printf '%s' \"$p\" | tail -n 1)\" >&2; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -407,6 +412,7 @@ j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who ha
 who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
 [ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
+bd dolt push --remote origin >/dev/null 2>&1 || echo 'Could not send the claim on yet; the next tracker sync will.' >&2; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
@@ -1455,7 +1461,7 @@ mod tests {
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = dolt ] && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ {ticket}; }}",
@@ -1494,6 +1500,36 @@ kitchen() {{ {ticket}; }}",
             out.contains("--exclude-label retro,needs-you,risk:very-high"),
             "{out}"
         );
+    }
+
+    /// Another Mac's claim reaches this one only by sync, so a pull takes the tracker's latest
+    /// rows just before choosing, and sends its claim on at once, not at the next sync.
+    #[test]
+    fn a_pull_syncs_the_tracker_right_around_its_claim() {
+        let (code, out) = pull(READY, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\n"
+            ),
+            "{out}"
+        );
+        // A lost claim sends nothing; a busy Mac doesn't sync at all.
+        let (_, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
+        assert!(!out.contains("dolt push"), "{out}");
+        let (_, out) = pull(READY, "", "", false, true);
+        assert!(!out.contains("dolt pull"), "{out}");
+    }
+
+    /// A tracker with no remote, or one another Mac's change blocks, still claims from this
+    /// Mac's own copy, as before; the sync then settles it.
+    #[test]
+    fn a_failed_tracker_sync_does_not_stop_a_pull() {
+        let (code, out) = pull(READY, "", "dolt", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
     #[test]
