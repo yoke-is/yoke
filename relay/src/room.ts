@@ -198,8 +198,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
-    // Runs on every wake from hibernation, so each check reads no row: a column or table is asked of
-    // itself, never of pragma_table_info or sqlite_master, which are read whole.
+    // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
+    // asked of itself, never of pragma_table_info or sqlite_master, which are read whole.
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const added: [string, string, string][] = [

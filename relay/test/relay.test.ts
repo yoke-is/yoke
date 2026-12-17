@@ -1841,6 +1841,17 @@ describe("sockets", () => {
     });
   });
 
+  it("tells a missing table or column from other errors", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room) => {
+      const has = (q: string) => (relay as unknown as { has(q: string): boolean }).has(q);
+      expect(has("SELECT owner FROM nowhere LIMIT 0")).toBe(false);
+      expect(has("SELECT absent FROM meta LIMIT 0")).toBe(false);
+      expect(has("SELECT v FROM meta LIMIT 0")).toBe(true);
+      expect(() => has("SELEC v FROM meta")).toThrow();
+    });
+  });
+
   it("backfills counts and trims an oversized backlog from an older room", async () => {
     const { room } = await createRoom();
     await runInDurableObject(stub(room), (_: Room, state) => {
