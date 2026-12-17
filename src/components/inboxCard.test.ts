@@ -113,7 +113,7 @@ it("a card is forgotten once the Inbox is left, and a task that can't be read sa
 
 it("a task approved but not passed on to the Concierge stays listed", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
-  chat.tellConcierge.mockResolvedValueOnce(false);
+  chat.tellConcierge.mockRejectedValueOnce(new Error("outbox full"));
   const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
   const approved = vi.fn();
   const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn(), approved };

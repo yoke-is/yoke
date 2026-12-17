@@ -70,7 +70,7 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
  *  names the recommendation approved, so a choice between options isn't left to a guess. */
 export function approvalMessage(asker: string | undefined, card: Pick<InboxCard, "recommend" | "recommended">): string {
   // Quoted as the agent wrote it, without its @-names, which would reach other agents.
-  const quoted = card.recommend.replace(/@(?=[\w-])/g, "").replace(/[\s.!?]+$/, "");
+  const quoted = card.recommend.replace(/(^|[\s([])@(?=[\w-])/g, "$1").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
   const text = card.recommended ? `Approved your recommendation: "${quoted}". Go ahead.` : APPROVED;
   return asker ? `@${asker} ${text}` : text;
 }

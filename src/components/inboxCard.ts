@@ -96,7 +96,7 @@ export async function approve(source: CardSource): Promise<boolean> {
     } else if (bead) {
       const actor = await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } });
       ok = true;
-      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED));
+      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
   } catch {
