@@ -85,6 +85,18 @@ it("puts Open in app at the top right, beside the title and above the message, o
   // Yoke for Mac taking focus clears the note.
   window.dispatchEvent(new Event("blur"));
   expect(status()).toBe("");
+  // Without it, the note says where to get the app.
+  vi.useFakeTimers();
+  try {
+    app.click();
+    app.click();
+    vi.advanceTimersByTime(4000);
+    expect(status()).toBe("If Yoke for Mac didn't open, get it at yoke.is.");
+    window.dispatchEvent(new Event("blur"));
+    expect(status()).toBe("If Yoke for Mac didn't open, get it at yoke.is.");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("a signed-in member's click on Open in app opens the item in the app", async () => {
