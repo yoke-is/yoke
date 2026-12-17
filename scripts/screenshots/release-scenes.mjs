@@ -252,13 +252,12 @@ export const SCENES = {
       await reply.scrollIntoViewIfNeeded();
       // The first polls redraw the thread, which closes a menu opened before them: open it until it stays.
       const picked = reply.getByRole('button', { name: 'React 🎉' });
-      for (let tries = 0; ; tries++) {
+      for (let tries = 0; tries <= 10 && !(await picked.isVisible()); tries++) {
         await reply.hover();
-        if (!(await picked.isVisible())) await reply.locator('.reaction-add > summary').click();
+        await reply.locator('.reaction-add > summary').click();
         await page.waitForTimeout(1000);
-        if (await picked.isVisible()) break;
-        if (tries === 10) throw Error('The reaction picker kept closing');
       }
+      if (!(await picked.isVisible())) throw Error('The reaction picker did not stay open');
       return { selector: '[data-msg="01REACT#0"]', pad: 40 };
     },
   },
@@ -266,7 +265,7 @@ export const SCENES = {
     alt: 'The chat box’s @ list, offering the project’s people and groups',
     query: 'members=3&photos&calm&relay=up',
     steps: [
-      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text("person here")' },
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text(", person here")' },
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
@@ -288,6 +287,7 @@ export const SCENES = {
     run: async ({ page }) => {
       const picker = page.locator('aside.panel select[aria-label="Front desk"]');
       await picker.waitFor();
+      await picker.locator('option:not([value=""])').first().waitFor({ state: 'attached' });
       const desk = (await picker.locator('option').evaluateAll((o) => o.map((x) => x.value))).find(Boolean);
       if (!desk) throw Error('No agent to choose as the Front desk');
       await picker.selectOption(desk);
