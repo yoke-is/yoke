@@ -51,7 +51,8 @@ export const itemSharePublisher = {
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
     const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
     const item = { id: project, target: { kind, id } };
-    // Signing in first takes too long for the click to still count, so that path opens without copying.
+    // Signing in first takes too long for the click to still count, so that path opens without copying
+    // or making a link.
     const clip = signedInPerson() ? copyWhenMade() : null;
 
     // The click's own attempt may sign in again once; the attempt after that comes too late for the
@@ -83,7 +84,9 @@ export const itemSharePublisher = {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-        }, { create: true, ...(fromClick && clip ? { made: clip.give, copied: clip.copied } : {}) });
+        // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
+        // the person may have moved on, so the dialog waits for them to press Create link.
+        }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

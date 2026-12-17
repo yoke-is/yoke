@@ -3,8 +3,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SecretShareActions, SecretShareItem, SecretShareLink, SecretShareOpening } from "./components/secretShare";
 import { itemSharePublisher } from "./itemSharePublisher";
 
-const { state, auth, call, showDialog, clipboard, signInAgain } = vi.hoisted(() => ({
+const { state, auth, call, showDialog, clipboard, signInAgain, signedIn } = vi.hoisted(() => ({
   signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
+  signedIn: vi.fn((_title: string, then: () => void) => then()),
   state: {
     role: "host", joined: null as { room: string } | null,
     mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
@@ -18,7 +19,7 @@ vi.mock("./app", () => ({ state, call, showNotice: vi.fn() }));
 vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
-  signedIn: (_title: string, then: () => void) => then(),
+  signedIn,
   signedInPerson: () => auth.current,
   signInAgain,
 }));
@@ -37,6 +38,7 @@ function opener(): HTMLButtonElement {
 beforeEach(() => {
   vi.clearAllMocks();
   signInAgain.mockReset().mockReturnValue(false);
+  signedIn.mockReset().mockImplementation((_title, then) => then());
   call.mockReset().mockResolvedValue(link);
   auth.current = { user_id: "user_first" };
   Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
@@ -141,9 +143,17 @@ it("copies nothing when the read fails or the open is discarded", async () => {
   expect(showDialog).not.toHaveBeenCalled();
 });
 
-it("opens without copying when the click has to wait for a sign-in", async () => {
+it("opens without copying or publishing when the click has to wait for a first sign-in", async () => {
   auth.current = null;
-  await expect(itemSharePublisher.open(selected, opener())).resolves.toBe(false);
+  let finishSignIn!: () => void;
+  signedIn.mockImplementationOnce((_title, then) => { finishSignIn = then; });
+  call.mockResolvedValue(null);
+  const copied = itemSharePublisher.open(selected, opener());
+  auth.current = { user_id: "user_first" };
+  finishSignIn();
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+  await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
 });
 
@@ -152,7 +162,7 @@ it("opens a dialog after signing in again without the click's ended clipboard wr
   signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
   const copied = itemSharePublisher.open(selected, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][2]).toEqual({ create: true });
+  expect(showDialog.mock.calls[0][2]).toEqual({});
   await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
 });
