@@ -128,11 +128,11 @@ describe("text contrast", () => {
   // surface it sits on (the agent row, its hover and selection, the app bar, a chat bubble).
   it("the amber agent mark is at least 3:1 on the surfaces it sits on", () => {
     const amber = /\.agent\.mark-amber \.kind[^{]*\{\s*color:\s*([^;]+);/.exec(css)?.[1].trim();
-    expect(amber).toBeTruthy();
+    expect(amber, "the .agent.mark-amber .kind rule in agents.css").toBeTruthy();
     const pill = /\.msg \.agent-pill\.mark-amber\s*\{\s*--agent-status:\s*([^;]+);/.exec(
       readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8"),
     )?.[1].trim();
-    expect(pill).toBe(amber);
+    expect(pill, "the chat pill's amber mark in agentReference.css").toBe(amber);
     for (const surface of ["var(--white)", "var(--side)", "var(--side-hover)", "var(--side-sel)", BUBBLE]) {
       expect(contrast(amber!, surface), surface).toBeGreaterThanOrEqual(3);
     }
