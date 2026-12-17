@@ -55,6 +55,8 @@ bd update <id> --claim
 bd create "Short title" --description="Why this exists and what needs to be done" --type=task --priority=2
 ```
 
+When the work carries someone else's ask (a measurement, an acceptance check, a wording), quote it in the description, or cite where it was asked by author and time (`robin's 19:44 comment on task-abc.3`). A paraphrase can change whose number it is or what was measured, and the next agent then has to dig the real ask out of another bead's comments.
+
 5. Close completed work:
 
 ```bash
