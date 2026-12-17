@@ -216,16 +216,18 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
       telling = false;
     }
   };
+  /** End an input method's composition, keeping the words and caret it has put in so far, before
+   *  code edits the box: its offsets are worked out from them. */
+  const takeComposition = () => {
+    if (!composing) return;
+    composing = false;
+    words = wordsOf(box);
+    syncSelection(true);
+    remember(false);
+  };
   /** Put `insert` in place of characters `start` to `end`, as an edit Undo can take back. */
   const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" = "end") => {
-    // An edit made while an input method composes keeps the words it has put in so far.
-    if (composing) {
-      composing = false;
-      words = wordsOf(box);
-      syncSelection(true);
-      start = Math.min(start, words.length);
-      end = Math.min(end, words.length);
-    }
+    takeComposition();
     const a = clamp(Math.min(start, end), words.length);
     const b = clamp(Math.max(start, end), words.length);
     const before = sel;
@@ -248,11 +250,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     reveal();
   };
   const undoStep = () => {
+    takeComposition();
     if (undo.length < 2) return;
     redo.push(undo.pop()!);
     restore(undo[undo.length - 1], "historyUndo");
   };
   const redoStep = () => {
+    takeComposition();
     const step = redo.pop();
     if (!step) return;
     undo.push(step);
@@ -351,6 +355,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   // What is copied or cut is the words as typed, without the box's drawing.
   const copy = (cut: boolean) => (event: Event) => {
     const e = event as ClipboardEvent;
+    // Mid-composition the words aren't settled: the browser copies what it shows.
+    if (composing) return;
     syncSelection();
     if (sel.start === sel.end || !e.clipboardData) return;
     e.preventDefault();
@@ -382,12 +388,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
         draw();
       },
     },
+    // While an input method composes the caret is read as it is on the page, without ending it.
     selectionStart: {
-      get: () => (syncSelection(), sel.start),
+      get: () => (composing ? readSelection() ?? sel : (syncSelection(), sel)).start,
       set: (n: number) => box.setSelectionRange(n, Math.max(n, sel.end)),
     },
     selectionEnd: {
-      get: () => (syncSelection(), sel.end),
+      get: () => (composing ? readSelection() ?? sel : (syncSelection(), sel)).end,
       set: (n: number) => box.setSelectionRange(Math.min(sel.start, n), n),
     },
     disabled: {
@@ -410,6 +417,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     showSelection();
   };
   box.setRangeText = (insert: string, start?: number, end?: number, select = "preserve") => {
+    takeComposition();
     syncSelection();
     edit(insert, start ?? sel.start, end ?? sel.end, "insertReplacementText", select === "preserve" ? "preserve" : select);
   };

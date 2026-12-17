@@ -188,19 +188,41 @@ it("lets code that sets the words end a composition, as it ends one in a textare
   expect(box.hasAttribute("data-empty")).toBe(true);
 });
 
-it("keeps an input method's words when code inserts mid-composition, and its caret when it commits after focus left", () => {
+/** Start a composition in `box` that has put `words` in, with the caret after them. */
+const compose = (box: HTMLElement, words: string) => {
+  box.dispatchEvent(new CompositionEvent("compositionstart"));
+  const text = box.firstChild as Text;
+  text.data = words;
+  const range = document.createRange();
+  range.setStart(text, words.length);
+  range.collapse(true);
+  getSelection()!.removeAllRanges();
+  getSelection()!.addRange(range);
+};
+
+it("keeps an input method's words when code inserts mid-composition, at the caret it composed to", () => {
   const box = mount();
   box.value = "ab";
   box.focus();
-  box.dispatchEvent(new CompositionEvent("compositionstart"));
-  box.firstChild!.textContent = "abにほ";
-  box.setRangeText("!", 4, 4, "end");
+  compose(box, "abにほ");
+  expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+  box.setRangeText("!");
   expect(box.value).toBe("abにほ!");
+  expect(box.selectionStart).toBe(4);
+  box.setRangeText("?", 0, 0, "end");
+  expect(box.value).toBe("?abにほ!");
   let heard = 0;
   box.addEventListener("input", () => heard++);
   box.dispatchEvent(new CompositionEvent("compositionend"));
   expect(heard).toBe(0);
+  // The composed words are a step of their own: Undo takes the inserts back and leaves them.
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  expect(box.value).toBe("abにほ");
+});
 
+it("reads the caret of a composition that commits after focus left", () => {
+  const box = mount();
   box.value = "cd";
   box.focus();
   box.dispatchEvent(new CompositionEvent("compositionstart"));
