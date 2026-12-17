@@ -40,7 +40,7 @@ try {
   for (const lines of [host, guest]) {
     const heads = lines.filter((l) => l.startsWith('# '));
     assert.ok(heads.length >= 2, `a header per person: ${lines.join(' | ')}`);
-    assert.equal(lines.at(-2), '# Owner unknown', 'unknown owners last');
+    assert.equal(heads.at(-1), '# Owner unknown', 'unknown owners last');
     assert.ok(lines.indexOf('# Bo') >= 0 && lines[lines.indexOf('# Bo') + 1].trim() === 'reviewer', `Bo's agent under Bo: ${lines.join(' | ')}`);
   }
   console.log('ok');

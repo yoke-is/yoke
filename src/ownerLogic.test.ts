@@ -81,6 +81,8 @@ describe("agents grouped by person", () => {
     expect(names(ownerGroups(list, null))).toEqual([["Bo", ["r"]], ["DROdio", ["sous"]]]);
     expect(names(ownerGroups(list, null, true))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
     expect(names(ownerGroups(list, "user_dro"))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
+    // Signed in as someone else, a Mac-account name no longer says whose agents they are.
+    expect(names(ownerGroups(list, "user_other"))).toEqual([["DROdio", ["sous"]], ["Bo", ["r"]]]);
   });
 
   it("keeps an owner named from a Mac account apart from a signed-in owner of the same name", () => {
