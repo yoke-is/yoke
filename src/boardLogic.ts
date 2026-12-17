@@ -601,21 +601,35 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
 export type EpicDrop =
   | { kind: "none" }
   | { kind: "refuse"; why: string }
-  | { kind: "start"; from: Column }
+  | { kind: "start"; tasks: number }
+  /** Back to Backlog before any task started: the recorded start is taken back. */
+  | { kind: "withdraw" }
   | { kind: "stop"; tasks: Bead[]; after: Column };
 
 export function epicDrop(epic: Bead, to: Column, all: Bead[], byId: Map<string, Bead>): EpicDrop {
   const from = epicColumn(epic, all, byId);
-  if (from === to) return { kind: "none" };
+  const started = epic.status === "in_progress";
+  if (from === to) return to === "backlog" && started ? { kind: "withdraw" } : { kind: "none" };
   if (to === "blocked" || to === "done") return { kind: "refuse", why: `its tasks decide when it's ${columnTitle(to)}` };
   if (from === "blocked" || from === "done") return { kind: "refuse", why: `its tasks hold it in ${columnTitle(from)}` };
-  if (to === "in_progress") return { kind: "start", from };
   const kids = all.filter((k) => k.parent === epic.id && !isEpic(k));
+  if (to === "in_progress") {
+    if (started) return { kind: "refuse", why: "the Concierge was already asked to start it, and it shows In progress once one of its tasks starts" };
+    return { kind: "start", tasks: kids.length };
+  }
   const tasks = kids.filter((k) => columnOf(k, byId) === "in_progress");
-  if (!tasks.length) return { kind: "refuse", why: "no task is under way to stop; it shows In progress because some of its tasks are done" };
+  if (!tasks.length) return { kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" };
+  // Where it ends up once they stop; the stop also takes back the epic's own start.
   const stopped = new Set(tasks.map((t) => t.id));
-  const rest = all.map((b) => (stopped.has(b.id) ? { ...b, status: "open" } : b));
-  return { kind: "stop", tasks, after: epicColumn(epic, rest, new Map(rest.map((b) => [b.id, b]))) };
+  const rest = all.map((b) => (stopped.has(b.id) || b.id === epic.id ? { ...b, status: "open" } : b));
+  const after = epicColumn({ ...epic, status: "open" }, rest, new Map(rest.map((b) => [b.id, b])));
+  return { kind: "stop", tasks, after };
+}
+
+/** Whether two lists name the same tasks, in any order. */
+export function sameTasks(a: Bead[], b: Bead[]): boolean {
+  const ids = new Set(a.map((t) => t.id));
+  return a.length === b.length && b.every((t) => ids.has(t.id));
 }
 
 const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
@@ -630,8 +644,13 @@ export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): stri
 }
 
 /** The Concierge's ticket when an epic is dragged to In progress. */
-export function epicStartTicket(epic: Bead): string {
-  return `Moved ${name(epic)} to In progress on the board. Start its work: pick up its tasks in Backlog.`;
+export function epicStartTicket(epic: Bead, tasks: number): string {
+  return `Moved ${name(epic)} to In progress on the board. Start its work: ${tasks ? "pick up its tasks in Backlog." : "it has no tasks yet, so plan them first."}`;
+}
+
+/** The Concierge's ticket when a start is taken back before any task started. */
+export function epicWithdrawTicket(epic: Bead): string {
+  return `Moved ${name(epic)} back to Backlog on the board before any of its tasks started. Don't start its work.`;
 }
 
 /** The Concierge's ticket when an epic is dragged back to Backlog, naming the tasks it stopped. */

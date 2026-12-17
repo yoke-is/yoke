@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, APPROVED, type Bead, type Column } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -645,8 +645,29 @@ describe("dragging an epic between lanes", () => {
   };
 
   it("goes from Backlog to In progress: the Concierge is asked to start it, and nothing stops", () => {
-    const p = plan([kid("a"), kid("b")], "in_progress");
-    expect(p).toEqual({ kind: "start", from: "backlog" });
+    expect(plan([kid("a"), kid("b")], "in_progress")).toEqual({ kind: "start", tasks: 2 });
+    expect(plan([], "in_progress")).toEqual({ kind: "start", tasks: 0 });
+  });
+
+  it("isn't started twice: once asked, a second drag forward is refused", () => {
+    expect(plan([kid("a")], "in_progress", { ...epic, status: "in_progress" })).toEqual({
+      kind: "refuse", why: "the Concierge was already asked to start it, and it shows In progress once one of its tasks starts",
+    });
+  });
+
+  it("takes back a start dragged back to Backlog before any task started; an unstarted one does nothing", () => {
+    expect(plan([kid("a")], "backlog", { ...epic, status: "in_progress" })).toEqual({ kind: "withdraw" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("predicts where it lands with its own start taken back too", () => {
+    expect(plan([working("a")], "backlog", { ...epic, status: "in_progress" })).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("tells two lists of the same tasks apart from changed ones", () => {
+    expect(sameTasks([working("a"), working("b")], [working("b"), working("a")])).toBe(true);
+    expect(sameTasks([working("a")], [working("a"), working("b")])).toBe(false);
+    expect(sameTasks([working("a"), working("b")], [working("a"), working("c")])).toBe(false);
   });
 
   it("goes back from In progress to Backlog, stopping every task under way and only those", () => {
@@ -678,7 +699,7 @@ describe("dragging an epic between lanes", () => {
   });
 
   it("is refused back to Backlog when nothing is under way: only done tasks keep it In progress", () => {
-    expect(plan([kid("a", { status: "closed" }), kid("b")], "backlog")).toEqual({ kind: "refuse", why: "no task is under way to stop; it shows In progress because some of its tasks are done" });
+    expect(plan([kid("a", { status: "closed" }), kid("b")], "backlog")).toEqual({ kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" });
   });
 
   it("asks before stopping, naming each task and who has it", () => {
@@ -693,7 +714,9 @@ describe("dragging an epic between lanes", () => {
   });
 
   it("tells the Concierge to start or to stop, naming the tasks", () => {
-    expect(epicStartTicket(epic)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
+    expect(epicStartTicket(epic, 2)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
+    expect(epicStartTicket(epic, 0)).toBe("Moved e “Ship it” to In progress on the board. Start its work: it has no tasks yet, so plan them first.");
+    expect(epicWithdrawTicket(epic)).toBe("Moved e “Ship it” back to Backlog on the board before any of its tasks started. Don't start its work.");
     expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
       "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",
     );
