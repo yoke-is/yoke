@@ -572,7 +572,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   5 s) scan is only logged (`deploy scan refused`, `deploy scan failed` or `deploy scan answered without an id`); the deploy or the switch still
   answers 200.
 - Configure all four as Worker secrets, for example
-  `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
+  `CLOUDFLARE_API_TOKEN=<token> npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
 - User sites share the relay's Cloudflare account until they get an account and domain of
   their own, so the allowlist names everyone who may deploy.
