@@ -27,6 +27,7 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
+import { isPersonMention } from "../peopleMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
@@ -63,8 +64,10 @@ function choicesFor(query: string, leading: boolean): Choice[] {
     const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
     return { insert: `@${c.handle} `, name: `@${c.handle}`, detail };
   });
+  // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
+  const people = current ? personChoices(current, query) : [];
   // Guests reach the room's own agents and tasks.
-  if (guest) return [...cooks, ...tasks];
+  if (guest) return [...cooks, ...people, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -72,7 +75,19 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...cooks, ...bots, ...tasks];
+  return [...kitchens, ...cooks, ...people, ...bots, ...tasks];
+}
+
+/** The project's other people whose handle starts with `query`, each once, by the handle the
+ *  chat shows as theirs. */
+function personChoices(p: Project, query: string): Choice[] {
+  const q = query.toLowerCase();
+  const seen = new Set<string>();
+  return knownMentions(p).filter(isPersonMention).flatMap((m) => {
+    if (m.person.self || !m.handle.toLowerCase().startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+    seen.add(m.label.toLowerCase());
+    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
+  });
 }
 
 interface Built {
