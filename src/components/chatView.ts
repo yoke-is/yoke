@@ -220,7 +220,7 @@ export function chatView(p: Project): HTMLElement {
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds);
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now());
   for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
   // The place a send left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
