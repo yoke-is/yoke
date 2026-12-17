@@ -17,6 +17,7 @@ mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
 mod agent_control;
+mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
@@ -862,7 +863,7 @@ impl Threads {
         to: &Project,
         text: &str,
     ) -> Result<Event> {
-        self.send_with(bridge, thread, to, text, None, &bridge.host_author())
+        self.send_intake_with(bridge, thread, to, text, None, &bridge.host_author())
     }
 
     /// `send` from `author`, with what they selected in the window sent ahead
@@ -876,7 +877,42 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        self.send_ticket(bridge, thread, to, None, text, context, author, None, &[])
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            context,
+            author,
+            None,
+            &[],
+            false,
+        )
+    }
+
+    /// Person-to-project chat. The owner may give intake its own existing cook.
+    pub(crate) fn send_intake_with(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            context,
+            author,
+            None,
+            &[],
+            true,
+        )
     }
 
     /// Ticket `cook` in `to`'s kitchen from `author`, such as a guest in the project's room, and
@@ -902,12 +938,14 @@ impl Threads {
             author,
             None,
             &[],
+            true,
         )
     }
 
     /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
     /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
-    /// the sketches `sketches` names, the composer's own list of what it attached.
+    /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
+    /// a project with a front desk routes it there unless it names another agent.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_host(
         &self,
@@ -919,6 +957,7 @@ impl Threads {
         context: Option<&str>,
         group_id: Option<String>,
         sketches: &[String],
+        intake: bool,
     ) -> Result<Event> {
         self.send_ticket(
             bridge,
@@ -930,6 +969,7 @@ impl Threads {
             &bridge.host_author(),
             group_id,
             sketches,
+            intake,
         )
     }
 
@@ -1100,8 +1140,18 @@ impl Threads {
         author: &Author,
         group_id: Option<String>,
         sketches: &[String],
+        intake: bool,
     ) -> Result<Event> {
-        let label = if let Some(cook) = cook {
+        let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
+            bridge
+                .front_desk(to)
+                .filter(|desk| cook.is_none_or(|cook| cook == desk))
+        } else {
+            None
+        };
+        let label = if desk.is_some() {
+            desk_label(to)
+        } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
             let here = bridge.status(to)?;
             if !here
@@ -1120,24 +1170,54 @@ impl Threads {
         } else {
             to.chief.clone()
         };
+        let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let id = crate::store::new_id();
-        let mut ticket = None;
-        let unconfirmed = match bridge.send_ticket_in_thread(
-            to,
-            cook.unwrap_or("sous"),
-            text,
-            context,
-            author,
-            &id,
-            thread,
-            self,
-        ) {
+        let mut e = Event::Sent {
+            id: id.clone(),
+            at: 0,
+            text: text.to_string(),
+            to: to.id.clone(),
+            label: label.clone(),
+            cook: cook.map(str::to_string),
+            context: context.map(str::to_string),
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+            ticket: None,
+            group_id: group_id.clone(),
+        };
+        let sent = if let Some(desk) = desk.as_deref() {
+            if text.trim().is_empty() {
+                return Err(BridgeError::Invalid("empty message".into()));
+            }
+            front_desk::record_route(bridge, thread, to, desk, &id)?;
+            bridge.send_desk_prompt(
+                to,
+                desk,
+                &id,
+                &front_desk::desk_prompt(bridge, thread, to, &e),
+            )
+        } else {
+            bridge.send_ticket_in_thread(
+                to,
+                cook.unwrap_or("sous"),
+                text,
+                context,
+                author,
+                &id,
+                thread,
+                self,
+            )
+        };
+        let unconfirmed = match sent {
             Ok(sent) => {
-                ticket = sent.ticket_id();
+                if let Event::Sent { ticket, .. } = &mut e {
+                    *ticket = sent.ticket_id();
+                }
                 None
             }
-            // The words stay in the thread, so nobody is invited to send them a second time.
             Err(BridgeError::Unconfirmed(detail)) => {
                 eprintln!("yoke: message to {label} was unconfirmed: {detail}");
                 Some(Event::Posted {
@@ -1147,24 +1227,24 @@ impl Threads {
                     text: unconfirmed_note(&label),
                 })
             }
-            Err(e) => return Err(e),
+            Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
+                // The chosen desk left the swarm; nothing was queued, so the lead takes it.
+                front_desk::forget_route(bridge, &id);
+                return self.send_ticket(
+                    bridge, thread, to, None, text, context, author, group_id, sketches, false,
+                );
+            }
+            Err(e) => {
+                if desk.is_some() {
+                    front_desk::forget_route(bridge, &id);
+                }
+                return Err(e);
+            }
         };
         let at = now_ms();
-        let e = Event::Sent {
-            id,
-            at,
-            text: text.to_string(),
-            to: to.id.clone(),
-            label,
-            cook: cook.map(str::to_string),
-            context: context.map(str::to_string),
-            author: Author {
-                name: display_name(&author.name),
-                ..author.clone()
-            },
-            ticket,
-            group_id,
-        };
+        if let Event::Sent { at: sent_at, .. } = &mut e {
+            *sent_at = at;
+        }
         let confirmed = unconfirmed.is_none();
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1243,7 +1323,11 @@ impl Threads {
             return Err(BridgeError::Invalid(why.into()));
         }
         let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
-        let cook = route.as_ref().map(|r| r.cook.as_str()).or(to_cook);
+        let helper = front_desk::queued_helper(bridge, message)?;
+        let cook = helper
+            .as_deref()
+            .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
+            .or(to_cook);
         bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook)?;
         let e = Event::Cancelled {
             id: message.to_string(),
@@ -1758,10 +1842,30 @@ impl Threads {
             )),
             _ => None,
         });
+        let direct_answer = raw.iter().any(|reply| {
+            reply.is_final && !reply.text.trim_start().starts_with(front_desk::HANDOFF)
+        });
         let mut replies = Vec::new();
         let mut original = HashMap::new();
         let mut failed = None;
         for mut reply in raw {
+            if let Some(request) = reply.text.trim_start().strip_prefix(front_desk::HANDOFF) {
+                if direct_answer {
+                    continue;
+                }
+                match self.desk_handoff(bridge, &project, thread, id, request, &reply) {
+                    Ok(Some(text)) => {
+                        reply.text = format!("{}{text}", front_desk::RECEIPT);
+                        reply.is_final = false;
+                        replies.push(reply);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+                continue;
+            }
             if sent.is_some() {
                 let shown = crate::reply_review::published_text(bridge, &reply.text);
                 original.insert(
@@ -2101,6 +2205,14 @@ fn blocked(agent: &crate::bridge::AgentState) -> bool {
     agent.state == "blocked" || agent.blocked.is_some()
 }
 
+fn desk_label(project: &Project) -> String {
+    if project.chief.trim().is_empty() {
+        "Concierge".into()
+    } else {
+        project.chief.clone()
+    }
+}
+
 pub(crate) fn unconfirmed_note(label: &str) -> String {
     format!("Yoke couldn't confirm that {label} got this message. It may have arrived: check before sending it again.")
 }
@@ -2321,6 +2433,7 @@ mod tests {
                     None,
                     None,
                     std::slice::from_ref(&id),
+                    true,
                 )
                 .unwrap();
         }
@@ -2440,6 +2553,7 @@ mod tests {
                 None,
                 Some("chat-group".into()),
                 &[],
+                true,
             )
             .unwrap()
         };
@@ -2500,6 +2614,7 @@ mod tests {
                 Some("[Selected]"),
                 None,
                 &[],
+                true,
             )
             .unwrap();
         let calls = rig.calls();
@@ -2548,8 +2663,18 @@ mod tests {
         // The sous and cooks that aren't in the kitchen aren't reached this way.
         for cook in ["sous", "ghost", "bad name"] {
             assert!(
-                t.send_from_host(&rig.bridge, &p.id, &p, Some(cook), "hi", None, None, &[])
-                    .is_err(),
+                t.send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    Some(cook),
+                    "hi",
+                    None,
+                    None,
+                    &[],
+                    true
+                )
+                .is_err(),
                 "{cook}"
             );
         }
