@@ -95,6 +95,8 @@ input, select { font: inherit; color: inherit; }
 .proj .name { font-weight: 500; display: flex; align-items: baseline; min-width: 0; }
 .proj .name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proj .name .unread-badge { flex: none; }
+.proj.mentioned .name-text { color: var(--mention-text); }
+.side .mention-badge { flex: none; display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--mention); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .proj .sub { grid-column: 2; font-size: 11.5px; color: var(--faint); }
 .proj:hover { background: var(--side-hover); }
 .proj[aria-current="true"] { background: var(--side-sel); }
@@ -1105,6 +1107,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-item:hover, .inbox .inbox-item:focus-visible { background: var(--side); }
 .inbox .inbox-project { max-width: 140px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-who { max-width: 110px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox .inbox-item.mentioned .inbox-project, .inbox .inbox-item.mentioned .inbox-who { color: var(--mention-text); }
 .inbox .inbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 /* A review pill has its own column, so the times line up on rows with and without one. */
