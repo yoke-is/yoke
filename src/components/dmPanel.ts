@@ -50,7 +50,7 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
     h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
-    status ? h("div", { class: `dm-status muted${m.delivered ? "" : " pending"}` }, status, again ? " · " : null, again) : null);
+    status ? h("div", { class: "dm-status muted" }, status, again ? " · " : null, again) : null);
 }
 
 function showError(d: Drawn, e: string | null, fromRead = false) {

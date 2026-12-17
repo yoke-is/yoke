@@ -3,7 +3,6 @@
 import { call, render, state } from "./app";
 import { chat } from "./chat";
 import { sameList, type DmList, type DmThread } from "./dmLogic";
-import type { Project } from "./logic";
 import { isGuestIn } from "./role";
 import { roomMembers } from "./room";
 
@@ -40,12 +39,6 @@ export function closeDm(): void {
   render();
 }
 
-/** Every project: one never shared answers with an error, and so lists nothing. Not only the ones
- *  whose room this window has read, which may not be any yet after launch. */
-function dmProjects(): Project[] {
-  return state.projects;
-}
-
 async function readList(id: string): Promise<void> {
   try {
     const list = await call<DmList>("dm_conversations", { id });
@@ -80,7 +73,9 @@ async function readThread(): Promise<void> {
 /** Read every shared project's conversations now, and the open one; the rest of the window draws
  *  from what was last read. */
 export async function refreshDms(): Promise<void> {
-  const ids = new Set(dmProjects().map((p) => p.id));
+  // Every project, not only those whose room this window has read (none yet after launch): one
+  // never shared answers "invalid" and lists nothing.
+  const ids = new Set(state.projects.map((p) => p.id));
   for (const id of [...dmLists.keys()]) if (!ids.has(id)) dmLists.delete(id);
   await Promise.all([...ids].map(readList));
   await readThread();
