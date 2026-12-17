@@ -123,6 +123,9 @@ pub struct Config {
     /// Escape hatch for reply review; ordinary replies are reviewed by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_reply_review: bool,
+    /// Project id to the existing cook the owner picked to handle incoming chat.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub front_desks: BTreeMap<String, String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,

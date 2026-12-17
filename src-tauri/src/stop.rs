@@ -1041,6 +1041,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("blog_connect", "connect a blog"),
     ("blog_draft", "save a blog draft"),
     ("blog_undo", "delete a blog draft"),
+    (
+        "set_front_desk",
+        "Choose a front desk after resuming the swarm.",
+    ),
+    ("dm_send", "send a direct message"),
+    ("dm_resend", "send a direct message again"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
@@ -1141,6 +1147,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_list",
     "blog_disconnect",
+    // Direct messages already on this Mac.
+    "dm_conversations",
+    "dm_conversation",
+    "dm_read",
     "hands_list",
     "hands_set_done",
     "hands_seen",
@@ -1205,6 +1215,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_projects",
     "rename_project",
     "set_chief",
+    "front_desks",
     "set_remote_agent",
     "remove_project",
     "list_kitchens",
