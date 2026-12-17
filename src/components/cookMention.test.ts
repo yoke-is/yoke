@@ -95,9 +95,13 @@ describe("@ a cook", () => {
     const asCollaborator = await open();
     expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
     // An Owner isn't offered a steer either: the host's app holds every request from them for Approve.
-    Object.assign((app.state as { joined?: object }).joined!, { access: "owner" });
-    expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
-    Object.assign((app.state as { joined?: object }).joined!, { access: "collaborator" });
+    const joined = (app.state as { joined?: object }).joined!;
+    Object.assign(app.state, { joined: { ...joined, access: "owner" } });
+    try {
+      expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
+    } finally {
+      Object.assign(app.state, { joined });
+    }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
@@ -152,7 +156,7 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
-  it("lets an Owner guest steer through the host, and no other guest", async () => {
+  it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
@@ -161,8 +165,9 @@ describe("@ a cook", () => {
     Object.assign(app.state, { joined: { access: "owner" } });
     vi.resetModules();
     m = await load();
-    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
-    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
+    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
+    expect(m.chat.sendError.get("p")).toMatch(/^The host approves each request to their agents first/);
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
