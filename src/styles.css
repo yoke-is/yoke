@@ -331,6 +331,8 @@ input, select { font: inherit; color: inherit; }
 .rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
+.rail-answer.mention::before { background: var(--mention); }
+.rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
    current prompt's amber mark; it fades out on its own (duration and delay set inline). */
 .rail-back { position: absolute; right: 8px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(50%, -50%); cursor: pointer; display: grid; place-items: center; animation-name: rail-back-fade; animation-timing-function: ease-in; animation-fill-mode: forwards; }
@@ -758,7 +760,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-move-details { color: inherit; font-weight: 600; text-decoration: underline; }
 .limit-move-dismiss { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-control); }
 .limit-move-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
-.limit-bar .limit-problem { margin: 0; font-weight: 600; }
+.limit-bar .limit-problem { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 12px; }
+.limit-problem > span { min-width: 0; overflow-wrap: anywhere; }
+/* A banner's close control (src/components/bannerClose.ts): last in its row, in the banner's own colour. */
+.banner-close { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; margin-left: auto; border-radius: var(--radius-control); color: inherit; }
+.banner-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.limit-move + .banner-close, .spacer + .banner-close, .btn + .banner-close { margin-left: 0; }
 .limit-info { background: #e8f0fb; color: #1a3f73; }
 .limit-warn { background: #fff4d6; color: #5c4300; }
 .limit-danger { background: #fbedeb; color: #8a1c12; }

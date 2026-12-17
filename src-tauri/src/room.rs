@@ -51,6 +51,9 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     pub library_unicast: Option<bool>,
+    /// In the relay's hello, whether it carries direct messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// A relay `member` frame's new member, in plain beside an empty body.
@@ -478,6 +481,9 @@ pub struct SharingView {
 /// What a room needs from the app: the room project's sous and its state.
 pub trait Sous {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String>;
+    fn send_operations(&self, text: &str, author: &Author) -> Result<Event, String> {
+        self.send(text, None, author)
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -756,6 +762,10 @@ pub struct HostRoom {
     library_unicast: bool,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
+    /// The host's own member id, as the relay's hello named it: who its direct messages are from.
+    me: Option<String>,
+    /// The connected relay said it carries direct messages.
+    dm_relay: bool,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -810,6 +820,8 @@ impl HostRoom {
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
             library_budget: std::collections::HashMap::new(),
+            me: None,
+            dm_relay: false,
         })
     }
 
@@ -1004,6 +1016,8 @@ impl HostRoom {
             "hello" => {
                 self.backlog_until = f.seq;
                 self.library_unicast = f.library_unicast == Some(true);
+                self.dm_relay = f.dm == Some(true);
+                self.me = f.member.clone().filter(|m| !m.is_empty());
                 return Vec::new();
             }
             // Never stored, so nothing to persist; only a guest's is ours to read.
@@ -1084,6 +1098,9 @@ impl HostRoom {
                 Vec::new()
             }
             "yjs" => Vec::new(),
+            crate::dm::KIND if from != HOST && !from.is_empty() => {
+                self.on_dm(&from, f.body.as_deref().unwrap_or(""))
+            }
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
                 Vec::new()
@@ -1236,7 +1253,7 @@ impl HostRoom {
                 },
             )];
         }
-        match self.deliver(&m, &held, sous) {
+        match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
             Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
         }
@@ -1940,7 +1957,7 @@ impl HostRoom {
                     cook: None,
                     ..h
                 };
-                match self.deliver(&m, &ticket, sous) {
+                match self.deliver(&m, &ticket, sous, true) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => (
                         vec![self.finish(member, id, Ack::Failed { error: e.clone() })],
@@ -1988,6 +2005,115 @@ impl HostRoom {
 
     fn member(&self, id: &str) -> Option<&Member> {
         self.room.members.iter().find(|m| m.id == id)
+    }
+
+    /// An invited person the host has let in and not removed: who may have direct messages.
+    fn let_in(&self, id: &str) -> bool {
+        self.member(id)
+            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
+    }
+
+    /// This Mac's copy of the project's direct messages.
+    pub fn dms(&self) -> crate::dm::Store {
+        crate::dm::Store::new(&self.store_dir, &self.room.project)
+    }
+
+    /// The host's own member id, once the relay has said it.
+    pub fn me(&self) -> Option<&str> {
+        self.me.as_deref()
+    }
+
+    /// A direct message from the host to `to`: kept here, and the frame that carries it.
+    pub fn dm(&mut self, to: &str, text: &str) -> Result<Frame, String> {
+        use crate::dm;
+        if self.closed || self.cut_off {
+            return Err(dm::NO_RELAY.into());
+        }
+        let me = match (&self.me, self.dm_relay) {
+            (Some(me), true) => me.clone(),
+            _ => return Err(dm::NO_RELAY.into()),
+        };
+        if !self.let_in(to) {
+            return Err(dm::NOT_MEMBER.into());
+        }
+        let now = crate::chat::now_ms();
+        let m = dm::compose(&me, to, text, now)?;
+        self.dms().keep(&me, &m, now).map_err(|e| e.to_string())?;
+        Ok(dm::seal(
+            &self.key,
+            Sender::Host,
+            &self.room.room,
+            &dm::Sealed::Message(m),
+        ))
+    }
+
+    /// The host's own message `id` to `to` again, for one not delivered: the other Mac keeps it
+    /// once and answers with a receipt either way.
+    pub fn dm_again(&mut self, to: &str, id: &str) -> Result<Frame, String> {
+        use crate::dm;
+        let me = match (&self.me, self.dm_relay, self.closed || self.cut_off) {
+            (Some(me), true, false) => me.clone(),
+            _ => return Err(dm::NO_RELAY.into()),
+        };
+        if !self.let_in(to) {
+            return Err(dm::NOT_MEMBER.into());
+        }
+        let m = self
+            .dms()
+            .sent(&me, to, id)
+            .map_err(|e| e.to_string())?
+            .ok_or(dm::NO_SUCH)?;
+        Ok(dm::seal(
+            &self.key,
+            Sender::Host,
+            &self.room.room,
+            &dm::Sealed::Message(m),
+        ))
+    }
+
+    /// A direct message, or a receipt for one, from an invited person to the host.
+    fn on_dm(&mut self, from: &str, body: &str) -> Vec<Frame> {
+        use crate::dm;
+        let Some(me) = self.me.clone() else {
+            return Vec::new();
+        };
+        if !self.let_in(from) {
+            return Vec::new();
+        }
+        let store = self.dms();
+        match dm::open(&self.key, Sender::Guest, &self.room.room, from, &me, body) {
+            Ok(dm::Sealed::Message(m)) => {
+                // A Viewer only answers: their first word to the host waits for the host's.
+                let viewer = self
+                    .member(from)
+                    .is_some_and(|m| m.role == RoomRole::Viewer);
+                if viewer && !store.wrote_to(&me, from).unwrap_or(false) {
+                    eprintln!("yoke: refused a Viewer's direct message that answers nothing");
+                    return Vec::new();
+                }
+                if let Err(e) = store.keep(&me, &m, crate::chat::now_ms()) {
+                    eprintln!("yoke: keeping a direct message: {e}");
+                    return Vec::new();
+                }
+                // Also for one already kept: the sender asks again when no receipt came.
+                let receipt = dm::Sealed::Receipt {
+                    of: m.id,
+                    from: me,
+                    to: from.into(),
+                };
+                vec![dm::seal(&self.key, Sender::Host, &self.room.room, &receipt)]
+            }
+            Ok(dm::Sealed::Receipt { of, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of) {
+                    eprintln!("yoke: noting a direct message delivered: {e}");
+                }
+                Vec::new()
+            }
+            Err(e) => {
+                eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
+                Vec::new()
+            }
+        }
     }
 
     /// Take in the relay's member list: new members (not admitted) and names.
@@ -2314,7 +2440,13 @@ impl HostRoom {
 
     /// Ticket a message as its member; the `Sent` ack, or why it failed. A Send to agents
     /// goes to the window to snapshot instead, and is acked when it answers.
-    fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Option<Frame>, String> {
+    fn deliver(
+        &mut self,
+        m: &Member,
+        h: &Held,
+        sous: &dyn Sous,
+        operations: bool,
+    ) -> Result<Option<Frame>, String> {
         // Held before the host made them a Viewer.
         if m.role == RoomRole::Viewer {
             return Err(VIEWER_ONLY.into());
@@ -2336,6 +2468,7 @@ impl HostRoom {
         let author = Author::guest(&m.id, &m.name);
         let sent = match &h.cook {
             Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
+            None if operations => sous.send_operations(&h.text, &author),
             None => sous.send(&h.text, h.context.as_deref(), &author),
         };
         match sent? {
@@ -2434,7 +2567,7 @@ impl HostRoom {
             self.room
                 .held
                 .retain(|x| !(x.member == h.member && x.id == h.id));
-            match self.deliver(&m, &h, sous) {
+            match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
                     frames.push(self.finish(&m.id, &h.id, Ack::Failed { error: e.clone() }));
@@ -2946,13 +3079,16 @@ impl AppSous<'_> {
         };
         let p = self.project().map_err(report_failure)?;
         let sent = match cook {
+            Some("sous") => self
+                .threads
+                .send_with(self.bridge, &p.id, &p, text, context, author),
             Some(cook) => {
                 self.threads
                     .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
             }
             None => self
                 .threads
-                .send_with(self.bridge, &p.id, &p, text, context, author),
+                .send_intake_with(self.bridge, &p.id, &p, text, context, author),
         };
         sent.map_err(|error| match error {
             crate::bridge::BridgeError::Refused(detail) => detail,
@@ -2964,6 +3100,9 @@ impl AppSous<'_> {
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
         self.send_in_room(None, text, context, author)
+    }
+    fn send_operations(&self, text: &str, author: &Author) -> Result<Event, String> {
+        self.send_in_room(Some("sous"), text, None, author)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -3016,6 +3155,9 @@ impl Sous for AppSous<'_> {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event, String> {
+        if cook == "sous" {
+            return Err("The project lead can't be asked by name here.".into());
+        }
         self.send_in_room(Some(cook), text, context, author)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
