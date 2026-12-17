@@ -39,8 +39,9 @@ struct Review {
     submitting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retry: Option<DispatchRetry>,
-    /// The pool reviewer a held reply's check was sent to; none means the Concierge. A send
-    /// that may have queued a ticket is retried with the same ID, so it goes to the same agent.
+    /// The pool reviewer a held reply's check was sent to; none means the Concierge, as it does
+    /// for every record from before pool reviewers took these checks. A retry reuses the review
+    /// ID and may follow a ticket that was queued after all, so it goes to the same agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reviewer: Option<String>,
 }
@@ -623,8 +624,8 @@ pub(crate) fn allows(
                 if retry.next_attempt > now {
                     return Err(retry_notice(retry, now));
                 }
-                // The last send failed outright, so no ticket is queued and any agent may take it.
-                (review.id, Some(retry), None)
+                // An unreachable host may have queued the ticket before the connection dropped.
+                (review.id, Some(retry), Some(review.reviewer))
             }
             None => (store::new_id(), None, None),
         };
@@ -1441,11 +1442,33 @@ mod failure_tests {
     }
 
     #[test]
-    fn an_unconfirmed_orphan_check_is_resent_to_the_agent_that_may_already_have_it() {
-        for (first, resent, delivery) in [
-            (Some("busy"), "busy", "Write the JSON to the reply file"),
-            (None, "sous", "Return text only."),
-            (Some("gone"), "free", "Write the JSON to the reply file"),
+    fn a_retried_orphan_check_is_resent_to_the_agent_that_may_already_have_it() {
+        for (first, failed, resent, delivery) in [
+            (
+                Some("busy"),
+                false,
+                "busy",
+                "Write the JSON to the reply file",
+            ),
+            (
+                Some("busy"),
+                true,
+                "busy",
+                "Write the JSON to the reply file",
+            ),
+            (None, false, "sous", "Return text only."),
+            (
+                Some("gone"),
+                false,
+                "free",
+                "Write the JSON to the reply file",
+            ),
+            (
+                Some("gone"),
+                true,
+                "free",
+                "Write the JSON to the reply file",
+            ),
         ] {
             let rig = Rig::with_status(
                 r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","queued":0},{"name":"busy","role":"reviewer","state":"busy","queued":1},{"name":"free","role":"reviewer","state":"idle","queued":0}]}"#,
@@ -1466,8 +1489,13 @@ mod failure_tests {
                 retried: false,
                 project: project.id.clone(),
                 swept: false,
-                submitting: true,
-                retry: None,
+                // A failed send is retried once due; an unconfirmed one after its grace period.
+                submitting: !failed,
+                retry: failed.then_some(DispatchRetry {
+                    failed_since: crate::chat::now_ms(),
+                    next_attempt: 0,
+                    reported: false,
+                }),
                 reviewer: first.map(str::to_owned),
             };
             store::write_json(&review_path(&rig.bridge, &hash), &unconfirmed).unwrap();
@@ -1478,8 +1506,8 @@ mod failure_tests {
                 .into_iter()
                 .filter(|call| call[0] == "ticket")
                 .collect();
-            assert_eq!(tickets.len(), 1, "{first:?}");
-            assert_eq!(tickets[0][4], resent, "{first:?}");
+            assert_eq!(tickets.len(), 1, "{first:?} failed={failed}");
+            assert_eq!(tickets[0][4], resent, "{first:?} failed={failed}");
             assert!(tickets[0].join(" ").contains(delivery), "{first:?}");
             let (_, review, _) = record(&rig, &project, source, text);
             assert_eq!(review.id, first_id);
