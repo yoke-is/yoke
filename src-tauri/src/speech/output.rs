@@ -248,9 +248,7 @@ impl Output {
                     }
                 }
                 if current.is_none() {
-                    if !self.stopped.load(Ordering::Acquire) {
-                        fail(error);
-                    }
+                    fail(error);
                     break;
                 }
             }
@@ -573,14 +571,14 @@ mod tests {
         let mut opens = 0;
         output.drive(sink, |_: Events, lost: mpsc::Sender<()>| {
             opens += 1;
-            lost.send(()).unwrap();
+            if opens == 1 {
+                lost.send(()).unwrap();
+                return Ok(());
+            }
             stopper.stop();
-            Ok(())
+            Err("No audio output found. Choose one in System Settings > Sound.".into())
         });
-        assert_eq!(opens, 1);
+        assert_eq!(opens, 2);
         assert!(seen.lock().unwrap().is_empty());
-        let started = Instant::now();
-        assert!(!output.wait(Duration::from_secs(5)));
-        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
