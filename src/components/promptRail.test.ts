@@ -338,6 +338,16 @@ describe("the rail", () => {
       expect(opened).toEqual([]);
     });
 
+    it("ends a press released off the rail, so a later hover doesn't scrub", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(0);
+      expect(opened).toEqual([]);
+    });
+
     it("opens on a press that stays put, without also jumping the thread", () => {
       const { opened, tick } = setup();
       const t = tick();
