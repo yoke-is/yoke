@@ -489,6 +489,9 @@ input, select { font: inherit; color: inherit; }
    typed words and must not change their width (no padding, no weight), so it is a tint that the
    shadow widens by 2px each side. */
 .mention, .vc-ghost-draft .vc-mark { border-radius: 4px; background: rgb(21 20 15 / 0.07); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.07); }
+/* A person's mention carries their face, so it reads as a person and not an agent. */
+.person-mention { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
+.person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }

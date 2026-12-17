@@ -21,6 +21,8 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
+import { peopleMentions } from "../people";
+import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
@@ -47,7 +49,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine } from "../attention";
+import { firstLine, mentionHandlesFrom } from "../attention";
 import { promptCards } from "./promptCard";
 import { waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -146,9 +148,18 @@ export function showAnswerInChat(item: InboxItem) {
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
-  if (by === "guest") return [...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))];
+  const withPeople = (known: Mentionable[]) => [...known, ...peopleMentions(p, known.map((k) => k.handle))];
+  if (by === "guest") return withPeople([...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
-  return [...recipientMentions(p, joined ? [p] : ownProjects(), projectCooks), ...Object.keys(joined ? {} : chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+  return withPeople([...recipientMentions(p, joined ? [p] : ownProjects(), projectCooks), ...Object.keys(joined ? {} : chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }]);
+}
+
+// The viewer's own handles, as the chat marks them: none where an agent has the name.
+mentionHandlesFrom((p) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle));
+
+/** A mention of one of the project's people: their face and the @name they were mentioned by. */
+function personMentionPill(m: PersonMention, written: string): HTMLElement {
+  return h("span", { class: "mention person-mention", title: m.label }, memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null), written);
 }
 
 type TurnGroup = [Turn, ...Turn[]];
@@ -684,7 +695,11 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
     const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
       if (!part) return [];
-      if (i % 2) return [h("span", { class: "mention" }, handles[Number(part)])];
+      if (i % 2) {
+        const written = handles[Number(part)];
+        const person = roster.filter(isPersonMention).find((k) => k.handle.toLowerCase() === written.slice(1).toLowerCase());
+        return [person ? personMentionPill(person, written) : h("span", { class: "mention" }, written)];
+      }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));
     // The host's own window, for a file the host attached: a guest can name any path.
