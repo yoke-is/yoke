@@ -1,11 +1,36 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
-import { createVoiceComposer } from "./composer";
+import { createVoiceComposer as makeComposer } from "./composer";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
+import { setRepliesMuted } from "../speech/playback";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// A composer runs a ticker until it is destroyed. One a test leaves running fires after the test
+// environment is gone and renders into a missing document, which fails the whole run, so every
+// composer made here is destroyed after its test.
+const alive = new Set<ReturnType<typeof makeComposer>>();
+const createVoiceComposer: typeof makeComposer = (...args) => {
+  const vc = makeComposer(...args);
+  const destroy = vc.destroy.bind(vc);
+  vc.destroy = () => {
+    alive.delete(vc);
+    destroy();
+  };
+  alive.add(vc);
+  return vc;
+};
+function destroyAlive() {
+  try {
+    for (const vc of [...alive]) vc.destroy();
+  } finally {
+    // The reply-audio mute is shared by every composer; each test starts unmuted.
+    setRepliesMuted(false);
+  }
+}
+afterEach(destroyAlive);
 
 /** The event shape of yoke-07q: about seven seconds of unbroken speech, so the VAD closes no
  *  segment, then a pause. Interim decodes arrive every ~0.9 s while the speaker talks. */
@@ -624,10 +649,12 @@ it("updates the Speak source when an initialized composer attaches or detaches",
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
     prepare: async () => {}, start: async () => "Microphone", stop: async () => "", openSettings: async () => {}, onEvent: async () => () => {},
   } });
-  await vc.controller.init(); vc.controller.setBackground(false);
-  document.body.append(vc.el); await flush(); expect(seen.at(-1)).toBe(true);
-  vc.el.remove(); await flush(); expect(seen.at(-1)).toBe(false);
-  vc.destroy(); un();
+  // Made from a fresh module, so the file's cleanup can't see it: it is destroyed here whatever happens.
+  try {
+    await vc.controller.init(); vc.controller.setBackground(false);
+    document.body.append(vc.el); await flush(); expect(seen.at(-1)).toBe(true);
+    vc.el.remove(); await flush(); expect(seen.at(-1)).toBe(false);
+  } finally { vc.destroy(); un(); }
 });
 
 describe("reply audio mute", () => {
@@ -651,4 +678,15 @@ describe("reply audio mute", () => {
     const { vc } = await mount("speak");
     expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title).toBe(SPEAK_TIP);
   });
+});
+
+it("the cleanup after each test destroys a composer the test left running", async () => {
+  const { vc } = await mount("speak");
+  vc.controller.setBackground(false);
+  expect(vc.controller.canStartAutomaticReply()).toBe(true);
+  destroyAlive();
+  expect(alive.size).toBe(0);
+  expect(vc.el.isConnected).toBe(false);
+  // Destroyed, it can't start a reply, so a late tick has nothing to render.
+  expect(vc.controller.canStartAutomaticReply()).toBe(false);
 });
