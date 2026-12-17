@@ -14,10 +14,12 @@ keep_vars = true
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Clerk (D16). Public config, set per environment once DROdio's Clerk app exists:
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
-#   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS).
+#   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS),
+#   CLERK_MAC_AUDIENCE (optional: the Mac app's own OAuth client id, with Clerk's consent screen off;
+#   the Mac's releases use it once the YOKE_CLERK_MAC_CLIENT_ID repository variable names it).
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
 # While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
-#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY), with its secret key in
+#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 #   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
 # Until they are set, every sign-in is refused.
