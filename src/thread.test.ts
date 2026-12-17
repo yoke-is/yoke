@@ -182,6 +182,57 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+  describe("reviewer edits", () => {
+    const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "status?", to: "Y", label: "AD" };
+    const reply = (file: string, at: number, text: string, is_final = true): ChatEvent => ({ type: "reply", id: "A", at, file, seq: null, is_final, text });
+
+    it("shows a follow-up edit in place of the reply it reviewed, keeping the note and the original", () => {
+      const [t] = turns([
+        sent,
+        reply("A.md", 5, "_Shown before review._\n\nTests pass; merged."),
+        reply("review-abc.md", 9, "<!-- yoke:quiet -->\n_Reviewer edit: the merge hasn't happened yet_\n\nTests pass; queued to merge."),
+      ]);
+      expect(t.replies).toHaveLength(1);
+      expect(t.replies[0]).toMatchObject({
+        at: 5,
+        text: "<!-- yoke:quiet -->\nTests pass; queued to merge.",
+        review: { note: "the merge hasn't happened yet", original: "Tests pass; merged." },
+      });
+    });
+
+    it("pairs each edit with the latest unreviewed reply of its kind before it", () => {
+      const [t] = turns([
+        sent,
+        reply("A.1.md", 2, "_Shown before review._\n\nStarting.", false),
+        reply("A.md", 5, "_Shown before review._\n\nDone."),
+        reply("review-x.md", 9, "_Reviewer edit: not done_\n\nStill running."),
+      ]);
+      expect(t.replies.map((r) => [r.text, r.review?.original])).toEqual([["_Shown before review._\n\nStarting.", undefined], ["Still running.", "Done."]]);
+    });
+
+    it("leaves an edit with nothing to replace as its own reply", () => {
+      const [t] = turns([sent, reply("A.md", 5, "Done."), reply("review-x.md", 9, "_Reviewer edit: wrong_\n\nNot done.")]);
+      expect(t.replies.map((r) => r.text)).toEqual(["Done.", "_Reviewer edit: wrong_\n\nNot done."]);
+    });
+
+    it("reads an edit published with its original", () => {
+      const [t] = turns([sent, reply("A.md", 5, "<!-- yoke:urgent -->\nNot merged yet.\n\n_Reviewer edit: overstated_\n\n**Original reply**\n\nMerged.\n\n_Your checklist couldn't be updated._")]);
+      expect(t.replies[0]).toMatchObject({
+        text: "<!-- yoke:urgent -->\nNot merged yet.\n\n_Your checklist couldn't be updated._",
+        review: { note: "overstated", original: "Merged." },
+      });
+    });
+
+    it("folds an edit of a posted message into that message", () => {
+      const out = turns([
+        { type: "posted", id: "P1", at: 3, file: "p.md", text: "_Shown before review._\n\nDeployed." },
+        { type: "posted", id: "review0123456789abcdefghij", at: 8, file: "review-h.md", text: "_Reviewer edit: preview only_\n\nDeployed a preview.\n\nReply check for msg-P1." },
+      ]);
+      expect(out).toHaveLength(1);
+      expect(out[0].replies[0]).toMatchObject({ text: "Deployed a preview.", review: { note: "preview only", original: "Deployed." } });
+    });
+  });
+
   it("keys each reply uniquely within its turn, and keeps a reply's key when a late note sorts in ahead of it", () => {
     const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "hi", to: "Y", label: "AD" };
     const final: ChatEvent = { type: "reply", id: "A", at: 5, file: "A.md", seq: null, is_final: true, text: "done" };
