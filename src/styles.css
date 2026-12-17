@@ -87,7 +87,10 @@ input, select { font: inherit; color: inherit; }
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
 .side .lockup { width: 92px; margin: 4px 10px 14px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
-.side-tools { display: flex; align-items: center; gap: 2px; }
+.side-top .lockup { min-width: 0; }
+.side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
+/* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks. */
+@container side (max-width: 219px) { .side .command-launch kbd { display: none; } }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
 .proj .rail-dot { display: none; }

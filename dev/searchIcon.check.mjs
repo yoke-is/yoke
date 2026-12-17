@@ -20,7 +20,10 @@ try {
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/${tag}-1-sidebar.png` });
   await side.screenshot({ path: `${out}/${tag}-2-sidebar-only.png` });
-  if (tag === 'before') process.exit(0);
+  if (tag !== 'before') await checks(page, side, errors);
+} finally { await browser.close(); }
+
+async function checks(page, side, errors) {
   const search = side.locator('.side-top').getByRole('button', { name: 'Search' });
   assert.equal(await search.count(), 1, 'Search sits in the top bar');
   assert.equal(await search.locator('kbd').textContent(), '⌘K');
@@ -40,6 +43,23 @@ try {
   await side.screenshot({ path: `${out}/${tag}-4-folded.png` });
   await side.locator('.side-top').getByRole('button', { name: 'Search' }).click();
   await palette.waitFor();
+  await page.keyboard.press('Escape');
+  await side.locator('.side-toggle').click();
+  await page.locator('nav.side:not(.collapsed)').waitFor();
+  // At the narrowest sidebar the top bar still fits: the hint goes, the logo gives way, nothing spills.
+  for (const width of [232, 180, 160]) {
+    await page.evaluate((w) => document.documentElement.style.setProperty('--side-w', `${w}px`), width);
+    await page.waitForTimeout(200);
+    const fit = await side.locator('.side-top').evaluate((top) => {
+      const box = top.getBoundingClientRect();
+      return [...top.querySelectorAll('.lockup, .command-launch, .side-toggle')].every((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.left >= box.left - 0.5 && r.right <= box.right + 0.5;
+      });
+    });
+    assert.ok(fit, `the top bar fits a ${width}px sidebar`);
+    await side.locator('.side-top').screenshot({ path: `${out}/after-5-top-${width}.png` });
+  }
   assert.deepEqual(errors, []);
   console.log('ok search icon');
-} finally { await browser.close(); }
+}
