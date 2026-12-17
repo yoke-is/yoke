@@ -15,11 +15,13 @@ const FORBIDDEN = readFileSync(`${ROOT}scripts/ci/forbidden-names.txt`, "utf8")
 
 function git(args: string[]): string[] {
   try {
-    return execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
+    return execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
   } catch (e) {
-    // git grep exits 1 when nothing matches.
-    if ((e as { status?: number }).status === 1) return [];
-    throw e;
+    // git grep exits 1 when nothing matches. Any other failure is rethrown without git's own
+    // message, which repeats the command line and so the name it searched for.
+    const status = (e as { status?: number }).status;
+    if (status === 1) return [];
+    throw new Error(`git ${args[0]} failed (status ${status ?? "unknown"})`);
   }
 }
 
@@ -37,10 +39,11 @@ describe("public test data", () => {
   });
 
   // Titles and failure messages go into public CI logs, so they name the list entry by index and
-  // mask the name in any path they list.
+  // mask the name in any path they list. The title check guards against going back to "%s".
   it.each(FORBIDDEN)("never names forbidden name #%#", (word) => {
     expect(expect.getState().currentTestName?.toLowerCase().includes(word)).toBe(false);
-    const masked = mentions(word).map((f) => f.replace(new RegExp(word, "gi"), "<name>"));
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const masked = mentions(word).map((f) => f.replace(new RegExp(escaped, "gi"), "<name>"));
     expect(masked).toEqual([]);
   });
 });
