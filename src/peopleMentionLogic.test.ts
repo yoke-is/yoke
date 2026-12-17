@@ -86,6 +86,16 @@ describe("mentionsAny", () => {
     expect(mentionsAny("Ask @Łukasz-Nowak.", ["Łukasz", "Łukasz-Nowak"])).toBe(true);
     expect(mentionsAny("@Lukasz, look", ["Łukasz"])).toBe(true);
     expect(mentionsAny("@Zoë!", ["Zoe"])).toBe(true);
+    expect(mentionsAny("hi @田中-さくら, look", ["田中-さくら"])).toBe(true);
+    expect(mentionsAny("@李-Lei", ["李-Lei"])).toBe(true);
+  });
+
+  it("reaches every person by their whole name when their names mix scripts", () => {
+    const people = [{ name: "田中 さくら" }, { name: "田中 ゆき" }, { name: "李 Lei" }, { name: "あい子" }];
+    for (const m of personMentions("p", people, [])) {
+      expect(mentionsAny(`ping @${m.handle} please`, [m.handle]), m.handle).toBe(true);
+    }
+    expect(handles(people).map(([h]) => h)).toEqual(["田中-さくら", "田中-ゆき", "李-Lei", "あい", "あい-子"]);
   });
 
   it("finds a handle written outside code, in any case", () => {
