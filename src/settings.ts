@@ -18,6 +18,7 @@ import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
+import { blogSettingsSection } from "./blogSettings";
 import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
@@ -238,6 +239,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
+  const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
@@ -609,6 +611,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       knightwatch,
       onePassword,
+      blogs,
       orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),

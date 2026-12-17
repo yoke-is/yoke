@@ -1038,6 +1038,9 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("blog_connect", "connect a blog"),
+    ("blog_draft", "save a blog draft"),
+    ("blog_undo", "delete a blog draft"),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1141,6 +1144,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Blogs: reading the list and forgetting one stay on this Mac.
+    "blog_list",
+    "blog_disconnect",
     // Direct messages already on this Mac.
     "dm_conversations",
     "dm_conversation",
