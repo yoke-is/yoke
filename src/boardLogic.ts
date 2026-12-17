@@ -635,6 +635,6 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
   ];
-  const time = (e: AuditEntry) => e.at || Infinity;
-  return [...(created ? [created] : []), ...entries.sort((a, b) => time(a) - time(b) || 0)];
+  const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
+  return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
 }

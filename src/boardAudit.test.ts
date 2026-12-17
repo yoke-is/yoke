@@ -54,8 +54,8 @@ describe("a task's comments and audit log", () => {
   });
 
   it("keeps a note whose time is unknown at the end, not before the dated ones", () => {
-    const log = auditLog([{ author: "finch", text: "Undated.", created_at: null }, c("iris", "Dated.")], []);
-    expect(log.map((e) => e.text)).toEqual(["Dated.", "Undated."]);
+    const log = auditLog([{ author: "finch", text: "Undated.", created_at: null }, c("iris", "Dated."), { author: "finch", text: "Also undated.", created_at: "" }], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" }]);
+    expect(log.map((e) => e.text)).toEqual(["Made Ana Accountable", "Dated.", "Undated.", "Also undated."]);
   });
 
   it("says when the Accountable person only changed their name, not that another took over", () => {
