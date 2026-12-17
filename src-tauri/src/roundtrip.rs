@@ -19,8 +19,11 @@ const HOST: &str = "isolated-roundtrip";
 const MARKER: &str = "<!-- yoke:agent-chat -->";
 
 /// Run the three exchanges, saying each step to `say`. `Err` names the step that failed. The
-/// throwaway folder is removed afterwards unless `keep` is set.
-pub fn isolated(keep: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+/// throwaway folder is removed afterwards unless `keep` is set. With `own_process`, this process's
+/// own HOME is pointed at the throwaway folder too, so code that runs here rather than through the
+/// stand-in `ssh` can't reach the real `~/.yoke` either; only a process with no other threads may
+/// set it.
+pub fn isolated(keep: bool, own_process: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let dir = tempfile::Builder::new()
         .prefix("yoke-roundtrip.")
         .tempdir()
@@ -30,17 +33,21 @@ pub fn isolated(keep: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("reading the throwaway home: {e}"))?;
     say(&format!("throwaway home: {}", home.display()));
-    let result = run(&home, say);
-    if keep || result.is_err() {
+    let real = crate::store::home();
+    if own_process {
+        std::env::set_var("HOME", &home);
+    }
+    let result = run(&home, &real, say);
+    if keep {
         say(&format!("kept {} for a look", home.display()));
         let _ = dir.keep();
     }
     result
 }
 
-fn run(home: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn run(home: &Path, real: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let bridge = stand_in(home)?;
-    guard(home)?;
+    guard(home, real)?;
     say("guard: the scripts' HOME is the throwaway folder");
     let store = bridge.store();
     let add = |name: &str, kitchen: &str, chief: &str| -> Result<Project, String> {
@@ -82,13 +89,14 @@ fn run(home: &Path, say: &mut dyn FnMut(&str)) -> Result<(), String> {
         ));
     }
     answer(home, id, "Ticket reply from the stand-in AP.")?;
-    expect_text(
+    expect_reply(
         &threads,
         &bridge,
         &target.id,
+        id,
         "Ticket reply from the stand-in AP.",
-        "ticket",
-    )?;
+    )
+    .map_err(|e| format!("ticket: {e}"))?;
     say("ok: a ticket to the Concierge, and its reply in the thread");
 
     // 2. An agent's outbox request tickets the agent it names, whose answer comes back to it.
@@ -184,7 +192,10 @@ esac
         "ssh",
         format!(
             r#"#!/bin/sh
-while [ "$1" != "--" ]; do shift; done
+while [ "$1" != "--" ]; do
+  [ $# -gt 0 ] || {{ echo "stand-in ssh: no -- before the host" >&2; exit 255; }}
+  shift
+done
 shift 2
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
@@ -218,18 +229,18 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
     ))
 }
 
-/// Refuse to run unless a script sent through the stand-in `ssh` sees `home` as its HOME.
-fn guard(home: &Path) -> Result<(), String> {
+/// Refuse to run unless a script sent through the stand-in `ssh` sees `home` as its HOME, inside
+/// the temp folder and not `real`, the home this process started with.
+fn guard(home: &Path, real: &Path) -> Result<(), String> {
+    let temp = std::env::temp_dir()
+        .canonicalize()
+        .map_err(|e| format!("guard: reading the temp folder: {e}"))?;
     let out = Command::new(home.join("ssh"))
         .args(["--", HOST, "printf %s \"$HOME\""])
         .output()
         .map_err(|e| format!("guard: running the stand-in ssh: {e}"))?;
     let seen = PathBuf::from(String::from_utf8_lossy(&out.stdout).into_owned());
-    let real = crate::store::home();
-    if seen != home
-        || seen == real
-        || !seen.starts_with(std::env::temp_dir().canonicalize().unwrap_or_default())
-    {
+    if seen != home || seen == real || !seen.starts_with(&temp) {
         return Err(format!(
             "guard: the scripts' HOME is {}, not the throwaway {}; refusing to run",
             seen.display(),
@@ -327,23 +338,24 @@ fn expect_answer(
         .ok_or_else(|| format!("{from}'s answer didn't come back: {events:?}"))
 }
 
-/// Poll `thread` and check a line of it reads `text`.
-fn expect_text(
+/// Poll `thread` and check the final reply to message `id` reads `text`.
+fn expect_reply(
     t: &Threads,
     b: &KitchenBridge,
     thread: &str,
+    id: &str,
     text: &str,
-    step: &str,
 ) -> Result<(), String> {
-    t.poll(b, thread)
-        .map_err(|e| format!("{step}: polling failed: {e}"))?;
     let events = t
-        .load(thread)
-        .map_err(|e| format!("{step}: reading the thread: {e}"))?;
-    let all = serde_json::to_string(&events).unwrap_or_default();
-    all.contains(text)
+        .poll(b, thread)
+        .map_err(|e| format!("polling failed: {e}"))?
+        .events;
+    let found = events.iter().any(|e| {
+        matches!(e, Event::Reply { id: to, text: x, is_final: true, .. } if to == id && x == text)
+    });
+    found
         .then_some(())
-        .ok_or_else(|| format!("{step}: the reply didn't reach the thread: {all}"))
+        .ok_or_else(|| format!("the reply to {id} didn't reach the thread: {events:?}"))
 }
 
 #[cfg(test)]
@@ -351,7 +363,7 @@ mod tests {
     #[test]
     fn the_isolated_round_trip_passes_all_three_exchanges() {
         let mut said = Vec::new();
-        super::isolated(false, &mut |s| said.push(s.to_string()))
+        super::isolated(false, false, &mut |s| said.push(s.to_string()))
             .unwrap_or_else(|e| panic!("{e}\n{said:#?}"));
         assert_eq!(
             said.iter().filter(|s| s.starts_with("ok: ")).count(),
@@ -370,14 +382,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         super::stand_in(&home).unwrap();
-        super::guard(&home).unwrap();
+        let real = crate::store::home();
+        super::guard(&home, &real).unwrap();
         // An ssh that keeps the caller's HOME, as a real one to this Mac would.
         std::fs::write(
             home.join("ssh"),
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec /bin/sh -c \"$1\"\n",
         )
         .unwrap();
-        let refused = super::guard(&home).unwrap_err();
+        let refused = super::guard(&home, &real).unwrap_err();
         assert!(refused.contains("refusing to run"), "{refused}");
     }
 }
