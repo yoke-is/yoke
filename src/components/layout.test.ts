@@ -224,6 +224,18 @@ describe("resizing and drag-to-chat", () => {
 });
 
 describe("sidebar", () => {
+  it("keeps People open on the project picked, as Library and Memory stay open", async () => {
+    const { sidebar } = await import("./sidebar");
+    app.state.mode = { kind: "people" };
+    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    expect(app.select).toHaveBeenCalledWith("p");
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+    app.state.mode = { kind: "view" };
+    vi.mocked(app.setMode).mockClear();
+    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    expect(app.setMode).not.toHaveBeenCalled();
+  });
+
   it("has a boxed + beside Projects instead of Add project at the bottom, and Lucide icons", async () => {
     const el = (await import("./sidebar")).sidebar();
     expect(withText(el, "Add project")).toBeUndefined();

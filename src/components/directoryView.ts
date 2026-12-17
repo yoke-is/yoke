@@ -11,25 +11,28 @@ import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent } from "./directoryOpen";
-import { isGuestIn, ownProjects } from "../role";
+import { isGuestIn } from "../role";
 import type { Project } from "../logic";
 
-/** Each project's room members, read when the directory opens; a project without a room has none. */
+/** Each project's room members, read when the directory opens on it; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
 let hostName: string | null = null;
+/** The project whose room was read last, so picking another reads that one's. */
+let readFor: string | null = null;
 let reading = false;
 
 async function readPeople() {
   if (reading) return;
   reading = true;
-  const projects = ownProjects();
+  const shown = shownProject();
+  readFor = shown?.id ?? null;
   try {
-    const [host, ...rooms] = await Promise.all([
+    const [host, room] = await Promise.all([
       call<string>("host_name").catch(() => ""),
-      ...projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
+      shown ? call<{ members?: DirMember[] } | null>("room_view", { id: shown.id }).catch(() => null) : null,
     ]);
     hostName = typeof host === "string" ? host : "";
-    projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
+    if (shown) members.set(shown.id, Array.isArray(room?.members) ? room.members : []);
   } finally {
     reading = false;
   }
@@ -98,18 +101,20 @@ function personCard(p: Person): HTMLElement {
 /** Who to ask in the selected project and what they can do: each person, their role there, and
  *  their agents in it under them. */
 export function directoryView(): HTMLElement {
-  if (hostName === null) void readPeople();
+  if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
   const p = selectedProject();
-  if (p && isGuestIn(p.id))
-    return h("main", { class: "form-view directory" }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
+  if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
+  if (isGuestIn(p.id))
+    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
   return h(
     "main",
-    { class: "form-view directory", "aria-label": p ? `People in ${p.name}` : "People" },
+    { class: "form-view directory", "aria-label": `People in ${p.name}` },
     ...currentDirectory().map(personCard),
   );
 }
 
-/** Read the rooms again next time the directory opens: someone may have joined. */
+/** Read the room again next time the directory opens: someone may have joined. */
 export function leaveDirectory() {
   hostName = null;
+  readFor = null;
 }
