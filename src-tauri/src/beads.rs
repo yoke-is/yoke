@@ -365,6 +365,19 @@ struct CommentTimes {
     tasks: std::collections::BTreeMap<String, (u64, Option<String>)>,
 }
 
+impl CommentTimes {
+    /// Take in times just read, keeping for each task the one read at the higher comment count:
+    /// a call that listed the tasks earlier can finish after one that listed them later.
+    fn merge(&mut self, read: Vec<(String, (u64, Option<String>))>) {
+        for (id, (count, at)) in read {
+            let held = self.tasks.get(&id).map(|(seen, _)| *seen);
+            if held.is_none_or(|seen| seen < count) {
+                self.tasks.insert(id, (count, at));
+            }
+        }
+    }
+}
+
 /// Each project's comment times since launch, by project id.
 static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, CommentTimes>>> =
     std::sync::Mutex::new(None);
@@ -465,10 +478,11 @@ pub fn last_comments(
     let map = known.get_or_insert_default();
     let mut times = map.remove(&project.id).filter(here).unwrap_or(held);
     let changed = forget(&mut times) | !read.is_empty();
-    times.tasks.extend(read);
+    times.merge(read);
     if changed {
         if let Some(path) = &file {
-            // Unsaved, the times still hold until Yoke quits.
+            // Written under the lock, so one project's saves land in the order they were made;
+            // the file is a few KB. Unsaved, the times still hold until Yoke quits.
             let _ = crate::store::write_json(path, &times);
         }
     }
@@ -1161,6 +1175,30 @@ mod tests {
         moved_project.id = p.id.clone();
         last_comments(&rig.bridge, &moved_project, &ids).unwrap();
         assert_eq!(reads(), 122);
+    }
+
+    #[test]
+    fn comment_times_keep_the_read_at_the_higher_count() {
+        let at = |t: &str| Some(format!("2026-12-17T{t}:00Z"));
+        let mut times = CommentTimes::default();
+        times.merge(vec![
+            ("a".into(), (3, at("12:00"))),
+            ("b".into(), (1, at("09:00"))),
+        ]);
+        // A call that listed earlier finishes later: its older read of `a` doesn't win.
+        times.merge(vec![
+            ("a".into(), (2, at("10:00"))),
+            ("c".into(), (1, at("08:00"))),
+        ]);
+        assert_eq!(times.tasks["a"], (3, at("12:00")));
+        assert_eq!(
+            times.tasks["b"],
+            (1, at("09:00")),
+            "each call's tasks are kept"
+        );
+        assert_eq!(times.tasks["c"], (1, at("08:00")));
+        times.merge(vec![("b".into(), (2, at("11:00")))]);
+        assert_eq!(times.tasks["b"], (2, at("11:00")));
     }
 
     #[test]
