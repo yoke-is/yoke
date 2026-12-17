@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -447,5 +447,21 @@ describe("inYokeWords", () => {
 
   it("applies to the live view's last report", () => {
     expect(liveHeader({ busy: false, ticket: null, seconds: null, lastReport: "Cook clocked out" })).toBe("Waiting for work · last did agent stopped");
+  });
+});
+
+describe("rowTask", () => {
+  const panelIds = new Set(["yoke-7k2.4"]);
+  it("keeps the agent's own project's task first", () => {
+    expect(rowTask("site-1", "yoke-7k2.4: Detect", "site", "yoke", panelIds)).toEqual({ bead: "site-1", project: "site" });
+  });
+  it("finds another Mac's agent's ticket id among the panel's tasks", () => {
+    expect(rowTask(null, "yoke-7k2.4: Detect when speech starts", "imac", "yoke", panelIds)).toEqual({ bead: "yoke-7k2.4", project: "yoke" });
+  });
+  it("finds nothing for an unknown id, no ticket, the panel's own row, or no panel", () => {
+    expect(rowTask(null, "yoke-9zz: Other", "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
   });
 });
