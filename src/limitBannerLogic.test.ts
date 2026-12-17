@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -304,9 +304,35 @@ describe("movedLine", () => {
   });
 });
 
+describe("handoffLines", () => {
+  const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+  const names = { given: (p: { cook: string }) => (p.cook === "ada-cook" ? "Ada" : null), project: (id: string) => (id === "p" ? "Yoke" : "Site") };
+
+  it("says which agents each handover is about, by a name the person gave or their project, never the kitchen name", () => {
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "eng" }], names)).toEqual([`An agent in Yoke: ${detail}`]);
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], names)).toEqual([`Ada: ${detail}`]);
+  });
+
+  it("keeps two agents' identical handover problems as one line that counts them", () => {
+    const lines = handoffLines([
+      { at: NOW, detail, project: "p", cook: "eng" },
+      { at: NOW, detail, project: "p", cook: "qa" },
+      { at: NOW, detail, project: "q", cook: "web" },
+      { at: NOW, detail, project: "p", cook: "ada-cook" },
+    ], names);
+    expect(lines).toEqual([`Ada, 2 agents in Yoke, an agent in Site: ${detail}`]);
+    expect(lines.join(" ")).not.toMatch(/\b(eng|qa|web|ada-cook)\b/);
+  });
+
+  it("keeps a name the person gave exactly as they wrote it", () => {
+    const lower = { ...names, given: (p: { cook: string }) => (p.cook === "ada-cook" ? "iPad-bot" : null) };
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], lower)).toEqual([`iPad-bot: ${detail}`]);
+  });
+});
+
 describe("moveProblem", () => {
   it("keeps the core's plain words and the stop's refusal, and never shows raw output", () => {
-    expect(moveProblem({ kind: "failed", message: "command failed: Yoke couldn't move the agent: eng isn't your agent." })).toBe("Yoke couldn't move the agent: eng isn't your agent.");
+    expect(moveProblem({ kind: "failed", message: "command failed: Yoke couldn't move the agent: the agent isn't yours." })).toBe("Yoke couldn't move the agent: the agent isn't yours.");
     expect(moveProblem({ kind: "stopped", message: "Everything is stopped. Resume to move agents." })).toBe("Everything is stopped. Resume to move agents.");
     expect(moveProblem({ kind: "failed", message: "command failed: ssh: connect refused" })).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
     expect(moveProblem(new Error("boom"))).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
