@@ -51,7 +51,7 @@ describe("the project's Accountable person in its details", () => {
     expect(row.textContent).not.toContain("by default");
     [...row.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
     await settle();
-    expect(call).toHaveBeenLastCalledWith("project_accountable_set", { id: "p", name: "Dan", member: null, version: 1 });
+    expect(call).toHaveBeenLastCalledWith("project_accountable_set", { id: "p", name: "", member: null, version: 1 });
     row = projectAccountableHost(p);
     expect(row.querySelector("select")!.value).toBe("name:dan");
     expect([...row.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(false);
@@ -101,5 +101,27 @@ describe("before the swarm is ready", () => {
     expect(projectAccountableHost(p).textContent).toBe("…");
     await settle();
     expect(projectAccountableHost(p).querySelector("select")).not.toBeNull();
+  });
+});
+
+describe("a read that answers after a change", () => {
+  it("never puts back who it was before the change", async () => {
+    forgetProjectAccountable();
+    now = { name: "Dan", chosen: false };
+    version = 0;
+    projectAccountableHost(p);
+    await settle();
+    let answerRead: (v: unknown) => void = () => {};
+    // The next read is held until after the change is answered; it saw the project before it.
+    call.mockImplementationOnce(() => new Promise((r) => { answerRead = r; }));
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const select = projectAccountableHost(p).querySelector("select")!;
+    select.value = "id:m1";
+    select.dispatchEvent(new Event("change"));
+    await settle();
+    answerRead({ now: { name: "Dan", chosen: false }, choices, version: 0 });
+    await settle();
+    vi.restoreAllMocks();
+    expect(projectAccountableHost(p).querySelector("select")!.value).toBe("id:m1");
   });
 });

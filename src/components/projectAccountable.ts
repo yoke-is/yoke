@@ -29,15 +29,20 @@ const refusals = new Map<string, string>();
 /** After a change: who it was before, offered back with Undo. */
 const undos = new Map<string, ProjectAccountable>();
 const busy = new Set<string>();
+/** Bumped by each change, so a read that started before one never puts back what it replaced. */
+const changes = new Map<string, number>();
 
 const said = (e: unknown, otherwise: string) => (e as UiError | null)?.message || otherwise;
 
 async function read(id: string) {
   if (reading.has(id)) return;
   reading.add(id);
+  const startedAfter = changes.get(id) ?? 0;
   try {
     const view = await call<ProjectAccountableView | null>("project_accountable", { id });
     if (!view?.now || !Array.isArray(view.choices)) throw new Error("Couldn't read who is Accountable.");
+    const cached = views.get(id);
+    if (cached && ((changes.get(id) ?? 0) !== startedAfter || cached.view.version > view.version)) return;
     views.set(id, { view, at: Date.now() });
     problems.delete(id);
   } catch (e) {
@@ -55,6 +60,7 @@ async function change(id: string, name: string, member: string | null, undo: boo
   const seen = views.get(id);
   if (!seen || busy.has(id)) return;
   busy.add(id);
+  changes.set(id, (changes.get(id) ?? 0) + 1);
   render();
   try {
     const view = await call<ProjectAccountableView>("project_accountable_set", { id, name, member, version: seen.view.version });
@@ -101,7 +107,7 @@ export function projectAccountableHost(p: Project): HTMLElement {
   });
   const was = undos.get(p.id);
   const undo = was
-    ? button("Undo", () => void change(p.id, was.name, was.chosen ? (was.id ?? null) : null, true), "link")
+    ? button("Undo", () => void (was.chosen ? change(p.id, was.name, was.id ?? null, true) : change(p.id, "", null, true)), "link")
     : null;
   return h(
     "span",
@@ -148,4 +154,5 @@ export function forgetProjectAccountable() {
   undos.clear();
   busy.clear();
   reading.clear();
+  changes.clear();
 }
