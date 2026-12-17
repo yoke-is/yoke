@@ -22,8 +22,9 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
+import { decodeReply } from "./replyLogic";
 
 export const chat = {
   /** Each project's thread. A change always sets a new array, never edits one in place:
@@ -328,8 +329,9 @@ export async function sendMessage(p: Project, text: string, context?: string, he
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
+  const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context));
   const select = () => {
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups);
+    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"
       ? [routeIn(p, text)]
