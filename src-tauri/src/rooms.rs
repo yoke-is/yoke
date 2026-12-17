@@ -88,6 +88,8 @@ fn saved(
 
 /// The error `create` gives when a saved room exists but can't be read.
 pub const UNREADABLE: &str = "this project's saved sharing couldn't be read";
+/// The undo logged for an item link turned off because its project's saved room was forgotten.
+const FORGOT_ROOM: &str = "none: share the item again for a new link";
 /// The error `create` gives when a saved room is on a relay this app no longer uses.
 pub const UNTRUSTED: &str =
     "this project's sharing is on a server Yoke no longer uses, so it can't reopen";
@@ -708,7 +710,12 @@ impl Rooms {
     /// token. If the relay can't be told, the room stays with its record. For a
     /// `removed` project the connection stops anyway, and the next launch
     /// finishes the close.
-    pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
+    pub fn close(
+        &self,
+        project: &str,
+        removed: bool,
+        shares: &crate::item_shares::Shares,
+    ) -> Result<(), String> {
         // A live room closes without waiting on another project's create.
         let room = match self.live(project) {
             Some((room, _, _)) => room,
@@ -727,9 +734,22 @@ impl Rooms {
                             Err(e) if removed => {
                                 Err(format!("its saved room couldn't be read: {e}"))
                             }
-                            Err(_) => std::fs::remove_file(room::path(&self.dir, project))
-                                .map_err(|e| e.to_string()),
-                        }
+                            Err(_) => {
+                                // Its item links name the room being forgotten, so no later
+                                // share finds them to revoke: turn them off first, keeping the
+                                // record to retry. An unreadable room refuses new shares, so
+                                // every link of the project here is one of its own.
+                                let ours = |p: &str| p == project;
+                                shares.forget_projects(
+                                    &ours,
+                                    &self.relay,
+                                    &self.token,
+                                    FORGOT_ROOM,
+                                )?;
+                                std::fs::remove_file(room::path(&self.dir, project))
+                                    .map_err(|e| e.to_string())
+                            }
+                        };
                     }
                 }
             }
@@ -1393,20 +1413,93 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = rooms(d.path());
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
-        assert!(r.close("P", true).is_err());
+        assert!(r.close("P", true, &shares(d.path())).is_err());
         assert!(room::path(d.path(), "P").exists(), "the relay wasn't told");
         std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
-        assert!(r.close("P", true).is_err());
+        assert!(r.close("P", true, &shares(d.path())).is_err());
         assert!(
             room::path(d.path(), "P").exists(),
             "a removed project's unreadable record waits"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
         assert!(
             !room::path(d.path(), "P").exists(),
             "the host's confirmed forget"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
+    }
+
+    fn shares(dir: &Path) -> crate::item_shares::Shares {
+        crate::item_shares::Shares::new(dir.to_path_buf())
+    }
+
+    #[test]
+    fn forgetting_an_unreadable_room_turns_off_its_item_links_first() {
+        use crate::item_shares::{Kind, Snapshot, Target, Visibility};
+        let d = tempfile::tempdir().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for (at, tcp) in l.incoming().enumerate() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                // The link is made, then the first revoke fails and the second lands.
+                let status = ["201 Created", "503 Service Unavailable"]
+                    .get(at)
+                    .unwrap_or(&"204 No Content");
+                kept.lock().unwrap().push(request);
+                let reply = json_reply(status, "{}");
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let mut r = rooms(d.path());
+        r.relay = base.clone();
+        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        let room = room::new_room("P", &base, ROOM, "org_1", 0);
+        let task = Target {
+            kind: Kind::Task,
+            id: "task-1".into(),
+        };
+        let snapshot = Snapshot {
+            kind: task.kind,
+            id: task.id.clone(),
+            title: "One task".into(),
+            text: "Shared before the room's file broke.".into(),
+        };
+        let api = relay::Api::with_token(&room, Arc::clone(&r.token));
+        shares(d.path())
+            .create(
+                "P",
+                &task,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
+
+        assert!(r.close("P", false, &shares(d.path())).is_err());
+        assert!(
+            room::path(d.path(), "P").exists(),
+            "kept, so Forget can try again"
+        );
+        assert!(shares(d.path()).get("P", &task, &room).unwrap().is_some());
+
+        r.close("P", false, &shares(d.path())).unwrap();
+        assert!(!room::path(d.path(), "P").exists());
+        assert!(shares(d.path()).get("P", &task, &room).unwrap().is_none());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/")));
+        assert!(asked[2].contains("Bearer fake-clerk-token"));
+        let (lines, _) = link_log(d.path());
+        let revoked = lines.iter().find(|l| l["action"] == "item_revoke").unwrap();
+        assert_eq!(revoked["undo"], FORGOT_ROOM);
     }
 
     #[test]
@@ -1456,7 +1549,7 @@ mod tests {
         r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         let (now, _, _) = r.live(&p.id).unwrap();
         assert!(Arc::ptr_eq(&first, &now));
-        r.close(&p.id, true).unwrap_err();
+        r.close(&p.id, true, &shares(d.path())).unwrap_err();
     }
 
     /// A relay that records whether anything connected to it.
@@ -1489,7 +1582,7 @@ mod tests {
             room::path(d.path(), "P").exists(),
             "kept until the host forgets it"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists(), "the host's forget");
         assert!(untouched(&l), "the old relay was never called");
     }
@@ -1500,7 +1593,7 @@ mod tests {
         let (old, l) = old_relay();
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         let r = rooms(d.path());
-        r.close("GONE", true).unwrap();
+        r.close("GONE", true, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "GONE").exists());
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         // At launch: the project list no longer has it.
