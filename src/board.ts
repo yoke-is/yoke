@@ -1858,7 +1858,11 @@ class Board {
       "section",
       { class: "unblock", "aria-label": "Why it's blocked" },
       h("h3", {}, "Blocked"),
+      // A structured note's blocker and fix show as they do under Needs you; an open dependency's
+      // reason stays beside them.
+      plan.blocker ? h("div", { class: "why" }, ...this.references(plan.blocker)) : null,
       knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      plan.proposal ? h("div", { class: "proposal" }, h("b", {}, "Proposed fix: "), ...this.references(plan.proposal)) : null,
       explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       buttons,
