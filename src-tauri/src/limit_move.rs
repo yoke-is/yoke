@@ -1083,13 +1083,13 @@ pub fn classify(
                 PlanHow::NotYours
             } else if !saved.contains(&account) {
                 PlanHow::Unsaved
-            } else if p.lead_waits {
-                // Only a lead that could otherwise move is told it switches later.
-                PlanHow::LeadNotReady
             } else if !c.running && !limit_paused {
                 PlanHow::NotRunning
             } else if held.contains(&(c.project.clone(), c.name.clone())) {
                 PlanHow::Held
+            } else if p.lead_waits {
+                // Only a lead that could otherwise move is told it switches later.
+                PlanHow::LeadNotReady
             } else if p.in_place && (limit_paused || p.idle || !proactive) {
                 PlanHow::InPlace
             } else {
@@ -1971,7 +1971,7 @@ mod tests {
             "this Kitchen can't cut the lead over"
         );
 
-        let plan_by = |lead: &str, lead_free, owner: &Who| {
+        let plan_held = |lead: &str, lead_free, owner: &Who, held: &BTreeSet<(String, String)>| {
             let mut a = status(lead).agents.remove(0);
             a.owner = Some(crate::owners::OwnerView {
                 name: owner.name.clone(),
@@ -1980,7 +1980,10 @@ mod tests {
             });
             let input = plan_input("p", a, false, lead_free);
             let saved = ["team".to_string(), "claude-default".to_string()].into();
-            classify(&[input], &saved, Some(&me()), &BTreeSet::new(), true)[0].how
+            classify(&[input], &saved, Some(&me()), held, true)[0].how
+        };
+        let plan_by = |lead: &str, lead_free, owner: &Who| {
+            plan_held(lead, lead_free, owner, &BTreeSet::new())
         };
         let plan = |lead: &str, lead_free| plan_by(lead, lead_free, &me());
         assert_eq!(plan("", true), PlanHow::Concierge);
@@ -1997,6 +2000,9 @@ mod tests {
             user_id: Some("u2".into()),
         };
         assert_eq!(plan_by(moving, true, &sam), PlanHow::NotYours);
+        // Nor is a lead the person moved back, which waits for them.
+        let moved_back = [("p".to_string(), "sous".to_string())].into();
+        assert_eq!(plan_held(moving, true, &me(), &moved_back), PlanHow::Held);
     }
 
     #[test]
