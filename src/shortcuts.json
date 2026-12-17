@@ -1,5 +1,6 @@
 [
   { "id": "settings", "accel": "Cmd+,", "label": "Settings", "group": "App" },
+  { "id": "settings-search", "accel": "Cmd+F", "label": "Search Settings, while it is open", "group": "App" },
   { "id": "project-1", "accel": "Cmd+1", "label": "Project 1 in the sidebar", "group": "Go" },
   { "id": "project-2", "accel": "Cmd+2", "label": "Project 2", "group": "Go" },
   { "id": "project-3", "accel": "Cmd+3", "label": "Project 3", "group": "Go" },
@@ -18,7 +19,7 @@
   { "id": "deploy", "accel": "Cmd+Shift+D", "label": "Deploy", "group": "View", "menu": "Go" },
   { "id": "message-box", "accel": "Cmd+L", "label": "Message Box", "group": "View", "menu": "Go" },
   { "id": "new-project", "accel": "Cmd+N", "label": "New Project…", "group": "Project", "menu": "File" },
-  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agent…", "group": "Project", "menu": "File" },
+  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agents…", "group": "Project", "menu": "File" },
   { "id": "invite", "accel": "Cmd+Shift+I", "label": "Invite People…", "group": "Project", "menu": "File" },
   { "id": "read-aloud", "accel": "Cmd+Shift+R", "label": "Mute / unmute reply audio in Speak", "group": "App" },
   { "id": "screenshot", "accel": "Cmd+Shift+2", "label": "Screenshot from any app", "group": "App" },

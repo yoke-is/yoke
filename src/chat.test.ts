@@ -309,27 +309,94 @@ describe("sendMessage", () => {
 });
 
 describe("reply review status", () => {
-  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+  const WAIT = "Reply review: waiting for its reviewer";
+  async function polled(errors: (id: string) => [string, string][]) {
     vi.resetModules(); vi.useFakeTimers();
+    const app = await import("./app");
+    const chat = await import("./chat");
+    vi.mocked(app.call).mockImplementation((async (_cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: errors(a?.id ?? "") })) as never);
+    return { app, chat, tick: () => vi.advanceTimersByTimeAsync(15_000) };
+  }
+
+  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+    let held = true;
+    const { app, chat, tick } = await polled((id) => (held && id === "review-project" ? [[id, WAIT]] : []));
     try {
-      const app = await import("./app");
-      const { startPolling } = await import("./chat");
-      (app.state as { projects: unknown[] }).projects = [{ id: "review-project" }];
-      app.state.notice = "";
-      let held = true;
-      vi.mocked(app.call).mockImplementation((async () => ({ events: [], cursor: 0, full: true, errors: held ? [["review-project", "Reply review: waiting for its reviewer"]] : [] })) as never);
-      startPolling();
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(app.state.notice).toBe("Reply review: waiting for its reviewer");
+      (app.state as { projects: unknown[] }).projects = [{ id: "review-project", name: "Yoke" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
       held = false;
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(app.state.notice).toBe("");
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("names each project with held replies and counts a batch, and drops a removed project", async () => {
+    const { app, chat, tick } = await polled((id) =>
+      id === "a" ? [["m1", WAIT], ["m2", "Reply review: Checking this reply"]] : id === "b" ? [["m3", WAIT]] : []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke, 2 messages), and 1 more project`);
+      (app.state as { projects: unknown[] }).projects = [{ id: "b", name: "Site" }];
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Site)`);
+      chat.dropReviewStatus(new Set(["b"]));
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      expect(chat.reviewNotice(), "a removed project's entry is gone, not just hidden").toBe(`${WAIT} (Site)`);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("a held status one poll reports stays while the other poll has none to report", async () => {
+    let fromReplies = true;
+    const { app, chat, tick } = await polled((id) => (id === "a" && fromReplies ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" && fromReplies ? [["m1", WAIT]] : [] })) as never);
+      // An open message, so the reply poll runs alongside the outbox's.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick(); await tick();
+      expect(vi.mocked(app.call).mock.calls.map(([cmd]) => cmd)).toEqual(expect.arrayContaining(["chat_poll", "chat_outbox"]));
+      expect(chat.reviewNotice(), "an outbox poll with nothing held doesn't clear what the reply poll holds").toBe(`${WAIT} (Yoke)`);
+      fromReplies = false;
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("what the reply poll held goes once there is nothing left for it to poll", async () => {
+    const { app, chat, tick } = await polled(() => []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" ? [["m1", WAIT]] : [] })) as never);
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
+      // The held message is cancelled: the reply poll stops, and its status goes with it.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }, { type: "cancelled", id: "m1", at: Date.now() }]);
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("an ordinary notice neither hides held review status nor is replaced by it", async () => {
+    const { app, chat, tick } = await polled((id) => (id === "a" ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      app.state.notice = "Couldn't save the guidelines.";
+      chat.startPolling();
+      await tick();
+      expect(app.state.notice).toBe("Couldn't save the guidelines.");
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 });
 
 describe("messageAuthor", () => {
-  it("names a person's message author, the host's as the host, and nothing for anything else", async () => {
+  it("names a person's message author by id and name, the host's as the host, and nothing for anything else", async () => {
     const { chat, messageAuthor } = await import("./chat");
     chat.threads.set("ma", [
       { type: "sent", id: "m-host", at: 1, text: "hi", to: "ma", label: "Concierge" },
@@ -338,10 +405,10 @@ describe("messageAuthor", () => {
       { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
       { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
     ]);
-    expect(messageAuthor("ma", "m-steer")).toEqual({ name: "Ben", host: false });
+    expect(messageAuthor("ma", "m-steer")).toEqual({ id: "b", name: "Ben", host: false });
     expect(messageAuthor("ma", "m-bot")).toBeNull();
     expect(messageAuthor("ma", "m-host")).toEqual({ name: "", host: true });
-    expect(messageAuthor("ma", "m-ana")).toEqual({ name: "Ana", host: false });
+    expect(messageAuthor("ma", "m-ana")).toEqual({ id: "a", name: "Ana", host: false });
     expect(messageAuthor("ma", "m-post")).toBeNull();
     expect(messageAuthor("ma", "nope")).toBeNull();
     expect(messageAuthor("other", "m-ana")).toBeNull();

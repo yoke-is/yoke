@@ -1,5 +1,6 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { settingsSearch } from "./settingsSearch";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -23,6 +24,7 @@ import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
+import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -92,6 +94,12 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -135,6 +143,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       else button.removeAttribute("aria-current");
     }
   };
+  const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
+  el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -164,12 +175,20 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
   // Scroll does not bubble; capture observes the main pane even when it is reparented.
   document.addEventListener("scroll", onScroll, true);
-  // Integrations can load their headings later or hide unavailable features.
-  const observer = new MutationObserver(updateNav);
-  observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  // Integrations can add controls or change their labels after a section first appears.
+  const observer = new MutationObserver((changes) => {
+    updateNav();
+    search.scheduleRefresh(changes);
+  });
+  observer.observe(content, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["hidden", "aria-hidden", "aria-label", "aria-labelledby", "aria-describedby"],
+  });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
+    search.dispose();
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
@@ -228,11 +247,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
+  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
-  const autonomyDescription = h("p", { class: "help" });
+  const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
   const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
@@ -590,6 +609,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       knightwatch,
       onePassword,
+      orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
@@ -599,7 +619,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -637,7 +657,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
@@ -672,7 +692,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();

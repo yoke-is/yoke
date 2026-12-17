@@ -1,6 +1,6 @@
 import { parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
-import { BrowserStore, RoomChangedError, type RoomRecord, type Pending } from './store';
+import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -58,13 +58,15 @@ export interface GuestEnv {
   persist: () => Promise<unknown>; changed: () => void; stale: () => void; now: () => number;
   forgotten?: (room: string, joinId?: string) => void;
   canvasChanged?: (room: GuestRoom) => void;
+  /** Hello turned this connection's pending invite into a membership. */
+  joined?: (room: GuestRoom) => void;
 }
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false;
+  private frames = Promise.resolve(); private rejoin = false; private recovered = false;
   private canvasParts: Part[] = [];
   private canvasCursors = new Map<string, Seen>();
   private canvasResync = false;
@@ -88,7 +90,8 @@ export class GuestRoom {
   }
   async redeem() {
     const token = await this.env.token();
-    if (!await this.save()) throw new RoomChangedError();
+    // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
+    if (!await this.save(takeFallback)) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) });
@@ -156,7 +159,7 @@ export class GuestRoom {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
-        delete record.secret;
+        delete record.secret; delete record.fallback;
       })) return;
       if (finishedJoin) await this.env.persist();
       await this.ask(); await this.flush(); this.env.changed();
@@ -164,11 +167,17 @@ export class GuestRoom {
         this.canvasResync = true;
         this.env.canvasChanged?.(this);
       }
+      if (finishedJoin) this.recovered = true;
+      this.settle();
       return;
     }
     if (!this.host || f.from !== this.host) return;
     if (f.type === 'yjs') { await this.onCanvasPart(f.body, f.seq); return; }
-    if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) return;
+    if (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0)) {
+      // An ack this tab already has, from storage, can still be the last one a recovery waited for.
+      if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
+      return;
+    }
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
     if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     if (f.type === 'presence') {
@@ -180,7 +189,7 @@ export class GuestRoom {
     }
     let applied = false;
     // Merge each frame with the stored row so another tab's queued text is never replaced.
-    if (!await this.save(record => {
+    const saved = await this.save(record => {
       // Not readable yet. The relay replays from last_seq after the key comes.
       if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return;
       const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
@@ -196,8 +205,16 @@ export class GuestRoom {
       if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
       if (typeof f.seq === 'number') record.last_seq = f.seq;
       applied = true;
-    }) || !applied) return;
+    });
+    // Another tab may have stored this ack already.
+    if (saved && f.type === 'ack') this.settle();
+    if (!saved || !applied) return;
     this.hearHost(); this.env.changed();
+  }
+  /** Tells the bridge a join this connection finished needs it no longer: the key came and every
+   * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
+  private settle() {
+    if (this.recovered && !this.stopped && !this.waiting() && !(this.record.outbox ?? []).some(p => !p.ack)) this.env.joined?.(this);
   }
   private hearHost() {
     const now = this.env.now();
@@ -345,5 +362,5 @@ export class GuestRoom {
   stop() { this.stopped = true; clearTimeout(this.timer); clearInterval(this.heartbeat); this.socket?.close(); this.socket = null; this.connected = false; this.takeCanvas(); }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
 }

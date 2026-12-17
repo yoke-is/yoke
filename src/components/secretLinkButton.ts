@@ -39,6 +39,7 @@ export function secretLinkButton(
   project: string,
   read: () => Omit<SecretLinkTarget, "project">,
   className = "secret-link-button",
+  tip: "title" | "styled" = "title",
 ): HTMLButtonElement | null {
   if (!canShareSecretItem(project)) return null;
   const control = button([], () => {
@@ -50,6 +51,8 @@ export function secretLinkButton(
     current.open({ ...target, text, project }, control);
   }, className);
   control.setAttribute("aria-label", "Secret link");
-  control.title = "Secret link";
+  // "styled" draws the dark hover tip the chat's row tools share, from data-tip.
+  if (tip === "styled") control.dataset.tip = "Secret link";
+  else control.title = "Secret link";
   return control;
 }

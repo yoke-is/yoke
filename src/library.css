@@ -10,14 +10,17 @@
   background: #fafaf8;
 }
 
-.library .lib-head { display: flex; align-items: center; gap: 12px; }
-.library .lib-head h1 { margin: 0; font: 600 20px/1.2 var(--display); }
+/* One slim row under the app bar: the ways to add, then the count and the search. */
+.library .lib-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+/* The count and search keep to the right, with or without the add buttons (a Viewer has none). */
+.library .lib-head .lib-count, .library .lib-head .lib-search-wrap { margin-left: auto; }
+.library .lib-head .lib-count + .lib-search-wrap { margin-left: 0; }
 .library .lib-count, .library .lib-muted, .library .lib-meta { color: var(--muted); font-size: 12px; }
-.library .lib-search-wrap { margin-left: auto; display: flex; align-items: center; gap: 6px; width: min(320px, 45%); padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--muted); }
+.library .lib-search-wrap { display: flex; align-items: center; gap: 6px; width: min(240px, 100%); padding: 4px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--muted); }
 .library .lib-search { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
 
-.library .lib-adders { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
-.library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-adders { display: flex; flex-wrap: wrap; gap: 6px; }
+.library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
 .library .lib-add:hover { background: var(--side-hover); }
 .library .lib-add[aria-expanded="true"] { background: var(--side-sel); }
 .library .lib-add.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
@@ -69,6 +72,9 @@
 
 .library .lib-preview { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 96px; max-height: 240px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); }
 .library .lib-preview.image img, .library .lib-preview.image video { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+.library .lib-preview.thumbnail { height: 216px; margin-top: auto; }
+.library .lib-items.normal .lib-preview.thumbnail { height: 120px; }
+.library .lib-preview.thumbnail img { width: 100%; height: 100%; }
 .library .lib-preview.audio { min-height: 56px; padding: 8px; }
 .library .lib-preview.audio audio { width: 100%; }
 .library .lib-preview.text { align-items: flex-start; justify-content: flex-start; background: var(--white); }

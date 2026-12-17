@@ -123,6 +123,12 @@ describe("the board's layout", () => {
     expect(board.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
     expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
+    // A column's pills stack in one grid that sizes them all to the widest; an empty column has none.
+    for (const col of board.querySelectorAll(".status-col")) {
+      const pills = col.querySelectorAll(".task-id-pill").length;
+      expect(col.querySelectorAll(":scope > .pills")).toHaveLength(pills ? 1 : 0);
+      expect(col.querySelectorAll(":scope > .pills > .task-id-pill")).toHaveLength(pills);
+    }
     expect(pill.textContent).toContain("task-1.1");
     expect(pill.title).toContain("Make the button blue");
     expect(pill.querySelector(".pill-size")?.textContent).toBe("S");

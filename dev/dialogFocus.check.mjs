@@ -20,10 +20,10 @@ const focused = (page) => page.evaluate(() => {
 const scenes = [
   // [name, how it opens, the dialog's name, how it closes, where focus should be after]
   ['toolbar-invite', (p) => p.locator('.bar-acts button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.bar-acts button:has-text("Invite people")'],
-  ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agent' }).click(), /^Add agent$/, 'close', '.bar-acts button:has-text("Add agent")'],
+  ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'close', '.bar-acts button:has-text("Add agents")'],
   ['start-invite', (p) => p.locator('.chat-start button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.chat-start button:has-text("Invite people")'],
-  ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agent' }).click(), /^Add agent$/, 'scrim', '.chat-start button:has-text("Add agent")'],
-  ['keyboard-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agent' }).focus(); await p.keyboard.press('Enter'); }, /^Add agent$/, 'Escape', '.bar-acts button:has-text("Add agent")'],
+  ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'scrim', '.chat-start button:has-text("Add agents")'],
+  ['keyboard-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agents' }).focus(); await p.keyboard.press('Enter'); }, /^Add agents$/, 'Escape', '.bar-acts button:has-text("Add agents")'],
   ['shortcut-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.keyboard.press(`${mod}+Shift+KeyI`); }, /^Share the .+ project$/, 'Escape', '.composer-wrap textarea'],
   ['board-responsible', async (p) => {
     await p.evaluate(async () => (await import('/src/app.ts')).setView('board'));

@@ -25,16 +25,19 @@ import { agentTypeIcon } from "./agentTypeIcon";
 import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
+import { jobsForm } from "./jobsDialog";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
+  | { kind: "jobs"; project: string }
   | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
+let jobsEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
@@ -68,6 +71,15 @@ export function openInstructions(project: string, cook: string, shown: string, r
   render();
 }
 
+/** The project's jobs: editable by the host and an admitted Owner, read by everyone else in it. */
+export function openJobs(project: string) {
+  noteOpener();
+  open = { kind: "jobs", project };
+  jobsEl = null;
+  invite = null;
+  render();
+}
+
 export function openSessionSetup(project: string, name: string) {
   noteOpener();
   open = { kind: "session", project, name };
@@ -78,7 +90,7 @@ export function openSessionSetup(project: string, name: string) {
 
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = null;
+  open = botsEl = instructionsEl = sessionEl = jobsEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -114,7 +126,8 @@ export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
   const guest = p && isGuestIn(p.id);
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
-  if (!open || !p || p.id !== open.project || (guest && (open.kind !== "invite" || !owner))) {
+  // Everyone in a project may read its jobs; the form itself says who may change them.
+  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && (open.kind !== "invite" || !owner))) {
     invite = null;
     opener = null;
     return (open = null);
@@ -132,8 +145,9 @@ export function dialogOverlay(): HTMLElement | null {
     const o = open;
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
+  if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agent", addAgentForm(p)));
+  return (botsEl ??= modal("Add agents", addAgentForm(p)));
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));

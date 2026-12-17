@@ -9,13 +9,13 @@ import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
 import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
 import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
 import { handsButton } from "./hands";
-import { allocationBadge, syncAllocation } from "./allocation";
+import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { canAddProject, isGuestIn } from "../role";
+import { isGuestIn } from "../role";
 import { openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 
@@ -40,7 +40,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else select(p.id);
       }), "proj");
@@ -50,8 +50,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const badge = allocationBadge(p.id);
       if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
+      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      row.setAttribute("title", [p.name, shareLabel(p.id)].filter(Boolean).join(". "));
       if (!isGuestIn(p.id)) {
-        row.setAttribute("title", "Double-click (or F2) to rename");
+        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
@@ -66,17 +68,19 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     "nav",
     { class: "side", "aria-label": "Projects" },
     img(logoUrl, "lockup", "Yoke"),
+    // What waits on you comes first, above the projects.
+    inboxRow(navigate),
     h(
       "div",
       { class: "side-head" },
       h("h2", {}, "Projects"),
-      canAddProject() ? withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")) : null,
+      // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
+      withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     // One scroll for both lists, projects first, so agent conversations never take their room.
     h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
-    inboxRow(navigate),
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),

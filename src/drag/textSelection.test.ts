@@ -176,3 +176,41 @@ it.each(["input", "textarea", "div"])("yields to keyboard focus in %s instead of
   expect(window.getSelection()?.toString()).toBe("");
   expect(writeText).toHaveBeenCalledOnce();
 });
+
+it("puts a reply icon at the selection's right end when there is a reply to make, and it goes with the selection", async () => {
+  off();
+  const replied = vi.fn();
+  const makeReply = vi.fn((text: string, origin: Element | null) => (origin?.matches("p.msg-text") ? () => replied(text) : null));
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [{ left: 20, top: 20, right: 90, bottom: 40, width: 70, height: 20 }, { left: 20, top: 44, right: 150, bottom: 64, width: 130, height: 20 }] });
+  off = installTextSelection(makeAsk, makeReply);
+  drag("not a message");
+  expect(document.querySelector(".yk-quote-reply")).toBeNull();
+  const message = () => {
+    const p = document.createElement("p");
+    p.className = "msg-text";
+    p.textContent = "from a message";
+    document.body.append(p);
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 20, clientY: 25 }));
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 80, clientY: 25 }));
+  };
+  message();
+  const icon = document.querySelector<HTMLButtonElement>(".yk-quote-reply")!;
+  expect(icon.getAttribute("aria-label")).toBe("Reply quoting this");
+  expect(icon.style.left).toBe("154px");
+  expect(icon.style.top).toBe(`${44 + (20 - icon.getBoundingClientRect().height) / 2}px`);
+  // A real click presses first; the press must leave the icon in place.
+  icon.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 160, clientY: 54 }));
+  expect(icon.isConnected).toBe(true);
+  icon.click();
+  expect(replied).toHaveBeenCalledExactlyOnceWith("from a message");
+  expect(document.querySelector(".yk-quote-reply")).toBeNull();
+  expect(document.querySelector(".yk-copy")).toBeNull();
+  message();
+  expect(document.querySelector(".yk-quote-reply")).not.toBeNull();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  expect(document.querySelector(".yk-quote-reply")).toBeNull();
+});

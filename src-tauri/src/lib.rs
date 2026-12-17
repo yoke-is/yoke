@@ -37,6 +37,8 @@ pub mod instruction_updates;
 pub mod instructions;
 mod item_share_snapshots;
 mod item_shares;
+pub mod jobs;
+pub mod keychain;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -75,6 +77,7 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+pub mod rule_check;
 pub mod said;
 pub mod seal;
 mod secrets;
@@ -135,11 +138,14 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_note_save",
     "deploy_merged_count",
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "orphan_previews",
+    "orphan_take_down",
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
@@ -226,6 +232,9 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
+    "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -261,6 +270,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_models",
     "agent_move_paused",
     "agent_last_move",
+    "agent_move_plan",
     "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
@@ -303,6 +313,7 @@ const HOST_ONLY: &[&str] = &[
     "account_trust",
     // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
+    "library_preview",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
@@ -359,6 +370,8 @@ const GUEST_SAFE: &[&str] = &[
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
+    "jobs_list",
+    "jobs_set",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
@@ -948,6 +961,14 @@ fn app_mode(g: GuestState<'_>) -> AppMode {
     }
 }
 
+/// Whether this launch looks up tools: only a folder that hosts, joined room or not. Any other
+/// folder (a guest's, or a first launch that hasn't chosen) refuses every tool until it hosts.
+pub(crate) fn tools_at_launch(g: &guest::Guest, b: &KitchenBridge) -> bool {
+    let host = g.mode() == guest::Mode::Host;
+    b.set_guest(!host);
+    host
+}
+
 /// First launch: this Mac hosts. Its tools are looked up from now on.
 #[tauri::command]
 async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
@@ -1234,7 +1255,11 @@ async fn rename_project(
 
 #[tauri::command]
 async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_chief(&id, &chief)?)).await
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename_concierge(b, &p, &chief)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1308,13 +1333,30 @@ async fn remove_project(
     .await
 }
 
-/// Write the deployment note the person typed as the project's `.yoke/deploy.md`, when it has
-/// none. Project guidance only: nothing is deployed.
+/// Write, replace or clear the project's `.yoke/deploy.md` with what the person typed; a change
+/// needs the note they were shown. Project guidance only: nothing is deployed.
 #[tauri::command]
-async fn deploy_note_save(b: State<'_, Bridge>, id: String, text: String) -> R<()> {
+async fn deploy_note_save(
+    b: State<'_, Bridge>,
+    id: String,
+    text: String,
+    previous: Option<String>,
+) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        deploy::save_note(b, &p, &text).map_err(|e| BridgeError::Invalid(e).into())
+        deploy::save_note(b, &p, &text, previous.as_deref())
+            .map_err(|e| BridgeError::Invalid(e).into())
+    })
+    .await
+}
+
+/// Just the project's deployment note, while the Deploy tab waits for the Concierge to write it:
+/// none of `deploy_inspect`'s GitHub reads.
+#[tauri::command]
+async fn deploy_note_read(b: State<'_, Bridge>, id: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::note(b, &p))
     })
     .await
 }
@@ -1918,6 +1960,74 @@ async fn site_take_down(
     .await
 }
 
+/// The signed-in account's previews that are up but whose project is no longer in Yoke; None when
+/// the relay can't say.
+#[tauri::command]
+async fn orphan_previews(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Option<Vec<site_deploy::Hosted>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_previews") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        Ok(
+            site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                .map(|hosted| site_deploy::orphaned(b.store(), &ids, hosted)),
+        )
+    })
+    .await
+}
+
+/// Take down preview `id` of a project no longer in Yoke, logged in `deploys.jsonl`. A project
+/// still in Yoke takes its previews down from its Deploy tab.
+#[tauri::command]
+async fn orphan_take_down(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
+        let invalid = |message: &str| UiError {
+            kind: "invalid".into(),
+            message: message.into(),
+        };
+        if !site_deploy::valid_id(&id) {
+            return Err(invalid("This preview has an invalid ID."));
+        }
+        let project = site_deploy::project_of(&id);
+        let write = b.preview_write(project);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_take_down") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        let logged = site_deploy::deployed_here(b.store());
+        if let Some(message) = site_deploy::refuse_orphan_take_down(&ids, &id, &logged) {
+            return Err(invalid(&message));
+        }
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        let entry = site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
     blocking(&b, move |b| Ok(b.list_kitchens(&host)?)).await
@@ -2489,6 +2599,7 @@ async fn chat_outbox(
     });
     let (review_threads, review_bridge, review_thread) =
         (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
+    let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
@@ -2502,6 +2613,12 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
             crate::report::record(&format!("checking published replies: {error}"));
+        }
+    });
+    // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
+            crate::report::record(&format!("sweeping reply review records: {error}"));
         }
     });
     result
@@ -2745,6 +2862,91 @@ fn accountable_answer(c: accountable::Changed) -> serde_json::Value {
     })
 }
 
+/// The project's jobs and each one's change count (`jobs::View`). A guest reads them from what
+/// the host sent with the agents: null until it has, or when the host has none.
+#[tauri::command]
+async fn jobs_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<serde_json::Value>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.jobs()));
+    }
+    blocking(&b, move |b| {
+        Ok(Some(serde_json::json!(jobs::view(b.store().dir(), &id)?)))
+    })
+    .await
+}
+
+/// Save `after` as the project's `job` (none: undo the job's last change) if the job has had
+/// `expect` changes. The host's own; an admitted Owner asks the host's app, which checks them and
+/// records the change under their name. The jobs after it.
+#[tauri::command]
+async fn jobs_set(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    job: String,
+    after: Option<jobs::Job>,
+    expect: usize,
+) -> R<jobs::View> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.set_job(&id, &job, after, expect))).await;
+    }
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let dir = b.store().dir();
+        Ok(match after {
+            Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
+            None => jobs::undo(dir, &id, &job, &host, expect)?,
+        })
+    })
+    .await
+}
+
+/// Each job turned on, with whether its rules hold as the project's tasks stand.
+#[tauri::command]
+async fn jobs_status(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+    blocking(&b, move |b| {
+        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Accept an exception: `bead` stays with its assignee though `rule` of `job` doesn't allow
+/// them. With `undo`, take that back. Logged under the host's name.
+#[tauri::command]
+async fn jobs_accept(
+    b: State<'_, Bridge>,
+    id: String,
+    job: String,
+    rule: String,
+    bead: String,
+    undo: bool,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (host, p) = (b.host_author().name, b.store().get_project(&id)?);
+        let change = if undo {
+            rule_check::unaccept
+        } else {
+            rule_check::accept
+        };
+        Ok(change(b, &p, &job, &rule, &bead, &host)?)
+    })
+    .await
+}
+
+/// Move an unreadable jobs file aside so jobs can be set again; the old file is kept.
+#[tauri::command]
+async fn jobs_start_over(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| Ok(jobs::start_over(b.store().dir())?)).await
+}
+
 /// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
 #[tauri::command]
 async fn arci_lists(
@@ -2762,7 +2964,7 @@ async fn arci_list_set(
     id: String,
     bead: String,
     list: String,
-    names: Vec<String>,
+    names: Vec<arci_lists::Entry>,
 ) -> R<String> {
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
@@ -3595,7 +3797,14 @@ async fn library_add(
     }
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
+        let p = b.store().get_project(&id)?;
+        Ok(library::Library::add_for(
+            b.store(),
+            &p.id,
+            item,
+            &by,
+            chat::now_ms(),
+        )?)
     })
     .await
 }
@@ -3628,6 +3837,36 @@ async fn library_content(
         .await;
     }
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
+}
+
+/// A Library card's thumbnail, rendered from a saved item on its host Mac.
+#[tauri::command]
+async fn library_preview(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    item: String,
+    requested: bool,
+) -> R<Option<String>> {
+    let g = Arc::clone(g.inner());
+    let stop = Arc::clone(stop.inner());
+    blocking(&b, move |b| {
+        let stopped = std::cell::Cell::new(false);
+        let give_up = || {
+            stopped.set(stopped.get() || stop.is_stopped());
+            stopped.get() || !g.hosts(&id)
+        };
+        let preview = project_library(b, &id)
+            .ok()
+            .and_then(|library| library.preview(&item, requested, &give_up));
+        if let Some(error) = stopped_refusal(stopped.get() || stop.is_stopped(), "library_preview")
+        {
+            return Err(error);
+        }
+        Ok(preview)
+    })
+    .await
 }
 
 /// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
@@ -4344,7 +4583,7 @@ async fn bot_poll(
     .await
 }
 
-/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+/// The read-aloud default voice and speed (`voices.json`).
 #[tauri::command]
 async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
     blocking(&b, |b| Ok(voices::load(b.store())?)).await
@@ -4368,8 +4607,8 @@ async fn set_agent_alias(
     alias: String,
 ) -> R<agents::Aliases> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
-        Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename(b, &p, &cook, &alias)?)
     })
     .await
 }
@@ -5020,6 +5259,7 @@ async fn agent_type(
             &b.store().get_project(&id)?,
             &cook,
             &text,
+            agents::Typing::Seen,
         )?)
     })
     .await
@@ -5068,6 +5308,12 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
         )?)
     })
     .await
+}
+
+/// The limit banner's list of which agents a move would take, how, and which stay.
+#[tauri::command]
+async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
+    blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -5535,15 +5781,12 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
-    let host = guest.mode() == guest::Mode::Host;
+    let host = tools_at_launch(&guest, &bridge);
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
         // one-shot: looks up the tools once
         std::thread::spawn(move || b.resolve_tools());
-    } else {
-        // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
-        bridge.set_guest(true);
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
@@ -5846,6 +6089,7 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,
@@ -5854,6 +6098,8 @@ pub fn run() {
             site_deploy,
             page_preview_share,
             site_take_down,
+            orphan_previews,
+            orphan_take_down,
             site_roll_back,
             products,
             product_thumbnail,
@@ -5935,6 +6181,11 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            jobs_list,
+            jobs_set,
+            jobs_start_over,
+            jobs_status,
+            jobs_accept,
             room_task_changes,
             room_accountable,
             arci_lists,
@@ -5988,6 +6239,7 @@ pub fn run() {
             library_list,
             library_add,
             library_content,
+            library_preview,
             library_open,
             library_add_attachment,
             library_download,
@@ -6055,6 +6307,7 @@ pub fn run() {
             agent_models,
             agent_move_paused,
             agent_last_move,
+            agent_move_plan,
             agent_move_back,
             agent_instructions,
             agent_instructions_set,
@@ -6992,6 +7245,7 @@ mod tests {
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
+        "lib.rs tools_at_launch == Host",
         "lib.rs presence_state reads",
         "lib.rs presence_state reads",
         "lib.rs presence_set reads",
@@ -7003,7 +7257,6 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
-        "lib.rs run == Host",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
@@ -7219,8 +7472,7 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
 async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
     let guest = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?;
-        Ok(hands::read(b)?)
+        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
     })
     .await
 }

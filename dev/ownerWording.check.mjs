@@ -22,7 +22,7 @@ const role = { owner: 'Owner', collaborator: 'Collaborator', viewer: 'Viewer' };
 const kept = {
   owner: "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items.",
   collaborator: "Kept on the project owner's Mac. What you add is saved there under your name.",
-  viewer: "Kept on the project owner's Mac. As a Viewer you can look at and open items.",
+  viewer: "Kept on the project owner's Mac.",
 };
 try {
   for (const access of ['owner', 'collaborator', 'viewer']) {

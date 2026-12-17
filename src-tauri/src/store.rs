@@ -599,6 +599,19 @@ impl Store {
     }
 }
 
+/// Keep a local project with id `id` in the store at `dir`, for a test whose room names it.
+#[cfg(test)]
+pub(crate) fn keep_test_project(dir: &Path, id: &str) {
+    let store = Store::new(dir.to_path_buf());
+    let kitchen = KitchenRef {
+        host: LOCAL.into(),
+        name: String::new(),
+    };
+    let mut project = store.add_project(id, "/work/p", kitchen).unwrap();
+    project.id = id.into();
+    store.save_projects(&[project]).unwrap();
+}
+
 pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
 }
