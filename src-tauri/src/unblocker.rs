@@ -330,8 +330,11 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let handoff = sweep && port.active() && port.handoff_allowed(p);
-    // A failed read keeps what the last sweep saw; the blocked tasks are still reviewed.
-    let work = match handoff.then(|| port.can_assign_work(p)) {
+    // Only a read that says so lets this pass hand out work. A failed read keeps the ready work
+    // the last sweep saw in the evidence, so a flaky read doesn't end the backoff.
+    let read = handoff.then(|| port.can_assign_work(p));
+    let assignable = matches!(read, Some(Ok(true)));
+    let work = match read {
         Some(Ok(true)) => Some(
             tasks
                 .iter()
@@ -348,12 +351,11 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         }
         _ => None,
     };
-    let assignable = work.is_some();
     let evidence = if sweep {
         // A sweep is also new when work can be handed out that couldn't before.
         let ready = work.clone().unwrap_or_default();
         serde_json::to_string(
-            &serde_json::json!({"blocked": snapshot(&blocked), "assignable": assignable, "ready": ready}),
+            &serde_json::json!({"blocked": snapshot(&blocked), "assignable": work.is_some(), "ready": ready}),
         )
     } else {
         serde_json::to_string(&snapshot(&blocked))
@@ -372,7 +374,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         if blocked.is_empty() && !assignable {
             review.signature = signature;
             review.unchanged = 0;
-            review.work = None;
+            review.work = work;
         }
         port.save(&next)?;
         *state = next;
@@ -923,7 +925,25 @@ mod tests {
             }
         }
         let gaps: Vec<u64> = sent_at.windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(gaps[..3], [30, 60, 120], "{sent_at:?}");
+        let sweep = SWEEP_INTERVAL / 60_000;
+        assert_eq!(gaps[..3], [2 * sweep, 4 * sweep, 8 * sweep], "{sent_at:?}");
+    }
+    #[test]
+    fn a_failed_read_never_sends_a_review_for_work_it_can_no_longer_see() {
+        // Nothing is blocked; the first sweep hands out the ready work, then every read fails.
+        let port = fake(vec![task("ready", "open", &[])]);
+        port.sweep.set(true);
+        port.done.set(true);
+        port.assignment_possible.set(true);
+        let p = project();
+        let mut state = State::default();
+        step(&port, &mut state, &p, 0).unwrap();
+        assert_eq!(port.sent.borrow().len(), 1);
+        port.assignment_fails.set(true);
+        for minute in 1..=8 * 60 {
+            step(&port, &mut state, &p, minute * 60_000).unwrap();
+        }
+        assert_eq!(port.sent.borrow().len(), 1);
     }
     #[test]
     fn a_sweep_in_backoff_reads_the_tracker_only_every_fifteen_minutes() {
