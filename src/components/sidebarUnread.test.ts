@@ -63,3 +63,10 @@ it("a guest sees no Agent conversations", () => {
   inbox.talk = new Set(["p"]);
   expect(sidebar().querySelector("[aria-label='Agent conversations']")).toBeNull();
 });
+
+it("puts Inbox first, above the projects and the other rows", () => {
+  const el = sidebar();
+  const rows = [...el.querySelectorAll<HTMLElement>("nav.side > button, nav.side > .side-head, nav.side > .side-lists")];
+  expect(rows[0].textContent).toBe("Inbox");
+  expect(rows[1].classList.contains("side-head")).toBe(true);
+});
