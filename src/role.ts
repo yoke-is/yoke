@@ -5,6 +5,7 @@
 import { state, type GuestView } from "./app";
 import { chat } from "./chat";
 import type { Project } from "./logic";
+import { featuresFor, type Access, type Features } from "./roleFeaturesLogic";
 import type { Author } from "./thread";
 
 type Id = string | null | undefined;
@@ -37,6 +38,18 @@ export function guestShutOut(id: Id): boolean {
   const v = state.joined;
   return !!v && v.room === id && isGuestIn(id) && shutOut(v);
 }
+
+/** Who the viewer is in project `id`: its host, an admitted Owner, or else the room role the host
+ *  gave (an Owner not yet admitted counts as a Collaborator). */
+export function accessIn(id: Id): Access {
+  if (!isGuestIn(id)) return "host";
+  if (admittedOwner(id)) return "owner";
+  const access = state.joined?.access;
+  return access === "viewer" ? "viewer" : "collaborator";
+}
+
+/** What the viewer sees in project `id` beyond Build. */
+export const featuresIn = (id: Id): Features => featuresFor(accessIn(id));
 
 /** The projects this Mac hosts, without the one it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));

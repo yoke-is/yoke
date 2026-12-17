@@ -3830,6 +3830,8 @@ case "$1" in
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
+  # A `comments-<id>.json` file is what `comments <id>` prints.
+  comments) [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;

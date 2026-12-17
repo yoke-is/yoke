@@ -1399,6 +1399,7 @@ describe("toolbar", () => {
     for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
+    expect(!!withText(sidebar(), "People"), "People").toBe(owner);
     const add = byLabel(sidebar(), "Add project");
     expect(!!add).toBe(true);
     add.click();

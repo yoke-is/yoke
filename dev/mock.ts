@@ -63,7 +63,7 @@
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
-//                       dialog also needs relay=up, and update=none keeps the update toast away
+//                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -121,7 +121,8 @@
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
 //   unreachable         remote hosts are unreachable
-//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   update=ready|error  an update is ready (its prompt opens a second after load), or the
+//                       check fails; default: none is offered, so no prompt covers a shot
 //   updated             the page reloaded after an update (the mock sets it)
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
@@ -329,7 +330,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
-// Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
+// Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
 const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
@@ -515,6 +516,7 @@ let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : n
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
+const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
@@ -1629,6 +1631,12 @@ mockIPC(async (cmd, args) => {
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
+    // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
+    case "bead_activity": {
+      const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
+      const ids = (args as { beads?: string[] }).beads ?? [];
+      return Object.fromEntries(ids.map((id, i) => [id, new Date(Date.now() - ages[i % ages.length]).toISOString()]));
+    }
     case "canvas_load":
       return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     // Edit the stored scene in devtools while a room is open to see it taken in.
@@ -1687,8 +1695,14 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
-    case "session_helper_path":
-      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
+    case "session_launch": {
+      // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
+      const { project, name } = args as { project: string; name: string };
+      const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+      const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
+      const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
+      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
+    }
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
@@ -1775,7 +1789,7 @@ mockIPC(async (cmd, args) => {
     }
     case "update_schedule":
       // Stands in for the backend's first background check.
-      if (!updated && autoUpdate() && (params.get("update") ?? "ready") === "ready")
+      if (!updated && autoUpdate() && params.get("update") === "ready")
         setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
@@ -1815,7 +1829,7 @@ mockIPC(async (cmd, args) => {
     case "update_check": {
       updateChecks.push(new Date().toISOString());
       await new Promise((r) => setTimeout(r, 1000));
-      const mode = params.get("update") ?? "ready";
+      const mode = params.get("update") ?? "none";
       if (updated || mode === "none") return { kind: "up-to-date" };
       if (mode === "error") return { kind: "error", message: "could not reach the release server" };
       return { kind: "ready", version: "0.2.0" };

@@ -10,7 +10,7 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { ownerGroups, rowOwnerLine, ownerTitle } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
 import { isGuestIn } from "../role";
@@ -74,12 +74,16 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    const ordered = orderAgents(st.agents);
-    const hasLead = ordered[0]?.role === "sous";
-    for (const a of ordered) {
-      const agent = row(p, a);
-      if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
-      ul.append(withContext(agent, agentContext(p, a)));
+    // With more than one person's agents here, each person gets a header with their agents under it.
+    const groups = ownerGroups(orderAgents(st.agents), signedInPerson()?.user_id ?? null, isGuestIn(p.id));
+    for (const g of groups) {
+      if (groups.length > 1) ul.append(h("li", { class: "owner-head", ...(g.owner ? { title: ownerTitle(g.owner, isGuestIn(p.id)) } : {}) }, g.owner?.name.trim() ?? "Owner unknown"));
+      const hasLead = g.agents[0]?.role === "sous";
+      for (const a of g.agents) {
+        const agent = row(p, a);
+        if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+        ul.append(withContext(agent, agentContext(p, a)));
+      }
     }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }

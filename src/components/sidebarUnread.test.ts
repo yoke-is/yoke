@@ -55,6 +55,23 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
   expect(order()).not.toContain("Inbox");
 });
 
+it("gives a guest Mac the People row only where it is an admitted Owner", () => {
+  const rows = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button")].map((el) => el.textContent);
+  const st = app.state as typeof app.state & { joined?: unknown };
+  app.state.role = "guest";
+  app.state.selected = "q";
+  try {
+    st.joined = { room: "q", access: "collaborator", admitted: true, removed: false };
+    expect(rows()).not.toContain("People");
+    st.joined = { room: "q", access: "owner", admitted: true, removed: false };
+    expect(rows()).toContain("People");
+    st.joined = { room: "q", access: "owner", admitted: false, removed: false };
+    expect(rows()).not.toContain("People");
+  } finally {
+    delete st.joined;
+  }
+});
+
 it("shows the Inbox count as a red pill while anything there is unread, and white once it has all been seen", () => {
   const pill = () => {
     const b = sidebar().querySelector<HTMLElement>("nav.side > button .inbox-badge");
