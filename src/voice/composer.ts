@@ -1,6 +1,6 @@
 // The chat composer with voice: listening bar (which carries the send countdown), text box,
 // Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
-// the mode, Push to talk while held (⌘ or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
+// the mode, Push to talk while held (the talk key or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
 //
 //   const composer = createVoiceComposer({ send: (text) => postToThread(text) });
 //   container.append(composer.el);
@@ -15,6 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
+import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
@@ -42,7 +43,7 @@ export interface VoiceComposerOptions {
   above?: HTMLElement;
   /** Whether Send may go with no words (something is attached); call `refresh` when it changes. */
   canSendEmpty?: () => boolean;
-  /** Where the hold-⌘ gesture is heard; defaults to `window`. */
+  /** Where the talk key's hold is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
@@ -243,6 +244,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   function publishSpeakMode(v: VoiceView) {
     setSpeakPolicy(controller, speakPolicy);
     setSpeakMode(v.mode === "speak", controller);
+    holdFnFor(controller, v.mode === "ptt" && root.isConnected);
   }
   const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });
@@ -311,7 +313,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : m === "speak" ? SPEAK_TIP : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : `Hold to talk, or hold ${talkKeyShort()}`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -395,6 +397,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   document.addEventListener("visibilitychange", onVisibility);
   controller.setBackground(!inFront());
   const ticker = window.setInterval(() => controller.tick(), 100);
+  const onTalkKey = () => render(controller.view());
+  document.addEventListener(TALK_KEY_CHANGED, onTalkKey);
+  bridgeFnKey();
 
   render(controller.view());
   void controller.init();
@@ -417,6 +422,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener(TALK_KEY_CHANGED, onTalkKey);
+      holdFnFor(controller, false);
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();

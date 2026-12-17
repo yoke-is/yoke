@@ -1380,6 +1380,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_open_settings",
     "voice_status",
     "voice_stop",
+    "voice_talk_key",
     "voice_voiceprint",
     // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
     // people off.

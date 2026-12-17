@@ -482,6 +482,7 @@ const GUEST_SAFE: &[&str] = &[
     "voice_start",
     "voice_status",
     "voice_stop",
+    "voice_talk_key",
     "voice_voiceprint",
     "whats_new",
     "whats_new_seen",
@@ -6425,6 +6426,8 @@ pub fn run() {
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            voice::talk_key::watch(app.handle().clone());
             // one-shot: connects the saved control room, whose loop stop::spawn runs
             std::thread::spawn(move || paired.start_saved());
             let app = app.handle().clone();

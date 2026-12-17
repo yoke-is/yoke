@@ -12,6 +12,7 @@ pub mod engine;
 pub mod model;
 pub mod permission;
 pub mod speaker;
+pub mod talk_key;
 pub mod timeline;
 pub mod transcribe;
 
@@ -471,6 +472,12 @@ fn voice_forget() -> Result<(), UiError> {
     Ok(())
 }
 
+/// The window's Push to talk key is Fn (`true`) or another key: see [`talk_key`].
+#[tauri::command]
+fn voice_talk_key(fn_key: bool) {
+    talk_key::set_fn_is_talk_key(fn_key);
+}
+
 /// Open System Settings at Privacy & Security > Microphone.
 #[tauri::command]
 fn voice_open_settings() -> Result<(), UiError> {
@@ -605,6 +612,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_start,
         voice_stop,
         voice_open_settings,
+        voice_talk_key,
         voice_log,
         voice_voiceprint,
         voice_enroll,
