@@ -18,9 +18,11 @@ const LABEL = /^[ \t>*_-]*(?:\*\*)?([A-Za-z][A-Za-z ']{1,30}?)(?:\*\*)?[ \t]*:(?
 const WHY = /^(?:why|the blocker|blocker|blocked|blocked because|because|context|reason)$/i;
 const RECOMMEND = /^(?:recommendation|recommended|my recommendation|i recommend|proposed fix|suggestion|suggested)$/i;
 const ASKS_APPROVAL = /\b(?:approve|approval|go ahead|ok to|okay to|shall i|should i|can i|may i|green light)\b/i;
-/** A numbered or lettered item ("1.", "2)", "A)", "(b)", "**C:**", "Option D"): the message asks more than one
- *  thing. A mark is followed by a space, so "10:30" and "2.0" are no items. */
-const LIST_ITEM = /^(?:[-*>]\s*)*(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):](?=\s|\*\*|__|$)|option\s+[A-Za-z0-9]\b)/i;
+/** A numbered or lettered item ("1.", "2)", "A)", "(b)", "**C:**", "Option D", "Q1", "❓"): the message asks more
+ *  than one thing. A mark is followed by a space, so "10:30" and "2.0" are no items. */
+const LIST_ITEM = /^(?:[-*>]\s*)*(?:❓|(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):](?=\s|\*\*|__|$)|[A-Z],\s|option\s+[A-Za-z0-9]\b|q\d{1,2}\b))/iu;
+/** A recommendation that names nothing to do: "This is my recommendation.", "I recommend yes." */
+const EMPTY_RECOMMEND = /^(?:(?:this|that|here)(?:\s+is|'s|’s)\s+(?:my|our)\s+recommendation|(?:i|we)\s+recommend(?:\s+\S+)?|my\s+recommendation(?:\s+is(?:\s+\S+)?)?)[\s.!:]*$/i;
 const IMAGE = /!\[[^\]]*\]\([^)]*\)|<img\b/i;
 
 /** Sentences of a line of prose: a stop ends one only before a space, so "v1.2" and "a.json" stay whole. */
@@ -44,7 +46,8 @@ export function askCard(text: string): InboxCard {
     const label = LABEL.exec(line);
     if (label && WHY.test(label[1].trim())) { why ||= plain(label[2]); continue; }
     if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); recommends++; continue; }
-    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "")));
+    // Without bold marks, so a bold question still ends in "?".
+    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/\*\*/g, "")));
   }
   const recommending = prose.filter((s) => /\brecommend/i.test(s));
   recommends += recommending.length;
@@ -73,7 +76,8 @@ export function askCard(text: string): InboxCard {
     needs: (plain(needs) || "An answer from you.") + pictured,
     why: plain(why) || "The agent can't go on without your answer.",
     recommend: recommends > 1 ? "More than one recommendation. Discuss it to pick one." : plain(recommend) || "No recommendation was given. Discuss it to decide.",
-    approve: single && (!!recommend || ASKS_APPROVAL.test(needs)),
+    // Approve answers a question the card shows, and names the recommendation it approves.
+    approve: single && plain(needs).endsWith("?") && !EMPTY_RECOMMEND.test(plain(recommend)) && (!!recommend || ASKS_APPROVAL.test(needs)),
     recommended: !!recommend && recommends === 1,
   };
 }

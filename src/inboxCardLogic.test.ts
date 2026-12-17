@@ -102,3 +102,26 @@ it("quotes a recommendation without its markdown", () => {
   const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich one?\n**I recommend the _team_ account:** it outlives \`anyone\` in __init__.py.`);
   expect(approvalMessage(undefined, card)).toBe(`Approved your recommendation: "I recommend the _team_ account: it outlives anyone in __init__.py". Go ahead.`);
 });
+
+it("offers no Approve for questions marked ❓ Q1 to Q4, whose lines don't end in a question mark", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nLove it. Four questions, each with my recommendation.\n\n❓ **Q1 - Visibility default:** anyone with the link\n➡️ Yes.\n❓ **Q2 - Expiry:** none\n➡️ Yes.\n**Q3 - Revoke:** from the Share dialog\n➡️ Yes.\n**Q4 - Epics too:** yes\n➡️ Yes.`);
+  expect(card.approve).toBe(false);
+  expect(card.needs).toMatch(/More than one answer/);
+});
+
+it("offers no Approve when what's needed isn't a question, or the recommendation names nothing", () => {
+  const spend = askCard(`${NEEDS_ANSWER_MARKER}\nThe build Mac is out of disk. Buy the $3,699 Mac Studio now, up to about $29,600 for the rack later?\nThis is my recommendation.`);
+  expect(spend.needs).toMatch(/\?$/);
+  expect(spend.approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I buy it? I recommend yes.`).approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\n**Which email will you sign in with?** I'll send the invite there. That's my recommendation.`).approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\n**Should your iPhone stay paired after a reinstall?**\n- **A, keep it paired:** no re-scan.\n- **B, forget it (recommended):** scan once.`).approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nClearing the caches on the iMac frees 40 GB. I recommend clearing them tonight.`).approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I clear the iMac's caches? I recommend clearing them tonight.`).approve).toBe(true);
+});
+
+it("counts a bold question as a question", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nI've filed the blog.\n\n**What should the first post be?** Tell me which.\n\n**One more yes or no:** the header needs a Blog link. Shall I add it?`);
+  expect(card.approve).toBe(false);
+  expect(card.needs).toMatch(/More than one answer/);
+});
