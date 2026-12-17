@@ -1,128 +1,123 @@
 {
-  "version": "0.1.24",
-  "source": "7cc529c2e0665716c42e447fc3c6d3bf389fc534",
+  "version": "0.1.25",
+  "source": "766e2b7ee2ad90c981dfae014722fc4bb4211b51",
   "images": [
     {
-      "id": "direct-messages",
-      "file": "direct-messages.png",
-      "alt": "A direct message conversation with one person, beside the project chat",
+      "id": "inbox-card",
+      "file": "inbox-card.png",
+      "alt": "An Inbox question open as a card, with the recommendation and Approve",
       "steps": [
         {
-          "text": "Only the two of you see this conversation, and no agent does.",
-          "x": 50.8,
-          "y": 38.4
+          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
+          "x": 17.5,
+          "y": 36.8
         },
         {
-          "text": "Write here. Each message says Delivered once it reaches the other Mac.",
-          "x": 51.4,
-          "y": 63.6
+          "text": "Approve sends the answer. Discuss opens the conversation instead.",
+          "x": 12.2,
+          "y": 79.4
         }
       ]
     },
     {
-      "id": "reactions",
-      "file": "reactions.png",
-      "alt": "Reactions under a reply, with the reaction picker open",
+      "id": "board-stuck",
+      "file": "board-stuck.png",
+      "alt": "The Board’s In progress lane, each card saying when it last moved",
       "steps": [
         {
-          "text": "A chip shows a reaction and who gave it. Press it to add or take back yours.",
-          "x": 9.1,
-          "y": 57.1
+          "text": "Each task in progress says when it was last updated.",
+          "x": 87.1,
+          "y": 24.3
         },
         {
-          "text": "Choose Add reaction to pick one.",
-          "x": 23.7,
-          "y": 42.7
+          "text": "Choose how long, and the lane keeps only the tasks quiet that long.",
+          "x": 39.1,
+          "y": 1.9
         }
       ]
     },
     {
-      "id": "mention-people",
-      "file": "mention-people.png",
-      "alt": "The chat box’s @ list, offering the project’s people and groups",
+      "id": "project-accountable",
+      "file": "project-accountable.png",
+      "alt": "Project details, with who is Accountable for the whole project",
       "steps": [
         {
-          "text": "Type @ to mention a person in the project, not just an agent.",
-          "x": 45.3,
-          "y": 46.3
+          "text": "One person answers for everything done in the project, agents’ work included.",
+          "x": 9.5,
+          "y": 61.3
         },
         {
-          "text": "@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.",
-          "x": 45.8,
-          "y": 74.9
+          "text": "You by default. Choose an Owner or Collaborator here instead.",
+          "x": 28.8,
+          "y": 61.6
         }
       ]
     },
     {
-      "id": "front-desk",
-      "file": "front-desk.png",
-      "alt": "The Agents panel, with an agent chosen as the Front desk",
+      "id": "person-page",
+      "file": "person-page.png",
+      "alt": "A person’s page: their roles, their agents and what they shipped",
       "steps": [
         {
-          "text": "Choose the agent that gets your messages first. Project lead keeps today’s route.",
-          "x": 68,
+          "text": "Click a name in People, or a person’s @mention, to open their page.",
+          "x": 33.3,
+          "y": 3.7
+        },
+        {
+          "text": "It shows what they can do in each project and their agents.",
+          "x": 40.4,
+          "y": 17.3
+        }
+      ]
+    },
+    {
+      "id": "join-requests",
+      "file": "join-requests.png",
+      "alt": "Share’s People, with a request to join from a shared task and Admit",
+      "steps": [
+        {
+          "text": "Someone who opened a shared item asked to join. It says which item.",
+          "x": 56.7,
           "y": 50
         },
         {
-          "text": "The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.",
-          "x": 67.9,
-          "y": 64.6
+          "text": "Admit sends them an invite. Dismiss turns the request down. Each has Undo.",
+          "x": 73.6,
+          "y": 49.9
         }
       ]
     },
     {
-      "id": "jobs",
-      "file": "jobs.png",
-      "alt": "The Jobs dialog, with Marketing turned on, a lead, and a rule",
+      "id": "sidebar-fold",
+      "file": "sidebar-fold.png",
+      "alt": "The sidebar folded to its icons, with the Inbox bell and its count",
       "steps": [
         {
-          "text": "Turn on a job and choose its lead and the agents who work in it.",
-          "x": 50,
-          "y": 24.2
+          "text": "Fold the sidebar to its icons. Point at one to see its name.",
+          "x": 2.9,
+          "y": 4.8
         },
         {
-          "text": "Write the rules they follow. A rule with a check can stop work that breaks it.",
-          "x": 50,
-          "y": 65
+          "text": "The Inbox is a bell, with how many things wait for you.",
+          "x": 3.9,
+          "y": 10.6
         }
       ]
     },
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Share the project, with an email invite and someone waiting to be admitted",
+      "id": "talk-key",
+      "file": "talk-key.png",
+      "alt": "Settings → Push to talk, with the key to hold",
       "steps": [
         {
-          "text": "Choose a role and enter the person’s email address.",
-          "x": 41.4,
-          "y": 62.8
-        },
-        {
-          "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 59,
-          "y": 62.7
-        },
-        {
-          "text": "When the person joins, admitting them sends the project key.",
-          "x": 74.4,
-          "y": 82
-        }
-      ]
-    },
-    {
-      "id": "settings-search",
-      "file": "settings-search.png",
-      "alt": "Settings search, with results for “voice”",
-      "steps": [
-        {
-          "text": "Type a setting’s name or what it does. ⌘F jumps here while Settings is open.",
+          "text": "Push to talk now holds Fn (Globe) unless you choose another key.",
           "x": 50,
-          "y": 15.1
+          "y": 61.5
         },
         {
-          "text": "Choose a result to jump to that setting.",
-          "x": 50,
-          "y": 36.5
+          "text": "Choose Fn, left ⌘, right ⌘ or right ⌥.",
+          "x": 8.9,
+          "y": 41.1
         }
       ]
     }
