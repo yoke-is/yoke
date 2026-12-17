@@ -187,6 +187,8 @@ pub struct RoomView {
     /// The room is on another of Yoke's relays than this app's own (Yoke's test server), so
     /// the host can move it here.
     pub movable: bool,
+    /// The room was moved here from another relay, whose secret links may still let people in.
+    pub moved: bool,
     /// The host is no longer in the room's organization: the room stays offline until Yoke starts again.
     pub cut_off: bool,
     pub members: Vec<Member>,
@@ -820,6 +822,7 @@ impl Rooms {
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
             movable: movable(&h.room, &self.relay),
+            moved: h.room.moved_from.is_some(),
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
@@ -1105,14 +1108,9 @@ impl Rooms {
         log_link(&self.dir, project, action, id, role, undo, None);
     }
 
-    /// Close the room: remove every member and unused invite on the relay
-    /// (their sockets close), stop its connection and forget its record, key and
-    /// token. If the relay can't be told, the room stays with its record. For a
-    /// `removed` project the connection stops anyway, and the next launch
-    /// finishes the close.
-    pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
-        let items = close_item_room(&self.dir, &self.relay, &self.token, project);
-        let moved_from = match self.live(project) {
+    /// Where `project`'s room moved from, as its live or saved record says.
+    fn moved_from(&self, project: &str) -> Option<room::MovedFrom> {
+        match self.live(project) {
             Some((room, _, _)) => room
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1123,7 +1121,55 @@ impl Rooms {
                 .ok()
                 .flatten()
                 .and_then(|h| h.room.moved_from),
-        };
+        }
+    }
+
+    /// The old room's relay routes, for a project moved from one of Yoke's relays.
+    fn old_room(&self, project: &str) -> Result<Api, String> {
+        let f = self.moved_from(project).ok_or(NOT_MOVED)?;
+        if !relay::trusted(&f.relay, &self.relay) {
+            return Err(
+                "The room this project moved from is on a server Yoke doesn't know.".into(),
+            );
+        }
+        Ok(Api::at(&f.relay, &f.room, self.token.clone()))
+    }
+
+    /// The secret links of the room `project` moved from that still let people in there (and
+    /// so, for 30 days, on into this one). Never the links themselves.
+    pub fn old_links(&self, project: &str) -> Result<Vec<OldLink>, String> {
+        use room::Links as _;
+        Ok(old_links_in(self.old_room(project)?.invites()?))
+    }
+
+    /// Revoke the old room's secret link `id`: nobody joins through it there any more. Logged
+    /// in `room-links.jsonl` like a revoke of the project's own links.
+    pub fn revoke_old_link(&self, project: &str, id: &str) -> Result<(), String> {
+        use room::{Links as _, Members as _};
+        let api = self.old_room(project)?;
+        let link = old_links_in(api.invites()?)
+            .into_iter()
+            .find(|l| l.id == id)
+            .ok_or("That link no longer lets anyone in.")?;
+        api.drop_invite(id)?;
+        self.log_link(
+            project,
+            "revoke-old",
+            id,
+            Some(link.role),
+            "send the people it was for a link to this project",
+        );
+        Ok(())
+    }
+
+    /// Close the room: remove every member and unused invite on the relay
+    /// (their sockets close), stop its connection and forget its record, key and
+    /// token. If the relay can't be told, the room stays with its record. For a
+    /// `removed` project the connection stops anyway, and the next launch
+    /// finishes the close.
+    pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
+        let items = close_item_room(&self.dir, &self.relay, &self.token, project);
+        let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
         // be deleted, sharing stays and says so, and Stop sharing tries both again. A removed
         // project's connection stops anyway.
@@ -1317,6 +1363,32 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     Ok(frames.len())
 }
 
+/// Asked for the old links of a project whose room never moved.
+const NOT_MOVED: &str = "This project's sharing didn't move from another server.";
+
+/// A secret link of the room a project moved from. Never the link itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OldLink {
+    pub id: String,
+    pub role: room::RoomRole,
+    pub created: Option<u64>,
+}
+
+/// The reusable links among what the old room's relay still holds, oldest first: a single-use
+/// invite there was sent before the move and is the person's own.
+fn old_links_in(list: room::InviteList) -> Vec<OldLink> {
+    let mut links: Vec<OldLink> = (list.invites.into_iter())
+        .filter(|i| i.reusable)
+        .map(|i| OldLink {
+            id: i.id,
+            role: i.role,
+            created: i.created,
+        })
+        .collect();
+    links.sort_by_key(|l| l.created);
+    links
+}
+
 /// Sharing found no signed-in person (a saved session that stopped working reads as none).
 pub const SIGN_IN_FIRST: &str = "Sign in first to share this project.";
 
@@ -1452,6 +1524,37 @@ mod tests {
         let (live, _, _) = r.live("local-project").unwrap();
         live.lock().unwrap().cut_off();
         assert_eq!(r.project_for_shared_item(ROOM), None);
+    }
+
+    #[test]
+    fn a_moved_projects_old_links_are_its_reusable_ones_oldest_first() {
+        let list: room::InviteList = serde_json::from_value(serde_json::json!({"invites": [
+            {"id": "l2", "role": "collaborator", "created": 20, "reusable": true},
+            {"id": "e1", "role": "viewer", "created": 5, "reusable": false, "expires": 99},
+            {"id": "l1", "role": "viewer", "created": 10, "reusable": true, "joined": 3},
+        ]}))
+        .unwrap();
+        let ids: Vec<_> = old_links_in(list)
+            .into_iter()
+            .map(|l| (l.id, l.role))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("l1".to_string(), room::RoomRole::Viewer),
+                ("l2".to_string(), room::RoomRole::Collaborator)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_that_never_moved_has_no_old_room_to_read() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        HostRoom::new(d.path(), room::new_room("p", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        assert_eq!(r.old_links("p").unwrap_err(), NOT_MOVED);
+        assert_eq!(r.revoke_old_link("p", "l1").unwrap_err(), NOT_MOVED);
+        assert!(r.moved_from("p").is_none());
     }
 
     #[test]
