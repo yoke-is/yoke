@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { PRIORITIES } from "./boardLogic";
+import { PRIORITIES, STATUS_COLOR } from "./boardLogic";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
 const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css"]
@@ -48,6 +48,7 @@ const PAIRS: [string, string[]][] = [
   ["--b-faint", ["--white", "--side"]],
   ["--vc-muted", ["--white"]],
   ["--mention-text", ["--white", "--side", "--side-hover", "--side-sel"]],
+  ["--ok-text", ["--white", "--side", BUBBLE, "#fafaf8"]],
 ];
 
 describe("text contrast", () => {
@@ -146,5 +147,43 @@ describe("text contrast", () => {
   it("amber is never a text colour: it is 1.8:1 on white", () => {
     expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);
+  });
+});
+
+// A status mark is an icon or a dot, not text: WCAG 1.4.11 asks 3:1 on the surfaces it sits on.
+describe("status mark contrast", () => {
+  const reference = readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8");
+  it("the amber agent mark and the amber agent pill use --warn-mark", () => {
+    expect(css).toMatch(/\.agent\.mark-amber \.kind[^{]*\{ color: var\(--warn-mark\); \}/);
+    expect(reference).toMatch(/\.agent-pill\.mark-amber \{ --agent-status: var\(--warn-mark\); \}/);
+  });
+  for (const surface of ["--white", "--side", "--side-hover", "--side-sel", BUBBLE]) {
+    const bg = surface.startsWith("--") ? `var(${surface})` : surface;
+    it(`--warn-mark on ${surface} is at least 3:1`, () => {
+      expect(contrast("var(--warn-mark)", bg)).toBeGreaterThanOrEqual(3);
+    });
+  }
+  it("the amber project square's white letter is at least 4.5:1", () => {
+    expect(css).toMatch(/\.proj \.mono\.amber \{ background: var\(--warn-mark\); \}/);
+    expect(contrast("#ffffff", "var(--warn-mark)")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // The Board's blocked dot and epic strip sit on its white cards, its #fafaf8 page and the
+  // sidebar-grey epic column; the same dot is a bead pill's in chat bubbles and sidebar rows.
+  const BOARD = ["var(--white)", "#fafaf8", "var(--side)", "var(--side-sel)", BUBBLE];
+  it("the Board's blocked colour is at least 3:1 where its dots and strips sit", () => {
+    for (const bg of BOARD) expect(contrast(STATUS_COLOR.blocked, bg), bg).toBeGreaterThanOrEqual(3);
+  });
+  it("a card's wait dot and the unblock border are at least 3:1 on white", () => {
+    const dot = /\.card \.why::before \{[^}]*background: ([^;]+);/.exec(css)?.[1];
+    const border = /\.drawer \.unblock \{[^}]*border: [\d.]+px solid ([^;]+);/.exec(css)?.[1];
+    expect(dot, "the .card .why::before rule in board.css").toBeTruthy();
+    expect(border, "the .drawer .unblock rule in board.css").toBeTruthy();
+    for (const mark of [dot!, border!]) expect(contrast(mark, "var(--white)"), mark).toBeGreaterThanOrEqual(3);
+  });
+  it("the What's new demo's waiting agent turns the app's amber mark colour", () => {
+    const demos = readFileSync(new URL("components/whatsNewDemos.css", import.meta.url), "utf8");
+    const wait = /@keyframes demo-wait \{[^}]*\}\s*50% \{ color: ([^;]+); \}/.exec(demos)?.[1];
+    expect(wait, "the demo-wait keyframes in whatsNewDemos.css").toBe("var(--warn-mark)");
   });
 });

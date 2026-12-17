@@ -3,7 +3,7 @@
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
-import { closeDm, dmName, dmOpen, markDmRead, openThread, resendDm, sendDm } from "../dm";
+import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
 import { sidePanel } from "./sidePanel";
@@ -17,6 +17,8 @@ interface Drawn {
   list: HTMLElement;
   box: HTMLTextAreaElement;
   send: HTMLButtonElement;
+  /** Delete my copy: shown while there is a conversation to delete. */
+  forget: HTMLButtonElement;
   notice: HTMLElement;
   error: HTMLElement;
   /** What was marked read, so a redraw doesn't mark it again. */
@@ -66,6 +68,7 @@ function nameIt(d: Drawn, name: string) {
   d.panel.setAttribute("aria-label", `Conversation with ${name}`);
   d.box.placeholder = `Message ${name}`;
   d.box.setAttribute("aria-label", `Message to ${name}`);
+  d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
 }
 
 function make(p: Project, other: string, name: string): Drawn {
@@ -74,7 +77,7 @@ function make(p: Project, other: string, name: string): Drawn {
   const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
+  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, forget: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -88,13 +91,15 @@ function make(p: Project, other: string, name: string): Drawn {
     });
   };
   d.send = button("Send", go, "btn primary dm-send");
+  d.forget = button("Delete my copy", () => void forgetDm().then((e) => showError(d, e)), "link dm-forget");
+  d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
   box.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       go();
     }
   });
-  const form = h("div", { class: "dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
+  const form = h("div", { class: "dm-compose" }, notice, box, h("div", { class: "dm-actions" }, d.forget, error, d.send));
   d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: MessageCircle, title: name, onClose: closeDm }, list, form);
   d.panel.classList.add("dm-panel");
   d.title = d.panel.querySelector<HTMLElement>(".side-panel-head h3") ?? h("h3");
@@ -119,9 +124,14 @@ export function dmPanel(p: Project): HTMLElement | null {
   // A failed read shows until a read works; a send's error stays until the next send.
   if (t?.error && !t.got) showError(d, t.error, true);
   else if (d.readError) showError(d, null);
-  d.list.replaceChildren(...(messages.length
+  d.forget.hidden = !messages.length;
+  const gone = dmDeleted(p.id, other)
+    ? h("li", { class: "note dm-deleted", role: "status" }, `Deleted your copy of this conversation. ${name} still has theirs. `,
+      button("Undo", () => void unforgetDm().then((e) => showError(d, e)), "link dm-undo"))
+    : null;
+  d.list.replaceChildren(...(gone ? [gone] : []), ...(messages.length
     ? messages.map((m) => line(m, me, name, d))
-    : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
+    : gone ? [] : [h("li", { class: "note" }, t ? `No messages with ${name} yet.` : "Loading…")]));
   // Only a new message scrolls to the newest, so a redraw never pulls someone reading back down.
   if (messages.length !== d.count) {
     d.count = messages.length;

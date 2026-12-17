@@ -4,7 +4,9 @@
 //! The choice lives here, in Yoke's own folder, not in bd: agents write bd
 //! directly with its command line, so anything kept in bd an agent could
 //! change. Only the host's window sets it, through `set`, which refuses a
-//! name or a setter that isn't one of the project's people. Each change is a
+//! person or a setter that isn't one of the project's people. A member is kept
+//! by id with their name, so two people who share a name are told apart; the
+//! host, and picks from before ids, by name. Each change is a
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
 //! when that's a person, then whoever wrote the chat message it was filed
@@ -19,6 +21,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
 use crate::chat::{Author, Role};
@@ -32,7 +35,7 @@ pub const LOG: &str = "accountable.jsonl";
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Project id → bead id → the person Accountable for it.
-type Saved = BTreeMap<String, BTreeMap<String, String>>;
+type Saved = BTreeMap<String, BTreeMap<String, Entry>>;
 
 /// The people who may be Accountable, and may change who is: the host, then
 /// each admitted Owner or Collaborator. Viewers and agents are never here.
@@ -53,33 +56,80 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
-/// Someone in `project` was called `old` and is called `new` now: what they were
+/// Who may be Accountable, one option each: the host by name, then each admitted Owner or
+/// Collaborator by id, so two members who share a name are two options.
+pub fn choices(host: &str, members: &[Member]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let host = host.trim();
+    if !host.is_empty() {
+        out.push(Entry::Name(host.into()));
+    }
+    for m in members {
+        let name = m.name.trim();
+        if !m.admitted || !matches!(m.role, RoomRole::Owner | RoomRole::Collaborator) {
+            continue;
+        }
+        let listed = out.iter().any(|e| match e.id() {
+            Some(id) => id == m.id,
+            None => m.id.is_empty() && e.name().eq_ignore_ascii_case(name),
+        });
+        if name.is_empty() || listed {
+            continue;
+        }
+        out.push(if m.id.is_empty() {
+            Entry::Name(name.into())
+        } else {
+            Entry::Person {
+                id: m.id.clone(),
+                name: name.into(),
+            }
+        });
+    }
+    out
+}
+
+/// The member `id` in `project` was called `old` and is called `new` now: what they were
 /// chosen for stays theirs, each a line in the log that says they were renamed. Their
 /// role doesn't matter: as when only that changes, a Viewer's choices are kept and
-/// count again once they may be Accountable. It is left as it was when one of
-/// `others`, the rest of the project's people, goes by either name: whose is
-/// whose couldn't be told.
-pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
+/// count again once they may be Accountable. A pick from before ids, kept by name, is
+/// left as it was when one of `others`, the rest of the project's people, goes by either
+/// name: whose is whose couldn't be told.
+pub fn renamed(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    old: &str,
+    new: &str,
+    others: &[String],
+) -> Result<()> {
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    if others.iter().any(|p| is(p, old) || is(p, new)) {
-        return Ok(());
-    }
-    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
-        record(
-            dir,
-            project,
-            bead,
-            Some(new.into()),
-            new.into(),
-            true,
-            Expect::default(),
-        )?;
+    let shared = others.iter().any(|p| is(p, old) || is(p, new));
+    for (bead, pick) in list(dir, project)? {
+        let theirs = match &pick {
+            Entry::Person { id: of, .. } => of == id,
+            Entry::Name(name) => !shared && is(name, old),
+        };
+        if theirs {
+            let after = Entry::Person {
+                id: id.into(),
+                name: new.into(),
+            };
+            record(
+                dir,
+                project,
+                &bead,
+                Some(after),
+                new.into(),
+                true,
+                Expect::default(),
+            )?;
+        }
     }
     Ok(())
 }
 
 /// Bead id → who was chosen as Accountable for it, in `project`.
-pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
+pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
@@ -131,7 +181,7 @@ pub fn member_for_identity<'a>(
 pub fn person_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,
-    chosen: &BTreeMap<String, String>,
+    chosen: &BTreeMap<String, Entry>,
     host: &str,
     members: &'a [Member],
     prior_names: &MemberNames,
@@ -163,7 +213,11 @@ pub fn person_for<'a>(
     }
     let eligible = |m: &&Member| m.admitted && m.role != RoomRole::Viewer;
     let picked = line.iter().find_map(|b| {
-        let name = chosen.get(&b.id)?;
+        let name = match chosen.get(&b.id)? {
+            // Someone picked by id who may not be Accountable now leaves it to the default.
+            Entry::Person { id, name } => return person(name, Some(id)),
+            Entry::Name(name) => name,
+        };
         let shared = || {
             members
                 .iter()
@@ -221,7 +275,7 @@ pub struct DefaultPerson {
 pub fn default_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,
-    chosen: &BTreeMap<String, String>,
+    chosen: &BTreeMap<String, Entry>,
     host: &str,
     members: &'a [Member],
     prior_names: &MemberNames,
@@ -262,7 +316,7 @@ pub fn default_for<'a>(
 struct Walk<'w, 'b> {
     top: &'w str,
     by_id: &'w HashMap<&'b str, &'b Bead>,
-    chosen: &'w BTreeMap<String, String>,
+    chosen: &'w BTreeMap<String, Entry>,
     members: &'w [Member],
     person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
     asked: &'w dyn Fn(&str) -> Option<String>,
@@ -275,14 +329,14 @@ impl<'b> Walk<'_, 'b> {
             LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
         let at = |name: String, from| DefaultPerson { name, from };
         seen.push(t.id.as_str());
-        let pick = if t.id == self.top {
-            ""
-        } else {
-            self.chosen.get(&t.id).map_or("", String::as_str)
-        };
-        if let Some(name) = (self.person)(pick, None) {
+        let picked = (t.id != self.top).then(|| self.chosen.get(&t.id)).flatten();
+        if let Some(name) = picked.and_then(|p| (self.person)(p.name(), p.id())) {
             return at(name, Source::Chosen);
         }
+        let pick = match picked {
+            Some(Entry::Name(name)) => name.as_str(),
+            _ => "",
+        };
         // A pick of a current name that can't say whom it means (two have it) still stands.
         let shared = self.members.iter().find(|m| {
             m.admitted
@@ -323,6 +377,11 @@ pub struct Change {
     pub by: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// The member id of `before` and of `after`, for one kept by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
     /// The same person, who goes by another name now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
@@ -337,39 +396,59 @@ struct Logged {
     change: Change,
 }
 
-/// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
-/// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
+/// Make the member `id`, or with none whoever is called `name`, Accountable for `bead`, as
+/// `by`; no id and an empty name go back to the default. Both must be among `choices`: an
+/// agent can neither be chosen nor choose. A name the host has means the host, and a name two
+/// members share is kept as that name, since which of them is meant can't be told. The task's
 /// choice before and after, read under the same lock: the same when nothing changed. With
 /// `expect` ("" for the default), nothing changes unless the task's choice is still that one,
 /// so a change from a stale view, or an Undo, never takes away one someone made since.
+#[allow(clippy::too_many_arguments)]
 pub fn set(
     dir: &Path,
     project: &str,
     bead: &str,
     name: &str,
+    id: Option<&str>,
     by: &str,
-    people: &[String],
+    choices: &[Entry],
     expect: Expect,
 ) -> Result<Changed> {
     crate::beads::check_bead_id(bead)?;
-    let person = |n: &str| {
-        people
-            .iter()
-            .find(|p| p.eq_ignore_ascii_case(n.trim()))
-            .cloned()
+    let by = (choices.iter())
+        .find(|c| c.name().eq_ignore_ascii_case(by.trim()))
+        .map(|c| c.name().to_string())
+        .ok_or_else(|| {
+            BridgeError::Invalid(
+                "only an Owner or Collaborator can change who is Accountable".into(),
+            )
+        })?;
+    let refused = || {
+        BridgeError::Invalid(format!(
+            "{} can't be Accountable: only the project's people can",
+            name.trim()
+        ))
     };
-    let by = person(by).ok_or_else(|| {
-        BridgeError::Invalid("only an Owner or Collaborator can change who is Accountable".into())
-    })?;
-    let after = if name.trim().is_empty() {
-        None
-    } else {
-        Some(person(name).ok_or_else(|| {
-            BridgeError::Invalid(format!(
-                "{} can't be Accountable: only the project's people can",
-                name.trim()
-            ))
-        })?)
+    let after = match id.filter(|id| !id.is_empty()) {
+        Some(id) => Some(
+            (choices.iter())
+                .find(|c| c.id() == Some(id))
+                .cloned()
+                .ok_or_else(refused)?,
+        ),
+        None if name.trim().is_empty() => None,
+        None => {
+            let named: Vec<&Entry> = (choices.iter())
+                .filter(|c| c.name().eq_ignore_ascii_case(name.trim()))
+                .collect();
+            match named[..] {
+                [] => return Err(refused()),
+                [one] => Some(one.clone()),
+                // The host is listed first, and keeps their own name.
+                [first, ..] if first.id().is_none() => Some(first.clone()),
+                [first, ..] => Some(Entry::Name(first.name().into())),
+            }
+        }
     };
     record(dir, project, bead, after, by, false, expect)
 }
@@ -379,6 +458,9 @@ pub fn set(
 pub struct Expect<'a> {
     /// Who it showed ("" for the default): a pick from a stale view changes nothing.
     pub shown: Option<&'a str>,
+    /// The member id of who it showed, for one picked by id; without it `shown` is matched by
+    /// name, as a window from before ids sends it.
+    pub shown_id: Option<&'a str>,
     /// How many changes the task had then, from the change being undone: an Undo changes
     /// nothing if any change came after it, even one back to the same person.
     pub version: Option<usize>,
@@ -388,8 +470,8 @@ pub struct Expect<'a> {
 /// changes it has had since then, read under the same lock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Changed {
-    pub before: Option<String>,
-    pub after: Option<String>,
+    pub before: Option<Entry>,
+    pub after: Option<Entry>,
     pub version: usize,
 }
 
@@ -403,7 +485,7 @@ fn record(
     dir: &Path,
     project: &str,
     bead: &str,
-    after: Option<String>,
+    after: Option<Entry>,
     by: String,
     renamed: bool,
     expect: Expect,
@@ -413,12 +495,9 @@ fn record(
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
     let beads = saved.entry(project.to_string()).or_default();
     let version = history(dir, project, bead)?.len();
-    let shown_now = |shown: &str| {
-        beads
-            .get(bead)
-            .map(String::as_str)
-            .unwrap_or("")
-            .eq_ignore_ascii_case(shown.trim())
+    let shown_now = |shown: &str| match expect.shown_id {
+        Some(id) => beads.get(bead).and_then(Entry::id) == Some(id),
+        None => (beads.get(bead).map_or("", Entry::name)).eq_ignore_ascii_case(shown.trim()),
     };
     if expect.shown.is_some_and(|s| !shown_now(s)) || expect.version.is_some_and(|v| v != version) {
         return Err(BridgeError::Invalid(CHANGED_SINCE.into()));
@@ -444,8 +523,10 @@ fn record(
         change: Change {
             at: crate::chat::now_ms(),
             by,
-            before: before.clone(),
-            after: after.clone(),
+            before: before.as_ref().map(|e| e.name().to_string()),
+            after: after.as_ref().map(|e| e.name().to_string()),
+            before_id: before.as_ref().and_then(Entry::id).map(str::to_string),
+            after_id: after.as_ref().and_then(Entry::id).map(str::to_string),
             renamed,
         },
     })
@@ -492,8 +573,21 @@ mod tests {
         }
     }
 
-    fn people_here() -> Vec<String> {
-        people(
+    /// A pick by name, as a window from before ids makes it.
+    fn set(
+        dir: &Path,
+        project: &str,
+        bead: &str,
+        name: &str,
+        by: &str,
+        choices: &[Entry],
+        expect: Expect,
+    ) -> Result<Changed> {
+        super::set(dir, project, bead, name, None, by, choices, expect)
+    }
+
+    fn people_here() -> Vec<Entry> {
+        choices(
             "DROdio",
             &[
                 member("Ana", RoomRole::Owner, true),
@@ -597,11 +691,65 @@ mod tests {
         let bead: Bead =
             serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Ben"})).unwrap();
         let by_id = HashMap::from([("t", &bead)]);
-        let pick = |name: &str| BTreeMap::from([("t".to_string(), name.to_string())]);
+        let pick = |name: &str| BTreeMap::from([("t".to_string(), Entry::from(name))]);
         let none = MemberNames::new();
         let of = |chosen| person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
         assert!(of(pick("sam")).is_none());
         assert_eq!(of(pick("Zoe")).map(|m| m.id.as_str()), Some("ben"));
+    }
+
+    #[test]
+    fn two_members_who_share_a_name_are_two_choices_and_a_pick_keeps_which_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let sam = |id: &str| Member {
+            id: id.into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [sam("s1"), sam("s2"), member("Ben", RoomRole::Owner, true)];
+        let ppl = choices("Dan", &members);
+        let listed: Vec<_> = ppl.iter().map(|e| (e.name(), e.id())).collect();
+        assert_eq!(
+            listed,
+            [
+                ("Dan", None),
+                ("Sam", Some("s1")),
+                ("Sam", Some("s2")),
+                ("Ben", Some("ben"))
+            ]
+        );
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Ben"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let none = MemberNames::new();
+        let pick = |name: &str, id: Option<&str>, expect: Expect| {
+            super::set(dir.path(), "p", "t", name, id, "Dan", &ppl, expect)
+        };
+        for id in ["s1", "s2"] {
+            pick("Sam", Some(id), Expect::default()).unwrap();
+            let chosen = list(dir.path(), "p").unwrap();
+            assert_eq!(chosen["t"].id(), Some(id));
+            let found = person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
+            assert_eq!(found.map(|m| m.id.as_str()), Some(id));
+        }
+        let ids: Vec<_> = (history(dir.path(), "p", "t").unwrap().into_iter())
+            .map(|c| (c.before_id, c.after_id))
+            .collect();
+        let id = |s: &str| Some(s.to_string());
+        assert_eq!(ids, [(None, id("s1")), (id("s1"), id("s2"))]);
+        // A window that still shows the other Sam changes nothing.
+        let stale = Expect {
+            shown: Some("Sam"),
+            shown_id: Some("s1"),
+            version: None,
+        };
+        assert!(pick("", None, stale).is_err());
+        assert!(pick("Sam", Some("s9"), Expect::default()).is_err());
+        // A name alone, from a window from before ids, can't say which Sam it means.
+        pick("sam", None, Expect::default()).unwrap();
+        assert_eq!(list(dir.path(), "p").unwrap()["t"], Entry::from("Sam"));
+        // One no one shares is kept with their id.
+        pick("ben", None, Expect::default()).unwrap();
+        assert_eq!(list(dir.path(), "p").unwrap()["t"].id(), Some("ben"));
     }
 
     #[test]
@@ -619,7 +767,7 @@ mod tests {
         let bead: Bead =
             serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Sam"})).unwrap();
         let by_id = HashMap::from([("t", &bead)]);
-        let of = |chosen: &BTreeMap<String, String>| {
+        let of = |chosen: &BTreeMap<String, Entry>| {
             person_for(&bead, &by_id, chosen, "Dan", &members, &earlier, |_| None)
                 .map(|m| m.id.as_str())
         };
@@ -636,7 +784,13 @@ mod tests {
 
     #[test]
     fn only_the_host_and_admitted_owners_and_collaborators_are_people() {
-        assert_eq!(people_here(), ["DROdio", "Ana", "Ben"]);
+        let names: Vec<_> = people_here().iter().map(|e| e.name().to_string()).collect();
+        assert_eq!(names, ["DROdio", "Ana", "Ben"]);
+        let members = [
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+        ];
+        assert_eq!(people("DROdio", &members), ["DROdio", "Ana", "Ben"]);
     }
 
     #[test]
@@ -657,7 +811,7 @@ mod tests {
             list(dir.path(), "p")
                 .unwrap()
                 .get("demo-1")
-                .map(String::as_str),
+                .map(Entry::name),
             Some("Ana")
         );
         set(
@@ -793,7 +947,7 @@ mod tests {
             list(dir.path(), "p")
                 .unwrap()
                 .get("demo-1")
-                .map(String::as_str),
+                .map(Entry::name),
             Some("Ana")
         );
         assert_eq!(
