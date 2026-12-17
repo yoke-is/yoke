@@ -104,7 +104,6 @@
 .proj .mono.red { background: var(--bad); }
 .proj .mono.amber { background: var(--warn); color: var(--ink); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
-.projects li > .ask-del { padding: 4px 10px 8px 38px; }
 .rename { display: grid; gap: 4px; padding: 2px 0; }
 .live-view .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .live-view .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }
