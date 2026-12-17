@@ -1,0 +1,419 @@
+//! Direct messages: one person's words to one other person in a shared project, the host
+//! included. Each travels as one `dm` frame sealed with the room key; the relay routes it by
+//! member id to the recipient's Mac alone and keeps it a day for one who is offline. The
+//! recipient's app answers with a sealed receipt, so the sender can say "Delivered" rather than
+//! guess. Each Mac keeps its own copy in plain files, `dm/<project>/<other member>.jsonl`, apart
+//! from the project's thread: no agent, Memory, preamble or Away copy ever reads them.
+
+use crate::room::Frame;
+use crate::seal::{RoomKey, Sender};
+use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub const KIND: &str = "dm";
+/// The longest message, in bytes: a chat line, not a file.
+pub const MAX_TEXT: usize = 8_000;
+pub const TOO_LONG: &str =
+    "That message is too long to send directly; keep it under 8,000 characters";
+pub const EMPTY: &str = "Type a message first";
+pub const VIEWER_STARTS: &str = "A Viewer can answer a direct message but can't start one";
+pub const NOT_MEMBER: &str = "That person isn't let in to this project";
+pub const NO_RELAY: &str =
+    "This project's server can't carry direct messages yet; try again after it's updated";
+pub const NOT_IN: &str = "Wait for the host to let you in first.";
+
+/// What a sealed `dm` frame carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Sealed {
+    Message(Message),
+    /// The recipient's app has message `of` and kept it.
+    Receipt {
+        of: String,
+        from: String,
+        to: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    /// Milliseconds since the epoch, by the sender's clock.
+    pub at: u64,
+}
+
+impl Sealed {
+    fn ends(&self) -> (&str, &str) {
+        match self {
+            Sealed::Message(m) => (&m.from, &m.to),
+            Sealed::Receipt { from, to, .. } => (from, to),
+        }
+    }
+}
+
+pub fn new_id(prefix: &str) -> String {
+    let mut b = [0u8; 12];
+    getrandom::getrandom(&mut b).expect("the system random source failed");
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{prefix}{hex}")
+}
+
+/// A new message from `from` to `to`, checked for what any sender must keep to.
+pub fn compose(from: &str, to: &str, text: &str, at: u64) -> Result<Message, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(EMPTY.into());
+    }
+    if text.len() > MAX_TEXT {
+        return Err(TOO_LONG.into());
+    }
+    if to.is_empty() || to == from {
+        return Err(NOT_MEMBER.into());
+    }
+    Ok(Message {
+        id: new_id("dm-"),
+        from: from.into(),
+        to: to.into(),
+        text: text.into(),
+        at,
+    })
+}
+
+/// The frame that carries `s` to its recipient, sealed by `sender` for `room`.
+pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
+    let id = match s {
+        Sealed::Message(m) => m.id.clone(),
+        Sealed::Receipt { .. } => new_id("dr-"),
+    };
+    let plain = serde_json::to_vec(s).expect("a direct message serializes");
+    Frame {
+        v: 1,
+        kind: KIND.into(),
+        to: Some(s.ends().1.to_string()),
+        body: Some(key.seal(sender, KIND, room, &id, &plain)),
+        ..Frame::default()
+    }
+}
+
+/// What a `dm` frame from `from` (as the relay stamped it) says, if it is for `me`. `sender` is
+/// whom this Mac expects it from: the host's app, or an invited person's.
+pub fn open(
+    key: &RoomKey,
+    sender: Sender,
+    room: &str,
+    from: &str,
+    me: &str,
+    body: &str,
+) -> Result<Sealed, String> {
+    let (id, plain) = key
+        .open(sender, KIND, room, body)
+        .map_err(|e| e.to_string())?;
+    let s: Sealed =
+        serde_json::from_slice(&plain).map_err(|e| format!("not a direct message: {e}"))?;
+    let (f, t) = s.ends();
+    if f != from || t != me {
+        return Err("a direct message that isn't from its sender to this person".into());
+    }
+    match &s {
+        Sealed::Message(m) if m.id != id || m.text.len() > MAX_TEXT => {
+            Err("a direct message that doesn't match its seal".into())
+        }
+        _ => Ok(s),
+    }
+}
+
+/// One line of a conversation's file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Message(Message),
+    Receipt { delivered: String },
+}
+
+/// A message as a conversation shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub message: Message,
+    /// For one this person sent: the other person's app has it.
+    pub delivered: bool,
+}
+
+/// One conversation in a project, for a list of them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Conversation {
+    pub with: String,
+    pub last: Shown,
+    /// Messages from the other person newer than what this person last read.
+    pub unread: usize,
+}
+
+/// This Mac's copy of one project's direct messages, for the person signed in to it.
+pub struct Store {
+    dir: PathBuf,
+}
+
+fn file_name_ok(id: &str) -> bool {
+    crate::seal::valid_id(id)
+}
+
+impl Store {
+    /// `app_dir` is the app's data folder; `project` the project's id on this Mac.
+    pub fn new(app_dir: &Path, project: &str) -> Store {
+        Store {
+            dir: app_dir.join("dm").join(project),
+        }
+    }
+
+    fn file(&self, other: &str) -> io::Result<PathBuf> {
+        if !file_name_ok(other) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a member id",
+            ));
+        }
+        Ok(self.dir.join(format!("{other}.jsonl")))
+    }
+
+    fn append(&self, other: &str, line: &Line) -> io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.file(other)?)?;
+        let mut text = serde_json::to_string(line).map_err(io::Error::other)?;
+        text.push('\n');
+        f.write_all(text.as_bytes())
+    }
+
+    fn lines(&self, other: &str) -> io::Result<Vec<Line>> {
+        match std::fs::read_to_string(self.file(other)?) {
+            // A line cut short by a crash is skipped, not the whole conversation.
+            Ok(s) => Ok(s
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Keeps `m`, unless it is already kept. True when it is new.
+    pub fn keep(&self, me: &str, m: &Message) -> io::Result<bool> {
+        let other = if m.from == me { &m.to } else { &m.from };
+        let had = self
+            .lines(other)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(x) if x.id == m.id));
+        if !had {
+            self.append(other, &Line::Message(m.clone()))?;
+        }
+        Ok(!had)
+    }
+
+    /// Notes that `other`'s app has this person's message `of`.
+    pub fn delivered(&self, me: &str, other: &str, of: &str) -> io::Result<()> {
+        let lines = self.lines(other)?;
+        let mine = lines
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if m.id == of && m.from == me));
+        let noted = lines
+            .iter()
+            .any(|l| matches!(l, Line::Receipt { delivered } if delivered == of));
+        if mine && !noted {
+            self.append(
+                other,
+                &Line::Receipt {
+                    delivered: of.into(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The conversation with `other`, oldest first.
+    pub fn conversation(&self, me: &str, other: &str) -> io::Result<Vec<Shown>> {
+        let lines = self.lines(other)?;
+        let delivered: std::collections::HashSet<&str> = lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Receipt { delivered } => Some(delivered.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut out: Vec<Shown> = lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Message(m) => Some(Shown {
+                    delivered: m.from == me && delivered.contains(m.id.as_str()),
+                    message: m.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        out.sort_by_key(|s| s.message.at);
+        Ok(out)
+    }
+
+    /// Whether `other` has written to this person: what lets a Viewer answer.
+    pub fn heard_from(&self, other: &str) -> io::Result<bool> {
+        Ok(self
+            .lines(other)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if m.from == other)))
+    }
+
+    fn read_marks(&self) -> std::collections::BTreeMap<String, u64> {
+        std::fs::read_to_string(self.dir.join("read.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// This person has read the conversation with `other` up to `at`.
+    pub fn mark_read(&self, other: &str, at: u64) -> io::Result<()> {
+        self.file(other)?;
+        let mut marks = self.read_marks();
+        let mark = marks.entry(other.to_string()).or_default();
+        if *mark >= at {
+            return Ok(());
+        }
+        *mark = at;
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.dir.join("read.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&marks).map_err(io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// Every conversation in the project, newest first.
+    pub fn conversations(&self, me: &str) -> io::Result<Vec<Conversation>> {
+        let marks = self.read_marks();
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for e in entries {
+            let name = e?.file_name();
+            let Some(other) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            if !file_name_ok(other) {
+                continue;
+            }
+            let shown = self.conversation(me, other)?;
+            let read = marks.get(other).copied().unwrap_or(0);
+            let unread = shown
+                .iter()
+                .filter(|s| s.message.from == other && s.message.at > read)
+                .count();
+            if let Some(last) = shown.last().cloned() {
+                out.push(Conversation {
+                    with: other.into(),
+                    last,
+                    unread,
+                });
+            }
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.last.message.at));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn a_message_opens_only_for_its_recipient_from_its_sender() {
+        let key = RoomKey::random();
+        let m = compose("ada", "bo", "hi Bo", 1).unwrap();
+        let f = seal(&key, Sender::Guest, "r1", &Sealed::Message(m.clone()));
+        assert_eq!(f.kind, KIND);
+        assert_eq!(f.to.as_deref(), Some("bo"));
+        let body = f.body.unwrap();
+        assert!(!body.contains("hi Bo"), "the relay sees only ciphertext");
+        assert_eq!(
+            open(&key, Sender::Guest, "r1", "ada", "bo", &body),
+            Ok(Sealed::Message(m))
+        );
+        // Another member who somehow got it, a relay that relabels its sender, another room,
+        // or the wrong sender role: none opens it.
+        assert!(open(&key, Sender::Guest, "r1", "ada", "cy", &body).is_err());
+        assert!(open(&key, Sender::Guest, "r1", "cy", "bo", &body).is_err());
+        assert!(open(&key, Sender::Guest, "r2", "ada", "bo", &body).is_err());
+        assert!(open(&key, Sender::Host, "r1", "ada", "bo", &body).is_err());
+        assert!(open(&RoomKey::random(), Sender::Guest, "r1", "ada", "bo", &body).is_err());
+    }
+
+    #[test]
+    fn compose_refuses_empty_long_and_self() {
+        assert_eq!(compose("a", "b", "  ", 1), Err(EMPTY.into()));
+        assert_eq!(
+            compose("a", "b", &"x".repeat(MAX_TEXT + 1), 1),
+            Err(TOO_LONG.into())
+        );
+        assert_eq!(compose("a", "a", "hi", 1), Err(NOT_MEMBER.into()));
+        assert_eq!(compose("a", "b", " hi ", 1).unwrap().text, "hi");
+    }
+
+    #[test]
+    fn both_ends_keep_a_conversation_and_receipts_mark_it_delivered() {
+        let d = tmp();
+        let ada = Store::new(d.path(), "p1");
+        let m = compose("ada", "bo", "hi", 5).unwrap();
+        assert!(ada.keep("ada", &m).unwrap());
+        assert!(!ada.keep("ada", &m).unwrap(), "a replay isn't kept twice");
+        assert!(!ada.conversation("ada", "bo").unwrap()[0].delivered);
+        ada.delivered("ada", "bo", &m.id).unwrap();
+        ada.delivered("ada", "bo", &m.id).unwrap();
+        // A receipt for a message this person didn't send changes nothing.
+        ada.delivered("ada", "bo", "dm-other").unwrap();
+        let c = ada.conversation("ada", "bo").unwrap();
+        assert_eq!(c.len(), 1);
+        assert!(c[0].delivered);
+        let file = std::fs::read_to_string(d.path().join("dm/p1/bo.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 2, "{file}");
+    }
+
+    #[test]
+    fn conversations_count_unread_until_read() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        assert!(bo.conversations("bo").unwrap().is_empty());
+        bo.keep("bo", &compose("ada", "bo", "one", 10).unwrap())
+            .unwrap();
+        bo.keep("bo", &compose("ada", "bo", "two", 20).unwrap())
+            .unwrap();
+        bo.keep("bo", &compose("bo", "cy", "mine", 30).unwrap())
+            .unwrap();
+        let c = bo.conversations("bo").unwrap();
+        assert_eq!(
+            c.iter()
+                .map(|c| (c.with.as_str(), c.unread))
+                .collect::<Vec<_>>(),
+            [("cy", 0), ("ada", 2)]
+        );
+        assert!(bo.heard_from("ada").unwrap());
+        assert!(!bo.heard_from("cy").unwrap());
+        bo.mark_read("ada", 10).unwrap();
+        assert_eq!(bo.conversations("bo").unwrap()[1].unread, 1);
+        bo.mark_read("ada", 5).unwrap();
+        assert_eq!(
+            bo.conversations("bo").unwrap()[1].unread,
+            1,
+            "a mark never goes back"
+        );
+        assert!(bo.mark_read("../x", 5).is_err());
+    }
+}

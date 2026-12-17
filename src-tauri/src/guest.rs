@@ -428,6 +428,12 @@ pub struct GuestRoom {
     library_done: HashMap<String, Result<crate::library_room::Message, String>>,
     /// When the last part of a Library answer came in.
     library_seen: Option<Instant>,
+    /// The app's data folder, which holds this person's direct messages.
+    dir: PathBuf,
+    /// Direct messages and receipts, until the socket sends them. Kept across a reconnect.
+    dm_out: std::collections::VecDeque<Frame>,
+    /// The connected relay said it carries direct messages.
+    dm_relay: bool,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -660,6 +666,9 @@ impl GuestRoom {
             library_done: HashMap::new(),
             library_seen: None,
             asks: Vec::new(),
+            dir: dir.to_path_buf(),
+            dm_out: Default::default(),
+            dm_relay: false,
         })
     }
 
@@ -950,6 +959,7 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        self.dm_relay = false;
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
@@ -1021,8 +1031,92 @@ impl GuestRoom {
         }
     }
 
+    /// This Mac's copy of the project's direct messages.
+    pub fn dms(&self) -> crate::dm::Store {
+        crate::dm::Store::new(&self.dir, &self.j.room)
+    }
+
+    /// Whether the connected relay carries direct messages, from its hello.
+    pub fn set_dm_relay(&mut self, carries: bool) {
+        self.dm_relay = carries;
+    }
+
+    /// A direct message from this person to `to`, the host or another person let in. A Viewer
+    /// may only answer someone who wrote to them.
+    pub fn queue_dm(&mut self, to: &str, text: &str) -> Result<(), String> {
+        use crate::dm;
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        self.let_in().map_err(|_| dm::NOT_IN.to_string())?;
+        if !self.connected || !self.dm_relay {
+            return Err(dm::NO_RELAY.into());
+        }
+        let store = self.dms();
+        if self.j.access == crate::room::RoomRole::Viewer
+            && !store.heard_from(to).map_err(|e| e.to_string())?
+        {
+            return Err(dm::VIEWER_STARTS.into());
+        }
+        let m = dm::compose(&self.j.member, to, text, now_ms())?;
+        store.keep(&self.j.member, &m).map_err(|e| e.to_string())?;
+        self.dm_out.push_back(dm::seal(
+            &self.key,
+            Sender::Guest,
+            &self.j.room,
+            &dm::Sealed::Message(m),
+        ));
+        Ok(())
+    }
+
+    /// A direct message or receipt for this person, from the host or another person let in.
+    fn on_dm(&mut self, f: &Frame) {
+        use crate::dm;
+        let Some(from) = f.from.as_deref().filter(|f| !f.is_empty()) else {
+            return;
+        };
+        if self.j.removed || self.let_in().is_err() {
+            return;
+        }
+        let sender = if self.is_host(Some(from)) {
+            Sender::Host
+        } else {
+            Sender::Guest
+        };
+        let body = f.body.as_deref().unwrap_or("");
+        let store = self.dms();
+        let me = self.j.member.clone();
+        match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
+            Ok(dm::Sealed::Message(m)) => {
+                if let Err(e) = store.keep(&me, &m) {
+                    eprintln!("yoke: keeping a direct message: {e}");
+                    return;
+                }
+                // Again on a replay, in case the first receipt was lost.
+                let receipt = dm::Sealed::Receipt {
+                    of: m.id,
+                    from: me,
+                    to: from.into(),
+                };
+                self.dm_out
+                    .push_back(dm::seal(&self.key, Sender::Guest, &self.j.room, &receipt));
+            }
+            Ok(dm::Sealed::Receipt { of, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of) {
+                    eprintln!("yoke: noting a direct message delivered: {e}");
+                }
+            }
+            Err(e) => eprintln!("yoke: a direct message from {from:?} was refused: {e}"),
+        }
+    }
+
     /// Take in one frame from the relay.
     pub fn on_frame(&mut self, f: Frame, now: Instant) {
+        // From the host or another person let in; the relay routes them to us alone.
+        if f.kind == crate::dm::KIND {
+            self.on_dm(&f);
+            return;
+        }
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if !self.is_host(f.from.as_deref()) {
             if f.kind == "error" {
@@ -1405,6 +1499,9 @@ impl GuestRoom {
             .into_iter()
             .map(|f| (None, f))
             .collect();
+        if self.let_in().is_ok() {
+            out.extend(self.dm_out.drain(..).map(|f| (None, f)));
+        }
         out.extend(
             self.unacked()
                 .into_iter()
@@ -1726,6 +1823,7 @@ fn session(
                             if lock().hello(admitted, v["host"].as_str(), hello_access(&v)) {
                                 sent.clear();
                             }
+                            lock().set_dm_relay(v["dm"].as_bool() == Some(true));
                             changed();
                         } else {
                             // Presence changes nothing shown; a canvas part wakes only the canvas.
@@ -2056,6 +2154,18 @@ impl Guest {
         self.with(id, |r| r.queue_for(text, context, None, cook))??;
         self.wake();
         Ok(())
+    }
+
+    /// Send `text` directly to `to`, the host or another person let in to the joined project.
+    pub fn dm_send(&self, id: &str, to: &str, text: &str) -> Result<(), String> {
+        self.with(id, |r| r.queue_dm(to, text))??;
+        self.wake();
+        Ok(())
+    }
+
+    /// The joined project's direct messages on this Mac, and this person's member id.
+    pub fn dms(&self, id: &str) -> Result<(crate::dm::Store, String), String> {
+        self.with(id, |r| (r.dms(), r.j.member.clone()))
     }
 
     /// Ask the host to send `bead`'s canvas `canvas` to agents: it goes like a message, through
@@ -3087,6 +3197,185 @@ pub(crate) mod tests {
             role: r,
             ..Default::default()
         }])
+    }
+
+    /// The host's app and a guest, both on a relay that carries direct messages, the guest let in
+    /// at `access`. The host's member id is `host-1`, the guest's `m1`.
+    fn dm_pair(d: &Path, access: RoomRole) -> (HostRoom, GuestRoom) {
+        let (mut h, mut g) = pair(d);
+        h.admit("m1", &FakeSous::default(), &role(access))
+            .1
+            .unwrap();
+        let hello = Frame {
+            member: Some("host-1".into()),
+            dm: Some(true),
+            ..host_hello(Some(0))
+        };
+        h.on_frame(hello, &FakeSous::default(), &role(access));
+        g.hello(true, Some("host-1"), Some(access));
+        g.set_dm_relay(true);
+        (h, g)
+    }
+
+    /// What the guest's socket would send now that is a direct message or receipt.
+    fn dms_out(g: &mut GuestRoom) -> Vec<Frame> {
+        g.outgoing(&HashSet::new())
+            .into_iter()
+            .map(|(_, f)| f)
+            .filter(|f| f.kind == crate::dm::KIND)
+            .collect()
+    }
+
+    #[test]
+    fn a_direct_message_goes_both_ways_between_host_and_guest_and_each_end_sees_it_delivered() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+
+        let f = h.dm("m1", "hi Sam").unwrap();
+        assert_eq!(f.to.as_deref(), Some("m1"));
+        assert!(!f.body.as_deref().unwrap().contains("hi Sam"));
+        for f in relayed(vec![f], "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let got = g.dms().conversation("m1", "host-1").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].message.text.as_str(), got[0].message.from.as_str()),
+            ("hi Sam", "host-1")
+        );
+        assert_eq!(g.j.last_seq, 0, "a direct message isn't the host's thread");
+
+        // The guest's app answers with a receipt; the host's copy then says delivered.
+        assert!(!h.dms().conversation("host-1", "m1").unwrap()[0].delivered);
+        for f in relayed(dms_out(&mut g), "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert!(h.dms().conversation("host-1", "m1").unwrap()[0].delivered);
+
+        g.queue_dm("host-1", "hello back").unwrap();
+        let mut receipts = Vec::new();
+        for f in relayed(dms_out(&mut g), "m1", &mut seq) {
+            receipts.extend(h.on_frame(f, &sous, &members));
+        }
+        assert_eq!(receipts.len(), 1);
+        assert!(!g.dms().conversation("m1", "host-1").unwrap()[1].delivered);
+        for f in relayed(receipts, "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let mine = g.dms().conversation("m1", "host-1").unwrap();
+        assert_eq!(
+            mine.iter()
+                .map(|s| (s.message.text.as_str(), s.delivered))
+                .collect::<Vec<_>>(),
+            [("hi Sam", false), ("hello back", true)]
+        );
+        let theirs = h.dms().conversation("host-1", "m1").unwrap();
+        assert_eq!(theirs.len(), 2);
+        // Nothing of it reached the thread agents read.
+        assert!(h.take_canvas().asks.is_empty());
+        assert!(g.j.events.is_empty());
+    }
+
+    #[test]
+    fn a_direct_message_needs_a_relay_that_carries_them_and_someone_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        g.hello(true, None, None);
+        // Neither relay said it carries direct messages.
+        assert_eq!(h.dm("m1", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(g.queue_dm("host", "hi"), Err(crate::dm::NO_RELAY.into()));
+
+        let (mut h, mut g) = dm_pair(&d.path().join("2"), RoomRole::Collaborator);
+        assert_eq!(h.dm("m2", "hi"), Err(crate::dm::NOT_MEMBER.into()));
+        assert_eq!(h.dm("m1", " "), Err(crate::dm::EMPTY.into()));
+        g.disconnected();
+        assert_eq!(g.queue_dm("host-1", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert!(dms_out(&mut g).is_empty());
+    }
+
+    #[test]
+    fn a_viewer_answers_a_direct_message_but_cant_start_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
+        assert_eq!(
+            g.queue_dm("host-1", "hi"),
+            Err(crate::dm::VIEWER_STARTS.into())
+        );
+        let mut seq = 0;
+        for f in relayed(vec![h.dm("m1", "a question").unwrap()], "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        g.queue_dm("host-1", "an answer").unwrap();
+        assert_eq!(dms_out(&mut g).len(), 2, "the receipt and the answer");
+    }
+
+    #[test]
+    fn a_guest_takes_a_direct_message_from_another_guest_only_when_it_is_for_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let to_me = crate::dm::compose("m2", "m1", "from Bo", 7).unwrap();
+        let to_cy = crate::dm::compose("m2", "m3", "for Cy", 8).unwrap();
+        let mut seq = 0;
+        let frames = [to_me, to_cy]
+            .into_iter()
+            .map(|m| crate::dm::seal(&g.key, Sender::Guest, ROOM, &crate::dm::Sealed::Message(m)))
+            .collect();
+        for f in relayed(frames, "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let c = g.dms().conversations("m1").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(
+            (
+                c[0].with.as_str(),
+                c[0].last.message.text.as_str(),
+                c[0].unread
+            ),
+            ("m2", "from Bo", 1)
+        );
+        // One sealed as the host but sent by another guest is refused.
+        let forged = crate::dm::compose("m2", "m1", "posing", 9).unwrap();
+        let f = crate::dm::seal(
+            &g.key,
+            Sender::Host,
+            ROOM,
+            &crate::dm::Sealed::Message(forged),
+        );
+        for f in relayed(vec![f], "m2", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.dms().conversation("m1", "m2").unwrap().len(), 1);
+        g.queue_dm("m2", "hi Bo").unwrap();
+        let out = dms_out(&mut g);
+        assert_eq!(
+            out.iter().map(|f| f.to.as_deref()).collect::<Vec<_>>(),
+            [Some("m2"), Some("m2")]
+        );
+    }
+
+    #[test]
+    fn the_host_drops_a_direct_message_from_someone_it_removed_or_never_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let members = role(RoomRole::Collaborator);
+        let mut seq = 0;
+        g.queue_dm("host-1", "first").unwrap();
+        let first = relayed(dms_out(&mut g), "m1", &mut seq);
+        let mut stranger = first[0].clone();
+        stranger.from = Some("m2".into());
+        assert!(h
+            .on_frame(stranger, &FakeSous::default(), &members)
+            .is_empty());
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
+        h.room.revoked.push("m1".into());
+        assert!(h
+            .on_frame(first[0].clone(), &FakeSous::default(), &members)
+            .is_empty());
+        assert!(h.dms().conversations("host-1").unwrap().is_empty());
     }
 
     #[test]
