@@ -188,6 +188,7 @@
 .board-view .drawer .discussion-line .who b { color: var(--ink); }
 .board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
 .board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
 .board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }

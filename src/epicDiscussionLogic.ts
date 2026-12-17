@@ -1,6 +1,7 @@
 // An epic's discussion: the project chat's messages about the epic, with their replies, and the
 // tasks filed from each. It is the project's own chat seen through one epic, so people and agents
 // reach it the way they reach the chat.
+import { beadLabel } from "./boardLogic";
 import { authorName, beadMentions, leadingMention, stripMarkers, type Turn } from "./thread";
 
 export interface DiscussionLine {
@@ -20,11 +21,13 @@ export interface DiscussionLine {
  */
 export function discussionOf(turns: Turn[], id: string): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
+  const names = [id, beadLabel(id, true)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const ownRef = new RegExp(`^(@\\S+ )?re: (?:${names}) `);
   const out: DiscussionLine[] = [];
   for (const t of turns) {
     if (!about.has(t.id)) continue;
     // Inside the epic, the "re: <epic>" a post carries to the chat says nothing new.
-    const text = t.text.replace(new RegExp(`^(@\\S+ )?re: ${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `), "$1");
+    const text = t.text.replace(ownRef, "$1");
     if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
@@ -36,18 +39,20 @@ export function discussionOf(turns: Turn[], id: string): DiscussionLine[] {
 
 /** What a redraw compares: a line added, or one whose words changed. */
 export function discussionSignature(lines: DiscussionLine[]): string {
-  return lines.map((l) => `${l.key}:${l.text.length}`).join("|");
+  return JSON.stringify(lines.map((l) => [l.key, l.text]));
 }
 
 /**
- * The chat message a post in `id`'s discussion sends: "re: <id>" ahead of the words, so it is
- * part of the discussion, after a leading @agent so that agent still gets it. `recipient` is the
- * words alone, which choose who it goes to.
+ * The chat message a post in epic `id`'s discussion sends: "re: epic-…" ahead of the words, so it
+ * is part of the discussion, after a leading @agent so that agent still gets it. `recipient` is
+ * the words alone, which choose who it goes to. A bare "@agent" goes as written, for the chat to
+ * turn away as it does there.
  */
 export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[]): { message: string; recipient: string } {
   const text = words.trim();
   const lead = leadingMention(text);
   const split = lead && cooks.some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const rest = text.slice(split).trim();
-  return { message: [text.slice(0, split).trim(), `re: ${id}`, rest].filter(Boolean).join(" "), recipient: text };
+  if (split && !rest) return { message: text, recipient: text };
+  return { message: [text.slice(0, split).trim(), `re: ${beadLabel(id, true)}`, rest].filter(Boolean).join(" "), recipient: text };
 }

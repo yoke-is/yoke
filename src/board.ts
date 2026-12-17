@@ -120,8 +120,8 @@ export interface ChatLinks {
   messageAuthor?: MessageAuthor;
   /** An epic's discussion: the chat's messages about it, oldest first. */
   discussion?: (id: string) => DiscussionLine[];
-  /** Post words to an epic's discussion, as a chat message about it. */
-  discuss?: (id: string, words: string) => Promise<boolean>;
+  /** Post words to an epic's discussion, as a chat message about it: null once sent, else why not. */
+  discuss?: (id: string, words: string) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
 }
@@ -269,6 +269,8 @@ class Board {
   /** Each epic's half-typed discussion post, kept across re-renders. */
   private discussionDrafts = new Map<string, string>();
   private discussing = false;
+  /** Why the last post to an epic's discussion didn't go, by epic. */
+  private discussionErrors = new Map<string, string>();
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -2375,13 +2377,15 @@ class Board {
     const sameDiscussion = !this.el.querySelector(".drawer .epic-discussion") || discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion;
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia && sameDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
+    const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
     const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
     const target = onToggle
       ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
-      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`)
+      : onPill ? this.el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${CSS.escape(onPill)}"]`) : null;
     target?.focus();
     // The outer app render can reparent the board after this redraw, blurring its new control.
     if (target) queueMicrotask(() => {
@@ -2442,19 +2446,24 @@ class Board {
     text.addEventListener("input", () => this.discussionDrafts.set(id, text.value));
     const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
     send.disabled = this.discussing;
-    const form = h("form", { class: "comment-box discussion-box" }, text, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
+    const why = this.discussionErrors.get(id);
+    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
     const submit = async () => {
       const words = text.value;
       if (this.discussing || !words.trim()) return;
       this.discussing = true;
       this.render();
-      let ok = false;
+      let why: string | null = "Not sent.";
       try {
-        ok = await discuss(id, words);
+        why = await discuss(id, words);
       } finally {
         this.discussing = false;
       }
-      if (ok && this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+      if (why) this.discussionErrors.set(id, why);
+      else {
+        this.discussionErrors.delete(id);
+        if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+      }
       this.render();
       this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
     };

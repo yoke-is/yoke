@@ -26,7 +26,7 @@ function open(links: Partial<ChatLinks>, id = "demo-ep") {
 
 it("shows an epic's discussion with each message's replies and the tasks filed from it", async () => {
   const show = vi.fn();
-  const { el, ready } = open({ discussion: () => lines, discuss: async () => true, show });
+  const { el, ready } = open({ discussion: () => lines, discuss: async () => null, show });
   await ready;
   const section = el.querySelector<HTMLElement>(".drawer .epic-discussion")!;
   expect(section.querySelector("h3")?.textContent).toBe("Discussion (2)");
@@ -43,7 +43,7 @@ it("shows an epic's discussion with each message's replies and the tasks filed f
 });
 
 it("posts the words to the epic's discussion and clears the box once sent", async () => {
-  const discuss = vi.fn(async () => true);
+  const discuss = vi.fn(async (): Promise<string | null> => null);
   const { el, ready } = open({ discussion: () => [], discuss });
   await ready;
   expect(el.querySelector(".drawer .epic-discussion")?.textContent).toContain("No messages about this epic yet.");
@@ -55,8 +55,8 @@ it("posts the words to the epic's discussion and clears the box once sent", asyn
   await vi.waitFor(() => expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe(""));
 });
 
-it("keeps the words when the send fails, and gives a Viewer no box", async () => {
-  const { el, ready } = open({ discussion: () => [], discuss: async () => false });
+it("keeps the words and says why when the send fails, and gives a Viewer no box", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => "Say something after @otter." });
   await ready;
   const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
   box.value = "keep me";
@@ -64,15 +64,16 @@ it("keeps the words when the send fails, and gives a Viewer no box", async () =>
   el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-box button")?.textContent).toBe("Send"));
   expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe("keep me");
+  expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("Say something after @otter.");
   stopBoard();
-  const viewer = open({ discussion: () => lines, discuss: async () => true, mayDiscuss: () => false });
+  const viewer = open({ discussion: () => lines, discuss: async () => null, mayDiscuss: () => false });
   await viewer.ready;
   expect(viewer.el.querySelector(".drawer .epic-discussion h3")?.textContent).toBe("Discussion (2)");
   expect(viewer.el.querySelector(".drawer .discussion-box")).toBeNull();
 });
 
 it("leaves a task's panel with its mentions", async () => {
-  const { el, ready } = open({ discussion: () => lines, discuss: async () => true }, "demo-2");
+  const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, "demo-2");
   await ready;
   expect(el.querySelector(".drawer .epic-discussion")).toBeNull();
   expect(el.querySelector(".drawer .mentions-none")).not.toBeNull();
@@ -80,11 +81,44 @@ it("leaves a task's panel with its mentions", async () => {
 
 it("draws a new message about the epic when the chat brings one", async () => {
   const shown = [lines[0]];
-  const { el, ready } = open({ discussion: () => [...shown], discuss: async () => true });
+  const { el, ready } = open({ discussion: () => [...shown], discuss: async () => null });
   await ready;
   expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(1);
   shown.push(lines[1]);
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
   expect(el.querySelector(".drawer .epic-discussion h3")?.textContent).toBe("Discussion (2)");
+});
+
+it("keeps the writer's place in the box when a reply redraws the panel", async () => {
+  const shown = [lines[0]];
+  const { el, ready } = open({ discussion: () => [...shown], discuss: async () => null });
+  await ready;
+  document.body.append(el);
+  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  box.value = "half a thought";
+  box.dispatchEvent(new Event("input"));
+  box.focus();
+  box.setSelectionRange(4, 6);
+  shown.push(lines[1]);
+  boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  const after = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  expect(after).not.toBe(box);
+  expect(document.activeElement).toBe(after);
+  expect([after.value, after.selectionStart, after.selectionEnd]).toEqual(["half a thought", 4, 6]);
+  el.remove();
+});
+
+it("keeps the keyboard on a message's pill when the panel redraws", async () => {
+  const shown = [lines[0]];
+  const { el, ready } = open({ discussion: () => [...shown], discuss: async () => null });
+  await ready;
+  document.body.append(el);
+  el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${MSG}"]`)!.focus();
+  shown.push(lines[1]);
+  boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
+  expect((document.activeElement as HTMLElement).dataset.msg).toBe(MSG);
+  expect(el.contains(document.activeElement)).toBe(true);
+  el.remove();
 });

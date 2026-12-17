@@ -33,6 +33,13 @@ try {
   console.log(heading, await section.locator(".discussion-line .who b").allTextContents());
   await section.scrollIntoViewIfNeeded();
   await drawer.screenshot({ path: `${out}/epic-discussion.png` });
+  // In the project chat, the post carries the epic's pill.
+  await page.getByText("Chat", { exact: true }).first().click();
+  const sentMsg = page.locator(".msg.me").filter({ hasText: "What should we build first" }).last();
+  await sentMsg.waitFor();
+  assert.match(await sentMsg.textContent(), /re: epic-7k2/);
+  assert.ok((await sentMsg.locator(".bead-chip, .task-id-pill, [data-bead]").count()) >= 1);
+  await sentMsg.screenshot({ path: `${out}/epic-discussion-chat.png` });
   assert.deepEqual(errors, []);
   console.log(`Screenshot: ${out}/epic-discussion.png`);
 } finally {

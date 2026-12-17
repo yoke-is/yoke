@@ -28,8 +28,8 @@ describe("discussionOf", () => {
     const thread = turns([sent("01A", 1, "what's next?"), reply("01A", 2, "epic-ep1 is next."), sent("01B", 3, "re: yoke-ep2 hi")]);
     expect(discussionOf(thread, "yoke-ep1").map((l) => l.key)).toEqual(["01A", "01A#0"]);
     // Only this epic's own "re:" is dropped, after a leading agent too.
-    const posts = turns([sent("01D", 1, "@otter re: yoke-ep1 split it"), sent("01E", 2, "re: yoke-ep1.2 and epic-ep1")]);
-    expect(discussionOf(posts, "yoke-ep1").map((l) => l.text)).toEqual(["@otter split it", "re: yoke-ep1.2 and epic-ep1"]);
+    const posts = turns([sent("01D", 1, "@otter re: epic-ep1 split it"), sent("01E", 2, "re: yoke-ep1.2 and epic-ep1"), sent("01F", 3, "re: yoke-ep1 old form")]);
+    expect(discussionOf(posts, "yoke-ep1").map((l) => l.text)).toEqual(["@otter split it", "re: yoke-ep1.2 and epic-ep1", "old form"]);
   });
 
   it("changes its signature when a line is added or reworded", () => {
@@ -42,8 +42,10 @@ describe("discussionOf", () => {
 describe("discussionMessage", () => {
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
-    expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: yoke-ep1 what next?", recipient: "what next?" });
-    expect(discussionMessage("yoke-ep1", "@otter can you split this?", cooks)).toEqual({ message: "@otter re: yoke-ep1 can you split this?", recipient: "@otter can you split this?" });
-    expect(discussionMessage("yoke-ep1", "@nobody hi", cooks).message).toBe("re: yoke-ep1 @nobody hi");
+    expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });
+    expect(discussionMessage("yoke-ep1", "@otter can you split this?", cooks)).toEqual({ message: "@otter re: epic-ep1 can you split this?", recipient: "@otter can you split this?" });
+    expect(discussionMessage("yoke-ep1", "@nobody hi", cooks).message).toBe("re: epic-ep1 @nobody hi");
+    // A bare agent's name goes as written, for the chat to ask for words.
+    expect(discussionMessage("yoke-ep1", "@otter ", cooks)).toEqual({ message: "@otter", recipient: "@otter" });
   });
 });

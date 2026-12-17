@@ -56,9 +56,10 @@ function content(p: Project, presentation?: DetailPresentation) {
     discussion: (id) => discussionOf(threadTurns(p.id), id),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
-    discuss: (id, words) => {
+    discuss: async (id, words) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p));
-      return sendMessage(p, message, undefined, false, recipient);
+      // The chat says why a message didn't go; the panel says it too.
+      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
