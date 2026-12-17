@@ -354,6 +354,64 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
+/// At most this many tasks are read per call: each costs one `bd comments`.
+const COMMENT_TIMES_MAX: usize = 200;
+
+/// Per project folder and task, the comment count last read and the newest comment's time.
+type CommentTimes = std::collections::HashMap<(String, String), (u64, Option<String>)>;
+
+/// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
+/// a comment leaves `updated_at` as it was. A task is read again only once its comment count
+/// changes. One that can't be read is left out, so it shows its `updated_at` alone.
+pub fn last_comments(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    static KNOWN: std::sync::OnceLock<std::sync::Mutex<CommentTimes>> = std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    let counts: std::collections::HashMap<String, u64> = list(b, project)?
+        .into_iter()
+        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+        .collect();
+    let mut out = std::collections::BTreeMap::new();
+    for id in ids.iter().take(COMMENT_TIMES_MAX) {
+        let Some(&count) = counts.get(id) else {
+            continue;
+        };
+        if count == 0 || check_bead_id(id).is_err() {
+            continue;
+        }
+        let key = (project.folder.clone(), id.clone());
+        let held = known
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(seen, _)| *seen == count)
+            .map(|(_, at)| at.clone());
+        let at = match held {
+            Some(at) => at,
+            None => {
+                let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
+                    .and_then(|out| parse_comments(&out))
+                else {
+                    continue;
+                };
+                let at = comments.into_iter().filter_map(|c| c.created_at).max();
+                known
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, (count, at.clone()));
+                at
+            }
+        };
+        if let Some(at) = at {
+            out.insert(id.clone(), at);
+        }
+    }
+    Ok(out)
+}
+
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
     check_bead_id(id)?;
@@ -889,6 +947,62 @@ mod tests {
             rig.calls().last().unwrap(),
             &["list", "--assignee=eng", "--limit", "0", "--json"]
         );
+    }
+
+    #[test]
+    fn last_comments_reads_a_task_again_only_once_its_comment_count_changes() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("activity");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let list = |n: u64| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(
+                    r#"[{{"id":"p-a","status":"in_progress","issue_type":"task","comment_count":{n}}},
+                        {{"id":"p-quiet","status":"in_progress","issue_type":"task","comment_count":0}}]"#
+                ),
+            )
+            .unwrap()
+        };
+        let comments = |json: &str| std::fs::write(root.join("comments-p-a.json"), json).unwrap();
+        let ids = [
+            "p-a".to_string(),
+            "p-quiet".to_string(),
+            "p-gone".to_string(),
+        ];
+        let reads = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) == Some("comments"))
+                .count()
+        };
+
+        list(2);
+        comments(
+            r#"[{"author":"a","text":"x","created_at":"2026-12-17T10:00:00Z"},
+                {"author":"b","text":"y","created_at":"2026-12-17T12:30:00Z"}]"#,
+        );
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got.get("p-a").map(String::as_str),
+            Some("2026-12-17T12:30:00Z")
+        );
+        assert_eq!(got.len(), 1, "no comments, or not listed: nothing to add");
+        assert_eq!(reads(), 1, "a task without comments isn't read");
+
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 1, "same count: the time already read stands");
+
+        list(3);
+        comments(r#"[{"author":"c","text":"z","created_at":"2026-12-17T14:00:00Z"}]"#);
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got.get("p-a").map(String::as_str),
+            Some("2026-12-17T14:00:00Z")
+        );
+        assert_eq!(reads(), 2);
     }
 
     fn task(id: &str, status: &str) -> Bead {

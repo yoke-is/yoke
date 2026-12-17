@@ -1,0 +1,102 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { boardView, stopBoard } from "./board";
+import type { Bead } from "./boardLogic";
+import type { Project } from "./logic";
+import { beads, room } from "./boardTestFixtures";
+
+const proj: Project = { id: "p-age", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+const now = Date.parse("2026-12-17T20:00:00Z");
+const ago = (ms: number) => new Date(now - ms).toISOString();
+const HOUR = 3_600_000;
+const task = (id: string, over: Partial<Bead>): Bead => ({ ...beads[0], id, title: id, status: "in_progress", assignee: "eng1", ...over });
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  localStorage.clear();
+});
+afterEach(() => {
+  stopBoard();
+  vi.useRealTimers();
+});
+
+const host = (list: Bead[], comments: Record<string, string> = {}) => {
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_activity") return comments;
+    return null;
+  });
+  const el = boardView(proj, call as never, false);
+  document.body.append(el);
+  return { el, call };
+};
+const age = (el: HTMLElement, id: string) => el.querySelector(`[data-bead-id="${id}"] .card-age`)?.textContent ?? null;
+const shown = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".lane-in_progress .card")].map((c) => c.dataset.beadId);
+
+describe("an in-progress card's last update", () => {
+  it("says how long since the task moved, its newest comment counted", async () => {
+    const { el, call } = host(
+      [task("t-old", { updated_at: ago(2 * 86_400_000) }), task("t-talked", { updated_at: ago(5 * HOUR) }), task("t-open", { status: "open", updated_at: ago(HOUR) })],
+      { "t-talked": ago(21 * 60_000) },
+    );
+    await vi.waitFor(() => expect(age(el, "t-talked")).toBe("Last update 21 minutes ago"));
+    expect(age(el, "t-old")).toBe("Last update 2 days ago");
+    expect(age(el, "t-open"), "only in-progress cards say it").toBeNull();
+    expect(call).toHaveBeenCalledWith("bead_activity", { id: "p-age", beads: ["t-old", "t-talked"] });
+  });
+
+  it("counts on by itself", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(now);
+    const { el } = host([task("t-1", { updated_at: ago(17_000) })]);
+    await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 17 seconds ago"));
+    vi.setSystemTime(now + 2 * 60_000);
+    vi.advanceTimersByTime(5000);
+    expect(age(el, "t-1")).toBe("Last update 2 minutes ago");
+  });
+
+  it("isn't on a guest's board, which has no comment times to count", async () => {
+    const call = vi.fn(async () => [task("t-1", { updated_at: ago(HOUR) })]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="t-1"]')).not.toBeNull());
+    expect(age(el, "t-1")).toBeNull();
+    expect(el.querySelector(".board-stale")).toBeNull();
+  });
+});
+
+describe("In progress, not updated in", () => {
+  it("over 1 day hides a card updated an hour ago and keeps the one stuck for two days", async () => {
+    const { el } = host([task("t-hour", { updated_at: ago(HOUR) }), task("t-stuck", { updated_at: ago(2 * 86_400_000) })]);
+    await vi.waitFor(() => expect(shown(el)).toEqual(expect.arrayContaining(["t-hour", "t-stuck"])));
+    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
+    pick.value = "day";
+    pick.dispatchEvent(new Event("change"));
+    expect(shown(el)).toEqual(["t-stuck"]);
+    expect(el.querySelector(".lane-in_progress h3 span")?.textContent, "the count is what is shown").toBe("1");
+    expect(JSON.parse(localStorage.getItem("yoke.board.stale.p-age")!)).toEqual({ key: "day" });
+  });
+
+  it("a comment an hour ago is movement: over 1 day hides that card too", async () => {
+    // Picked earlier on this Mac: the board opens with it.
+    localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "day" }));
+    const { el, call } = host([task("t-quiet", { updated_at: ago(3 * 86_400_000) }), task("t-stuck", { updated_at: ago(3 * 86_400_000) })], { "t-quiet": ago(HOUR) });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_activity", expect.anything()));
+    await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));
+    expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!.value).toBe("day");
+  });
+
+  it("a chosen time: over 3 hours", async () => {
+    const { el } = host([task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })]);
+    await vi.waitFor(() => expect(shown(el).length).toBe(2));
+    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
+    pick.value = "custom";
+    pick.dispatchEvent(new Event("change"));
+    const amount = el.querySelector<HTMLInputElement>('.board-stale input[name="stale-amount"]')!;
+    amount.value = "3";
+    amount.dispatchEvent(new Event("change"));
+    expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale-unit"]')!.value).toBe("hours");
+    expect(shown(el)).toEqual(["t-4h"]);
+  });
+});
