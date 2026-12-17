@@ -236,11 +236,11 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
-            i.mention ? h("span", { class: "visually-hidden" }, "Mentions you, not opened yet.") : null,
+            i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
           ], () => open(i, answer), i.mention ? "inbox-item mentioned" : "inbox-item");
-          row.setAttribute("title", `${i.mention ? "Mentions you, not opened yet. " : ""}Open in ${i.projectName}'s chat`);
+          row.setAttribute("title", `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))
       : h("p", { class: "muted" }, empty),
