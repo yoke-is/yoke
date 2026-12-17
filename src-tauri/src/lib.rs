@@ -5250,10 +5250,7 @@ async fn item_share_revoke(
             Some((room, api)) => shares.revoke(&id, &target, &room, &api),
             None => Ok(()),
         });
-        match (current, earlier) {
-            (Err(a), Err(b)) if a != b => Err(format!("{a} {b}")),
-            (current, earlier) => current.and(earlier),
-        }
+        current.and(earlier)
     })
     .await
 }
