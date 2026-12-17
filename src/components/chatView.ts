@@ -165,7 +165,7 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
-const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by. */

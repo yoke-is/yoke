@@ -47,6 +47,7 @@ const PAIRS: [string, string[]][] = [
   ["--b-muted", ["--white", "--side"]],
   ["--b-faint", ["--white", "--side"]],
   ["--vc-muted", ["--white"]],
+  ["--mention-text", ["--white", "--side", "--side-hover", "--side-sel"]],
 ];
 
 describe("text contrast", () => {

@@ -2696,6 +2696,8 @@ mod tests {
         // Agents' own pull never takes these, so a new agent would find nothing it may do.
         let mut very_high = bead("very-high");
         very_high.labels.push("risk:very-high".into());
+        let mut access = bead("access");
+        access.labels.push("needs-access".into());
         let mut epic = bead("epic");
         epic.issue_type = "epic".into();
         let mut assigned = bead("assigned");
@@ -2705,7 +2707,7 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, epic, assigned, blocked]),
+            ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
             1
         );
     }

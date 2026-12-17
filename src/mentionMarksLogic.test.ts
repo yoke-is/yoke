@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { KEPT, MARK_DAYS, markOpened, mentionMarks, openedIn } from "./mentionMarksLogic";
+import { KEPT, MARK_DAYS, markOpened, mentionMarks, openedIn, withMentionMarks } from "./mentionMarksLogic";
+import type { Inbox, InboxItem } from "./inboxLogic";
 import { HOST, type Author, type Turn } from "./thread";
 
 const mark: Author = { id: "u-mark", name: "Mark Lee", role: "guest" };
@@ -71,5 +72,40 @@ describe("opened mentions", () => {
     expect(openedIn(store, "p").size).toBe(0);
     markOpened(store, "p", "a");
     expect([...openedIn(store, "p")]).toEqual(["a"]);
+  });
+});
+
+describe("withMentionMarks", () => {
+  const item = (key: string, at: number, extra: Partial<InboxItem> = {}): InboxItem => ({ project: "p", projectName: "Site", key, at, who: "Mark Lee", text: "@dan", ...extra });
+  const empty = (): Inbox => ({ answer: [], mentions: [], replies: [] });
+
+  it("marks a listed mention blue, keyed to open it, and leaves the rest as they were", () => {
+    const a = turn("a", "@dan one", mark, { at: 5 });
+    const inbox = { ...empty(), mentions: [item("a", 5), item("z", 9)] };
+    const out = withMentionMarks(inbox, [{ project: "p", projectName: "Site", turns: [a], unread: [a] }]);
+    expect(out.mentions.map((i) => [i.key, i.mention ?? null])).toEqual([["z", null], ["a", "a"]]);
+    expect(inbox.mentions[0].mention).toBeUndefined();
+  });
+
+  it("adds an unopened mention the inbox doesn't list, newest first, named by its author", () => {
+    const old = turn("old", "@dan earlier", mark, { at: 3 });
+    const out = withMentionMarks({ ...empty(), mentions: [item("z", 9)] }, [{ project: "p", projectName: "Site", turns: [old], unread: [old] }]);
+    expect(out.mentions).toEqual([item("z", 9), { project: "p", projectName: "Site", key: "old", at: 3, who: "Mark Lee", text: "@dan earlier", mention: "old" }]);
+  });
+
+  it("marks every delivery of a message sent to several recipients, and adds none of them twice", () => {
+    const a1 = turn("a1", "@dan both", mark, { group_id: "g", at: 4 }), a2 = turn("a2", "@dan both", mark, { group_id: "g", at: 4 });
+    const listed = withMentionMarks({ ...empty(), mentions: [item("a2", 4)] }, [{ project: "p", projectName: "Site", turns: [a1, a2], unread: [a1] }]);
+    expect(listed.mentions.map((i) => [i.key, i.mention])).toEqual([["a2", "g"]]);
+    const added = withMentionMarks(empty(), [{ project: "p", projectName: "Site", turns: [a1, a2], unread: [a1] }]);
+    expect(added.mentions.map((i) => [i.key, i.mention])).toEqual([["a1", "g"]]);
+  });
+
+  it("keeps projects apart and returns the same inbox when nothing is unread", () => {
+    const a = turn("a", "@dan", mark, { at: 5 });
+    const inbox = { ...empty(), mentions: [item("a", 6, { project: "q", projectName: "Other" })] };
+    const out = withMentionMarks(inbox, [{ project: "p", projectName: "Site", turns: [a], unread: [a] }]);
+    expect(out.mentions.map((i) => [i.project, i.mention ?? null])).toEqual([["q", null], ["p", "a"]]);
+    expect(withMentionMarks(inbox, [{ project: "p", projectName: "Site", turns: [a], unread: [] }])).toBe(inbox);
   });
 });
