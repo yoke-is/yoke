@@ -78,12 +78,12 @@ it("shows a Responsible agent tag with its worker tooltip", async () => {
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {
   const { acc, call, el } = await setup();
   selectPerson(acc(), "Ana");
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "" }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", member: "a", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Ana is Accountable now."));
   expect(selectedPerson(acc())).toBe("Ana");
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana" }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana", expect_member: "a" }));
 });
 
 it("a refused change puts the one before back and says why", async () => {
