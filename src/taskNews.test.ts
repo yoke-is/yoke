@@ -49,3 +49,15 @@ it("keeps at most the newest 200", () => {
   expect(list).toHaveLength(200);
   expect([list[0].id, list.at(-1)!.id]).toEqual(["t204", "t5"]);
 });
+
+it("past the cap, drops news of projects no longer in Yoke before older news of ones still here", () => {
+  const s = store();
+  for (let i = 0; i < 60; i++) addTaskNews("kept", [{ change: { id: `k${i}`, title: "K", to: "done" }, why: "informed" }], i, s);
+  for (let i = 0; i < 150; i++) addTaskNews("removed", [{ change: { id: `r${i}`, title: "R", to: "done" }, why: "informed" }], 100 + i, s, new Set(["kept"]));
+  const list = readTaskNews(s);
+  expect(list).toHaveLength(200);
+  expect(list.filter((n) => n.project === "kept")).toHaveLength(60);
+  // The removed project keeps only its newest; the list stays newest first.
+  expect(list.filter((n) => n.project === "removed").at(-1)!.id).toBe("r10");
+  expect(list.map((n) => n.at)).toEqual([...list.map((n) => n.at)].sort((a, b) => b - a));
+});
