@@ -2,6 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
+import { beadsRead } from "./beadsReads";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -145,6 +146,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   loadingBeads.add(projectId);
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
+    const read = beadsRead();
     const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
     const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
     if (!beads) throw new Error("The task list came back without its tasks.");
@@ -152,7 +154,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // The Board opens from this list instead of waiting on bd again (a guest's is the host's).
     const where = isGuestIn(projectId) ? undefined : state.projects.find((p) => p.id === projectId);
     if (where) keepList(where, beads);
-    const changed = noteBeads(projectId, beads);
+    const changed = noteBeads(projectId, beads, read);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render(SOON);
@@ -179,7 +181,10 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
-export function noteBeads(projectId: string, beads: Bead[]): boolean {
+export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()): boolean {
+  // A list whose read started before the newest one taken is older than it: it tells nothing.
+  if (read < (newestRead.get(projectId) ?? 0)) return false;
+  newestRead.set(projectId, read);
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
@@ -245,6 +250,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
 
 /** The list each project's facts were last taken from. */
 const noted = new Map<string, Bead[]>();
+/** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */
+const newestRead = new Map<string, number>();
 
 /** Drop the counts the project's status light reads; true if there were any. */
 function forgetLightFacts(projectId: string): boolean {
