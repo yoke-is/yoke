@@ -275,7 +275,7 @@ export const SCENES = {
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
-      const text = page.locator('.vc-box textarea');
+      const text = page.locator('.vc-box .vc-text');
       await text.waitFor();
       await page.waitForTimeout(1500);
       await text.click();
