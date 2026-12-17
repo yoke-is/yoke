@@ -1087,7 +1087,6 @@ describe("membership", () => {
     const g = await guest(r);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("ALTER TABLE people DROP COLUMN issuer");
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       (relay as unknown as { upgrade(): void }).upgrade();
       (relay as unknown as { upgrade(): void }).upgrade();
     });
@@ -1767,7 +1766,6 @@ describe("sockets", () => {
     await runInDurableObject(stub(room), (_: Room, state) => {
       const sql = state.storage.sql;
       sql.exec("DELETE FROM frame_counts WHERE yjs = 2");
-      sql.exec("DELETE FROM meta WHERE k = 'schema'");
       const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
       fresh.forward({ v: 1, from: "u", type: "dm", body: "x", to: "user_x" });
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
@@ -1843,28 +1841,11 @@ describe("sockets", () => {
     });
   });
 
-  it("upgrades a room again once the upgrade's code has changed", async () => {
-    const { room } = await createRoom();
-    await runInDurableObject(stub(room), (_: Room, state) => {
-      const { sql } = state.storage;
-      const mark = sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'schema'").one().v;
-      sql.exec("DROP TABLE epochs");
-      new Room(state, env as never);
-      expect(sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'epochs'").toArray()).toEqual([]);
-      // A relay whose upgrade() differs wrote another mark.
-      sql.exec("UPDATE meta SET v = 'older' WHERE k = 'schema'");
-      new Room(state, env as never);
-      expect(sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'epochs'").toArray()).toHaveLength(1);
-      expect(sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = 'schema'").one().v).toBe(mark);
-    });
-  });
-
   it("backfills counts and trims an oversized backlog from an older room", async () => {
     const { room } = await createRoom();
     await runInDurableObject(stub(room), (_: Room, state) => {
       const sql = state.storage.sql;
       sql.exec("DROP TRIGGER frames_count_insert; DROP TRIGGER frames_count_delete; DROP TABLE frame_counts; DROP INDEX frames_by_time");
-      sql.exec("DELETE FROM meta WHERE k = 'schema'");
       const ordinary = BACKLOG_MAX + 2;
       const last = ordinary + 2;
       sql.exec(`WITH RECURSIVE numbers(seq) AS (VALUES (1) UNION ALL SELECT seq + 1 FROM numbers WHERE seq < ?1)
@@ -1888,7 +1869,6 @@ describe("sockets", () => {
     await runInDurableObject(stub, (_: Room, state) => {
       const sql = state.storage.sql;
       sql.exec("DROP INDEX frames_by_class");
-      sql.exec("DELETE FROM meta WHERE k = 'schema'");
       sql.exec("DROP TABLE frames");
       sql.exec("CREATE TABLE frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL)");
       sql.exec("INSERT INTO frames VALUES (1, ?, ?)", Date.now(), JSON.stringify({ v: 1, from: "u", type: "yjs", body: "" }));
@@ -2206,7 +2186,6 @@ describe("idle storage", () => {
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       const index = () => state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'invites_by_expiry'").toArray().length;
       state.storage.sql.exec("DROP INDEX invites_by_expiry");
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       expect(index()).toBe(0);
       (relay as unknown as { upgrade(): void }).upgrade();
       expect(index()).toBe(1);
@@ -2219,7 +2198,6 @@ describe("idle storage", () => {
     const secret = await invite(r);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       for (const t of ["invites", "members"]) state.storage.sql.exec(`ALTER TABLE ${t} DROP COLUMN role`);
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       (relay as unknown as { upgrade(): void }).upgrade();
       (relay as unknown as { upgrade(): void }).upgrade();
     });
@@ -2234,7 +2212,6 @@ describe("idle storage", () => {
     const g = await guest(r);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("ALTER TABLE people DROP COLUMN photo");
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       (relay as unknown as { upgrade(): void }).upgrade();
       (relay as unknown as { upgrade(): void }).upgrade();
     });
@@ -2251,7 +2228,6 @@ describe("idle storage", () => {
     const secret = await invite(r);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("DROP INDEX members_by_invite");
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       state.storage.sql.exec("DROP TABLE removed");
       for (const [t, c] of [["invites", "reusable"], ["invites", "created"], ["members", "invite"]]) {
         state.storage.sql.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
@@ -3248,7 +3224,6 @@ describe("room keys and epochs", () => {
     const r = await createRoom();
     await runInDurableObject(stub(r.room), (_: Room, state) => {
       state.storage.sql.exec("DROP TABLE room_keys");
-      state.storage.sql.exec("DELETE FROM meta WHERE k = 'schema'");
       state.storage.sql.exec("DROP TABLE epochs");
     });
     await runInDurableObject(stub(r.room), (relay: Room) => (relay as unknown as { upgrade(): void }).upgrade());

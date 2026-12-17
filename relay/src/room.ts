@@ -198,7 +198,9 @@ export class Room extends DurableObject<RoomEnv> {
    *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
-    if (!this.exists() || this.meta("schema") === schemaMark()) return;
+    // Runs on every wake from hibernation, so each check reads no row: a column or table is asked of
+    // itself, never of pragma_table_info or sqlite_master, which are read whole.
+    if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const added: [string, string, string][] = [
       ["invites", "role", `TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}'`],
@@ -210,8 +212,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [t, col, type] of added) {
-      const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
-      if (!cols.some((c) => c.name === col)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
+      if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
@@ -219,8 +220,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
-    const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
-    if (table && !/\byjs\b/.test(table.sql)) {
+    const table = this.has("SELECT 1 FROM frames LIMIT 0");
+    if (table && !this.has("SELECT yjs FROM frames LIMIT 0")) {
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
         this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
@@ -229,15 +230,29 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
-      // Rooms whose counts began before direct messages had a class of their own.
-      this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      // Rooms whose counts began before direct messages had a class of their own. Counted only then:
+      // the count reads every stored direct message.
+      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 2").toArray().length) {
+        this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      }
     }
-    this.setMeta("schema", schemaMark());
+  }
+
+  /** Whether a statement that names a table or column runs: false when either is missing. */
+  private has(query: string): boolean {
+    try {
+      this.sql.exec(query);
+      return true;
+    } catch (e) {
+      if (e instanceof Error && /no such (?:table|column)/i.test(e.message)) return false;
+      throw e;
+    }
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
   private initBacklog() {
-    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'frames_count_insert'").toArray().length) return;
+    // The counts table and its triggers are made together.
+    if (this.has("SELECT 1 FROM frame_counts LIMIT 0")) return;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(`
         CREATE INDEX IF NOT EXISTS frames_by_time ON frames (ts);
@@ -260,13 +275,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Asked of the table itself, which reads no row: sqlite_master is scanned whole, and meta() asks
     // this on every call.
     if (this.made) return true;
-    try {
-      this.sql.exec("SELECT 1 FROM meta LIMIT 0");
-      return (this.made = true);
-    } catch (e) {
-      if (e instanceof Error && /no such table/i.test(e.message)) return false;
-      throw e;
-    }
+    return (this.made = this.has("SELECT 1 FROM meta LIMIT 0"));
   }
 
   private meta(k: string): string | undefined {
@@ -298,7 +307,6 @@ export class Room extends DurableObject<RoomEnv> {
       ${EPOCHS_TABLE};
     `);
     this.initBacklog();
-    this.setMeta("schema", schemaMark());
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -1220,19 +1228,6 @@ export class Room extends DurableObject<RoomEnv> {
       // Already closed.
     }
   }
-}
-
-let mark: string | undefined;
-/** What upgrade() brings a room to: a hash of its code and the tables it makes, so a room upgrades
- *  once, not on every wake from hibernation, and again only when that code changes. */
-function schemaMark(): string {
-  if (mark !== undefined) return mark;
-  const proto = Room.prototype as unknown as Record<string, () => void>;
-  const text = [proto.upgrade, proto.initBacklog].map(String).join("\n") + ITEM_SHARES_TABLE + JOIN_REQUESTS_TABLE + ROOM_KEYS_TABLE + EPOCHS_TABLE;
-  // FNV-1a: a change anywhere changes the mark.
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return (mark = (h >>> 0).toString(16));
 }
 
 /** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its

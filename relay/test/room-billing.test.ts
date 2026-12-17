@@ -14,7 +14,6 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
     // The pre-counter schema retained mixed frames with a separate cap for each class.
     const { sql } = state.storage;
     sql.exec("DROP TRIGGER frames_count_insert; DROP TRIGGER frames_count_delete; DROP TABLE frame_counts; DROP INDEX frames_by_time");
-    sql.exec("DELETE FROM meta WHERE k = 'schema'");
     const total = BACKLOG_MAX + YJS_BACKLOG_MAX;
     sql.exec(`WITH RECURSIVE numbers(seq) AS (
         VALUES (1) UNION ALL SELECT seq + 1 FROM numbers WHERE seq < ?1
