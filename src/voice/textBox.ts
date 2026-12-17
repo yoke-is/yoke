@@ -251,7 +251,7 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     changed(inputType);
     reveal();
   };
-  // Undo and Redo wait for an input method to commit, as its own keys do.
+  // Undo and Redo wait for an input method to commit.
   const undoStep = () => {
     if (composing || undo.length < 2) return;
     redo.push(undo.pop()!);
@@ -350,6 +350,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     const key = e.key.toLowerCase();
     const isRedo = key === "z" ? e.shiftKey : key === "y" && !mac && !e.shiftKey;
     if (key !== "z" && !isRedo) return;
+    // Taken even while an input method composes and the step waits: the browser's own Undo
+    // would undo words the box has drawn again since.
     e.preventDefault();
     if (isRedo) redoStep();
     else undoStep();
@@ -393,11 +395,11 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     // While an input method composes the caret is read as it is on the page, without ending it.
     selectionStart: {
       get: () => (composing ? readSelection() ?? sel : (syncSelection(), sel)).start,
-      set: (n: number) => box.setSelectionRange(n, Math.max(n, sel.end)),
+      set: (n: number) => box.setSelectionRange(n, Math.max(n, box.selectionEnd)),
     },
     selectionEnd: {
       get: () => (composing ? readSelection() ?? sel : (syncSelection(), sel)).end,
-      set: (n: number) => box.setSelectionRange(Math.min(sel.start, n), n),
+      set: (n: number) => box.setSelectionRange(Math.min(box.selectionStart, n), n),
     },
     disabled: {
       get: () => off,
@@ -414,10 +416,10 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     },
   });
   box.setSelectionRange = (start: number, end: number) => {
-    // Moving the caret from code ends a composition, drawn as the words it put in.
-    if (takeComposition()) draw();
-    const a = clamp(start, words.length);
-    sel = { start: a, end: Math.max(a, clamp(end, words.length)) };
+    // Mid-composition the caret is placed in the words on the page, which hold the composed ones.
+    const length = composing ? wordsOf(box).length : words.length;
+    const a = clamp(start, length);
+    sel = { start: a, end: Math.max(a, clamp(end, length)) };
     showSelection();
   };
   box.setRangeText = (insert: string, start?: number, end?: number, select = "preserve") => {

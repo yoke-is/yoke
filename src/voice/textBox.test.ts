@@ -233,7 +233,17 @@ it("leaves Undo, Redo, copy and cut to wait while an input method composes", () 
   }
   expect(box.firstChild).toBe(kept);
   expect(box.value).toBe("abcにほ");
-  expect(clip(box, "copy").e.defaultPrevented).toBe(false);
+  // With words selected, copy and cut are the browser's while it composes.
+  const range = document.createRange();
+  range.setStart(box.firstChild!, 0);
+  range.setEnd(box.firstChild!, 3);
+  getSelection()!.removeAllRanges();
+  getSelection()!.addRange(range);
+  for (const type of ["copy", "cut"] as const) {
+    const { e, text } = clip(box, type);
+    expect([e.defaultPrevented, text]).toEqual([false, undefined]);
+  }
+  expect(box.value).toBe("abcにほ");
   box.dispatchEvent(new CompositionEvent("compositionend"));
   // Once it commits, Undo takes the composed words back first, then the typed letter.
   box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
@@ -242,16 +252,25 @@ it("leaves Undo, Redo, copy and cut to wait while an input method composes", () 
   expect(box.value).toBe("ab");
 });
 
-it("ends a composition when code moves the caret, keeping its words", () => {
+it("places a caret code moves mid-composition in the composed words, and an edit there keeps them", () => {
   const box = mount();
   box.value = "ab";
   box.focus();
   compose(box, "abにほ");
+  box.setSelectionRange(4, 4);
+  expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+  box.selectionStart = 1;
+  expect([box.selectionStart, box.selectionEnd]).toEqual([1, 4]);
   box.setSelectionRange(1, 1);
-  expect(box.value).toBe("abにほ");
-  expect([box.selectionStart, box.selectionEnd]).toEqual([1, 1]);
+  let heard = 0;
+  box.addEventListener("input", () => heard++);
   box.setRangeText("x");
   expect(box.value).toBe("axbにほ");
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  expect([box.value, heard]).toEqual(["axbにほ", 1]);
+  // The composed words are a step of their own under the insert.
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  expect(box.value).toBe("abにほ");
 });
 
 it("reads the caret of a composition that commits after focus left", () => {
