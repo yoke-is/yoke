@@ -354,11 +354,12 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
-/// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it,
-/// with who made it, for the task's audit log. bd 1.3 and later keep them all as audit events,
-/// which `bd history --events` reads; an older bd writes only status, priority and assignee
-/// changes, as `field_change` lines in its `interactions.jsonl`. A label change has `field` `label` and the label taken off in `before`, the
-/// one put on in `after`; a claim has `field` `claim` and who claimed it in `after`.
+/// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it, with
+/// who made it, for the task's audit log. bd keeps them all as audit events, which
+/// `bd history --events` prints from bd 1.3 on; for an older bd, its `interactions.jsonl` has the
+/// status, priority and assignee changes as `field_change` lines. A label change has `field` `label` and the
+/// label taken off in `before`, the one put on in `after`; a claim has `field` `claim` and who
+/// claimed it in `after`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldChange {
     pub at: String,
@@ -375,12 +376,12 @@ pub struct FieldChange {
 /// reads its changes on every poll, and a tracker moves rarely.
 const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
 
-/// Each change bd recorded to `id`, oldest first: from its audit events, or from a bd too old
-/// to read them, its `interactions.jsonl`, which bd 1.3 and later write only with
-/// `audit.enabled` on. The tracker's folder comes from `bd where`, as the project's folder may point bd at another one, asked again once it is
-/// `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the project's own Mac, in
-/// the C locale so its message for a missing file reads the same everywhere. A tracker with no
-/// such file has no changes yet.
+/// Each change bd recorded to `id`, oldest first: from its audit events, or from a bd too old to
+/// read them, its `interactions.jsonl`, which bd 1.3 and later write only with `audit.enabled` on.
+/// The tracker's folder comes from `bd where`, as the project's folder may point bd at another one,
+/// asked again once it is `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the
+/// project's own Mac, in the C locale so its message for a missing file reads the same everywhere.
+/// A tracker with no such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
     changes_within(b, project, id, EVENTS_REFUSED_TTL)
 }
