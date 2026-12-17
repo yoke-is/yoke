@@ -108,6 +108,7 @@ it("fills in a stage drawn while everything was stopped once it resumes", async 
     await vi.waitFor(() => expect(stageOf(el, "t-live")?.textContent).toBe("In production"));
     const line = stageOf(el, "t-live")!.firstChild;
     vi.advanceTimersByTime(AGE_TICK_MS);
+    await new Promise((r) => setTimeout(r, 0));
     expect(stageOf(el, "t-live")!.firstChild, "an unchanged stage isn't drawn again").toBe(line);
   } finally {
     vi.useRealTimers();

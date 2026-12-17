@@ -1365,7 +1365,7 @@ class Board {
     const el = h("p", { class: "card-ship" });
     const show = (s: Shipping | null) => {
       // Unchanged on a tick: left alone, so its tooltip and any selection stay.
-      if (s ? el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
+      if (s ? !el.hidden && el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
       el.hidden = !s;
       if (!s) return void el.replaceChildren();
       el.dataset.stage = s.key;
