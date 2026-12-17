@@ -10,7 +10,7 @@ const script = fileURLToPath(new URL("./stack-merge.sh", import.meta.url));
 const env = gitFixtureEnv({
   GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "test@example.test",
   GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "test@example.test",
-  GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+  LC_ALL: "C", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
 });
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
@@ -87,6 +87,13 @@ it("leaves a line both the stack and another PR changed for a person, and says s
     expect(run.stdout).toContain("  board.ts");
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toContain("<<<<<<< mine");
     expect(git("diff", "--name-only", "--diff-filter=U")).toBe("board.ts");
+    // Finish by hand, keeping the stack's line, then run the compare it printed.
+    writeFileSync(join(dir, "board.ts"), lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"));
+    git("add", "board.ts");
+    git("commit", "-q", "--no-edit");
+    const compare = run.stdout.split("\n").find((l) => l.startsWith("  diff <("))!.trim();
+    const shown = spawnSync("bash", ["-c", compare], { cwd: dir, encoding: "utf8", env }).stdout;
+    expect(shown.split("\n").filter((l) => /^[<>]/.test(l))).toEqual(["< -  b, theirs", "> -  b"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -21,20 +21,29 @@ base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}
 # Git names conflicted files from the top of the checkout, so work from there.
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
-compare="diff <(git diff -U0 $main HEAD) <(git diff -U0 $base"
+# Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
+keep="grep -v -e '^index ' -e '^@@'"
+changes() { git diff -U0 "$1" "$2" | grep -v -e '^index ' -e '^@@'; }
+compare() { echo "diff <(git diff -U0 $main HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
+
+# Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
+merge() {
+  local out
+  if out=$(git merge -q --no-edit "$1" 2>&1); then return 0; fi
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
+  printf '%s\n' "$out"
+  echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
+  exit 2
+}
 
 # Review fixes pushed to the base PR after you branched come in first, as an ordinary merge.
 if ! git merge-base --is-ancestor "$base" HEAD; then
-  git merge -q --no-edit "$base" || { echo "stack-merge: merging the base PR's last head $base failed (above); resolve and commit it, then run this again"; exit 1; }
+  merge "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve it, git add and commit, then run this again"; exit 1; }
 fi
 mine=$(git rev-parse HEAD)
 
-if out=$(git merge -q --no-edit "$main" 2>&1); then
+if merge "$main"; then
   echo "stack-merge: $main merged with no conflicts"
-elif ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-  printf '%s\n' "$out"
-  echo "stack-merge: merging $main failed for a reason other than conflicts (above); it changed nothing"
-  exit 2
 else
   left=()
   while IFS= read -r -d '' f; do
@@ -55,20 +64,20 @@ else
     rm -f "$ours" "$theirs" "$old"
   done < <(git diff -z --name-only --diff-filter=U)
   if [ ${#left[@]} -gt 0 ]; then
-    echo "stack-merge: still conflicted; resolve these by hand and commit:"
+    echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
     printf '  %s\n' "${left[@]}"
-    echo "then check that this prints nothing: $compare $mine)"
+    echo "then compare with your own changes; only the lines you resolved should differ:"
+    echo "  $(compare "$mine")"
     exit 1
   fi
   git commit -q --no-edit
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
-changes() { git diff -U0 "$1" "$2" | grep -v -e '^index ' -e '^@@'; }
 if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
-  echo "  $compare $mine)"
+  echo "  $(compare "$mine")"
   exit 1
 fi
