@@ -24,8 +24,9 @@ export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], pri
   // name only while no one has it and one person had it.
   const now = choices.filter((p) => named(arciName(p)));
   if (now.length) return now.length === 1 ? now[0] : undefined;
-  const had = choices.filter((p) => typeof p !== "string" && priorNames?.[p.id]?.some(named));
-  return had.length === 1 ? had[0] : undefined;
+  // Everyone who had it counts, people who have since left included, as on the host's Mac.
+  const had = Object.entries(priorNames ?? {}).filter(([, names]) => names.some(named)).map(([id]) => id);
+  return had.length === 1 ? choices.find((p) => typeof p !== "string" && p.id === had[0]) : undefined;
 }
 
 /** What a picker shows for each entry: its name, and for a person whose name another choice
