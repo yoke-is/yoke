@@ -18,7 +18,7 @@ async function setup(over: Partial<typeof task> = {}, members: { id: string; nam
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return members.length ? { online: true, hold: false, members, held: [] } : null;
+    if (cmd === "room_view") return members.length ? { online: true, members, held: [] } : null;
     if (cmd === "bead_write") {
       const write = args!.write as { kind: string; assignee: string };
       if (write.kind === "assignee") bead = { ...bead, assignee: write.assignee || null };

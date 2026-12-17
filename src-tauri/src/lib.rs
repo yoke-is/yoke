@@ -140,6 +140,7 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bead_field_changes",
     "capacity_estimate",
     "deploy_inspect",
     "deploy_merged_count",
@@ -2774,6 +2775,24 @@ async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::B
     .await
 }
 
+/// Each change bd recorded to `bead`'s status, priority or assignee, oldest first, for the
+/// task's audit log.
+#[tauri::command]
+async fn bead_field_changes(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<beads::FieldChange>> {
+    blocking(&b, move |b| {
+        Ok(beads::field_changes(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+        )?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
     blocking(&b, move |b| {
@@ -5314,7 +5333,9 @@ async fn item_share_create(
         }
         let snapshot = match target.kind {
             item_shares::Kind::Message => {
-                item_share_snapshots::message_snapshot(&target, title, text)?
+                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
+                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
+                snapshot
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
@@ -5609,7 +5630,7 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
+/// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
@@ -5617,7 +5638,6 @@ async fn room_act(
     act: String,
     member: Option<String>,
     msg: Option<String>,
-    on: Option<bool>,
 ) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
@@ -5632,10 +5652,6 @@ async fn room_act(
                 (done, frames)
             }
             "revoke" => (h.revoke(&m, api), Vec::new()),
-            "hold" => {
-                h.set_hold(on.unwrap_or(false));
-                (Ok(()), Vec::new())
-            }
             "approve" => {
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
@@ -6780,6 +6796,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            bead_field_changes,
             host_name,
             canvas_load,
             canvas_stamp,

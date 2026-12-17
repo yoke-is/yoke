@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import { auditLog, createdEntry, splitComments } from "./boardLogic";
+import { auditLog, createdEntry, splitComments, type FieldChange } from "./boardLogic";
 import { optionTexts, selectPerson } from "./boardPeopleTestHelpers";
 import { hostTask } from "./boardTestFixtures";
 
@@ -58,6 +58,32 @@ describe("a task's comments and audit log", () => {
     expect(log.map((e) => e.text)).toEqual(["Made Ana Accountable", "Dated.", "Undated.", "Also undated."]);
   });
 
+  it("lists the changes bd recorded to status, priority and assignee among the rest, with who made each", () => {
+    const f = (at: string, by: string, field: string, before: string | null, after: string | null, reason?: string): FieldChange => ({ at, by, field, before, after, ...(reason ? { reason } : {}) });
+    const log = auditLog([c("finch", "Tests pass.", "2026-12-16T05:00:00Z")], [{ at: Date.parse("2026-12-16T04:00:00Z"), by: "DROdio", before: null, after: "Ana" }], undefined, null, [
+      f("2026-12-16T04:30:00Z", "otter", "status", "open", "in_progress"),
+      f("2026-12-16T04:40:00Z", "DROdio", "priority", "2", "1"),
+      f("2026-12-16T04:45:00Z", "otter", "assignee", null, "otter"),
+      f("2026-12-16T06:00:00Z", "sous", "assignee", "otter", null),
+      // A field the log doesn't show, and a status with no value, are left out.
+      f("2026-12-16T06:10:00Z", "sous", "notes", null, "x"),
+      f("2026-12-16T06:15:00Z", "sous", "status", "open", null),
+      f("2026-12-16T07:00:00Z", "sous", "status", "in_progress", "closed", "Merged in #1438.\nMore detail."),
+      f("2026-12-16T08:00:00Z", "sous", "status", "closed", "deferred"),
+    ]);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([
+      "DROdio: Made Ana Accountable",
+      "otter: Status set to In progress (was Backlog)",
+      "DROdio: Priority set to P1 (was P2)",
+      "otter: Assigned to otter",
+      "finch: Tests pass.",
+      "sous: Unassigned (was otter)",
+      "sous: Status set to Done (was In progress): Merged in #1438.",
+      "sous: Status set to Deferred (was Done)",
+    ]);
+    expect(log[1]).toEqual({ at: Date.parse("2026-12-16T04:30:00Z"), who: "otter", text: "Status set to In progress (was Backlog)", change: true });
+  });
+
   it("says when the Accountable person only changed their name, not that another took over", () => {
     const at = Date.parse("2026-12-16T04:00:00Z");
     const log = auditLog([], [
@@ -88,12 +114,13 @@ describe("the task page's audit log", () => {
   const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
-  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}) {
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false, bead: object = {}, fields: () => Promise<unknown[]> = async () => []) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask, ...bead }];
       if (cmd === "bead_show") return { bead: { ...hostTask, ...bead }, comments };
       if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
       if (cmd === "accountable_history") return history();
+      if (cmd === "bead_field_changes") return fields();
       return null;
     });
     document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, room, undefined, undefined, { mentions: () => [], show }));
@@ -141,6 +168,29 @@ describe("the task page's audit log", () => {
     expect(show).toHaveBeenCalledWith(msg);
   });
 
+  it("shows a status change and a priority change with who made each and when", async () => {
+    const fields = [
+      { at: "2026-12-16T05:00:00Z", by: "otter", field: "status", before: "open", after: "in_progress" },
+      { at: "2026-12-16T05:30:00Z", by: "DROdio", field: "priority", before: "2", after: "0" },
+    ];
+    const call = await openTask([], async () => [], undefined, false, {}, async () => fields);
+    await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
+    const rows = [...audit().querySelectorAll(".audit-list li")];
+    expect(rows.map((r) => [r.querySelector(".who b")!.textContent, r.querySelector(".text")!.textContent])).toEqual([
+      ["otter", "Status set to In progress (was Backlog)"],
+      ["DROdio", "Priority set to P0 (was P2)"],
+    ]);
+    // When, beside who.
+    for (const r of rows) expect(r.querySelector(".who")!.textContent!.length).toBeGreaterThan(r.querySelector(".who b")!.textContent!.length);
+    expect((call.mock.calls as unknown[][]).find(([cmd]) => cmd === "bead_field_changes")?.[1]).toEqual({ id: "p1", bead: hostTask.id });
+  });
+
+  it("says so when bd's record of changes can't be read, and still shows the rest", async () => {
+    await openTask([], async () => [made("Ana")], undefined, false, {}, async () => { throw { kind: "failed", message: "unreadable" }; });
+    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load changes to its status, priority and assignee."));
+    expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Made Ana Accountable");
+  });
+
   it("isn't on a guest's page, which never asks for the changes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const call = await openTask([c("finch", "Log: Tests pass.")], async () => [made("Ana")], undefined, true);
@@ -148,6 +198,7 @@ describe("the task page's audit log", () => {
     expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the project owner's Mac.");
     expect(audit()).toBeNull();
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
+    expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("bead_field_changes");
   });
 
   it("is left alone by a poll that finds nothing new", async () => {
