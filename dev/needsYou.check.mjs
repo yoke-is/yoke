@@ -11,7 +11,8 @@ await mkdir(output, { recursive: true });
 const mockUrl = new URL(process.env.YOKE_MOCK_URL);
 mockUrl.search = 'signedin=1&silent=1&update=none';
 const task = 'yoke-staging';
-const blocker = 'yoke-smokechecks';
+// Long enough that its Open button is cut short in the 280px panel.
+const blocker = 'yoke-smokechecksforthestagingrelease';
 const note = [
   'Unblock:',
   'The blocker: Staging still serves yesterday’s build.',
@@ -48,22 +49,24 @@ try {
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).waitFor();
   assert.ok(await needsYou.evaluate((el) => el.previousElementSibling?.matches('.drawer-head') &&
     el.previousElementSibling.querySelector('.title-edit')));
-  assert.deepEqual(await needsYou.locator('strong').allTextContents(), ['The blocker', 'Proposed fix']);
+  assert.deepEqual(await needsYou.locator('strong').allTextContents(), ['The blocker', 'Proposed fix', 'What you can do']);
   assert.equal(await needsYou.locator('.why').textContent(), 'Staging still serves yesterday’s build.');
   assert.equal(await needsYou.locator('.proposal').textContent(), 'Deploy the build that passed the smoke checks.');
   assert.equal(await needsYou.locator('.how').textContent(), 'Approve the staging deploy.');
 
-  async function checkButtons() {
+  async function checkButtons(cut) {
     const buttons = await needsYou.locator('.unblock-actions button').evaluateAll((nodes) => nodes.map((button) => {
       const range = document.createRange();
       range.selectNodeContents(button);
       const { left, right } = button.getBoundingClientRect();
       const group = button.parentElement.getBoundingClientRect();
-      return { label: button.textContent, lines: range.getClientRects().length, fits: left >= group.left - 1 && right <= group.right + 1 };
+      // An ellipsis is a box of its own on the same line, so count line tops, not boxes.
+      return { label: button.textContent, title: button.title || null, lines: new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size, fits: left >= group.left - 1 && right <= group.right + 1, cut: button.scrollWidth > button.clientWidth };
     }));
+    const open = 'Open task-smokechecksforthestagingrelease';
     assert.deepEqual(buttons, [
-      { label: 'Open task-smokechecks', lines: 1, fits: true },
-      { label: 'Approve', lines: 1, fits: true },
+      { label: open, title: open, lines: 1, fits: true, cut },
+      { label: 'Approve', title: buttons[1].title, lines: 1, fits: true, cut: false },
     ]);
   }
 
@@ -76,7 +79,7 @@ try {
   }
 
   await page.evaluate(() => document.fonts.ready);
-  await checkButtons();
+  await checkButtons(false);
   await screenshot('needs-you.png');
 
   const resize = await drawer.getByRole('separator', { name: 'Resize the task panel' }).boundingBox();
@@ -85,7 +88,7 @@ try {
   await page.mouse.move(1268, resize.y + 80);
   await page.mouse.up();
   assert.equal(Math.round((await drawer.boundingBox()).width), 280);
-  await checkButtons();
+  await checkButtons(true);
   await screenshot('needs-you-compact.png', true);
 
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -93,7 +96,7 @@ try {
   await needsYou.getByRole('button', { name: 'Approve', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(await needsYou.locator('.how').textContent(), 'Approve the staging deploy.');
   assert.deepEqual(errors, []);
-  console.log('Needs you is under the title, both buttons fit on one line at 280px, and Approve records the decision.');
+  console.log('Needs you is under the title, its three labels are bold, both buttons fit on one line at 280px with the cut-short Open label in its tooltip, and Approve records the decision.');
 } finally {
   await browser.close();
 }

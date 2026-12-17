@@ -155,8 +155,7 @@ describe("the host's card panel and moves", () => {
     expect(section.querySelector("h3")?.textContent).toBe("Needs you");
     expect(section.textContent).toContain("approve the staging deploy.");
     expect(drawer(el)!.querySelector(".drawer-head")!.nextElementSibling).toBe(section);
-    expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix"]);
-    expect(section.textContent).toContain("What you can do");
+    expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix", "What you can do"]);
     const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
     box.value = "half-typed";
     box.dispatchEvent(new Event("input"));
@@ -245,6 +244,7 @@ describe("the host's card panel and moves", () => {
     expect(section.classList.contains("needs-you")).toBe(false);
     expect(drawer(el)!.querySelector(".task-assignee")!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
+    expect(open.title).toBe("Open task-5si.7");
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
   });
