@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -301,6 +301,31 @@ describe("movedLine", () => {
     expect(movedLine({ ...last, renamed: "eng-moved" }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit. A new agent continues its work there.");
     // A running agent moved at the switch threshold: its account hadn't hit the limit yet.
     expect(movedLine({ ...last, at_percent: 91 }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” reached 91% of its limit.");
+  });
+});
+
+describe("handoffLines", () => {
+  const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+  const names = { given: (p: { cook: string }) => (p.cook === "ada-cook" ? "Ada" : null), project: (id: string) => (id === "p" ? "Yoke" : "Site") };
+
+  it("says which agents each handover is about, by a name the person gave or their project, never the kitchen name", () => {
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "eng" }], names)).toEqual([`An agent in Yoke: ${detail}`]);
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], names)).toEqual([`Ada: ${detail}`]);
+  });
+
+  it("keeps two agents' identical handover problems as one line that counts them", () => {
+    const lines = handoffLines([
+      { at: NOW, detail, project: "p", cook: "eng" },
+      { at: NOW, detail, project: "p", cook: "qa" },
+      { at: NOW, detail, project: "q", cook: "web" },
+      { at: NOW, detail, project: "p", cook: "ada-cook" },
+    ], names);
+    expect(lines).toEqual([`Ada, 2 agents in Yoke, an agent in Site: ${detail}`]);
+    expect(lines.join(" ")).not.toMatch(/\b(eng|qa|web|ada-cook)\b/);
+  });
+
+  it("shows an older record that names no agent as the detail alone", () => {
+    expect(handoffLines([{ at: NOW, detail }], names)).toEqual([detail]);
   });
 });
 

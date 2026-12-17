@@ -133,7 +133,7 @@ const UNNAMED: AgentNames = { given: () => null, project: () => null };
 
 /** ["Ada", "2 agents in Yoke", "an agent in Site"]: the named ones, then the rest counted per project
  * (by id, so two projects that share a name keep their own counts). */
-function whoOf(list: PlannedAgent[], names: AgentNames): string[] {
+function whoOf(list: readonly { project: string; cook: string }[], names: AgentNames): string[] {
   const named: string[] = [];
   const counts = new Map<string, number>();
   for (const p of list) {
@@ -317,6 +317,24 @@ export function movedLine(last: LastMove | null, nowSec: number, names: AgentNam
   const who = names.given(last) ?? `an agent${where ? ` in ${where}` : ""}`;
   const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
   return last.renamed ? `${moved} A new agent continues its work there.` : moved;
+}
+
+/** A handover the core logged as needing attention, and the agent it was moving (absent in older logs). */
+export interface HandoffFailure { at: number; detail: string; project?: string; cook?: string }
+
+/** One line per distinct problem, led by who it is about: the core's words name no agent, so two
+ * agents' identical problems would otherwise read as one with no way to tell whom to check. */
+export function handoffLines(failures: readonly HandoffFailure[], names: AgentNames): string[] {
+  const byDetail = new Map<string, { project: string; cook: string }[]>();
+  for (const f of failures) {
+    const list = byDetail.get(f.detail) ?? [];
+    if (f.project && f.cook) list.push({ project: f.project, cook: f.cook });
+    byDetail.set(f.detail, list);
+  }
+  return [...byDetail].map(([detail, list]) => {
+    const who = whoOf(list, names).join(", ");
+    return who ? `${who[0].toUpperCase()}${who.slice(1)}: ${detail}` : detail;
+  });
 }
 
 const MOVE_FAILED = "Yoke couldn't move the agent";

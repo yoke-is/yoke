@@ -391,6 +391,11 @@ pub struct MoveState {
 pub struct HandoffFailure {
     pub at: i64,
     pub detail: String,
+    /// Which agent the failure is about, so the banner can name it as the person knows it.
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub cook: String,
 }
 
 /// An agent of [`held_agents`].
@@ -2447,7 +2452,7 @@ mod tests {
             &m,
             HANDOFF_PENDING,
             NOW,
-            Some("Check the handover to eng-moved."),
+            Some("Check the handover to the new agent."),
         )
         .unwrap();
         assert_eq!(last_move(&store).unwrap(), None);
@@ -2461,7 +2466,7 @@ mod tests {
                 "last": null,
                 "held": [{"project": "p", "cook": "eng"}],
                 "switch_at": 0,
-                "failures": [{"at": NOW, "detail": detail}]
+                "failures": [{"at": NOW, "detail": detail, "project": "p", "cook": "eng"}]
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
