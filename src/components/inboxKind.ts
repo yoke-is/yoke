@@ -10,8 +10,9 @@ export type InboxKind = "chat" | "epic" | "task";
 const SHAPE = { chat: MessageSquare, epic: Layers, task: SquareCheck } as const;
 const NAME: Record<InboxKind, string> = { chat: "Chat", epic: "Epic", task: "Task" };
 
-/** A bead's kind, as its project's Board read it. Every bead the Inbox lists today is a task (task
- *  news, the needs-you list and Hands each leave epics out), so one not read yet is a task. */
+/** A bead's kind, as its project's Board read it: an epic only once the Board marked it one, so an
+ *  epic not read yet shows as a task. Today's sources (task news, the needs-you list and Hands)
+ *  each leave epics out, so that doesn't arise. */
 export function beadKind(project: string, id: string): "epic" | "task" {
   return chat.beadMarks.get(project)?.get(id)?.epic ? "epic" : "task";
 }

@@ -269,15 +269,19 @@ it("doesn't say nothing needs you while mentions of you can't be found yet", asy
   vi.resetModules();
   // The host's name hasn't come back yet.
   let answer = (_name: string) => {};
-  app.call.mockImplementationOnce(() => new Promise<string>((resolve) => (answer = resolve)));
+  const asked = new Promise<string>((resolve) => (answer = resolve));
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation((...args: unknown[]) => (args[0] === "host_name" ? asked : (usual as (...a: unknown[]) => Promise<string>)(...args)));
   const { inboxView } = await import("./inboxView");
   const el = inboxView();
   expect([el.querySelector(".inbox-empty"), el.querySelector(".inbox-note")?.textContent]).toEqual([null, "Mentions of you show once Yoke knows your name."]);
   answer("DROdio");
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now."));
+  app.call.mockImplementation(usual);
 });
 
-it("marks each row chat, epic or task with a named icon", async () => {
+it("marks each row chat or task with a named icon, and a bead the Board marked an epic as an epic", async () => {
+  // The real needs-you list leaves epics out; this stands in for any source that names one.
   needs.ids = ["t-1", "e-1"];
   chat.beadMarks = new Map([["p", new Map([["t-1", { epic: false }], ["e-1", { epic: true }]])]]);
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
