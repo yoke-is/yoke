@@ -51,6 +51,13 @@ export const AUTH_TIMEOUT_MS = 5_000;
 export const BACKLOG_MAX = 500;
 /** `yjs` updates keep their own budget, so a burst of them can't push a guest's `send` out before the host replays it. */
 export const YJS_BACKLOG_MAX = 500;
+/** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
+export const DM_BACKLOG_MAX = 500;
+/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
+function backlogClass(type: string): number {
+  return type === "yjs" ? 1 : type === DM ? 2 : 0;
+}
+const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX];
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
@@ -203,7 +210,11 @@ export class Room extends DurableObject<RoomEnv> {
         this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
       });
     }
-    if (table) this.initBacklog();
+    if (table) {
+      this.initBacklog();
+      // Rooms whose counts began before direct messages had a class of their own.
+      this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+    }
   }
 
   /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
@@ -215,6 +226,7 @@ export class Room extends DurableObject<RoomEnv> {
         CREATE TABLE IF NOT EXISTS frame_counts (yjs INTEGER PRIMARY KEY, n INTEGER NOT NULL);
         INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
         INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
+        INSERT OR REPLACE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2;
         CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
           UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
         END;
@@ -1017,9 +1029,9 @@ export class Room extends DurableObject<RoomEnv> {
     const seq = this.seq + 1;
     frame.seq = seq;
     const now = Date.now();
-    const yjs = frame.type === "yjs" ? 1 : 0;
+    const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const cap = yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX;
+    const cap = CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
