@@ -641,11 +641,11 @@ pub(crate) fn allows(
         if !enabled(bridge) {
             return Ok(true);
         }
-        let reviewer = match previous {
-            Some(name) if pinned && still_listed(bridge, project, &name) => Some(name),
-            None if pinned => None,
-            Some(name) if !pinned => idle_reviewer(bridge, project, Some(&name)),
-            _ => idle_reviewer(bridge, project, None),
+        let reviewer = match (pinned, previous) {
+            (true, None) => None,
+            (true, Some(name)) if still_listed(bridge, project, &name) => Some(name),
+            (true, Some(_)) => idle_reviewer(bridge, project, None),
+            (false, previous) => idle_reviewer(bridge, project, previous.as_deref()),
         };
         let mut review = Review {
             id,
