@@ -1108,6 +1108,26 @@ mod tests {
     }
 
     #[test]
+    fn needs_you_is_kept_for_the_five_things_only_a_person_can_do() {
+        let t = render("01J", "P", &host("Pat"), "x")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(t.contains("needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
+        assert!(t.contains("Nothing else gets needs-you"));
+        // A safety classifier or sandbox refusing a push is not a decision of the person's.
+        assert!(t.contains("A tool or permission refusal"));
+        assert!(t.contains("blocked on tooling"));
+        assert!(t.contains("A risk label alone is not a reason to ask"));
+        let instructions = include_str!("../../AGENTS.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(instructions.contains("`needs-you` is for five things only"));
+        assert!(instructions.contains("BLOCKED on tooling"));
+    }
+
+    #[test]
     fn asks_for_a_priority_and_size_on_each_bead() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("bd create -p N -l size:M"));
