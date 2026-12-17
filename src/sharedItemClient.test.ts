@@ -274,10 +274,32 @@ it("sends nothing after a later sign-in once the reader said Not now", async () 
 });
 
 it("tells a reader who is waiting to be let in so, when their request finds them already listed", async () => {
-  await signedInNonMember("none", json({ error: "already_member" }, 409));
+  await signedInNonMember("none", json({ error: "already_member" }, 409), json({ status: "waiting" }));
   const prompt = pressPost();
   button("Request to join")!.click();
   await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("Waiting for the owner to let you in."));
   expect(button("Request to join")).toBeUndefined();
   expect(status()).toBe("Waiting for the owner to let you in.");
+});
+
+it("takes the request back when the reader closes the prompt with Esc", async () => {
+  await signedInNonMember("none", json({ error: "unauthorized" }, 401), notMember, json({ status: "none" }));
+  pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const through = again()[0];
+  // Esc fires the dialog's cancel, not Not now.
+  dialog().dispatchEvent(new Event("cancel"));
+  expect(again()).toHaveLength(0);
+  signIn(through);
+  await vi.waitFor(() => expect(calls.filter((c) => c.url === JOIN && c.method === "GET")).toHaveLength(2));
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
+
+it("tells an admitted member whose request finds them listed to open the item in Yoke", async () => {
+  await signedInNonMember("none", json({ error: "already_member" }, 409), json({ status: "member" }));
+  const prompt = pressPost();
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(prompt.querySelector("p")!.textContent).toBe("This account is already in the project. Open this item in Yoke."));
+  expect(button("Request to join")).toBeUndefined();
 });

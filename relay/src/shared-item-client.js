@@ -90,26 +90,40 @@ async function readItem(key, token) {
 
 const joinPath = () => main.dataset.item + '/join';
 
+const MEMBER = 'This account is already in the project. Open this item in Yoke.';
+
 function standingNote() {
-  return asker.standing === 'requested' ? REQUESTED : asker.standing === 'waiting' ? WAITING : '';
+  return { requested: REQUESTED, waiting: WAITING, member: MEMBER }[asker.standing] ?? '';
 }
 
-/** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
- *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
-async function offerRequest(token, button) {
-  asker.token = token;
+/** Where this session's reader stands: `{ standing }`, null when the relay named none we know, or
+ *  undefined when it couldn't be asked. */
+async function readStanding(token) {
   try {
     const response = await fetch(joinPath(), {
       cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       headers: { authorization: 'Bearer ' + token },
     });
-    const { status: standing } = response.ok ? await response.json() : {};
-    // What was known stays until a read says otherwise.
-    if (['none', 'requested', 'waiting'].includes(standing)) asker.standing = standing;
-  } catch { /* unknown: Request to join stays on offer, and the relay keeps one request per account */ }
+    if (!response.ok) return undefined;
+    const { status: standing } = await response.json();
+    return { standing: ['none', 'requested', 'waiting', 'member'].includes(standing) ? standing : null };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
+ *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
+async function offerRequest(token, button) {
+  // Another account starts from nothing known. The same one keeps what was known while the relay
+  // can't be asked; Request to join stays on offer then, and the relay keeps one request per account.
+  if (asker.token !== token) asker.standing = null;
+  asker.token = token;
+  const read = await readStanding(token);
   if (asker.token !== token) return;
+  if (read) asker.standing = read.standing;
   if (standingNote()) status.textContent = standingNote();
-  if (asker.retry && asker.standing !== 'requested' && asker.standing !== 'waiting') {
+  if (asker.retry && !standingNote()) {
     asker.retry = false;
     status.textContent = await requestToJoin();
   }
@@ -150,21 +164,17 @@ async function requestToJoin() {
     // One link, where the reader can reach it: in the prompt while it is open, which makes the
     // page behind it inert.
     for (const old of document.querySelectorAll('a[data-again]')) old.remove();
-    const again = document.createElement('a');
-    again.href = signInHref(currentKey);
-    again.target = '_blank';
-    again.rel = 'noopener noreferrer';
-    again.textContent = 'Sign in again';
+    const again = linkTo(signInHref(currentKey), 'Sign in again');
     again.dataset.signIn = '';
     again.dataset.again = '';
-    if (join.open) join.querySelector('.choices').prepend(again);
-    else actions.append(again);
+    if (join.open) join.querySelector('.choices')?.prepend(again);
     return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
   }
-  // A member who isn't admitted yet is waiting for the owner, not in the project.
+  // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
   if (error === 'already_member') {
-    asker.standing = 'waiting';
-    return WAITING;
+    const read = await readStanding(asker.token);
+    if (read?.standing === 'member' || read?.standing === 'waiting') asker.standing = read.standing;
+    return standingNote() || 'This account is already listed in the project. Open this item in Yoke once the owner lets you in.';
   }
   if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
   if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
@@ -279,7 +289,7 @@ function askToJoin(key, signedIn) {
   const choices = document.createElement('div');
   choices.className = 'choices';
   if (signedIn && standingNote()) {
-    why.textContent = standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
+    why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
   } else if (signedIn) {
     why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
     const ask = document.createElement('button');
@@ -319,15 +329,21 @@ function askToJoin(key, signedIn) {
   close.className = 'quiet';
   close.textContent = 'Not now';
   close.addEventListener('click', () => {
-    // Not now takes back a request that was waiting on a fresh sign-in.
-    asker.retry = false;
-    for (const again of document.querySelectorAll('a[data-again]')) again.remove();
+    dismissJoin();
     join.close();
   });
   choices.append(close);
   join.replaceChildren(heading, why, choices);
   join.showModal();
 }
+
+/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+ *  with it. Sign-in closes the prompt too, but that keeps the request. */
+function dismissJoin() {
+  asker.retry = false;
+  for (const again of document.querySelectorAll('a[data-again]')) again.remove();
+}
+join.addEventListener('cancel', dismissJoin);
 
 async function openSharedItem() {
   const encoded = /^#k=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
