@@ -1,8 +1,8 @@
 //! The voice timeline log: one JSON line per voice event (speech start/end, countdown arm,
 //! cancel and fire), so a hands-free session that "heard me but did nothing" can be read back.
 //! Lines carry an event name from a fixed list, numeric fields from a fixed list and, on a send,
-//! the id of the thread it went to (letters, digits, '-' and '_' only), so no caller can put
-//! transcript text in the log.
+//! the id of the thread it went to (letters, digits, '-' and '_' only; anything else is left
+//! out and the line still written), so no caller can put transcript text in the log.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -49,9 +49,6 @@ pub fn append(
     if let Some(k) = data.keys().find(|k| !NAMES.fields.contains(k)) {
         return Err(format!("unknown field {k:?}"));
     }
-    if thread.is_some_and(|t| !is_thread_id(t)) {
-        return Err("a thread is named by its id".into());
-    }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(FILE);
     if fs::metadata(&path)
@@ -64,7 +61,7 @@ pub fn append(
     for (k, v) in data {
         line[k] = serde_json::json!(v);
     }
-    if let Some(t) = thread {
+    if let Some(t) = thread.filter(|t| is_thread_id(t)) {
         line["thread"] = serde_json::json!(t);
     }
     let mut f = OpenOptions::new()
@@ -153,13 +150,38 @@ mod tests {
             1
         )
         .is_err());
-        for words in ["ship the memo", "", "memo.", &"x".repeat(MAX_THREAD + 1)] {
-            assert!(
-                append(&d, "countdown-fire", &BTreeMap::new(), Some(words), 1).is_err(),
-                "{words:?}"
-            );
-        }
         assert!(!d.join(FILE).exists());
+    }
+
+    #[test]
+    fn names_a_thread_only_by_an_id_and_keeps_the_line_without_one() {
+        let d = dir();
+        let long = "x".repeat(MAX_THREAD);
+        let longer = "x".repeat(MAX_THREAD + 1);
+        let threads = [
+            "a-b_C9",
+            long.as_str(),
+            "ship the memo",
+            "",
+            "memo.",
+            longer.as_str(),
+        ];
+        for t in threads {
+            append(&d, "countdown-fire", &BTreeMap::new(), Some(t), 1).unwrap();
+        }
+        let named: Vec<Option<String>> = fs::read_to_string(d.join(FILE))
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                assert_eq!(v["event"], "countdown-fire");
+                v.get("thread").map(|t| t.as_str().unwrap().to_string())
+            })
+            .collect();
+        assert_eq!(
+            named,
+            vec![Some("a-b_C9".into()), Some(long), None, None, None, None]
+        );
     }
 
     #[test]
