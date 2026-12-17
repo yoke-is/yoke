@@ -29,6 +29,11 @@ describe("mentionMarks", () => {
     expect(mentionMarks(turns, HOST, me, new Set(["g"]), new Set())).toEqual([]);
   });
 
+  it("leaves a multi-recipient message red when a later delivery waits on the viewer's answer", () => {
+    const turns = [turn("a1", "@dan both", mark, { group_id: "g" }), turn("a2", "@dan both", mark, { group_id: "g" })];
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(["a2"]))).toEqual([]);
+  });
+
   it("marks nothing when the viewer has no handles", () => {
     expect(mentionMarks([turn("a", "@dan")], HOST, [], new Set(), new Set())).toEqual([]);
   });
@@ -46,6 +51,12 @@ describe("opened mentions", () => {
     expect(kept.size).toBe(KEPT);
     expect(kept.has("a")).toBe(false);
     expect(kept.has(`m${KEPT + 4}`)).toBe(true);
+  });
+
+  it("survive a store that refuses writes", () => {
+    const refusing = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
+    expect(() => markOpened(refusing, "p", "a")).not.toThrow();
+    expect(openedIn(refusing, "p").size).toBe(0);
   });
 
   it("read a damaged store as nothing opened", () => {
