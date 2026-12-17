@@ -547,6 +547,29 @@ impl Rooms {
         })
     }
 
+    /// Send `text` from the host to `to`, an invited person let in to `project`.
+    pub fn dm_send(&self, project: &str, to: &str, text: &str) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.dm(to, text) {
+            Ok(f) => (Ok(()), vec![f]),
+            Err(e) => (Err(e), Vec::new()),
+        })
+    }
+
+    /// Send the host's message `id` to `to` again, for one not delivered.
+    pub fn dm_again(&self, project: &str, to: &str, id: &str) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.dm_again(to, id) {
+            Ok(f) => (Ok(()), vec![f]),
+            Err(e) => (Err(e), Vec::new()),
+        })
+    }
+
+    /// The project's direct messages on this Mac, and the host's member id once the relay said it.
+    pub fn dms(&self, project: &str) -> Option<(crate::dm::Store, Option<String>)> {
+        let (room, _, _) = self.live(project)?;
+        let h = room.lock().unwrap_or_else(|e| e.into_inner());
+        Some((h.dms(), h.me().map(str::to_string)))
+    }
+
     /// Run `f` on the room with its sous and relay routes; send the frames it
     /// returns, whether or not it also failed.
     pub fn with<T>(
