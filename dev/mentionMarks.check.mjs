@@ -31,7 +31,10 @@ try {
     probe.remove();
     return c;
   });
+  assert.ok(!/rgba\(0, 0, 0, 0\)|transparent/.test(mentionColour), `--mention resolves to a colour (${mentionColour})`);
   assert.ok(blue.every((m) => m.colour === mentionColour), `blue marks use --mention (${mentionColour})`);
+  const red = before.filter((m) => !m.mention).map((m) => m.colour);
+  assert.ok(!red.includes(mentionColour), 'blue marks differ from red ones');
   assert.ok(!before.some((m) => m.label.includes('onboarding screens')), 'a message without a mention gets no mark');
   await page.locator('.thread-box').screenshot({ path: `${out}/mention-marks${tag}-before.png` });
 
