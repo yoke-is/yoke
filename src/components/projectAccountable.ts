@@ -1,5 +1,5 @@
-// The project's Accountable person in its details: the host picks who answers for everything done in
-// the project; a guest sees who it is. The core keeps the pick and refuses anyone else's change.
+// The project's Accountable person in its details: the host picks who is Accountable for the project
+// as a whole; a guest sees who it is. The core keeps the pick and refuses anyone else's change.
 
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
@@ -106,7 +106,7 @@ export function projectAccountableHost(p: Project): HTMLElement {
   return h(
     "span",
     { class: "project-accountable" },
-    withContext(select, controlContext(`Choose who answers for everything done in ${p.name}, agents' work included`, p)),
+    withContext(select, controlContext(`Choose who is Accountable for ${p.name} as a whole`, p)),
     view.now.chosen ? null : " (project owner, by default)",
     undo ? " · " : null,
     undo,

@@ -104,7 +104,7 @@ pub fn renamed(
 ) -> Result<()> {
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let shared = others.iter().any(|p| is(p, old) || is(p, new));
-    for (bead, pick) in list(dir, project)? {
+    for (bead, pick) in saved(dir, project)? {
         let theirs = match &pick {
             Entry::Person { id: of, .. } => of == id,
             Entry::Name(name) => !shared && is(name, old),
@@ -128,9 +128,15 @@ pub fn renamed(
     Ok(())
 }
 
-/// Bead id → who was chosen as Accountable for it, in `project`; the project's own pick is
-/// under `PROJECT`.
+/// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
+    let mut picks = saved(dir, project)?;
+    picks.remove(PROJECT);
+    Ok(picks)
+}
+
+/// `list`, with the project's own pick under `PROJECT`.
+pub fn saved(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
@@ -484,7 +490,7 @@ pub struct ProjectAccountable {
 /// Who answers for `chosen`'s project: the person picked in its details while they are still
 /// among `choices` (the host, or an admitted Owner or Collaborator), under the name they have
 /// now; otherwise the host. A pick of someone who left or became a Viewer is kept, and counts
-/// again if they come back as an Owner or Collaborator.
+/// again if they come back as an Owner or Collaborator, unless another pick replaced it.
 pub fn project_accountable(
     chosen: &BTreeMap<String, Entry>,
     host: &str,
@@ -517,9 +523,10 @@ pub fn project_version(dir: &Path, project: &str) -> Result<usize> {
 }
 
 /// Make the member `id`, or with none whoever is called `name`, Accountable for all of
-/// `project`, as `by`; picking the host, or an empty name, goes back to the default. Only the
-/// host or whoever is Accountable now may change it, and only to one of `choices`. Nothing
-/// changes unless the project has had `version` changes.
+/// `project`, as `by` (the member `by_id`, or the host with none); picking the host, or an
+/// empty name, goes back to the default. Only the host or whoever is Accountable now may
+/// change it, a member known by id, and only to one of `choices`. Nothing changes unless the
+/// project has had `version` changes.
 #[allow(clippy::too_many_arguments)]
 pub fn set_project(
     dir: &Path,
@@ -527,14 +534,19 @@ pub fn set_project(
     name: &str,
     id: Option<&str>,
     by: &str,
+    by_id: Option<&str>,
     host: &str,
     choices: &[Entry],
     version: usize,
 ) -> Result<Changed> {
-    let now = project_accountable(&list(dir, project)?, host, choices);
-    let by_ok = [host, now.name.as_str()]
-        .iter()
-        .any(|p| !p.trim().is_empty() && p.trim().eq_ignore_ascii_case(by.trim()));
+    let now = project_accountable(&saved(dir, project)?, host, choices);
+    let same = |a: &str, b: &str| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim());
+    let by_ok = match (by_id.filter(|i| !i.is_empty()), now.id.as_deref()) {
+        (None, _) if same(host, by) => true,
+        (Some(by_id), Some(id)) => now.chosen && by_id == id,
+        (None, None) => now.chosen && same(&now.name, by),
+        _ => false,
+    };
     if !by_ok {
         return Err(BridgeError::Invalid(format!(
             "only the project owner or {} can change who is Accountable for this project",
@@ -1089,7 +1101,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let choices = people_here();
-        let now = || project_accountable(&list(dir, "P").unwrap(), "DROdio", &choices);
+        let now = || project_accountable(&saved(dir, "P").unwrap(), "DROdio", &choices);
         assert_eq!(
             now(),
             ProjectAccountable {
@@ -1105,6 +1117,7 @@ mod tests {
             "Ana",
             Some("ana"),
             "DROdio",
+            None,
             "DROdio",
             &choices,
             v,
@@ -1140,7 +1153,10 @@ mod tests {
         );
         assert_eq!(log[0].after_id.as_deref(), Some("ana"));
         // Back to the host is back to the default.
-        set_project(dir, "P", "DROdio", None, "DROdio", "DROdio", &choices, 1).unwrap();
+        set_project(
+            dir, "P", "DROdio", None, "DROdio", None, "DROdio", &choices, 1,
+        )
+        .unwrap();
         assert!(!now().chosen);
         assert_eq!(project_version(dir, "P").unwrap(), 2);
     }
@@ -1149,18 +1165,34 @@ mod tests {
     fn only_the_host_or_whoever_is_accountable_changes_a_project_and_only_from_what_they_saw() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let choices = people_here();
-        let set = |name, id, by, v| set_project(dir, "P", name, id, by, "DROdio", &choices, v);
-        assert!(set("Ana", Some("ana"), "Ben", 0).is_err());
-        assert!(set("Ana", Some("ana"), "DROdio", 0).is_ok());
-        // Ana answers for it now, so she may hand it on; Ben still may not.
-        assert!(set("Ben", Some("ben"), "Ben", 1).is_err());
-        let stale = set("Ben", Some("ben"), "Ana", 0).unwrap_err();
+        // A second Ana, who isn't the one picked.
+        let mut members = vec![
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+            member("Cy", RoomRole::Viewer, true),
+            member("Dee", RoomRole::Owner, false),
+        ];
+        members.push(Member {
+            id: "ana2".into(),
+            ..member("Ana", RoomRole::Collaborator, true)
+        });
+        let choices = choices("DROdio", &members);
+        let set = |name, id, by, by_id, v| {
+            set_project(dir, "P", name, id, by, by_id, "DROdio", &choices, v)
+        };
+        assert!(set("Ana", Some("ana"), "Ben", Some("ben"), 0).is_err());
+        // The host's name with a member's id is that member, not the host.
+        assert!(set("Ana", Some("ana"), "DROdio", Some("ben"), 0).is_err());
+        assert!(set("Ana", Some("ana"), "DROdio", None, 0).is_ok());
+        // Ana answers for it now, so she may hand it on; Ben, and the other Ana, may not.
+        assert!(set("Ben", Some("ben"), "Ben", Some("ben"), 1).is_err());
+        assert!(set("Ben", Some("ben"), "Ana", Some("ana2"), 1).is_err());
+        let stale = set("Ben", Some("ben"), "Ana", Some("ana"), 0).unwrap_err();
         assert!(stale.to_string().contains(CHANGED_SINCE), "{stale}");
-        assert!(set("Ben", Some("ben"), "Ana", 1).is_ok());
+        assert!(set("Ben", Some("ben"), "Ana", Some("ana"), 1).is_ok());
         // A Viewer, someone not yet admitted, or a stranger can't be named.
         for (name, id) in [("Cy", "cy"), ("Dee", "dee"), ("Zed", "zed")] {
-            assert!(set(name, Some(id), "DROdio", 2).is_err(), "{name}");
+            assert!(set(name, Some(id), "DROdio", None, 2).is_err(), "{name}");
         }
         assert_eq!(project_version(dir, "P").unwrap(), 2);
     }
@@ -1175,6 +1207,7 @@ mod tests {
             "Ben",
             Some("ben"),
             "DROdio",
+            None,
             "DROdio",
             &people_here(),
             0,
@@ -1187,7 +1220,7 @@ mod tests {
                 member("Ben", RoomRole::Viewer, true),
             ],
         );
-        let shown = project_accountable(&list(dir, "P").unwrap(), "DROdio", &viewer);
+        let shown = project_accountable(&saved(dir, "P").unwrap(), "DROdio", &viewer);
         assert_eq!((shown.name.as_str(), shown.chosen), ("DROdio", false));
         renamed(dir, "P", "ben", "Ben", "Benji", &[]).unwrap();
         let back = choices(
@@ -1197,7 +1230,7 @@ mod tests {
                 ..member("Benji", RoomRole::Collaborator, true)
             }],
         );
-        let shown = project_accountable(&list(dir, "P").unwrap(), "DROdio", &back);
+        let shown = project_accountable(&saved(dir, "P").unwrap(), "DROdio", &back);
         assert_eq!((shown.name.as_str(), shown.chosen), ("Benji", true));
     }
 }

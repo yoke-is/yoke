@@ -7015,8 +7015,18 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             serde_json::json!({"name": "Dan", "chosen": false})
         );
         let choices = crate::accountable::choices("Dan", &h.room.members);
-        crate::accountable::set_project(&picks, "P", "Sam", Some("m1"), "Dan", "Dan", &choices, 0)
-            .unwrap();
+        crate::accountable::set_project(
+            &picks,
+            "P",
+            "Sam",
+            Some("m1"),
+            "Dan",
+            None,
+            "Dan",
+            &choices,
+            0,
+        )
+        .unwrap();
         assert_eq!(
             send(&mut h, &mut g),
             serde_json::json!({"name": "Sam", "id": "m1", "chosen": true})

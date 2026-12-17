@@ -2974,7 +2974,7 @@ async fn project_accountable_set(
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let choices = accountable::choices(&host, &members);
         let before = accountable::project_accountable(
-            &accountable::list(b.store().dir(), &id)?,
+            &accountable::saved(b.store().dir(), &id)?,
             &host,
             &choices,
         );
@@ -2984,6 +2984,7 @@ async fn project_accountable_set(
             &name,
             member.as_deref(),
             &host,
+            None,
             &host,
             &choices,
             version,
