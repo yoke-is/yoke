@@ -66,6 +66,17 @@ describe("personMentions with names outside the Latin alphabet", () => {
       ["Zoe", "Zoë"],
     ]);
   });
+
+  it("joins a Chinese or Korean name across its space, and splits a word where its script changes", () => {
+    expect(handles([{ name: "李 雷" }, { name: "김 민수" }, { name: "Annaさん" }])).toEqual([
+      ["李雷", "李 雷"],
+      ["김민수", "김 민수"],
+      ["Anna", "Annaさん"],
+      ["Anna-さん", "Annaさん"],
+    ]);
+    expect(handles([{ name: "\u0645\u06cc\u200c\u0646\u0627" }])).toEqual([["\u0645\u06cc\u200c\u0646\u0627", "\u0645\u06cc\u200c\u0646\u0627"]]);
+    expect(mentionsAny("@\u0645\u06cc\u200c\u0646\u0627 look", ["\u0645\u06cc\u200c\u0646\u0627"])).toBe(true);
+  });
 });
 
 describe("mentionsAny", () => {
@@ -73,6 +84,8 @@ describe("mentionsAny", () => {
     expect(mentionsAny("Can @李雷 look?", ["李雷"])).toBe(true);
     expect(mentionsAny("Ask @ольга.", ["Ольга"])).toBe(true);
     expect(mentionsAny("Ask @Łukasz-Nowak.", ["Łukasz", "Łukasz-Nowak"])).toBe(true);
+    expect(mentionsAny("@Lukasz, look", ["Łukasz"])).toBe(true);
+    expect(mentionsAny("@Zoë!", ["Zoe"])).toBe(true);
   });
 
   it("finds a handle written outside code, in any case", () => {

@@ -21,7 +21,7 @@ import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
-import { HOST, authoredMentions, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -315,7 +315,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
     const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase()))) {
+    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(mentionKey(handle)))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
