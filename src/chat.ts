@@ -320,15 +320,16 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
+  const groups = agentGroups(p);
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
     const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase())) && !agentGroups(p).some((h) => mentioned.has(h))) {
+    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase())) && !groups.some((h) => mentioned.has(h))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
   const select = () => {
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, agentGroups(p));
+    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"
       ? [routeIn(p, text)]
