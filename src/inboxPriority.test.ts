@@ -30,21 +30,26 @@ describe("an item's priority", () => {
     expect(taggedPriority("Ready to merge?")).toBeNull();
   });
 
-  it("is the most urgent task the message names, ahead of a tag; a task with none doesn't count", () => {
+  it("is the most urgent of the tasks the message names and its tag; a task with none doesn't count", () => {
     const tasks: Record<string, Priority | undefined> = { a: 3, b: 1, c: null };
     expect(chatPriority("P4: about a and b", ["a", "b"], (id) => tasks[id])).toBe(1);
-    expect(chatPriority("P2: about c", ["c", "gone"], (id) => tasks[id])).toBe(2);
+    expect(chatPriority("P2: about c", ["c"], (id) => tasks[id])).toBe(2);
     expect(chatPriority("about c", ["c"], (id) => tasks[id])).toBeNull();
+    expect(chatPriority("P0: about a", ["a"], (id) => tasks[id])).toBe(0);
   });
 
-  it("is unknown while a task it names isn't read yet, unless another task or a tag says", () => {
+  it("is unknown while a task it names isn't read yet, unless a named task or its tag is P0", () => {
     const tasks: Record<string, Priority> = { a: 3, c: null };
     expect(chatPriority("about gone", ["gone"], (id) => tasks[id])).toBeUndefined();
     expect(chatPriority("about c and gone", ["c", "gone"], (id) => tasks[id])).toBeUndefined();
-    // The unread one could be more urgent than a P3, so it stays unknown; next to a P0 it can't be.
-    expect(chatPriority("about a and gone", ["a", "gone"], (id) => tasks[id])).toBeUndefined();
-    expect(chatPriority("about z and gone", ["z", "gone"], (id) => ({ ...tasks, z: 0 })[id])).toBe(0);
-    expect(chatPriority("P1: about gone", ["gone"], (id) => tasks[id])).toBe(1);
+    // The unread one could be more urgent than anything but P0, so it stays unknown; next to a P0,
+    // whether a task's or the tag's, it can't be more urgent.
+    const with_ = (p: Priority) => (id: string) => ({ ...tasks, z: p })[id];
+    for (const p of [1, 2, 3]) expect(chatPriority("about z and gone", ["z", "gone"], with_(p)), `P${p}`).toBeUndefined();
+    expect(chatPriority("about z and gone", ["z", "gone"], with_(0))).toBe(0);
+    expect(chatPriority("P1: about gone", ["gone"], (id) => tasks[id])).toBeUndefined();
+    expect(chatPriority("P1: about a and gone", ["a", "gone"], (id) => tasks[id])).toBeUndefined();
+    expect(chatPriority("P0: about a and gone", ["a", "gone"], (id) => tasks[id])).toBe(0);
   });
 });
 
