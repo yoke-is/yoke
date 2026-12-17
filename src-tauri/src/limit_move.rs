@@ -1020,6 +1020,9 @@ pub enum PlanHow {
     /// agents once it has paused on its limit.
     Held,
     Concierge,
+    /// A lead its Kitchen can cut over that can't move yet: it is blocked, already moving, or an
+    /// earlier lead move hasn't settled.
+    LeadNotReady,
     Codex,
     NotYours,
     /// It runs on an account Yoke hasn't saved, so Yoke can't read how full it is.
@@ -1042,6 +1045,8 @@ pub struct Planned {
 pub struct PlanInput {
     pub cook: Cook,
     pub concierge: bool,
+    /// A lead that can be cut over, but not now.
+    pub lead_waits: bool,
     /// Idle with no ticket and nothing queued.
     pub idle: bool,
     /// Its kitchen has `kitchen move`.
@@ -1070,7 +1075,9 @@ pub fn classify(
                 .clone()
                 .unwrap_or_else(|| accounts::default_id(backend));
             let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-            let how = if p.concierge {
+            let how = if p.lead_waits {
+                PlanHow::LeadNotReady
+            } else if p.concierge {
                 PlanHow::Concierge
             } else if backend != "claude" {
                 PlanHow::Codex
@@ -1144,7 +1151,7 @@ fn lead_ready(a: &crate::bridge::AgentState, lead_free: bool) -> bool {
 }
 
 /// One agent as [`classify`] sees it. A lead ready to cut over keeps its conversation, busy or
-/// not, so it moves in place; one that isn't stays this time, like the Concierge.
+/// not, so it moves in place; one its Kitchen can cut over that isn't ready waits for a later check.
 fn plan_input(
     project: &str,
     a: crate::bridge::AgentState,
@@ -1152,8 +1159,10 @@ fn plan_input(
     lead_free: bool,
 ) -> PlanInput {
     let cutover = lead_ready(&a, lead_free);
+    let capable = a.role == "sous" && a.lead_cutover().is_some();
     PlanInput {
-        concierge: a.role == "sous" && !cutover,
+        concierge: a.role == "sous" && !capable,
+        lead_waits: capable && !cutover,
         idle: cutover || (a.state == "idle" && a.active.is_none() && a.queued == Some(0)),
         in_place: in_place || cutover,
         cook: cook_of(project, a),
@@ -1670,6 +1679,7 @@ mod tests {
         let input = |cook: Cook, concierge, idle, in_place| PlanInput {
             cook,
             concierge,
+            lead_waits: false,
             idle,
             in_place,
         };
@@ -1974,10 +1984,11 @@ mod tests {
         assert_eq!(plan("", true), PlanHow::Concierge);
         // Busy, on a Kitchen without `kitchen move`, it still keeps its conversation.
         assert_eq!(plan(ready, true), PlanHow::InPlace);
-        // The plan holds a lead back by the same rules as the watcher.
-        assert_eq!(plan(ready, false), PlanHow::Concierge);
+        // The plan holds a lead back by the same rules as the watcher, as one that moves later,
+        // not one that never moves.
+        assert_eq!(plan(ready, false), PlanHow::LeadNotReady);
         let moving = r#","lead_cutover":{"account":"office","moving":true}"#;
-        assert_eq!(plan(moving, true), PlanHow::Concierge);
+        assert_eq!(plan(moving, true), PlanHow::LeadNotReady);
     }
 
     #[test]

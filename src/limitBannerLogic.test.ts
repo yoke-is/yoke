@@ -163,6 +163,12 @@ describe("planLines", () => {
     expect(planLines(plan, "z")).toEqual([]);
   });
 
+  it("says a lead that can switch but isn't ready waits, rather than calling it one that never moves", () => {
+    expect(planLines([agent("sous", "lead_not_ready"), agent("cx", "codex")], "a")).toEqual([
+      "Stay: the lead agent (until it’s ready to switch), an agent (Codex).",
+    ]);
+  });
+
   it("names an agent only by the name the person gave it, and counts the rest by project", () => {
     const plan = [agent("Dragon", "in_place"), agent("qa", "in_place"), agent("ops", "in_place", "a", "q"), agent("eng", "replaced", "a", "q")];
     const names = {
