@@ -1172,7 +1172,8 @@ mockIPC(async (cmd, args) => {
     limitMoved = false;
     lastMove = null;
     movedBack = true;
-    return { state: "moved" };
+    // The lead's move back is a request Kitchen finishes when the lead resumes on the account.
+    return { state: a.cook === "sous" ? "lead_pending" : "moved" };
   }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
