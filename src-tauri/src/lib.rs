@@ -167,6 +167,8 @@ const HOST_ONLY: &[&str] = &[
     "product_links",
     "product_thumbnail",
     "products",
+    "project_accountable",
+    "project_accountable_set",
     "pull_request",
     "set_allocation",
     "set_autonomy_instructions",
@@ -2921,6 +2923,63 @@ async fn accountable_set(
                 version,
             },
         )?))
+    })
+    .await
+}
+
+/// Who answers for everything done in project `id` (`accountable::ProjectAccountable`), with
+/// whom the host may name instead and how many changes it has had, to send back with a change.
+#[tauri::command]
+async fn project_accountable(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+) -> R<serde_json::Value> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| Ok(project_accountable_view(b, &rooms, &id)?)).await
+}
+
+fn project_accountable_view(
+    b: &KitchenBridge,
+    rooms: &rooms::Rooms,
+    id: &str,
+) -> bridge::Result<serde_json::Value> {
+    let host = b.host_author().name;
+    let members = rooms.members(id);
+    let view = accountable::project_view(b.store().dir(), id, &host, &members)?;
+    serde_json::to_value(view).map_err(|e| bridge::BridgeError::Failed(e.to_string()))
+}
+
+/// Make the member `member`, or with none whoever is called `name`, Accountable for all of
+/// project `id`, as the host, if it has had `version` changes; answers as `project_accountable`
+/// does, with who it was before.
+#[tauri::command]
+async fn project_accountable_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    name: String,
+    member: Option<String>,
+    version: usize,
+) -> R<serde_json::Value> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.members(&id);
+        let choices = accountable::choices(&host, &members);
+        let changed = accountable::set_project(
+            b.store().dir(),
+            &id,
+            &name,
+            member.as_deref(),
+            &host,
+            None,
+            &host,
+            &choices,
+            version,
+        )?;
+        let answer = accountable::project_change(changed, &host, choices);
+        Ok(serde_json::to_value(answer).map_err(|e| bridge::BridgeError::Failed(e.to_string()))?)
     })
     .await
 }
@@ -6602,6 +6661,8 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            project_accountable,
+            project_accountable_set,
             jobs_list,
             jobs_set,
             jobs_start_over,
