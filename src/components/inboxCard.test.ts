@@ -151,3 +151,21 @@ it("a task blocked anew with the same ask, after an approval the Concierge misse
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(2);
   closeInboxCard();
 });
+
+it("a bare Unblock line the card doesn't read leaves a missed notice's approval as it was", async () => {
+  let current = { ...detail, comments: [{ ...detail.comments[0], created_at: "2026-12-17T09:00:00Z" }] as BeadDetail["comments"] };
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? current : cmd === "bead_write" ? "DROdio" : null));
+  chat.tellConcierge.mockResolvedValueOnce(false);
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() };
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
+  expect(await approve(source)).toBe(true);
+  closeInboxCard();
+  current = { ...current, comments: [...current.comments, { author: "vale", text: "Unblock:\r\n", created_at: "2026-12-17T09:30:00Z" }] as BeadDetail["comments"] };
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
+  expect(await approve(source)).toBe(true);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(1);
+  closeInboxCard();
+});

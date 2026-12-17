@@ -3,7 +3,7 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens the conversation.
 import { call, render, state } from "../app";
-import { APPROVED, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { APPROVED, UNBLOCK, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { sendMessage, tellConcierge } from "../chat";
 import { button, h } from "../dom";
 import { askCard, approvalMessage, taskCard, type InboxCard } from "../inboxCardLogic";
@@ -98,7 +98,8 @@ export async function approve(source: CardSource): Promise<boolean> {
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
-      const unblock = [...comments].reverse().find((c) => /^[ \t]*unblock[ \t]*:/im.test(c.text));
+      // The note unblockPlan reads, found the same way.
+      const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
       const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;

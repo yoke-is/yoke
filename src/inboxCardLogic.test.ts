@@ -78,7 +78,7 @@ it("offers no Approve for lettered options, shown as pictures the card leaves ou
   expect(askCard(`${NEEDS_ANSWER_MARKER}\nWhich banner?\n**A:** a thin bar\n**B:** a card\nI recommend B.`).approve).toBe(false);
   const pictured = askCard(`${NEEDS_ANSWER_MARKER}\nShall I ship it? Here is the plan: ![plan](p.png)`);
   expect(pictured.approve).toBe(false);
-  expect(pictured.needs).toBe("Shall I ship it? It has a picture the card can't show: Discuss it to see it.");
+  expect(pictured.needs).toBe("Shall I ship it? It has a picture the card can't show. Discuss it to see it.");
 });
 
 it("reads a time or a version at the start of a line as prose, not a list", () => {
