@@ -5,14 +5,19 @@ import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { button, focusKeyed, h } from "../dom";
-import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
+import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
+import { closeControl, closedAs, isClosed } from "./bannerClose";
 import { iconButton } from "./icons";
 
 const POLL_MS = 60_000;
 const FAILURE_FOR_SEC = 24 * 3600;
 const DISMISSED_MOVE_KEY = "yoke.dismissed-limit-move";
+// The close controls' slots: each banner in the bar is closed on its own.
+const USAGE = "limit-usage";
+const PAUSED = "limit-paused";
+const PROBLEMS = "limit-problems";
 type HandoffFailure = { at: number; detail: string };
 let accounts: AccountView[] = [];
 let latestAccountsRead = 0;
@@ -84,31 +89,41 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   }
   const nowSec = Math.floor(now / 1000);
   const stopped = Boolean(stop.state?.stopped);
-  const paused = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
-  const usage = limitBanner(accounts, nowSec, switchAt, stopped);
+  const pausedNow = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
+  // A closed paused banner keeps its Move button, which is offered nowhere else.
+  const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
+  const paused = pausedClosed ? null : pausedNow;
+  const usageNow = limitBanner(accounts, nowSec, switchAt, stopped);
+  const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key) ? null : usageNow;
   const key = lastMove ? moveKey(lastMove) : null;
   const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec) : null;
   const back = moved && lastMove && key
     ? h("div", { class: "limit-moved" }, h("span", {}, moved), moveActions(lastMove, key))
     : null;
   const handoffs = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC).map(({ detail }) => detail);
-  const problems = [...new Set(handoffs)];
+  const found = [...new Set(handoffs)];
   const manual = problem && (!problem.move || (moved && problem.move === key)) ? problem.text : null;
-  if (manual && !problems.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) problems.unshift(manual);
+  if (manual && !found.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) found.unshift(manual);
+  const problemsKey = JSON.stringify(found);
+  const problems = found.length && !isClosed(PROBLEMS, problemsKey) ? found : [];
+  const compact = pausedClosed && pausedNow?.moveTo ? pausedNow : null;
   announce(paused?.text ?? announcement(usage), moved, problems);
   if (!usage) expanded = false;
-  if (!paused && !usage && !back && !problems.length) return null;
-  const level = handoffs.length ? "danger" : paused?.level ?? (usage ? "usage" : "info");
+  if (!paused && !compact && !usage && !back && !problems.length) return null;
+  const level = handoffs.length && problems.length ? "danger" : paused?.level ?? compact?.level ?? (usage ? "usage" : "info");
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   const warning = paused
-    ? [h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null)]
-    : usage ? usageDetails(usage) : [];
+    ? [h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null, closeControl(PAUSED, paused.key ?? "", "Close paused-agents warning"))]
+    : compact
+      ? [h("div", { class: "limit-main" }, h("span", {}, "Agents paused on a limit."), moveButton())]
+      : usage ? usageDetails(usage) : [];
+  const last = problems.length - 1;
   return h(
     "div",
     { class: `limit-bar limit-${level}` },
     ...warning,
     back,
-    ...problems.map((text) => h("p", { class: "limit-problem" }, text)),
+    ...problems.map((text, i) => h("p", { class: "limit-problem" }, h("span", {}, text), i === last ? closeControl(PROBLEMS, problemsKey, "Close these problems") : null)),
   );
 }
 
@@ -138,7 +153,7 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
     settings,
   );
   details.hidden = !expanded;
-  return [chip, details];
+  return [h("div", { class: "limit-main" }, chip, closeControl(USAGE, b.key ?? "", "Close usage warning")), details];
 }
 
 /** An agent by name, with its project's when the plan spans more than one project. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -173,6 +173,7 @@ describe("pauseBanner", () => {
     expect(b).toEqual({
       level: "danger",
       text: "Agents paused: “Main” hit its limit. 1 agent on it is paused until someone resumes it. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
+      key: JSON.stringify(["paused", ["claude-default"]]),
     });
   });
 
@@ -305,5 +306,16 @@ describe("pauseBanner with agents Yoke holds", () => {
     expect(b.moveTo).toBe("Work");
     // The same name in another project isn't held.
     expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
+  });
+});
+
+describe("pausedStillClosed", () => {
+  const at = (...ids: string[]) => JSON.stringify(["paused", ids]);
+  it("stays closed while every paused account was paused when it was closed, and opens for a new one", () => {
+    expect(pausedStillClosed(at("a", "b"), at("a", "b"))).toBe(true);
+    expect(pausedStillClosed(at("a", "b"), at("a")), "statuses still loading after a reload").toBe(true);
+    expect(pausedStillClosed(at("a"), at("a", "c")), "another account paused since").toBe(false);
+    expect(pausedStillClosed(undefined, at("a"))).toBe(false);
+    expect(pausedStillClosed("not json", at("a"))).toBe(false);
   });
 });

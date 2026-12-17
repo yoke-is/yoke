@@ -35,6 +35,14 @@ describe("guest banner", () => {
     app.state.joined = view({ admitted: true, host_online: true });
     expect(guestBanner()).toBeNull();
   });
+  it("closes with its x until it says something else", () => {
+    app.state.joined = view({ admitted: true, host_online: false });
+    guestBanner()!.querySelector<HTMLButtonElement>('[aria-label="Close this notice"]')!.click();
+    expect(guestBanner()).toBeNull();
+    app.state.joined = view({ admitted: true, host_online: false, connected: false });
+    expect(guestBanner()?.textContent).toContain("Can't reach the project");
+    stored.delete("yoke.dismissed-banners");
+  });
 });
 
 describe("welcome", () => {
