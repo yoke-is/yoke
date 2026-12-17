@@ -2001,10 +2001,10 @@ printf 'credential remains remote' > "$HOME/signed-in"
         assert!(!root.join("claude-current").exists());
         assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
     }
-    /// Fake worker tools under `home`; each `claude auth login` records its PID and a
-    /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
     /// What the fake worker's `df` reports free: 40 GB, well over setup's 6 GB.
     const FAKE_FREE_KB: u64 = 41_943_040;
+    /// Fake worker tools under `home`; each `claude auth login` records its PID and a
+    /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
     fn fake_claude_worker(home: &std::path::Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let root = home.join(".local/share/yoke-worker");
