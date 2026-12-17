@@ -452,6 +452,7 @@ function build(): Built {
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
+    thread: () => current?.id,
     // A name the sent message will show as a mention shows as one while it's written.
     // So does code between backticks; a name inside code stays plain, as it will once sent.
     marks: (draft) => draftMarks(draft, shown ? splitMentions(draft, knownMentions(shown)) : []),
