@@ -23,6 +23,9 @@ const TICK: Duration = Duration::from_secs(60);
 const REVIEW_AFTER: u64 = 60 * 60 * 1000;
 const MIN_REVIEW_INTERVAL: u64 = 5 * 60 * 1000;
 const SWEEP_INTERVAL: u64 = 15 * 60 * 1000;
+/// An unchanged sweep waits twice `SWEEP_INTERVAL`, doubling up to this many times (4 hours),
+/// so evidence outside the tracker, such as a merged pull request, is still rechecked.
+const SWEEP_BACKOFF_STEPS: u8 = 4;
 const PENDING_FOR: u64 = 30 * 60 * 1000;
 const HARD_PENDING_FOR: u64 = 2 * REVIEW_AFTER;
 const KEEP_LATE_REPLIES: u64 = 7 * 24 * REVIEW_AFTER;
@@ -42,6 +45,9 @@ struct Review {
     pending: Option<String>,
     #[serde(default)]
     unchanged: u8,
+    /// When a sweep last read the tracker without sending a review.
+    #[serde(default)]
+    checked: u64,
     #[serde(default)]
     cancel_failures: u8,
     #[serde(default)]
@@ -304,7 +310,10 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
     }
     let last = state.projects.get(&p.id).cloned().unwrap_or_default();
     let elapsed = now.saturating_sub(last.at);
-    if sweep && last.policy == policy && elapsed < SWEEP_INTERVAL {
+    if sweep
+        && last.policy == policy
+        && now.saturating_sub(last.at.max(last.checked)) < SWEEP_INTERVAL
+    {
         return Ok(());
     }
     let tasks = port.tasks(p)?;
@@ -313,27 +322,47 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
     }
     let dependency_blocked = sweep.then(|| port.blocked_ids(p)).transpose()?;
     let blocked = candidates(&tasks, dependency_blocked.as_ref());
-    let handoff = sweep && port.active() && port.handoff_allowed(p);
-    if blocked.is_empty() {
-        if !sweep {
-            return Ok(());
-        }
-        if !handoff || !port.can_assign_work(p)? {
-            // Record an empty pass too, so a quiet project does not poll bd every minute.
-            let mut next = state.clone();
-            let review = next.projects.entry(p.id.clone()).or_default();
-            review.at = now;
-            review.policy = policy;
-            port.save(&next)?;
-            *state = next;
-            return Ok(());
-        }
+    if blocked.is_empty() && !sweep {
+        return Ok(());
     }
-    let signature = digest(
-        &serde_json::to_string(&snapshot(&blocked))
-            .map_err(|e| BridgeError::Parse(e.to_string()))?,
-    );
+    let handoff = sweep && port.active() && port.handoff_allowed(p);
+    let assignable = handoff && port.can_assign_work(p)?;
+    let evidence = if sweep {
+        // A sweep is also new when work can be handed out that couldn't before.
+        let ready: Vec<&str> = if assignable {
+            tasks
+                .iter()
+                .filter(|t| sweep_ready(t))
+                .map(|t| t.id.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        serde_json::to_string(
+            &serde_json::json!({"blocked": snapshot(&blocked), "assignable": assignable, "ready": ready}),
+        )
+    } else {
+        serde_json::to_string(&snapshot(&blocked))
+    };
+    let signature = digest(&evidence.map_err(|e| BridgeError::Parse(e.to_string()))?);
     let same = last.signature == signature && last.policy == policy;
+    let backing_off = same
+        && elapsed
+            < SWEEP_INTERVAL.saturating_mul(1 << (last.unchanged.min(SWEEP_BACKOFF_STEPS - 1) + 1));
+    if sweep && ((blocked.is_empty() && !assignable) || backing_off) {
+        // Record the check, so a quiet or unchanged project doesn't read bd every minute.
+        let mut next = state.clone();
+        let review = next.projects.entry(p.id.clone()).or_default();
+        review.checked = now;
+        review.policy = policy;
+        if blocked.is_empty() && !assignable {
+            review.signature = signature;
+            review.unchanged = 0;
+        }
+        port.save(&next)?;
+        *state = next;
+        return Ok(());
+    }
     if !sweep {
         if last.policy == policy && last.at > 0 && elapsed < MIN_REVIEW_INTERVAL {
             return Ok(());
@@ -355,12 +384,13 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             policy: policy.clone(),
             at: now,
             pending: Some(id.clone()),
+            checked: 0,
             cancel_failures: 0,
             cancel_at: 0,
             retired: last.retired.clone(),
             generation: Some(port.generation()),
             unchanged: if same {
-                last.unchanged.saturating_add(1).min(3)
+                last.unchanged.saturating_add(1).min(SWEEP_BACKOFF_STEPS)
             } else {
                 0
             },
@@ -809,8 +839,122 @@ mod tests {
         port.done.set(true);
         step(&port, &mut state, &p, 200 + SWEEP_INTERVAL - 1).unwrap();
         assert_eq!(port.sent.borrow().len(), 1);
+        // Changed evidence is reviewed at the next fifteen-minute check.
+        port.blocked.insert("other".into());
         step(&port, &mut state, &p, 200 + SWEEP_INTERVAL).unwrap();
         assert_eq!(port.sent.borrow().len(), 2);
+    }
+    /// A blocked sweep whose reviews finish at once, for the backoff tests.
+    fn blocked_sweep() -> Fake {
+        let mut port = fake(vec![
+            task("waiting", "open", &[]),
+            task("other", "open", &[]),
+        ]);
+        port.blocked.insert("waiting".into());
+        port.sweep.set(true);
+        port.done.set(true);
+        port
+    }
+    #[test]
+    fn unchanged_sweeps_back_off_to_a_bounded_recheck() {
+        let port = blocked_sweep();
+        let p = project();
+        let mut state = State::default();
+        let mut sent_at = Vec::new();
+        let mut now = 0;
+        while now <= 24 * 60 * 60 * 1000 {
+            let before = port.sent.borrow().len();
+            step(&port, &mut state, &p, now).unwrap();
+            if port.sent.borrow().len() > before {
+                sent_at.push(now);
+            }
+            now += 60_000;
+        }
+        let minutes: Vec<u64> = sent_at.windows(2).map(|w| (w[1] - w[0]) / 60_000).collect();
+        // 30 minutes, then doubling, held at four hours so outside evidence is still rechecked.
+        assert_eq!(minutes[..4], [30, 60, 120, 240]);
+        assert!(minutes[4..].iter().all(|&m| m == 240), "{minutes:?}");
+    }
+    #[test]
+    fn a_sweep_in_backoff_reads_the_tracker_only_every_fifteen_minutes() {
+        let port = blocked_sweep();
+        let p = project();
+        let mut state = State::default();
+        for minute in 0..=60 {
+            step(&port, &mut state, &p, minute * 60_000).unwrap();
+        }
+        // Dispatched at 0 and 30; read at 0, 15, 30 and 45 minutes, and again at 60.
+        assert_eq!(port.sent.borrow().len(), 2);
+        assert_eq!(port.assignment_checks.get(), 5);
+    }
+    #[test]
+    fn changed_blockers_new_assignable_work_or_autonomy_end_the_backoff() {
+        let p = project();
+        let after_first_repeat = |port: &Fake| {
+            let mut state = State::default();
+            step(port, &mut state, &p, 0).unwrap();
+            step(port, &mut state, &p, 30 * 60_000).unwrap();
+            assert_eq!(port.sent.borrow().len(), 2);
+            // Now backing off for an hour; unchanged, the next check sends nothing.
+            step(port, &mut state, &p, 45 * 60_000).unwrap();
+            assert_eq!(port.sent.borrow().len(), 2);
+            state
+        };
+        let next_check = 60 * 60_000;
+
+        let mut port = blocked_sweep();
+        let mut state = after_first_repeat(&port);
+        port.blocked.insert("other".into());
+        step(&port, &mut state, &p, next_check).unwrap();
+        assert_eq!(port.sent.borrow().len(), 3, "changed blockers");
+
+        let port = blocked_sweep();
+        let mut state = after_first_repeat(&port);
+        port.assignment_possible.set(true);
+        step(&port, &mut state, &p, next_check).unwrap();
+        assert_eq!(port.sent.borrow().len(), 3, "newly assignable work");
+        assert!(port.sent.borrow()[2].1.contains("Claim atomically"));
+
+        let port = blocked_sweep();
+        let mut state = after_first_repeat(&port);
+        *port.policy.borrow_mut() = "Autonomy: high".into();
+        step(&port, &mut state, &p, 46 * 60_000).unwrap();
+        assert_eq!(port.sent.borrow().len(), 3, "an Autonomy change");
+    }
+    #[test]
+    fn the_sweep_backoff_survives_a_restart() {
+        let port = blocked_sweep();
+        let p = project();
+        let mut state = State::default();
+        step(&port, &mut state, &p, 0).unwrap();
+        step(&port, &mut state, &p, 30 * 60_000).unwrap();
+        let mut state: State =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        for minute in 31..90 {
+            step(&port, &mut state, &p, minute * 60_000).unwrap();
+        }
+        assert_eq!(
+            port.sent.borrow().len(),
+            2,
+            "a restart doesn't end the hour's backoff"
+        );
+        step(&port, &mut state, &p, 90 * 60_000).unwrap();
+        assert_eq!(port.sent.borrow().len(), 3);
+    }
+    #[test]
+    fn stop_and_opting_out_still_hold_a_backed_off_sweep() {
+        let mut port = blocked_sweep();
+        let p = project();
+        let mut state = State::default();
+        step(&port, &mut state, &p, 0).unwrap();
+        port.active.set(false);
+        step(&port, &mut state, &p, 4 * 60 * 60_000).unwrap();
+        port.active.set(true);
+        port.sweep.set(false);
+        port.blocked.insert("other".into());
+        step(&port, &mut state, &p, 4 * 60 * 60_000 + 1).unwrap();
+        // Opted out, only the tasks marked blocked or needs-you are reviewed, and there are none.
+        assert_eq!(port.sent.borrow().len(), 1);
     }
     #[test]
     fn empty_sweep_waits_for_assignable_work_and_disabling_withdraws_it() {

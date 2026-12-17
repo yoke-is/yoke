@@ -148,15 +148,19 @@ impl Picks {
     }
 }
 
+/// Who wrote chat message `id` in `events`, when a person did (`messageAuthor` in src/chat.ts).
+pub fn message_author<'a>(events: &'a [Event], id: &str) -> Option<&'a Author> {
+    events.iter().find_map(|e| match e {
+        Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
+            Some(author)
+        }
+        _ => None,
+    })
+}
+
 impl<'a> Look<'a> {
-    /// Who wrote chat message `id`, when a person did (`messageAuthor` in src/chat.ts).
     fn author(&self, id: &str) -> Option<&'a Author> {
-        self.events.iter().find_map(|e| match e {
-            Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
-                Some(author)
-            }
-            _ => None,
-        })
+        message_author(self.events, id)
     }
 
     /// The members to tell of `b`, with Accountable taking precedence over Informed.
@@ -217,6 +221,7 @@ mod tests {
             admitted,
             role,
             returning: false,
+            asked_again: false,
         }
     }
 

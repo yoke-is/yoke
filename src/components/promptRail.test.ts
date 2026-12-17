@@ -299,9 +299,122 @@ describe("the rail", () => {
     expect(r.el.classList.contains("scrub")).toBe(true);
   });
 
+  describe("a red tick for a question waiting on an answer", () => {
+    const setup = () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      const msg = prompts[10].el;
+      msg.dataset.msg = "ask-10";
+      const opened: string[] = [];
+      const answer = (tag: string) => ({ el: msg, label: "Answer Ada's question", open: () => opened.push(tag) });
+      r.update(prompts, [answer("first")]);
+      r.layout();
+      const tick = () => r.el.querySelector<HTMLButtonElement>(".rail-answer")!;
+      return { r, answer, opened, tick };
+    };
+
+    it("opens when a render moves the rail between press and release, on the newest question", () => {
+      const { r, answer, opened, tick } = setup();
+      const pressed = tick();
+      pressed.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      // A render builds a new box for the thread and moves the rail into it; a browser drops the
+      // native click of a press whose element left the page, so the release alone has to open it.
+      r.update(prompts.slice(), [answer("second")]);
+      r.el.remove();
+      document.body.append(r.el);
+      r.layout();
+      expect(tick()).toBe(pressed);
+      pressed.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(opened).toEqual(["second"]);
+    });
+
+    it("scrubs the thread when dragged from, and isn't opened by the drag", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(true);
+      pointer(r.el, "pointerup", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it("ends a press released off the rail, so a later hover doesn't scrub", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(0);
+      expect(opened).toEqual([]);
+    });
+
+    it("isn't opened by a right-click or a Control-click", () => {
+      const { opened, tick } = setup();
+      const t = tick();
+      for (const init of [{ button: 2 }, { button: 0, ctrlKey: true }]) {
+        t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true, ...init }));
+        t.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true, ...init }));
+      }
+      expect(opened).toEqual([]);
+    });
+
+    it("opens once on a press that stays put, without jumping the thread, and from the keyboard", () => {
+      const { r, opened, tick } = setup();
+      const t = tick();
+      t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      t.dispatchEvent(new PointerEvent("pointermove", { clientY: 41, bubbles: true }));
+      expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+      t.dispatchEvent(new PointerEvent("pointerup", { clientY: 41, bubbles: true }));
+      // The browser's own click after that release doesn't open it a second time.
+      t.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+      expect(opened).toEqual(["first"]);
+      expect(thread.scrollTop).toBe(0);
+      // Enter or Space: a click with no pointer behind it.
+      t.dispatchEvent(new MouseEvent("click", { detail: 0, bubbles: true }));
+      expect(opened).toEqual(["first", "first"]);
+    });
+  });
+
   it("stepTarget finds nothing past either end", () => {
     const tops = [0, 400, 800];
     expect(stepTarget(tops, 0, 400, 1200, -1)).toBe(-1);
     expect(stepTarget(tops, 800, 400, 1200, 1)).toBe(-1);
+  });
+});
+
+describe("the place a send left", () => {
+  it("keeps one button for a mark through redraws, so its fade isn't restarted, and a new mark replaces it", () => {
+    const thread = document.createElement("div");
+    const msg = document.createElement("div");
+    thread.append(msg);
+    const r = promptRail(thread, []);
+    let opened = 0;
+    const at = Date.now() - 5_000;
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    const dot = r.el.querySelector<HTMLButtonElement>(".rail-back")!;
+    expect(dot.getAttribute("aria-label")).toBe("Back to where you were reading");
+    expect(dot.style.animationDuration).toBe("4000ms");
+    expect(parseInt(dot.style.animationDelay)).toBeGreaterThan(24_000);
+    expect(parseInt(dot.style.animationDelay)).toBeLessThanOrEqual(25_000);
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    expect(r.el.querySelector(".rail-back")).toBe(dot);
+    dot.click();
+    expect(opened).toBe(1);
+    r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
+    expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
+    expect(r.el.querySelector(".rail-back")).not.toBe(dot);
+    // Fading, it still goes back.
+    r.back({ el: msg, at: Date.now() - 33_000, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(opened).toBe(2);
+    // Faded, its button no longer goes back, even before it is taken away.
+    let late = 0;
+    r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(late).toBe(0);
+    r.back(null);
+    expect(r.el.querySelector(".rail-back")).toBeNull();
   });
 });

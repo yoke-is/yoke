@@ -15,9 +15,9 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, sentDefaults, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
-import { arciKey, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
+import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -92,6 +92,7 @@ import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
+import { beadsRead } from "./beadsReads";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -191,7 +192,7 @@ class Board {
   private accountable: Record<string, string> = {};
   /** A guest's room: the host's name and who may be Accountable, as the host sent them with
    *  the tasks, and whether this guest may change it; null until the host has. */
-  private roomAccountable: { host: string; people: string[]; canChange: boolean } | null = null;
+  private roomAccountable: { host: string; people: string[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -267,7 +268,7 @@ class Board {
     private readonly room = false,
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
-    private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly onBeads: (beads: Bead[], read: number) => void = () => {},
     private readonly links: ChatLinks = NO_LINKS,
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
@@ -322,6 +323,7 @@ class Board {
     const gen = this.generation;
     try {
       const known = this.listed?.version ?? null;
+      const read = beadsRead();
       const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
       // Unchanged: the list already held, taken as if it had come again.
@@ -344,7 +346,7 @@ class Board {
       if (changed) this.render();
       this.land(beads);
       this.landShared(beads);
-      this.onBeads(beads);
+      this.onBeads(beads, read);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // A guest may have changed who is Accountable since the host's open task was drawn.
@@ -472,14 +474,14 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; chosen?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; chosen?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
-      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator" };
+      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
       const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
       if (gen === this.accountableGen && !this.accounting.size) {
         this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -550,9 +552,12 @@ class Board {
     let cites = false;
     const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
     const identity = !this.room && p ? { members: p.members, priorNames: p.memberNames, hostId: p.hostId } : undefined;
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
-    // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
-    const unsure = this.room && cites;
+    const guessed = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it:
+    // the host's Mac sends its own answer for those, and a host that doesn't is left to.
+    const told = this.room && cites && sent && Object.hasOwn(sent.defaults, b.id) ? sent.defaults[b.id] : undefined;
+    const fallback = told ?? guessed;
+    const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
     const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
     const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());
@@ -1828,7 +1833,9 @@ class Board {
     if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
+      // A long label is cut short on one line; the tooltip carries all of it.
+      const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
+      const open = h("button", { type: "button", title: label }, label);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
@@ -1850,7 +1857,7 @@ class Board {
         h("h3", {}, "Needs you"),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
-        h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
+        h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
           h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
       );
     }
@@ -1858,7 +1865,11 @@ class Board {
       "section",
       { class: "unblock", "aria-label": "Why it's blocked" },
       h("h3", {}, "Blocked"),
+      // A structured note's blocker and fix show as they do under Needs you; an open dependency's
+      // reason stays beside them.
+      plan.blocker ? h("div", { class: "why" }, ...this.references(plan.blocker)) : null,
       knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      plan.proposal ? h("div", { class: "proposal" }, h("b", {}, "Proposed fix: "), ...this.references(plan.proposal)) : null,
       explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       buttons,
@@ -1884,6 +1895,18 @@ class Board {
         : typeof p !== "string" && p.id === entry.id);
       if (!exists) everyone.push(entry);
     }
+    // People who share a name are told apart by their role, so each option names who it saves;
+    // someone saved on a list who is no longer in the project counts too, as having left.
+    const roles = new Map(p.members.map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const saved = [...(this.lists[b.id]?.consulted ?? []), ...(this.lists[b.id]?.informed ?? [])];
+    const gone: ArciEntry[] = [];
+    for (const e of saved) if (typeof e !== "string" && !resolveArci(e, everyone) && !gone.some((g) => arciKey(g) === arciKey(e))) gone.push(e);
+    const label = arciLabeller([...everyone, ...gone], (entry) => {
+      if (entry === host) return "project owner";
+      if (typeof entry === "string") return undefined;
+      const role = roles.get(entry.id);
+      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+    });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
     const row = (which: "consulted" | "informed", title: string) => {
@@ -1891,13 +1914,13 @@ class Board {
       const busy = this.listing.has(b.id);
       const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
       const left = everyone.filter((entry) => !selected.includes(entry));
-      const labels = names.map((entry, i) => arciName(selected[i] ?? entry));
+      const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
       if (which === "consulted") {
         const key = `consulted-pick:${b.id}`;
         const pick = taskPeoplePicker({
           key, label: title, inputClass: "consulted-pick", names: labels, busy,
-          choices: left.map((entry) => ({ name: arciName(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
+          choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
           remove: (_, index) => remove(index),
         });
         return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
@@ -1909,7 +1932,7 @@ class Board {
         return h("span", { class: "arci-chip" }, n, x);
       });
       const add = left.length
-        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, arciName(entry))))
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;
       if (add) {
         add.disabled = busy;
@@ -2274,7 +2297,7 @@ export function boardView(
   call: Call,
   room = false,
   tell?: Tell,
-  onBeads?: (beads: Bead[]) => void,
+  onBeads?: (beads: Bead[], read: number) => void,
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,

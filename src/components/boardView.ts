@@ -14,16 +14,16 @@ import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
  *  drawer, such as an assignment, is read here first). */
-export function onBeads(id: string, beads: Bead[]) {
+export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
-  const news = noteBeads(id, beads);
+  const news = noteBeads(id, beads, read);
   if (changed || (news && state.view === "chat")) render();
 }
 
@@ -49,7 +49,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     messageAuthor: (id) => messageAuthor(p.id, id),
@@ -66,5 +66,5 @@ export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, content(p));
 }

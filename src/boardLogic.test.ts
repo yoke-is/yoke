@@ -466,10 +466,12 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
     expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
   });
-  it("offers approval from a structured note on a blocked task without the Needs-you label", () => {
+  it("reads a structured note on a blocked task without the Needs-you label too, instead of showing its labels raw", () => {
     const t = bead("t", { status: "blocked" });
     const note = "The blocker: Staging is out of date.\nProposed fix: Deploy the new build.\nWhat you can do: Approve the deploy.";
-    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({ how: note, approve: true });
+    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({
+      blocker: "Staging is out of date.", proposal: "Deploy the new build.", how: "Approve the deploy.", approve: true,
+    });
   });
   it("reads instructions on the next line, across lines up to a blank one, and with Windows line ends", () => {
     const t = bead("t", { status: "blocked" });

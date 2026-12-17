@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -138,6 +138,57 @@ describe("limitBanner", () => {
   });
 });
 
+describe("planLines", () => {
+  const agent = (cook: string, how: PlannedAgent["how"], account = "a", project = "p"): PlannedAgent => ({ project, cook, account, how });
+
+  it("names the account the plan would move agents off only when it names somewhere to go", () => {
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW)!.moveFrom).toBe("a");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", null)], NOW)!.moveFrom).toBe("a");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]])], NOW)!.moveFrom).toBeUndefined();
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 20]])], NOW, 90, true)!.moveFrom).toBeUndefined();
+  });
+
+  it("says which agents on that account switch in place, are replaced, wait for the person, or stay and why", () => {
+    const plan = [
+      agent("app", "in_place"), agent("qa", "in_place"), agent("api", "replaced"), agent("back", "held"),
+      agent("lead", "concierge"), agent("cx", "codex", "a"), agent("sam", "not_yours"), agent("old", "not_running"),
+      agent("elsewhere", "in_place", "b"),
+    ];
+    expect(planLines(plan, "a")).toEqual([
+      "Switch in place, same conversation: 2 agents.",
+      "Replaced by a new agent with the same tickets: an agent.",
+      "Wait for you after a Move back or a failed move: an agent.",
+      "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
+    ]);
+    expect(planLines(plan, "z")).toEqual([]);
+  });
+
+  it("names an agent only by the name the person gave it, and counts the rest by project", () => {
+    const plan = [agent("Dragon", "in_place"), agent("qa", "in_place"), agent("ops", "in_place", "a", "q"), agent("eng", "replaced", "a", "q")];
+    const names = {
+      given: (p: { cook: string }) => (p.cook === "qa" ? "Ada" : null),
+      project: (id: string) => ({ p: "Yoke", q: "Site" })[id] ?? null,
+    };
+    const lines = planLines(plan, "a", names);
+    expect(lines).toEqual([
+      "Switch in place, same conversation: Ada, an agent in Yoke, an agent in Site.",
+      "Replaced by a new agent with the same tickets: an agent in Site.",
+    ]);
+    expect(lines.join(" ")).not.toMatch(/Dragon|ops|eng/);
+  });
+
+  it("gives every agent that stays its own reason, and counts projects by id even when names match", () => {
+    const plan = [agent("cx", "codex"), agent("dx", "codex", "a", "q"), agent("ex", "codex", "a", "r"), agent("sam", "not_yours")];
+    const names = {
+      given: (p: { cook: string }) => (p.cook === "cx" ? "Ada" : null),
+      project: (id: string) => ({ p: "Yoke", q: "Site", r: "Site" })[id] ?? null,
+    };
+    expect(planLines(plan, "a", names)).toEqual([
+      "Stay: Ada (Codex), an agent in Site (Codex), an agent in Site (Codex), an agent in Yoke (someone else’s).",
+    ]);
+  });
+});
+
 describe("pauseBanner", () => {
   const spend = "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm";
 
@@ -241,19 +292,47 @@ describe("pauseBanner", () => {
 describe("movedLine", () => {
   const last = { at: NOW - 600, project: "p", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
 
-  it("names the agent and both accounts for a day after the move", () => {
-    expect(movedLine(last, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit.");
+  it("names both accounts, and the agent only by a name the person gave it, for a day after the move", () => {
+    const names = { given: () => null, project: () => "Yoke" };
+    expect(movedLine(last, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit.");
+    expect(movedLine(last, NOW, { ...names, given: () => "Ada" })).toBe("Yoke moved Ada from “Main” to “Work” when “Main” hit its limit.");
     expect(movedLine({ ...last, at: NOW - 24 * HOUR - 1 }, NOW)).toBeNull();
     expect(movedLine(null, NOW)).toBeNull();
-    expect(movedLine({ ...last, renamed: "eng-moved" }, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit. It continues there as eng-moved.");
+    expect(movedLine({ ...last, renamed: "eng-moved" }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit. A new agent continues its work there.");
     // A running agent moved at the switch threshold: its account hadn't hit the limit yet.
-    expect(movedLine({ ...last, at_percent: 91 }, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” reached 91% of its limit.");
+    expect(movedLine({ ...last, at_percent: 91 }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” reached 91% of its limit.");
+  });
+});
+
+describe("handoffLines", () => {
+  const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+  const names = { given: (p: { cook: string }) => (p.cook === "ada-cook" ? "Ada" : null), project: (id: string) => (id === "p" ? "Yoke" : "Site") };
+
+  it("says which agents each handover is about, by a name the person gave or their project, never the kitchen name", () => {
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "eng" }], names)).toEqual([`An agent in Yoke: ${detail}`]);
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], names)).toEqual([`Ada: ${detail}`]);
+  });
+
+  it("keeps two agents' identical handover problems as one line that counts them", () => {
+    const lines = handoffLines([
+      { at: NOW, detail, project: "p", cook: "eng" },
+      { at: NOW, detail, project: "p", cook: "qa" },
+      { at: NOW, detail, project: "q", cook: "web" },
+      { at: NOW, detail, project: "p", cook: "ada-cook" },
+    ], names);
+    expect(lines).toEqual([`Ada, 2 agents in Yoke, an agent in Site: ${detail}`]);
+    expect(lines.join(" ")).not.toMatch(/\b(eng|qa|web|ada-cook)\b/);
+  });
+
+  it("keeps a name the person gave exactly as they wrote it", () => {
+    const lower = { ...names, given: (p: { cook: string }) => (p.cook === "ada-cook" ? "iPad-bot" : null) };
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], lower)).toEqual([`iPad-bot: ${detail}`]);
   });
 });
 
 describe("moveProblem", () => {
   it("keeps the core's plain words and the stop's refusal, and never shows raw output", () => {
-    expect(moveProblem({ kind: "failed", message: "command failed: Yoke couldn't move the agent: eng isn't your agent." })).toBe("Yoke couldn't move the agent: eng isn't your agent.");
+    expect(moveProblem({ kind: "failed", message: "command failed: Yoke couldn't move the agent: the agent isn't yours." })).toBe("Yoke couldn't move the agent: the agent isn't yours.");
     expect(moveProblem({ kind: "stopped", message: "Everything is stopped. Resume to move agents." })).toBe("Everything is stopped. Resume to move agents.");
     expect(moveProblem({ kind: "failed", message: "command failed: ssh: connect refused" })).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
     expect(moveProblem(new Error("boom"))).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");

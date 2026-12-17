@@ -18,21 +18,15 @@ import { memberAvatars } from "../room";
 import { admittedOwner, guestHere } from "../role";
 import { browserGuest } from "../platform";
 
-/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
- *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
+ *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+ *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
-  if (state.mode.kind === "settings") {
-    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
-    return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
-      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ), h("span", { class: "spacer" }), availability());
-  }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availability());
-  if (state.mode.kind === "inbox") return h("header", { class: "app-bar" }, h("h1", {}, "Inbox"), h("span", { class: "spacer" }), availabilityControl());
-  if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
+  const page = pageName();
+  if (page) return crumbBar(page, availability());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -76,11 +70,43 @@ export function toolbar(): HTMLElement {
     !guest || owner ? h("span", { class: "bar-acts" },
       state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
         browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
-      action(BotPlus, "Add agent", "add-agent", () => openDialog("bots", p.id), "Add an agent to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
     ) : null,
     browserGuest ? null : withStop(),
   );
   return bar;
+}
+
+/** A top-level page shown with a breadcrumb instead of the project's bar: its name, and the project
+ *  it shows when it shows one project's people, items or memories. */
+function pageName(): { page: string; project: Project | null } | null {
+  const p = selectedProject() ?? null;
+  switch (state.mode.kind) {
+    case "settings": return { page: "Settings", project: null };
+    case "add": return { page: "Add project", project: null };
+    case "inbox": return { page: "Inbox", project: null };
+    case "people": return { page: "People", project: p };
+  }
+  if (!p) return null;
+  if (state.view === "library") return { page: "Library", project: p };
+  if (state.view === "memory" && !guestHere()) return { page: "Memory", project: p };
+  return null;
+}
+
+/** The bar of a top-level page: "Yoke › Page", or "Yoke › Project › Page" for a page about one
+ *  project, whose Yoke goes back to the project's Chat or Board, then Here/Away and the emergency
+ *  Stop on the right. */
+function crumbBar({ page, project }: { page: string; project: Project | null }, availability: HTMLElement | null): HTMLElement {
+  const home = () => {
+    if (state.mode.kind === "view") setView(lastBuildView());
+    else setMode({ kind: "view" });
+  };
+  const back = withContext(button("Yoke", home, "breadcrumb-back"), controlContext(`Return from ${page} to Yoke`));
+  const sep = () => h("span", { "aria-hidden": "true" }, " › ");
+  return h("header", { class: "app-bar" }, h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" },
+    back, sep(), project ? h("span", { class: "breadcrumb-project", title: project.name }, project.name) : null, project ? sep() : null,
+    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
+  ), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
 }
 
 /** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */

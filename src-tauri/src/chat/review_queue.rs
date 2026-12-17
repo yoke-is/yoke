@@ -1,5 +1,5 @@
 use super::*;
-use crate::{reply_review, risk, store};
+use crate::{reply_review, store};
 
 #[derive(Serialize, Deserialize)]
 enum Anchor {
@@ -47,13 +47,19 @@ impl Anchor {
     fn follow_up(&self, hash: &str, text: String) -> Event {
         let file = format!("review-{hash}.md");
         match self {
-            Self::Reply { id, is_final, .. } => Event::Reply {
+            // Names the reply it checked, so the chat can show an edit in place of exactly that
+            // one; a message can have several replies waiting on their checks at once.
+            Self::Reply {
+                id,
+                file: reviewed,
+                is_final,
+            } => Event::Reply {
                 id: id.clone(),
                 at: now_ms(),
                 file,
                 seq: None,
                 is_final: *is_final,
-                text,
+                text: format!("{text}\n\n<!-- yoke:reviews {reviewed} -->"),
             },
             Self::Post { id, .. } => Event::Posted {
                 id: format!("review{}", &hash[..20]),
@@ -100,9 +106,7 @@ pub(super) fn stage(
         _ => return Ok(()),
     };
     let source = anchor.source(&project.id);
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = reply_review::policy(bridge)?;
     let hash = reply_review::key(&project.id, &source, text, &policy);
     let pending = Pending {
         thread: thread.into(),
@@ -163,9 +167,7 @@ impl Threads {
         };
         let thread = &pending.thread;
         let source = pending.anchor.source(&project.id);
-        let policy = risk::for_ticket(bridge.store().dir())
-            .map_err(BridgeError::Invalid)?
-            .preamble();
+        let policy = reply_review::policy(bridge)?;
         let hash = reply_review::key(&project.id, &source, &pending.text, &policy);
         if path.file_stem().and_then(|name| name.to_str()) != Some(hash.as_str()) {
             fs::remove_file(path)?;
@@ -199,11 +201,7 @@ impl Threads {
         if !reply_review::enabled(bridge) {
             return Ok(());
         }
-        if risk::for_ticket(bridge.store().dir())
-            .map_err(BridgeError::Invalid)?
-            .preamble()
-            != policy
-        {
+        if reply_review::policy(bridge)? != policy {
             fs::remove_file(path)?;
             return Ok(());
         }

@@ -104,8 +104,15 @@ it("swallows a held key's repeats only when its first press acted", () => {
   expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
   expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(true);
   app.state.role = "guest";
-  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+});
+
+it("opens Add project with ⌘N on a Mac that only joined a project", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
 });
 
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {

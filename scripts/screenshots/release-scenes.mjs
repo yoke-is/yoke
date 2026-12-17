@@ -198,8 +198,8 @@ export const SCENES = {
       { text: 'Copy the setup command and run it in the session’s working folder.', at: '.session-setup button[aria-label="Copy code"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
@@ -428,14 +428,14 @@ export const SCENES = {
     },
   },
   'agent-model': {
-    alt: 'Add agent, with the new agent’s model and effort',
+    alt: 'Add agents, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Model"]' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Effort"]' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       const model = dialog.getByLabel('Model', { exact: true });
       await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
@@ -443,7 +443,7 @@ export const SCENES = {
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
       await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
       // The dialog redraws as the choices load, so frame it by role rather than marking it.
-      return { selector: '[role="dialog"][aria-label="Add agent"]', pad: 0 };
+      return { selector: '[role="dialog"][aria-label="Add agents"]', pad: 0 };
     },
   },
   'account-usage': {
@@ -617,19 +617,17 @@ export const SCENES = {
     },
   },
   'sidebar-unread': {
-    alt: 'The sidebar, counting what’s new in a project’s chat and between its agents',
+    alt: 'The Agents panel, counting what’s new between a project’s agents',
     query: 'agentactivity',
     steps: [
-      { text: 'The count beside a project is what’s new in its chat.', at: 'nav.side .proj .unread-badge' },
-      { text: 'Agent conversations opens what a project’s agents said to each other.', at: 'nav.side .agent-talk .add' },
+      { text: 'The button by Agents opens what the project’s agents said to each other.', at: 'aside.panel > .panel-head .agent-log-button' },
+      { text: 'Its count is what’s new between them since you last looked.', at: 'aside.panel > .panel-head .agent-log-button .unread-badge' },
     ],
     run: async ({ page }) => {
-      // Not in Chat: a project's chat is read while it's on screen.
-      await view(page, 'board');
+      await view(page, 'chat');
       await unread(page);
-      await page.locator('nav.side .proj .unread-badge').first().waitFor();
-      await page.locator('nav.side .agent-talk .unread-badge').first().waitFor();
-      return { selector: 'nav.side .side-group', pad: 165 };
+      await page.locator('aside.panel > .panel-head .agent-log-button .unread-badge').waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
   'message-actions': {
@@ -940,17 +938,17 @@ export const SCENES = {
     },
   },
   'claude-pointer': {
-    alt: 'Add agent, offering to write a CLAUDE.md that points at AGENTS.md',
+    alt: 'Add agents, offering to write a CLAUDE.md that points at AGENTS.md',
     steps: [
       { text: 'Yoke says when a project’s folder has only AGENTS.md, which Claude agents don’t read.', at: '.claude-pointer .help' },
       { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agents' });
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
-      return { selector: '[role="dialog"][aria-label="Add agent"] .claude-pointer', pad: 120 };
+      return { selector: '[role="dialog"][aria-label="Add agents"] .claude-pointer', pad: 120 };
     },
   },
 };

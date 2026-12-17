@@ -39,6 +39,7 @@ pub mod instructions;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
+pub mod keychain;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -77,6 +78,7 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+pub mod rule_check;
 pub mod said;
 pub mod seal;
 mod secrets;
@@ -137,6 +139,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_note_save",
     "deploy_merged_count",
     "site_deploy_state",
@@ -198,6 +201,8 @@ const HOST_ONLY: &[&str] = &[
     "sketch_draft",
     "chat_cancel",
     "chat_record",
+    // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
+    "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_image",
     "chat_agent_action",
@@ -229,6 +234,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "accountable_list",
     "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -264,6 +271,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_models",
     "agent_move_paused",
     "agent_last_move",
+    "agent_move_plan",
     "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
@@ -960,6 +968,14 @@ fn app_mode(g: GuestState<'_>) -> AppMode {
     }
 }
 
+/// Whether this launch looks up tools: only a folder that hosts, joined room or not. Any other
+/// folder (a guest's, or a first launch that hasn't chosen) refuses every tool until it hosts.
+pub(crate) fn tools_at_launch(g: &guest::Guest, b: &KitchenBridge) -> bool {
+    let host = g.mode() == guest::Mode::Host;
+    b.set_guest(!host);
+    host
+}
+
 /// First launch: this Mac hosts. Its tools are looked up from now on.
 #[tauri::command]
 async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
@@ -1246,7 +1262,11 @@ async fn rename_project(
 
 #[tauri::command]
 async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_chief(&id, &chief)?)).await
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename_concierge(b, &p, &chief)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1333,6 +1353,17 @@ async fn deploy_note_save(
         let p = b.store().get_project(&id)?;
         deploy::save_note(b, &p, &text, previous.as_deref())
             .map_err(|e| BridgeError::Invalid(e).into())
+    })
+    .await
+}
+
+/// Just the project's deployment note, while the Deploy tab waits for the Concierge to write it:
+/// none of `deploy_inspect`'s GitHub reads.
+#[tauri::command]
+async fn deploy_note_read(b: State<'_, Bridge>, id: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::note(b, &p))
     })
     .await
 }
@@ -2338,6 +2369,23 @@ fn steer_refusal(
     None
 }
 
+/// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
+#[tauri::command]
+async fn chat_react(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    target: String,
+    emoji: String,
+    on: bool,
+) -> R<Event> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        Ok(t.react(&id, &target, &emoji, on, b.host_author())?)
+    })
+    .await
+}
+
 /// Record a line of an @-bot exchange in project `id`'s thread. Only the
 /// host asks bots, so a "me" line is the host's.
 #[tauri::command]
@@ -2558,6 +2606,7 @@ async fn chat_outbox(
     });
     let (review_threads, review_bridge, review_thread) =
         (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
+    let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
@@ -2571,6 +2620,12 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
             crate::report::record(&format!("checking published replies: {error}"));
+        }
+    });
+    // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
+            crate::report::record(&format!("sweeping reply review records: {error}"));
         }
     });
     result
@@ -2854,6 +2909,41 @@ async fn jobs_set(
             Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
             None => jobs::undo(dir, &id, &job, &host, expect)?,
         })
+    })
+    .await
+}
+
+/// Each job turned on, with whether its rules hold as the project's tasks stand.
+#[tauri::command]
+async fn jobs_status(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+    blocking(&b, move |b| {
+        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Accept an exception: `bead` stays with its assignee though `rule` of `job` doesn't allow
+/// them. With `undo`, take that back. Logged under the host's name.
+#[tauri::command]
+async fn jobs_accept(
+    b: State<'_, Bridge>,
+    id: String,
+    job: String,
+    rule: String,
+    bead: String,
+    undo: bool,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (host, p) = (b.host_author().name, b.store().get_project(&id)?);
+        let change = if undo {
+            rule_check::unaccept
+        } else {
+            rule_check::accept
+        };
+        Ok(change(b, &p, &job, &rule, &bead, &host)?)
     })
     .await
 }
@@ -4500,7 +4590,7 @@ async fn bot_poll(
     .await
 }
 
-/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+/// The read-aloud default voice and speed (`voices.json`).
 #[tauri::command]
 async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
     blocking(&b, |b| Ok(voices::load(b.store())?)).await
@@ -4524,8 +4614,8 @@ async fn set_agent_alias(
     alias: String,
 ) -> R<agents::Aliases> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
-        Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename(b, &p, &cook, &alias)?)
     })
     .await
 }
@@ -5176,6 +5266,7 @@ async fn agent_type(
             &b.store().get_project(&id)?,
             &cook,
             &text,
+            agents::Typing::Seen,
         )?)
     })
     .await
@@ -5224,6 +5315,12 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
         )?)
     })
     .await
+}
+
+/// The limit banner's list of which agents a move would take, how, and which stay.
+#[tauri::command]
+async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
+    blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -5770,15 +5867,12 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
-    let host = guest.mode() == guest::Mode::Host;
+    let host = tools_at_launch(&guest, &bridge);
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
         // one-shot: looks up the tools once
         std::thread::spawn(move || b.resolve_tools());
-    } else {
-        // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
-        bridge.set_guest(true);
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
@@ -6081,6 +6175,7 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,
@@ -6164,6 +6259,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_react,
             chat_agent_action,
             beads_list,
             bead_show,
@@ -6174,6 +6270,8 @@ pub fn run() {
             jobs_list,
             jobs_set,
             jobs_start_over,
+            jobs_status,
+            jobs_accept,
             room_task_changes,
             room_accountable,
             arci_lists,
@@ -6295,6 +6393,7 @@ pub fn run() {
             agent_models,
             agent_move_paused,
             agent_last_move,
+            agent_move_plan,
             agent_move_back,
             agent_instructions,
             agent_instructions_set,
@@ -7237,6 +7336,7 @@ mod tests {
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
+        "lib.rs tools_at_launch == Host",
         "lib.rs presence_state reads",
         "lib.rs presence_state reads",
         "lib.rs presence_set reads",
@@ -7248,7 +7348,6 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
-        "lib.rs run == Host",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
