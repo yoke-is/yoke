@@ -371,7 +371,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         let review = next.projects.entry(p.id.clone()).or_default();
         review.checked = now;
         review.policy = policy;
-        if blocked.is_empty() && !assignable {
+        if blocked.is_empty() && !assignable && !matches!(read, Some(Err(_))) {
             review.signature = signature;
             review.unchanged = 0;
             review.work = work;
@@ -912,6 +912,27 @@ mod tests {
     fn a_read_of_whether_work_can_be_handed_out_that_fails_every_other_check_still_backs_off() {
         // "other" is ready and work can be handed out, but the read fails on alternate checks.
         let port = blocked_sweep();
+        port.assignment_possible.set(true);
+        let p = project();
+        let mut state = State::default();
+        let mut sent_at = Vec::new();
+        for minute in 0..=8 * 60 {
+            port.assignment_fails.set((minute / 15) % 2 == 1);
+            let before = port.sent.borrow().len();
+            step(&port, &mut state, &p, minute * 60_000).unwrap();
+            if port.sent.borrow().len() > before {
+                sent_at.push(minute);
+            }
+        }
+        let gaps: Vec<u64> = sent_at.windows(2).map(|w| w[1] - w[0]).collect();
+        let sweep = SWEEP_INTERVAL / 60_000;
+        assert_eq!(gaps[..3], [2 * sweep, 4 * sweep, 8 * sweep], "{sent_at:?}");
+    }
+    #[test]
+    fn with_nothing_blocked_a_read_that_fails_every_other_check_still_backs_off() {
+        let port = fake(vec![task("ready", "open", &[])]);
+        port.sweep.set(true);
+        port.done.set(true);
         port.assignment_possible.set(true);
         let p = project();
         let mut state = State::default();
