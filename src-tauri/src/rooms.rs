@@ -1195,6 +1195,213 @@ mod tests {
         );
     }
 
+    /// Both visibilities and Revoke through the staging relay, with two Clerk test-mode
+    /// accounts: a host and a person who redeems an invite and is admitted only partway.
+    /// Run by the kitchen's staging-item-links.sh, which signs both in and deletes the tokens.
+    #[test]
+    #[ignore = "requires two disposable staging Clerk sessions and headless Chromium"]
+    fn mac_item_links_both_visibilities_and_revoke_on_staging() {
+        use crate::item_shares::{Kind, Shares, Snapshot, Target, Visibility};
+        use crate::room::Members;
+
+        #[derive(serde::Deserialize)]
+        struct StagingAccount {
+            org: String,
+            token: String,
+        }
+        let account = |var: &str| -> StagingAccount {
+            let path = std::env::var_os(var).expect("private test-mode account file");
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let host = account("YOKE_STAGING_SHARE_HOST_FILE");
+        let reader = account("YOKE_STAGING_SHARE_READER_FILE").token;
+        let shots = PathBuf::from(
+            std::env::var_os("YOKE_STAGING_SHARE_SCREENSHOTS").expect("screenshot folder"),
+        );
+        let base = relay::STAGING_RELAY;
+        let d = tempfile::tempdir().unwrap();
+        let mut r = rooms(d.path());
+        r.relay = base.into();
+        let host_token = host.token.clone();
+        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        let (room, api) = r
+            .item_share_room_with("p", true, &|| true, || Ok(Some(host.org)))
+            .expect("create disposable staging item-share room")
+            .unwrap();
+
+        struct Cleanup<'a>(&'a Rooms, &'a room::Room);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let removed = relay::delete_room(&self.1.relay, &self.0.token, &self.1.room);
+                if let Err(error) = removed {
+                    if std::thread::panicking() {
+                        eprintln!("Could not remove the disposable staging room: {error}");
+                    } else {
+                        panic!("Could not remove the disposable staging room: {error}");
+                    }
+                }
+            }
+        }
+        let cleanup = Cleanup(&r, &room);
+        assert!(room.item_shares_only);
+
+        let shares = Shares::new(d.path().to_path_buf());
+        let task = Target {
+            kind: Kind::Task,
+            id: "staging-task".into(),
+        };
+        let reply = Target {
+            kind: Kind::Message,
+            id: "staging-reply".into(),
+        };
+        let task_snapshot = Snapshot {
+            kind: task.kind,
+            id: task.id.clone(),
+            title: "One shared task".into(),
+            text: "Anyone with this link can read this staging task.".into(),
+        };
+        let reply_snapshot = Snapshot {
+            kind: reply.kind,
+            id: reply.id.clone(),
+            title: "One members-only reply".into(),
+            text: "Only admitted project members can read this staging reply.".into(),
+        };
+        let public = shares
+            .create(
+                "p",
+                &task,
+                &task_snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .expect("publish the public task");
+        let members = shares
+            .create(
+                "p",
+                &reply,
+                &reply_snapshot,
+                Visibility::Members,
+                &room,
+                &api,
+                &|| true,
+            )
+            .expect("publish the members-only reply");
+
+        // The relay's read of a link, as the shared page makes it, with an optional sign-in.
+        let read = |link: &str, token: Option<&str>| -> (u16, serde_json::Value) {
+            let url = tauri::Url::parse(link).unwrap();
+            let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
+            assert_eq!(parts.len(), 3, "a /s/ROOM/ITEM link");
+            let mut request = ureq::get(&format!(
+                "{base}/api/rooms/{}/shares/{}",
+                parts[1], parts[2]
+            ));
+            if let Some(token) = token {
+                request = request.set("Authorization", &format!("Bearer {token}"));
+            }
+            match request.call() {
+                Ok(response) => (response.status(), response.into_json().unwrap()),
+                Err(ureq::Error::Status(code, response)) => {
+                    (code, response.into_json().unwrap_or_default())
+                }
+                Err(error) => panic!("staging relay unreachable: {error}"),
+            }
+        };
+        let status = |link: &str, token: Option<&str>| read(link, token).0;
+        let error = |link: &str, token: Option<&str>| read(link, token).1["error"].clone();
+
+        assert_eq!(
+            status(&public.url, None),
+            200,
+            "anyone reads the public link"
+        );
+        assert_eq!(
+            status(&members.url, None),
+            401,
+            "a members link needs sign-in"
+        );
+        let (code, body) = read(&members.url, Some(&host.token));
+        assert_eq!(
+            (code, body["member"].as_bool()),
+            (200, Some(true)),
+            "the host reads it"
+        );
+
+        // Before the host admits them, a signed-in person is not a member.
+        let (_, invite) = api.invite(RoomRole::Viewer).unwrap();
+        let joined: serde_json::Value =
+            ureq::post(&format!("{base}/api/rooms/{}/redeem", room.room))
+                .set("Authorization", &format!("Bearer {reader}"))
+                .send_json(serde_json::json!({"invite": invite}))
+                .expect("redeem the invite")
+                .into_json()
+                .unwrap();
+        assert_eq!(status(&members.url, Some(&reader)), 403);
+        assert_eq!(error(&members.url, Some(&reader)), "not_member");
+        let (code, body) = read(&public.url, Some(&reader));
+        assert_eq!(
+            (code, body.get("member")),
+            (200, None),
+            "outsiders still read public links"
+        );
+
+        api.admit(joined["member"].as_str().unwrap()).unwrap();
+        let (code, body) = read(&members.url, Some(&reader));
+        assert_eq!(
+            (code, body["member"].as_bool()),
+            (200, Some(true)),
+            "an admitted member reads it"
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let browser = |state: &str| {
+            let manifest = d.path().join("browser-links.json");
+            crate::setup::write_private(
+                &manifest,
+                &serde_json::json!({
+                    "state": state,
+                    "publicLink": public.url, "publicTitle": task_snapshot.title, "publicText": task_snapshot.text,
+                    "memberLink": members.url, "memberText": reply_snapshot.text,
+                }),
+            )
+            .unwrap();
+            std::process::Command::new("node")
+                .arg(root.join("dev/itemShareStagingLinks.check.mjs"))
+                .arg(&manifest)
+                .arg(&shots)
+                .current_dir(root)
+                .status()
+                .expect("run signed-out Chromium")
+                .success()
+        };
+        let live = browser("live");
+
+        shares
+            .revoke("p", &task, &room, &api)
+            .expect("revoke the public link");
+        shares
+            .revoke("p", &reply, &room, &api)
+            .expect("revoke the members link");
+        for link in [&public.url, &members.url] {
+            assert_eq!(status(link, None), 404, "a revoked link reads nothing");
+            assert_eq!(status(link, Some(&host.token)), 404);
+            assert_eq!(status(link, Some(&reader)), 404);
+        }
+        let revoked = browser("revoked");
+        drop(cleanup);
+        assert!(
+            live,
+            "signed-out Chromium saw the public item and the members sign-in"
+        );
+        assert!(
+            revoked,
+            "signed-out Chromium saw both links unavailable after Revoke"
+        );
+    }
+
     /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
     /// to email it with `sent`. Its address, and each request it got, whole.
     fn mailing_relay(
