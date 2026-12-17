@@ -161,6 +161,7 @@ describe("the Mac app's own OAuth client", () => {
     const withMac = { ...settings, CLERK_MAC_AUDIENCE: MAC } as Env;
     expect(await verifyToken(await signed({ client_id: MAC, azp: env.CLERK_AUDIENCE }), withMac)).toBeNull();
     expect(await verifyToken(await signed({ client_id: MAC, aud: "someone-else" }), withMac)).toBeNull();
+    expect(await verifyToken(await signed({ client_id: [MAC] }), withMac)).toBeNull();
   });
 
   it("belongs to its own instance: the second instance takes only its own Mac client", async () => {
