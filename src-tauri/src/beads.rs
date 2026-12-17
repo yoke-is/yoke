@@ -356,8 +356,9 @@ pub(crate) fn show_checked(
 
 /// One project's comment times: per task, the comment count last read and the newest comment's
 /// time. Saved in `comment-times/<project id>.json`, so a launch reads only the tasks whose count
-/// moved. They count for the host and folder they were read from, and nowhere else.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+/// moved. They count for the host and folder they were read from, and nowhere else. A comment
+/// deleted and another added leaves the count, and so the saved time, as it was.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct CommentTimes {
     host: String,
     folder: String,
@@ -387,7 +388,8 @@ fn comment_times_file(b: &KitchenBridge, project: &Project) -> Option<std::path:
 
 /// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
 /// a comment leaves `updated_at` as it was. A task is read again only once its comment count
-/// changes, a few at once. One that can't be read is left out, so it shows its `updated_at` alone.
+/// changes, a few at once. One that can't be read at its current count is left out, so it shows
+/// its `updated_at` alone.
 pub fn last_comments(
     b: &KitchenBridge,
     project: &Project,
@@ -398,27 +400,31 @@ pub fn last_comments(
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
     let file = comment_times_file(b, project);
-    let mut times = KNOWN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
+    let fresh = || CommentTimes {
+        host: project.kitchen.host.clone(),
+        folder: project.folder.clone(),
+        ..Default::default()
+    };
+    // Tasks gone from the list, or without comments now, are forgotten. Says whether any was.
+    let forget = |t: &mut CommentTimes| {
+        let before = t.tasks.len();
+        t.tasks
+            .retain(|id, _| counts.get(id).is_some_and(|&n| n > 0));
+        t.tasks.len() != before
+    };
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let held = known()
         .get_or_insert_default()
-        .remove(&project.id)
+        .get(&project.id)
+        .cloned()
         .or_else(|| {
-            let path = file.as_ref()?;
-            crate::store::read_json::<CommentTimes>(path).ok().flatten()
+            crate::store::read_json::<CommentTimes>(file.as_ref()?)
+                .ok()
+                .flatten()
         })
-        .filter(|t| t.host == project.kitchen.host && t.folder == project.folder)
-        .unwrap_or_else(|| CommentTimes {
-            host: project.kitchen.host.clone(),
-            folder: project.folder.clone(),
-            ..Default::default()
-        });
-    let before = times.tasks.len();
-    // Tasks gone from the list, or without comments now, are forgotten.
-    times
-        .tasks
-        .retain(|id, _| counts.get(id).is_some_and(|&n| n > 0));
-    let mut changed = times.tasks.len() != before;
+        .filter(here)
+        .unwrap_or_else(fresh);
     let wanted: Vec<(&String, u64)> = ids
         .iter()
         .filter_map(|id| Some((id, *counts.get(id)?)))
@@ -427,7 +433,7 @@ pub fn last_comments(
     let due: Vec<(&String, u64)> = wanted
         .iter()
         .copied()
-        .filter(|(id, count)| times.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
+        .filter(|(id, count)| held.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let read = || {
@@ -454,23 +460,27 @@ pub fn last_comments(
             .flat_map(|r| r.join().unwrap_or_default())
             .collect()
     });
-    changed |= !read.is_empty();
+    // Merged into what is held now, which a call that overlapped this one may have added to.
+    let mut known = known();
+    let map = known.get_or_insert_default();
+    let mut times = map.remove(&project.id).filter(here).unwrap_or(held);
+    let changed = forget(&mut times) | !read.is_empty();
     times.tasks.extend(read);
-    let out = wanted
-        .iter()
-        .filter_map(|(id, _)| Some(((*id).clone(), times.tasks.get(*id)?.1.clone()?)))
-        .collect();
     if changed {
         if let Some(path) = &file {
             // Unsaved, the times still hold until Yoke quits.
             let _ = crate::store::write_json(path, &times);
         }
     }
-    KNOWN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_default()
-        .insert(project.id.clone(), times);
+    // Only a time read at the task's current count: an older one may miss its newest comment.
+    let out = wanted
+        .iter()
+        .filter_map(|(id, count)| match times.tasks.get(*id)? {
+            (seen, Some(at)) if seen == count => Some(((*id).clone(), at.clone())),
+            _ => None,
+        })
+        .collect();
+    map.insert(project.id.clone(), times);
     Ok(out)
 }
 
@@ -1074,9 +1084,11 @@ mod tests {
         assert_eq!(reads(), 3);
     }
 
-    /// As after a relaunch: nothing read this run is held in memory.
-    fn forget_comment_times() {
-        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    /// As after a relaunch: nothing read this run for project `id` is held in memory.
+    fn forget_comment_times(id: &str) {
+        if let Some(map) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.remove(id);
+        }
     }
 
     #[test]
@@ -1115,13 +1127,20 @@ mod tests {
         assert_eq!(first.len(), 60);
         assert_eq!(reads(), 60);
 
-        forget_comment_times();
+        forget_comment_times(&p.id);
         let warm = last_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(warm, first, "the saved times stand in for the reads");
         assert_eq!(reads(), 60, "a warm start reads no task's comments");
 
-        forget_comment_times();
+        // Its count moved and its comments can't be read: no time rather than the old one.
         list(7);
+        std::fs::remove_file(root.join("comments-p-7.json")).unwrap();
+        let unread = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(unread.len(), 59);
+        assert!(!unread.contains_key("p-7"));
+        assert_eq!(reads(), 61);
+
+        forget_comment_times(&p.id);
         std::fs::write(
             root.join("comments-p-7.json"),
             r#"[{"author":"a","text":"y","created_at":"2026-12-17T15:00:00Z"}]"#,
@@ -1131,17 +1150,17 @@ mod tests {
         assert_eq!(moved["p-7"], "2026-12-17T15:00:00Z");
         assert_eq!(
             reads(),
-            61,
+            62,
             "only the task with a new comment is read again"
         );
 
         // Saved for another folder, the times don't count here.
-        forget_comment_times();
+        forget_comment_times(&p.id);
         let elsewhere = rig.project(crate::store::LOCAL, "chef", root.to_str().unwrap());
         let mut moved_project = elsewhere.clone();
         moved_project.id = p.id.clone();
         last_comments(&rig.bridge, &moved_project, &ids).unwrap();
-        assert_eq!(reads(), 121);
+        assert_eq!(reads(), 122);
     }
 
     #[test]
