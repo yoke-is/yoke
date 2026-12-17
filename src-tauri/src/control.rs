@@ -277,7 +277,11 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
 /// name (`@dan`, not `@danielle`), compared as `mentionKey` in src/thread.ts compares them.
 fn mentions(text: &str, name: &str) -> bool {
     let text = mention_key(text);
-    let part = |c: char| c.is_alphanumeric() || is_combining_mark(c) || c == '_' || c == '-';
+    let part = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || matches!(c, '_' | '-' | '\u{200C}' | '\u{200D}')
+    };
     handles(name).iter().any(|h| {
         let tag = format!("@{h}");
         text.match_indices(&tag).any(|(i, _)| {
@@ -321,7 +325,8 @@ fn handles(name: &str) -> Vec<String> {
 }
 
 /// `mentionKey` in src/thread.ts: lowercase, with accents gone from Latin letters ("Zoë" is
-/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there.
+/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there. "Latin" here is the
+/// Basic, Latin-1, Extended-A/B and Extended Additional letters, not all of Script=Latin.
 fn mention_key(s: &str) -> String {
     let latin = |c: char| matches!(c, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
     let mut out = String::new();
@@ -3412,6 +3417,9 @@ mod tests {
         assert!(mentions("@мария-иванова can you look?", "Мария Иванова"));
         assert!(mentions("@प्रिया can you look?", "प्रिया"));
         assert!(!mentions("@प्रि can you look?", "प्रिया"));
+        assert!(!mentions("@Sørenson can you look?", "Søren"));
+        assert!(mentions("@علی can you look?", "علی"));
+        assert!(!mentions("@علی\u{200C}ها can you look?", "علی"));
         assert_eq!(
             mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
             "zoe dorde lodz soren οδυσ"
