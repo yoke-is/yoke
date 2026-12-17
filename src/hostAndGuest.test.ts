@@ -140,9 +140,9 @@ afterAll(() => quiet.forEach((q) => q.mockRestore()));
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agent");
-  press('[role="dialog"][aria-label="Add agent"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agent"]')!;
+  press(".app-bar", "Add agents");
+  press('[role="dialog"][aria-label="Add agents"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
     await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
@@ -162,7 +162,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agent"]', "Close");
+    press('[role="dialog"][aria-label="Add agents"]', "Close");
   }
 });
 
@@ -194,7 +194,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
     for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
-    expect(buttons(".app-bar").find(named("Add agent"))?.disabled).toBe(true);
+    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(true);
     for (const control of ["Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
   });
@@ -204,7 +204,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agent", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
   });
 

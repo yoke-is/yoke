@@ -37,7 +37,7 @@ const LAUNCHER_SCRIPT: &str = r#"#!/bin/sh
 svc=$1 id=$2
 shift 2
 if ! tok=$(/usr/bin/security find-generic-password -s "$svc" -a "$id" -w 2>/dev/null) || [ -z "$tok" ]; then
-  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agent in Yoke." >&2
+  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agents in Yoke." >&2
   exit 78
 fi
 export CLAUDE_CODE_OAUTH_TOKEN="$tok"

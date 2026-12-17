@@ -1,4 +1,4 @@
-// Headless check of Add agent's model and effort: offered per runtime, sent with the hire,
+// Headless check of Add agents → model and effort: offered per runtime, sent with the hire,
 // remembered for the project's next agent, and shown in the agent's row.
 //   python3 scripts/check-ui.py -- node dev/modelChoice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -19,8 +19,8 @@ try {
   await page.locator('aside.panel').screenshot({ path: `${out}/1-row-model.png` });
 
   const openAdd = async () => {
-    await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-    return page.getByRole('dialog', { name: 'Add agent' });
+    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    return page.getByRole('dialog', { name: 'Add agents' });
   };
   let dialog = await openAdd();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
