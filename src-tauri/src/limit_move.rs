@@ -988,12 +988,7 @@ pub fn failed(what: &str) -> BridgeError {
 fn cooks_of(project: &str, st: KitchenStatus, lead_free: bool) -> impl Iterator<Item = Cook> + '_ {
     st.agents
         .into_iter()
-        .filter(move |a| {
-            a.role != "sous"
-                || (lead_free
-                    && a.lead_cutover()
-                        .is_some_and(|s| !s.moving && a.blocked.is_none()))
-        })
+        .filter(move |a| a.role != "sous" || lead_ready(a, lead_free))
         .map(|a| cook_of(project, a))
 }
 
@@ -1106,6 +1101,7 @@ pub fn classify(
 pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     let store = b.store();
     let mut agents = Vec::new();
+    let pending = pending_leads(&move_log(store)?);
     for p in store
         .load_projects()?
         .unwrap_or_default()
@@ -1123,7 +1119,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         agents.extend(
             st.agents
                 .into_iter()
-                .map(|a| plan_input(&p.id, a, in_place)),
+                .map(|a| plan_input(&p.id, a, in_place, !pending.contains_key(&p.id))),
         );
     }
     let saved = accounts::list(store, &b.cook_usage())?
@@ -1139,10 +1135,23 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
     ))
 }
 
-/// One agent as [`classify`] sees it. A lead its Kitchen can cut over keeps its conversation,
-/// busy or not, so it moves in place.
-fn plan_input(project: &str, a: crate::bridge::AgentState, in_place: bool) -> PlanInput {
-    let cutover = a.lead_cutover().is_some();
+/// Whether the lead can move now: its Kitchen reports it can cut the lead over, the lead isn't
+/// blocked or already moving, and no earlier lead move is still waiting to settle.
+fn lead_ready(a: &crate::bridge::AgentState, lead_free: bool) -> bool {
+    lead_free
+        && a.lead_cutover()
+            .is_some_and(|s| !s.moving && a.blocked.is_none())
+}
+
+/// One agent as [`classify`] sees it. A lead ready to cut over keeps its conversation, busy or
+/// not, so it moves in place; one that isn't stays this time, like the Concierge.
+fn plan_input(
+    project: &str,
+    a: crate::bridge::AgentState,
+    in_place: bool,
+    lead_free: bool,
+) -> PlanInput {
+    let cutover = lead_ready(&a, lead_free);
     PlanInput {
         concierge: a.role == "sous" && !cutover,
         idle: cutover || (a.state == "idle" && a.active.is_none() && a.queued == Some(0)),
@@ -1951,20 +1960,24 @@ mod tests {
             "this Kitchen can't cut the lead over"
         );
 
-        let plan = |lead: &str| {
+        let plan = |lead: &str, lead_free| {
             let mut a = status(lead).agents.remove(0);
             a.owner = Some(crate::owners::OwnerView {
                 name: me().name,
                 user_id: me().user_id,
                 this_mac: false,
             });
-            let input = plan_input("p", a, false);
+            let input = plan_input("p", a, false, lead_free);
             let saved = ["team".to_string(), "claude-default".to_string()].into();
             classify(&[input], &saved, Some(&me()), &BTreeSet::new(), true)[0].how
         };
-        assert_eq!(plan(""), PlanHow::Concierge);
+        assert_eq!(plan("", true), PlanHow::Concierge);
         // Busy, on a Kitchen without `kitchen move`, it still keeps its conversation.
-        assert_eq!(plan(ready), PlanHow::InPlace);
+        assert_eq!(plan(ready, true), PlanHow::InPlace);
+        // The plan holds a lead back by the same rules as the watcher.
+        assert_eq!(plan(ready, false), PlanHow::Concierge);
+        let moving = r#","lead_cutover":{"account":"office","moving":true}"#;
+        assert_eq!(plan(moving, true), PlanHow::Concierge);
     }
 
     #[test]
