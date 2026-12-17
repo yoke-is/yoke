@@ -89,7 +89,7 @@ it("remembers a draft choice without publishing and uses each existing link's ow
   expect(actions.createLink).not.toHaveBeenCalled();
   expect(actions.setVisibility).not.toHaveBeenCalled();
   button(another, "Create link").click();
-  await vi.waitFor(() => expect(button(another, "Copy link").disabled).toBe(false));
+  await vi.waitFor(() => expect(button(another, "Copied").disabled).toBe(false));
   expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", expect.any(AbortSignal));
 });
 
@@ -210,7 +210,7 @@ it("restores keyboard focus after an action temporarily disables its control", a
   document.body.focus();
   document.body.removeAttribute("tabindex");
   expect(document.activeElement).toBe(document.body);
-  await vi.waitFor(() => expect(button(dialog, "Copy link").disabled).toBe(false));
+  await vi.waitFor(() => expect(button(dialog, "Copied").disabled).toBe(false));
   expect(document.activeElement).toBe(create);
 });
 
@@ -229,8 +229,61 @@ it("closes on Stop without exposing a link from an in-flight request", async () 
   await vi.waitFor(() => expect(dialog.open).toBe(false));
   expect(signal.aborted).toBe(true);
   finish({ url, visibility: "anyone" });
-  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(document.querySelector("dialog[open]")).toBeNull();
   expect(clipboard).not.toHaveBeenCalled();
   expect(actions.emailLink).not.toHaveBeenCalled();
+});
+
+it("opened to create, makes the link at once and hands its address on to be copied", async () => {
+  const actions = service();
+  const made = vi.fn();
+  let copy!: (copied: boolean) => void;
+  const dialog = open(item, actions, { create: true, made, copied: new Promise<boolean>((resolve) => { copy = resolve; }) });
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", expect.any(AbortSignal));
+  expect(button(dialog, "Create link").disabled).toBe(true);
+  await vi.waitFor(() => expect(made).toHaveBeenCalledWith(url));
+  expect(made).toHaveBeenCalledOnce();
+  expect((dialog.querySelector('input[type="url"]') as HTMLInputElement).value).toBe(url);
+  copy(true);
+  await vi.waitFor(() => expect(button(dialog, "Copied").classList.contains("copied")).toBe(true));
+  expect(dialog.querySelector('[role="status"]')!.textContent).toBe("");
+});
+
+it("opened to create with a link already made, copies that one and makes none", async () => {
+  const actions = service();
+  const made = vi.fn();
+  const dialog = open({ ...item, link: { url, visibility: "members" } }, actions, { create: true, made, copied: Promise.resolve(false) });
+  expect(made).toHaveBeenCalledExactlyOnceWith(url);
+  expect(actions.createLink).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't copy the link. Press Copy link."));
+  expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
+});
+
+it("opened to create while everything is stopped, makes no link and says why", async () => {
+  const { stopped } = await import("../stopSignal");
+  stopped();
+  const actions = service();
+  const made = vi.fn();
+  const dialog = open(item, actions, { create: true, made });
+  await vi.waitFor(() => expect(made).toHaveBeenCalledExactlyOnceWith(null));
+  expect(actions.createLink).not.toHaveBeenCalled();
+  expect(dialog.querySelector('[role="status"]')!.textContent).not.toBe("");
+});
+
+it("shows a green check on Copy link for a few seconds instead of a notice", async () => {
+  const dialog = open({ ...item, link: { url, visibility: "anyone" } }, service());
+  const { LINK_COPIED_MS } = await import("./copyButton");
+  vi.useFakeTimers();
+  try {
+    button(dialog, "Copy link").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(url);
+    expect(button(dialog, "Copied").classList.contains("copied")).toBe(true);
+    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("");
+    await vi.advanceTimersByTimeAsync(LINK_COPIED_MS);
+    expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });
