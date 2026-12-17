@@ -469,6 +469,10 @@ pub const ASK_WAIT: Duration = Duration::from_secs(20);
 /// An ask the host's app didn't answer in `ASK_WAIT`.
 const NO_ANSWER: &str =
     "The host's Yoke didn't answer. It has to be open and online for this; try again.";
+/// A new agent the host's app didn't answer: it may have started it.
+pub const HIRE_UNANSWERED: &str = "The host's Yoke didn't answer in time, so the agent may still have been added. Check Agents before adding it again.";
+/// How long an Owner's new agent waits for the host's app: starting one takes longer than an ask.
+const HIRE_WAIT: Duration = Duration::from_secs(60);
 /// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
 pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
 
@@ -796,6 +800,7 @@ impl GuestRoom {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
+                OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 _ => "Only an Owner can invite or admit people.",
             }
             .into());
@@ -2388,6 +2393,33 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// A new `backend` agent called `name`, started by the host's app on the host's Mac for this
+    /// Owner: the host checks their role and records them as who asked. Its name.
+    pub fn hire(&self, room: &str, name: &str, backend: &str) -> Result<String, String> {
+        self.hire_within(room, name, backend, HIRE_WAIT)
+    }
+
+    fn hire_within(
+        &self,
+        room: &str,
+        name: &str,
+        backend: &str,
+        wait: Duration,
+    ) -> Result<String, String> {
+        let ask = OwnerAsk::Hire {
+            name: name.into(),
+            backend: backend.into(),
+        };
+        // An unanswered one may still have started the agent.
+        let answer = self
+            .wait_for(room, ask, wait)
+            .map_err(|e| e.into_text(HIRE_UNANSWERED))?;
+        match answer {
+            Answer::Hired(n) => Ok(n),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -6427,6 +6459,93 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_owner_adds_an_agent_through_the_hosts_app_and_no_one_else_can() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let hire = |name: &str, backend: &str| OwnerAsk::Hire {
+            name: name.into(),
+            backend: backend.into(),
+        };
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            hire("eng2", "codex"),
+            &mut seq,
+            &sous,
+        );
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng2".into()))));
+        assert_eq!(
+            sous.hired.borrow().clone(),
+            vec![("eng2".to_string(), "codex".to_string())]
+        );
+        // Logged under who asked, as the host knows them, with Retire to undo it.
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(
+            log.contains(r#""do":"hire""#)
+                && log.contains(r#""by":"m1""#)
+                && log.contains(r#""undo":"retire eng2""#),
+            "{log}"
+        );
+        // A name the host's Add agents wouldn't take, or a runtime it doesn't offer, never
+        // reaches the host's kitchen.
+        for (ask, why) in [
+            (hire("two words", "claude"), crate::room::AGENT_NAME),
+            (hire("eng3", "grok"), crate::room::NOT_A_RUNTIME),
+        ] {
+            let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+            assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));
+        }
+        assert_eq!(sous.hired.borrow().len(), 1);
+        // A Collaborator, as the host knows them, can't, whatever their window thinks.
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            hire("eng4", "claude"),
+            &mut seq,
+            &sous,
+        );
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_HIRE)))
+        );
+        assert_eq!(sous.hired.borrow().len(), 1);
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert_eq!(
+            log.matches("undo").count(),
+            1,
+            "only a started agent has an undo: {log}"
+        );
+    }
+
+    #[test]
+    fn an_unanswered_new_agent_says_it_may_have_been_added() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(Owner));
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        let id = room.j.room.clone();
+        g.connect(room);
+        assert_eq!(
+            g.hire_within(&id, "eng2", "claude", Duration::from_millis(150)),
+            Err(super::HIRE_UNANSWERED.to_string())
+        );
+        crate::stop::Halt::halt(&g);
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is

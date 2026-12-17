@@ -428,6 +428,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_hire",
     "guest_invite",
     "guest_link",
     "guest_link_revoke",
@@ -1179,6 +1180,20 @@ async fn guest_members(
     };
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.members(&id, ask))).await
+}
+
+/// A new `backend` agent called `name` in a joined project, started by the host's app on the
+/// host's Mac for an Owner guest. The name it was started as.
+#[tauri::command]
+async fn guest_hire(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+    backend: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -6773,6 +6788,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_hire,
             guest_link,
             guest_links,
             guest_link_revoke,
