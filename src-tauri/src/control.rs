@@ -3389,50 +3389,37 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_is_the_whole_name() {
-        assert!(mentions("@Dan can you look?", "Dan Rodio"));
-        assert!(mentions("thanks, @dan.", "Dan Rodio"));
-        assert!(!mentions("@danielle can you look?", "Dan Rodio"));
-        assert!(!mentions("mail me at x@dan.com", "Dan Rodio"));
-        assert!(!mentions("@dan_bot status", "Dan Rodio"));
+    fn a_mention_of_the_host_is_one_the_app_shows() {
+        // src/hostMentions.test.ts reads the same cases through the app's own handles, so a handle
+        // rule changed on one side fails the other side's test.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            host: String,
+            text: String,
+            mentions: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/host-mentions.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            assert_eq!(
+                mentions(&case.text, &case.host),
+                case.mentions,
+                "{}",
+                case.name
+            );
+        }
+        assert!(!mentions("@ can you look?", ""));
     }
 
     #[test]
-    fn a_mention_is_the_handle_the_app_inserts() {
-        // Accents go and the first name stops at its first mark, in either case.
-        assert!(mentions("@Zoe can you look?", "Zoë Smith"));
-        assert!(mentions("@Zoe-Smith can you look?", "Zoë Smith"));
-        assert!(mentions("@Jean can you look?", "Jean-Luc Picard"));
-        assert!(mentions(
-            "@jean-luc-picard can you look?",
-            "Jean-Luc Picard"
-        ));
-        assert!(!mentions("@Jean-Luc can you look?", "Jean-Luc Picard"));
-        // A first name that leaves one letter is no handle: the whole name is.
-        assert!(!mentions("@O can you look?", "O'Brien"));
-        assert!(mentions("@O-Brien can you look?", "O'Brien"));
-        assert!(mentions("@Zoe can you look?", "Zoe"));
-        // Other scripts keep their letters and marks; ł ø đ fold to their Latin base.
-        assert!(mentions("@Soren can you look?", "Søren Kierkegaard"));
-        assert!(mentions("@Søren can you look?", "Søren Kierkegaard"));
-        assert!(mentions("@Lukasz can you look?", "Łukasz Nowak"));
-        assert!(mentions("@Łukasz can you look?", "Łukasz Nowak"));
-        assert!(mentions("@Мария can you look?", "Мария Иванова"));
-        assert!(mentions("@мария-иванова can you look?", "Мария Иванова"));
-        assert!(mentions("@प्रिया can you look?", "प्रिया"));
-        assert!(!mentions("@प्रि can you look?", "प्रिया"));
-        assert!(!mentions("@Sørenson can you look?", "Søren"));
-        assert!(mentions("@علی can you look?", "علی"));
-        assert!(!mentions("@علی\u{200C}ها can you look?", "علی"));
-        // A handle can't end in a joiner, so one before a space or the end leaves the mention.
-        assert!(mentions("@علی\u{200C} can you look?", "علی"));
-        assert!(mentions("thanks @علی\u{200C}", "علی"));
+    fn a_mention_key_drops_only_latin_accents() {
         assert_eq!(
             mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
             "zoe dorde lodz soren οδυσ"
         );
         assert_eq!(mention_key("प्रिया"), "प्रिया");
-        assert!(!mentions("@ can you look?", ""));
     }
 
     #[test]

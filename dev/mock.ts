@@ -68,6 +68,7 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
@@ -190,7 +191,7 @@ const mockLinks = new Map<string, { id: string; role: string; url: string; creat
 // `?photos`: every other person has a photo.
 const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
-  const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
+  const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
 }
@@ -200,6 +201,8 @@ const peopleDemo = params.has("people");
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
+/** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
+const mockDmDeleted = new Map<string, MockDm[]>();
 if (params.has("dms") && params.get("mode") === "guest") {
   // An invited person's window: the host wrote to Sam.
   const t = Date.now() - 20 * 60_000;
@@ -473,13 +476,14 @@ let mockStop: {
 };
 /** Project id → the outside sessions connected to it. */
 const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
-/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
-const accountable = new Map<string, string>();
+/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd): a member by id, the host by name. */
+const accountable = new Map<string, import("../src/arciPeople").ArciEntry>();
+const pickName = (e: import("../src/arciPeople").ArciEntry | undefined) => (e === undefined ? null : typeof e === "string" ? e : e.name);
 /** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
 const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
-const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
+const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
@@ -1703,17 +1707,25 @@ mockIPC(async (cmd, args) => {
       ].slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
-      return guestIn(a.id) ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
+      return guestIn(a.id) ? {
+        host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }],
+        chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
+        chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
+      } : null;
     case "accountable_set": {
-      const name = String((args as { name?: string }).name ?? "").trim();
-      const before = accountable.get(a.bead) ?? null;
-      const expect = (args as { expect?: string }).expect;
-      if (expect !== undefined && expect.toLowerCase() !== (before ?? "").toLowerCase())
+      const { name: raw, member, expect, expect_member } = args as { name?: string; member?: string; expect?: string; expect_member?: string };
+      const name = String(raw ?? "").trim();
+      const was = accountable.get(a.bead);
+      const before = pickName(was);
+      const beforeId = typeof was === "string" ? undefined : was?.id;
+      if (expect !== undefined && (expect_member ? expect_member !== beforeId : expect.toLowerCase() !== (before ?? "").toLowerCase()))
         throw { kind: "invalid", message: `Someone changed who is Accountable since: it's ${before ?? "the default"} now` };
-      if (name) accountable.set(a.bead, name);
+      const after = !name ? undefined : member ? { id: member, name } : name;
+      if (after !== undefined) accountable.set(a.bead, after);
       else accountable.delete(a.bead);
-      if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
-      return { changed: before !== (name || null), before: before ?? "" };
+      const changed = (before ?? "") !== name || beforeId !== member;
+      if (changed) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null, ...(beforeId ? { before_id: beforeId } : {}), ...(member && name ? { after_id: member } : {}) });
+      return { changed, before: before ?? "", ...(beforeId ? { before_id: beforeId } : {}) };
     }
     case "jobs_list":
       return jobsView();
@@ -1812,7 +1824,9 @@ mockIPC(async (cmd, args) => {
     case "dm_conversation":
     case "dm_read":
     case "dm_send":
-    case "dm_resend": {
+    case "dm_resend":
+    case "dm_forget":
+    case "dm_unforget": {
       const me = guestIn(a.id) ? "user_sam" : "host-me";
       const of = mockDms.get(a.id) ?? new Map<string, MockDm[]>();
       mockDms.set(a.id, of);
@@ -1828,6 +1842,21 @@ mockIPC(async (cmd, args) => {
       if (cmd === "dm_read") {
         mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
         return null;
+      }
+      if (cmd === "dm_forget") {
+        const had = of.get(a.with) ?? [];
+        if (!had.length) throw { kind: "invalid", message: "There's no conversation with them here to delete" };
+        mockDmDeleted.set(`${a.id}|${a.with}`, had);
+        of.delete(a.with);
+        return null;
+      }
+      if (cmd === "dm_unforget") {
+        const kept = mockDmDeleted.get(`${a.id}|${a.with}`);
+        if (!kept) return false;
+        mockDmDeleted.delete(`${a.id}|${a.with}`);
+        const since = of.get(a.with) ?? [];
+        of.set(a.with, [...kept, ...since.filter((m) => !kept.some((k) => k.id === m.id))]);
+        return true;
       }
       const list = of.get(a.to) ?? [];
       if (cmd === "dm_resend") {

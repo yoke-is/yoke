@@ -27,6 +27,14 @@ export function openThread(): { got: DmThread | null; error: string | null } | n
   return open && thread?.key === keyOf(open) ? thread : null;
 }
 
+/** Conversations whose copy on this Mac was deleted this session, "project|with": each one's
+ *  panel offers Undo, which dm.rs allows for a day. */
+const deleted = new Set<string>();
+
+export function dmDeleted(project: string, other: string): boolean {
+  return deleted.has(keyOf({ project, with: other }));
+}
+
 export function openDm(project: string, other: string): void {
   open = { project, with: other };
   void readThread();
@@ -117,6 +125,46 @@ export async function resendDm(message: string): Promise<string | null> {
     return (e as { message?: string }).message ?? String(e);
   }
   await readThread();
+  return null;
+}
+
+/** Delete this Mac's copy of the open conversation; the other person keeps theirs. Resolves with
+ *  an error sentence, or null. */
+export async function forgetDm(): Promise<string | null> {
+  if (!open) return null;
+  const at = { ...open };
+  try {
+    await call("dm_forget", { id: at.project, with: at.with });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  deleted.add(keyOf(at));
+  await Promise.all([readThread(), readList(at.project)]);
+  render();
+  return null;
+}
+
+export const NOTHING_TO_UNDO = "There's nothing left to bring back for this conversation.";
+
+/** Undo: bring back the open conversation's deleted copy. */
+export async function unforgetDm(): Promise<string | null> {
+  if (!open) return null;
+  const at = { ...open };
+  let back: boolean;
+  try {
+    back = await call<boolean>("dm_unforget", { id: at.project, with: at.with });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  if (!back) {
+    // Past its day, or already back: the note and its Undo go.
+    deleted.delete(keyOf(at));
+    render();
+    return NOTHING_TO_UNDO;
+  }
+  deleted.delete(keyOf(at));
+  await Promise.all([readThread(), readList(at.project)]);
+  render();
   return null;
 }
 
