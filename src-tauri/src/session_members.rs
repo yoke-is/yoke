@@ -10,12 +10,15 @@
 use crate::agents;
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{now_ms, NAME_MAX};
-use crate::store::{read_json, write_json, Project, Store};
+use crate::quote::sh_join;
+use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
 const FILE: &str = "session-members.json";
+/// Where the session helper is on a Mac Yoke reaches over ssh: Yoke there isn't asked.
+pub const INSTALLED_HELPER: &str = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 pub const LOG: &str = "session-members.jsonl";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +126,66 @@ pub fn forget_project(store: &Store, project: &str, by: &str) -> Result<()> {
     Ok(())
 }
 
+/// The command that starts session `name`'s helper as a stdio MCP server, run on this Mac: the
+/// helper beside Yoke (`local_helper`) for a project here, or the installed one on the project's
+/// Mac over ssh, so the session's inbox and outbox stay where Yoke reads them.
+pub fn launch(
+    b: &KitchenBridge,
+    project: &Project,
+    name: &str,
+    local_helper: &str,
+) -> Result<String> {
+    check_name(name)?;
+    let host = &project.kitchen.host;
+    if host == LOCAL {
+        return launch_line(None, local_helper, &project.id, name);
+    }
+    let (address, key_alias) = b.ssh_route(host)?;
+    launch_line(
+        Some((&address, key_alias.as_deref())),
+        INSTALLED_HELPER,
+        &project.id,
+        name,
+    )
+}
+
+/// The helper's command line, wrapped in ssh to `route` (an address and the host key alias to
+/// check it under) when the project is on another Mac. Every word is quoted for `sh`, the remote
+/// one once more inside ssh's.
+fn launch_line(
+    route: Option<(&str, Option<&str>)>,
+    helper: &str,
+    project: &str,
+    name: &str,
+) -> Result<String> {
+    let alias = route.and_then(|(_, alias)| alias).unwrap_or("");
+    let address = route.map_or("", |(address, _)| address);
+    // A line break in a pasted command runs the line before the person presses Return.
+    if [address, alias, helper, project, name]
+        .iter()
+        .any(|w| w.chars().any(char::is_control))
+    {
+        return Err(BridgeError::Invalid(
+            "A name here has a line break or control character, so Yoke won't show it as a command."
+                .into(),
+        ));
+    }
+    let helper = sh_join(&[helper, "--project", project, "--name", name]);
+    let Some((address, alias)) = route else {
+        return Ok(helper);
+    };
+    // No terminal, so the MCP messages pass through untouched; no prompt, since nobody can
+    // answer one on the client's stdio.
+    let mut ssh = vec!["ssh", "-T", "-o", "BatchMode=yes"];
+    let key = alias.map(|a| format!("HostKeyAlias={a}"));
+    if let Some(key) = &key {
+        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+    }
+    // A host is never read as an ssh option, whatever it starts with.
+    ssh.extend(["--", address, &helper]);
+    Ok(sh_join(&ssh))
+}
+
 /// Log a change, then keep the list it leaves: one that can't be logged isn't made.
 fn save(
     store: &Store,
@@ -152,6 +215,89 @@ fn save(
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
+
+    /// The words a real `/bin/sh` reads from `line`.
+    fn words(line: &str) -> Vec<String> {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("for w in {line}; do printf '%s\\0' \"$w\"; done"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_local_session_runs_the_helper_beside_yoke() {
+        let helper = "/Applications/Ada's Yoke.app/Contents/MacOS/yoke-session";
+        let line = launch_line(None, helper, "p1", "Dragon").unwrap();
+        assert_eq!(
+            words(&line),
+            [helper, "--project", "p1", "--name", "Dragon"]
+        );
+    }
+
+    #[test]
+    fn a_session_for_a_project_on_another_mac_runs_its_helper_there_over_ssh() {
+        let line = launch_line(Some(("me@imac", None)), INSTALLED_HELPER, "p1", "Dragon").unwrap();
+        let outer = words(&line);
+        assert_eq!(
+            outer[..6],
+            ["ssh", "-T", "-o", "BatchMode=yes", "--", "me@imac"]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
+        // The remote shell reads it back into the helper's argv, so its HOME holds the inbox.
+        assert_eq!(
+            words(&outer[6]),
+            [INSTALLED_HELPER, "--project", "p1", "--name", "Dragon"]
+        );
+        // An address that looks like an option stays the host.
+        let odd =
+            words(&launch_line(Some(("-oProxyCommand=x", None)), "/a b/h", "p", "D").unwrap());
+        assert_eq!(odd[4..6], ["--", "-oProxyCommand=x"]);
+        assert_eq!(words(&odd[6])[0], "/a b/h");
+    }
+
+    #[test]
+    fn a_short_mac_name_is_reached_where_yoke_reaches_it_and_its_key_is_checked() {
+        let rig = crate::bridge::tests::mdns_rig();
+        let project = rig.project("box", "site", "/work/site");
+        let line = launch(&rig.bridge, &project, "Dragon", "/here/yoke-session").unwrap();
+        let outer = words(&line);
+        assert_eq!(
+            outer[..10],
+            [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "HostKeyAlias=box",
+                "--",
+                "box.local"
+            ]
+        );
+        assert_eq!(words(&outer[10])[0], INSTALLED_HELPER);
+    }
+
+    #[test]
+    fn a_launch_refuses_a_bad_name_or_a_line_break() {
+        let rig = Rig::new();
+        let project = rig.project(LOCAL, "ad", "/");
+        assert!(launch(&rig.bridge, &project, "no spaces", "/h").is_err());
+        assert_eq!(
+            words(&launch(&rig.bridge, &project, "Dragon", "/h").unwrap()),
+            ["/h", "--project", &project.id, "--name", "Dragon"]
+        );
+        assert!(launch_line(Some(("imac\nrm", None)), "/h", "p", "D").is_err());
+        assert!(launch_line(None, "/h", "p\r", "D").is_err());
+    }
 
     fn names(rig: &Rig, project: &str) -> Vec<String> {
         super::names(rig.bridge.store(), project)

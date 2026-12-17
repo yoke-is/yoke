@@ -23,7 +23,6 @@ const sessions = new Map<string, Session[]>();
 const reading = new Set<string>();
 /** The session disconnected last, offered back in the panel. */
 let gone: { project: string; name: string } | null = null;
-const installedHelper = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 
 export const sessionNames = (project: string): string[] => (sessions.get(project) ?? []).map((s) => s.name);
 
@@ -68,7 +67,7 @@ function shellWord(word: string): string {
   return "'" + word.replaceAll("'", "'\\''") + "'";
 }
 
-/** The command is pasted on the project's Mac, under the account that owns its inbox. */
+/** The command is pasted on this Mac: for a project on another Mac it reaches that Mac's inbox over ssh. */
 export function sessionSetup(p: Project, name: string): HTMLElement {
   const local = p.kitchen.host === "local";
   const client = h("select", {},
@@ -79,10 +78,10 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
   const where = h("p", { class: "help" });
   // Claude Code's default scope is the folder it runs in; `codex mcp add` writes the account's Codex config.
   const explain = () => {
-    const mac = h("strong", {}, local ? "this Mac" : p.kitchen.host);
+    const there = local ? [] : [` The session reaches the project on `, h("strong", {}, p.kitchen.host), ` through Yoke’s SSH connection.`];
     where.replaceChildren(...(client.value === "codex"
-      ? ["Run this on ", mac, `, under the project’s macOS account. Codex saves it for that account, so every Codex session there can use it as ${name}. Then restart Codex.`]
-      : ["Run this in the session’s working folder on ", mac, ", under the project’s macOS account. Then restart the client."]));
+      ? [`Run this on this Mac, under your macOS account. Codex saves it for that account, so every Codex session there can use it as ${name}.`, ...there, " Then restart Codex."]
+      : ["Run this in the session’s working folder on this Mac.", ...there, " Then restart the client."]));
   };
   client.addEventListener("change", explain);
   explain();
@@ -90,11 +89,10 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
     h("label", {}, h("span", {}, "Session client"), client),
     where,
     command,
-    local ? null : h("p", { class: "help" }, "If Yoke is installed elsewhere on that Mac, replace the app path before running the command."),
+    local ? null : h("p", { class: "help" }, `If Yoke is installed elsewhere on ${p.kitchen.host}, replace the app path before running the command.`),
   );
-  const show = (path: string) => {
+  const show = (launch: string) => {
     const alias = shellWord(`yoke-${p.id}-${name}`.toLowerCase());
-    const launch = `${shellWord(path)} --project ${shellWord(p.id)} --name ${shellWord(name)}`;
     const draw = () => {
       const add = client.value === "codex" ? "codex mcp add" : "claude mcp add --transport stdio";
       command.replaceChildren(codeBlock(`${add} ${alias} -- ${launch}`));
@@ -102,14 +100,12 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
     client.addEventListener("change", draw);
     draw();
   };
-  if (local) {
-    command.textContent = "Finding the setup command…";
-    void call<string>("session_helper_path", { project: p.id }).then(show, () => {
-      command.textContent = "Couldn't find Yoke’s session helper path.";
-    });
-  } else {
-    show(installedHelper);
-  }
+  command.textContent = "Finding the setup command…";
+  void call<string>("session_launch", { project: p.id, name }).then(show, () => {
+    command.textContent = local
+      ? "Couldn't find Yoke’s session helper path."
+      : `Yoke couldn’t reach ${p.kitchen.host}, so it can’t make the setup command yet. Try again once it’s connected.`;
+  });
   return setup;
 }
 
