@@ -21,8 +21,9 @@ use crate::store::Project;
 /// How long a refusal counts as blocked on its job's row, in ms.
 const BLOCKED_FOR: u64 = 24 * 60 * 60 * 1000;
 
-/// Each agent in the project's swarm by name, with its role. Empty when the swarm didn't answer.
-pub type Roles = BTreeMap<String, String>;
+/// Each agent in the project's swarm, by its swarm name and by the name the person gave it, with
+/// its swarm name and role. Empty when the swarm didn't answer.
+pub type Roles = BTreeMap<String, (String, String)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,8 +76,9 @@ fn judge(check: &Check, assignee: Option<&str>, roles: &Roles) -> Seen {
         return Seen::Allowed;
     }
     match roles.iter().find(|(n, _)| n.eq_ignore_ascii_case(a)) {
-        Some((_, role)) if role.trim().is_empty() => Seen::Unknown,
-        Some((_, role)) if allowed(role.trim()) => Seen::Allowed,
+        Some((_, (name, _))) if allowed(name) => Seen::Allowed,
+        Some((_, (_, role))) if role.trim().is_empty() => Seen::Unknown,
+        Some((_, (_, role))) if allowed(role.trim()) => Seen::Allowed,
         Some(_) => Seen::Break,
         None => Seen::Unknown,
     }
@@ -238,9 +240,18 @@ pub fn blocking_labels(dir: &Path, project: &str) -> Vec<String> {
 
 /// Each agent in `project`'s swarm with its role; none when the swarm doesn't answer.
 pub fn roles(b: &KitchenBridge, project: &Project) -> Roles {
-    b.status(project)
-        .map(|s| s.agents.into_iter().map(|a| (a.name, a.role)).collect())
-        .unwrap_or_default()
+    let names = crate::agents::load_aliases(b.store())
+        .ok()
+        .and_then(|mut a| a.projects.remove(&project.id))
+        .unwrap_or_default();
+    let mut roles = Roles::new();
+    for a in b.status(project).map(|s| s.agents).unwrap_or_default() {
+        if let Some(alias) = names.get(&a.name) {
+            roles.insert(alias.clone(), (a.name.clone(), a.role.clone()));
+        }
+        roles.insert(a.name.clone(), (a.name, a.role));
+    }
+    roles
 }
 
 /// Refuse, with the rule's fallback, giving `bead` to `agent` (or starting it with them) when that
@@ -399,7 +410,7 @@ mod tests {
     fn roles() -> Roles {
         [("ash", "copywriter"), ("oak", "engineer"), ("elm", " ")]
             .into_iter()
-            .map(|(n, r)| (n.to_string(), r.to_string()))
+            .map(|(n, r)| (n.to_string(), (n.to_string(), r.to_string())))
             .collect()
     }
 
@@ -487,7 +498,7 @@ mod tests {
             bead("b", "open", Some("oak2")),
         ];
         let mut more = roles();
-        more.insert("oak2".into(), "engineer".into());
+        more.insert("oak2".into(), ("oak2".into(), "engineer".into()));
         let (r1, _, s) = verdicts(&moved, &more, &[accepted("oak")]);
         assert_eq!((r1, s.to_review), (Verdict::Exception, 1));
     }
@@ -614,6 +625,23 @@ mod tests {
                 )
                 .unwrap();
             }
+        }
+
+        #[test]
+        fn an_agent_the_person_renamed_is_judged_by_its_new_name() {
+            let (rig, p) = rig(true, "");
+            crate::agents::set_alias(rig.bridge.store(), &p.id, "oak", "Olive").unwrap();
+            crate::agents::set_alias(rig.bridge.store(), &p.id, "ash", "Ada").unwrap();
+            let give = |to: &str| Write::Assignee {
+                assignee: to.into(),
+            };
+            match write(&rig.bridge, &p, "p-1", &give("Olive"), "Pat") {
+                Err(BridgeError::Refused(why)) => {
+                    assert_eq!(why, "Assign campaign copy to a copywriter")
+                }
+                other => panic!("a renamed engineer was given copy: {other:?}"),
+            }
+            write(&rig.bridge, &p, "p-1", &give("Ada"), "Pat").unwrap();
         }
 
         #[test]
