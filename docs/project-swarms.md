@@ -11,3 +11,9 @@ The migration command is refused while stopped and never runs for someone invite
 The old sharing offer is removed. Automatic separation is logged with Undo, which moves the project back to the swarm it shared; the new swarm keeps running. A project moved back keeps sharing on later launches, and neither it nor the swarm's owner is blocked or separated again. Its chat says which project's swarm it shares, with a Give it its own swarm button that separates it again, logged with its own Undo. Adding a project still has Undo, which removes the project entry without stopping its swarm or deleting its folder.
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
+
+## Front desk
+
+In a project’s Agents panel, choose an existing, dedicated agent under Front desk. Use Keep on that agent to keep it available while idle. New chat messages to its Concierge go to that agent. It answers quick questions and can hand work to a helper in the same project. Yoke shows who is queued for the request after the swarm confirms the handoff.
+
+Reports, reply checks, work-order sweeps and lead timers keep their operations route. Choose Project lead in the picker to send default chat there again. An unavailable front desk is reported in chat so the owner can choose another agent or restore the lead route.

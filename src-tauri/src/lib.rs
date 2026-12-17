@@ -217,6 +217,8 @@ const HOST_ONLY: &[&str] = &[
     "ensure_project_swarms",
     "rename_project",
     "set_chief",
+    "front_desks",
+    "set_front_desk",
     "set_remote_agent",
     "set_improving",
     "remove_project",
@@ -1272,6 +1274,20 @@ async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project
 }
 
 #[tauri::command]
+fn front_desks(b: State<'_, Bridge>) -> std::collections::BTreeMap<String, String> {
+    b.config().front_desks
+}
+
+#[tauri::command]
+async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) -> R<()> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(b.set_front_desk(&project, cook.as_deref())?)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
     blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
 }
@@ -2292,6 +2308,8 @@ async fn chat_send(
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
+        // Naming the Concierge ("sous") skips the front desk and goes to the lead.
+        let intake = cook.as_deref() != Some("sous");
         let cook = cook.as_deref().filter(|c| *c != "sous");
         Ok(Some(t.send_from_host(
             b,
@@ -2302,6 +2320,7 @@ async fn chat_send(
             context.as_deref(),
             group_id,
             &sketches.unwrap_or_default(),
+            intake,
         )?))
     })
     .await
@@ -6282,6 +6301,8 @@ pub fn run() {
             ensure_project_swarms,
             rename_project,
             set_chief,
+            front_desks,
+            set_front_desk,
             set_remote_agent,
             set_improving,
             remove_project,
