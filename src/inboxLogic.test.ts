@@ -22,6 +22,8 @@ describe("inboxOf", () => {
     const inbox = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
     expect(inbox.answer.map((i) => [i.key, i.who])).toEqual([["p1", "AD"]]);
     expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["a1", "fern"], ["s2", "Ana"]]);
+    // An agent's mention is marked as an agent's, so its row shows the pill its chat line does.
+    expect(inbox.mentions.map((i) => i.agent ?? false)).toEqual([true, false]);
     expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
     expect(inbox.answer[0].projectName).toBe("P");
     expect(inboxCount(inbox)).toBe(4);
