@@ -48,9 +48,11 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
     .map((id) => {
       const epic = chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic;
-      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
+      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: epic === undefined ? "Bead" : epic ? "Epic" : "Task" };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
+  // The full id tells apart only tasks whose display ids collide; otherwise it's noise.
+  for (const c of tasks) if (tasks.some((o) => o !== c && o.name === c.name)) c.detail += ` · ${c.bead}`;
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
     ? (leading ? cookMentionables(current.id, projectCooks(current)) : [])
