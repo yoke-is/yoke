@@ -1465,9 +1465,12 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "When someone asks for a feature or change that open work already covers, say so in your reply and name it, and its epic when it is one of an epic's tasks"
+            "When someone asks for a feature or change that open work already covers, tell them so in your reply: name that work, and its epic when it is one of an epic's tasks"
         ));
-        assert!(one_line.contains("add their ask to it with bd comment and their msg-<id>"));
+        // Their own message, as rendered, and a comment people see, not one filed in the audit log.
+        assert!(one_line.contains(
+            r#"Record their ask on it as a plain comment with msg-01J, not a "Log: " line."#
+        ));
     }
 
     #[test]
