@@ -95,6 +95,20 @@ describe("@all, @all-people and @all-agents", () => {
     }
   });
 
+  it("leaves @all to a person who answers to it", async () => {
+    call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { online: true, hold: false, members: [{ id: "m1", name: "All", admitted: true, role: "owner" }], held: [] } : null));
+    try {
+      const { type, rows } = await composerOn();
+      await type("@al");
+      expect(rows()).toEqual(["@All Person here", "@all-people Every person here", "@all-agents Every agent here"]);
+      const { knownMentions } = await import("./chatView");
+      const { isGroupMention } = await import("../groupMentionLogic");
+      expect(knownMentions(p as never).filter(isGroupMention).map((m) => m.handle)).toEqual(["all-people", "all-agents"]);
+    } finally {
+      call.mockReset();
+    }
+  });
+
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };

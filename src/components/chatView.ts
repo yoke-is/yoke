@@ -149,9 +149,10 @@ export function showAnswerInChat(item: InboxItem) {
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
+  // Agents' names first, then people's, then the groups in whatever names are left.
   const withPeople = (agents: Mentionable[]) => {
-    const known = [...agents, ...groupMentions(p.id, agents.map((k) => k.handle))];
-    return [...known, ...peopleMentions(p, known.map((k) => k.handle))];
+    const people = peopleMentions(p, agents.map((k) => k.handle));
+    return [...agents, ...groupMentions(p.id, [...agents, ...people].map((k) => k.handle)), ...people];
   };
   if (by === "guest") return withPeople([...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
