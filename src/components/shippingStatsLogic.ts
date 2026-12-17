@@ -28,14 +28,15 @@ const MERGED_ELSEWHERE = /\b(merged|folded)\s+into\b(?!\s+(main|master)(?![a-z])
 /** Words anywhere in a closing that say the task was given up rather than done. Matching anywhere
  *  also catches work that merely mentions one ("Removed duplicate rows"): that only leaves a day
  *  unmarked, never marks one that wasn't worked. */
-const DROPPED = /\b(duplicate|superseded|obsolete|won['’]?t (do|fix)|wontfix|(not|no longer) needed|dropped|cancell?ed|rejected|abandoned|invalid|can(not|['’]?t) reproduce|already (done|fixed))\b/i;
+const DROPPED = /\b(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|(not|no longer) needed|dropped|cancell?ed|rejected|abandoned|invalid|can(not|'?t) reproduce|already (done|fixed))\b/i;
 
 /** How a closed task, not an epic, ended: "shipped" when its closing says it went out; "quiet"
  *  when it names no merge, release or deploy at all (often a bare "Closed") and wasn't given up,
  *  so it may have shipped but the closing can't tell; otherwise null, as for anything not closed. */
 export function closing(b: ClosedTask): "shipped" | "quiet" | null {
   if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return null;
-  const why = b.close_reason ?? "";
+  // One apostrophe for every pattern: "Wasn’t deployed" reads as "Wasn't deployed".
+  const why = (b.close_reason ?? "").replace(/’/g, "'");
   if (SHIPPED.test(why.replace(MERGED_ELSEWHERE, " ")) && !NOT_SHIPPED.test(why)) return "shipped";
   // A closing that names a merge, even one elsewhere or one that didn't happen, says what became
   // of it, and DROPPED says it was given up: neither is quiet.
