@@ -171,16 +171,15 @@ it("keeps an old agent question that still needs the person on screen", async ()
   expect(view.querySelector('[data-msg="old-ask"].agent-needs-you')).not.toBeNull();
 });
 
-it("keeps an old question that still needs the person on screen", async () => {
+it("keeps an old Concierge question that still needs the person on screen", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
   dropScrollers(new Set());
-  // Only the Concierge's posts follow a cook's question, so it still waits on the person.
-  const asked = { type: "sent" as const, id: "old-question", at: 4_000, text: "Can we ship?", to: "w", label: "app", cook: "app" };
-  const question = { type: "reply" as const, id: "old-question", at: 5_000, file: "q.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nShip the release tonight?` };
+  // Only further posts follow the question, so it still waits on the person.
+  const question = { type: "posted" as const, id: "old-question", at: 5_000, file: "q.md", text: `${NEEDS_ANSWER_MARKER}\nShip the release tonight?` };
   const posts = Array.from({ length: 300 }, (_, i) => ({ type: "posted" as const, id: `post${i}`, at: 10_000 + i, file: `post${i}.md`, text: `Update ${i}` }));
-  chat.threads.set("w", [...thread(10), asked, question, ...posts]);
+  chat.threads.set("w", [...thread(10), question, ...posts]);
   const view = chatView(p as never);
   expect(view.querySelector('[data-msg="t0"]')).toBeNull();
   expect(view.querySelector('[data-msg^="old-question"]')).not.toBeNull();

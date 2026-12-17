@@ -612,15 +612,14 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
- * up, or the viewer writes to its agent again. An agent's question also closes once that agent
- * says something final again without asking (a later question leaves it open): an agent repeats a
- * question that still stands, so its last word is what it waits on.
+ * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
-  const spokeSince = new Set<string>();
+  const resolved = new Set<string>();
   const recipients = new Map<string, string>();
   for (const e of events) {
     if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
@@ -641,8 +640,8 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const asked = "text" in e && needsAnswer(e.text);
-    if (open && asked && !moot() && !(asker !== undefined && spokeSince.has(asker))) asks.push(e);
-    if (asker !== undefined && !asked && "text" in e && !isQuiet(e.text)) spokeSince.add(asker);
+    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker} ${e.id}`))) asks.push(e);
+    if (asker !== undefined && "text" in e) for (const m of e.text.matchAll(RESOLVED)) resolved.add(`${asker} ${m[1]}`);
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
@@ -667,6 +666,9 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
   }
   return undefined;
 }
+
+/** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
+const RESOLVED = /<!-- yoke:resolved msg-(\S+) -->/g;
 
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";

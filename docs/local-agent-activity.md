@@ -14,9 +14,9 @@ under them adds 200 more at a time, and once you scroll down new lines arrive ab
 without moving what you are reading. Drag its inner edge to resize it; its X or Escape
 closes it. A report carrying
 `<!-- yoke:needs-answer -->` also stays in the project chat until the viewer answers
-it, or until its agent sends the same recipient a final line that asks nothing. The swarm runtime's acknowledgment flag means the lead agent received the report, not that a person answered.
+it, or until its agent marks it settled with `<!-- yoke:resolved msg-<id> -->`. The swarm runtime's acknowledgment flag means the lead agent received the report, not that a person answered.
 Questions answered in Yoke follow its normal resolution rules; an old marked
-report answered only elsewhere remains unconfirmed rather than silently hidden.
+report answered only elsewhere remains unconfirmed until its agent marks it, rather than silently hidden.
 
 The host reads its configured project's `kitchen status --full`, then uses
 that response's `--since` cursor on later polls. The swarm runtime returns the complete
