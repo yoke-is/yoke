@@ -2776,8 +2776,8 @@ async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::B
     .await
 }
 
-/// Each change bd recorded to `bead`'s status, priority or assignee, oldest first, for the
-/// task's audit log.
+/// Each change bd recorded to `bead`'s status, priority, assignee or labels, and each claim of
+/// it, oldest first, for the task's audit log.
 #[tauri::command]
 async fn bead_field_changes(
     b: State<'_, Bridge>,
