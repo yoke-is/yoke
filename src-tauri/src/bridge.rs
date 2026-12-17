@@ -1954,20 +1954,18 @@ impl KitchenBridge {
         Ok(projects)
     }
 
-    /// Whether the project's folder has a `.beads` directory.
+    /// Whether the project's folder has beads set up: a `.beads` directory that is more
+    /// than an exported task list waiting for `bd init --from-jsonl`.
     pub fn has_beads(&self, project: &Project) -> Result<bool> {
         if project.folder.is_empty() {
             return Ok(false);
         }
         if project.is_local() {
-            return Ok(Path::new(&project.folder).join(".beads").is_dir());
+            let beads = Path::new(&project.folder).join(".beads");
+            return Ok(beads.is_dir() && !export_only(&beads));
         }
-        let script = format!(
-            "set -- {}\n[ -d \"$1/.beads\" ] && echo yes || echo no",
-            sh_quote(&project.folder)
-        );
         Ok(self
-            .run_script(&project.kitchen.host, &script)?
+            .run_script(&project.kitchen.host, &has_beads_script(&project.folder))?
             .stdout
             .trim()
             == "yes")
@@ -2147,7 +2145,35 @@ pub fn share_of(
     }
 }
 
-/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already.
+/// A `.beads` folder holding an exported task list (`issues.jsonl`) but no database: no
+/// `metadata.json` (which `bd init` writes), no `redirect` to another folder and no legacy
+/// SQLite `*.db`. bd can't list it until `bd init --from-jsonl` loads the export.
+fn export_only(beads: &Path) -> bool {
+    let db = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x == "db");
+    beads.join("issues.jsonl").is_file()
+        && !beads.join("metadata.json").exists()
+        && !beads.join("redirect").exists()
+        && !std::fs::read_dir(beads).is_ok_and(|d| d.flatten().any(db))
+}
+
+/// `export_only` for the shell, run in the project's folder.
+macro_rules! export_only_sh {
+    () => {
+        "export_only() {\n  [ -f .beads/issues.jsonl ] && [ ! -e .beads/metadata.json ] && [ ! -e .beads/redirect ] &&\n    ! ls .beads/*.db >/dev/null 2>&1\n}\n"
+    };
+}
+
+/// Prints `yes` when `folder` has beads set up, as `has_beads` answers for this Mac.
+fn has_beads_script(folder: &str) -> String {
+    format!(
+        "set -- {}\n{}cd \"$1\" 2>/dev/null && [ -d .beads ] && ! export_only && echo yes || echo no",
+        sh_quote(folder),
+        export_only_sh!()
+    )
+}
+
+/// `bd init` in folder `$1` with bd at `$2`, unless it has beads already. A folder holding
+/// only an exported task list gets `bd init --from-jsonl`, which loads it.
 ///
 /// bd is never left to install git hooks itself: it writes them wherever
 /// core.hooksPath resolves, which may be a global folder every repo shares.
@@ -2163,7 +2189,9 @@ pub fn share_of(
 /// From before `bd init` until the hooks are done, `yoke-beads-hooks-pending` stays in
 /// the repo's git folder (never committed), so a run that failed halfway is finished
 /// by the next.
-const BD_INIT_SCRIPT: &str = r##"{
+const BD_INIT_SCRIPT: &str = concat!(
+    export_only_sh!(),
+    r##"{
 cd "$1" || exit 1
 bd=$2
 # A linked worktree shares its repo's config: a hooks path set there would point every
@@ -2178,6 +2206,19 @@ if [ ! -d .beads ]; then
   # sets up one project at a time).
   "$bd" init --skip-hooks --non-interactive --quiet </dev/null ||
     { rc=$?; rm -rf .beads; [ -z "$gitdir" ] || rm -f "$pending"; exit $rc; }
+elif export_only; then
+  [ -z "$gitdir" ] || : > "$pending" || exit 1
+  # The export is the person's: a failed load takes away only what init added.
+  before=$(ls -A .beads)
+  "$bd" init --from-jsonl --skip-hooks --non-interactive --quiet </dev/null || {
+    rc=$?
+    for f in .beads/* .beads/.[!.]*; do
+      [ -e "$f" ] || continue
+      printf '%s\n' "$before" | grep -qxF "${f#.beads/}" || rm -rf "$f"
+    done
+    [ -z "$gitdir" ] || rm -f "$pending"
+    exit $rc
+  }
 fi
 [ -n "$gitdir" ] && [ -f "$pending" ] || exit 0
 if [ -n "$(git config --local --get core.hooksPath </dev/null)" ]; then
@@ -2211,7 +2252,8 @@ else
 fi
 rm -f "$pending"
 }
-"##;
+"##
+);
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
@@ -4504,7 +4546,7 @@ esac
         fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir .beads; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in\n  init*) mkdir -p .beads; : > .beads/metadata.json; if [ -e {fail}-init ]; then exit 1; fi ;;\n  'hooks install --beads') [ -e {} ] && exit 1; printf 'bd\\n' >> .beads/hooks/pre-commit ;;\nesac\n",
                 sh_quote(log.to_str().unwrap()),
                 sh_quote(d.join("fail-hooks").to_str().unwrap()),
                 fail = sh_quote(d.join("fail").to_str().unwrap())
@@ -4705,6 +4747,75 @@ esac
             fs::read_to_string(repo.join(".git/info/exclude")).unwrap(),
             "foo\n/.beads/hooks/\n"
         );
+    }
+
+    #[test]
+    fn bd_init_loads_a_folder_that_holds_only_an_exported_task_list() {
+        // A folder with .beads/issues.jsonl and no database looked set up, so init was
+        // skipped and bd list found no database.
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let folder = d.path().join("exported");
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        assert_eq!(
+            bd_init_in(d.path(), &folder, &global),
+            ["init --from-jsonl --skip-hooks --non-interactive --quiet"]
+        );
+        assert!(folder.join(".beads/metadata.json").exists());
+        fs::remove_file(d.path().join("bd.log")).unwrap();
+        assert!(
+            bd_init_in(d.path(), &folder, &global).is_empty(),
+            "a loaded folder is not loaded again"
+        );
+    }
+
+    #[test]
+    fn bd_init_that_fails_to_load_an_export_keeps_the_export() {
+        let d = tempfile::tempdir().unwrap();
+        let global = d.path().join("global-hooks");
+        fs::create_dir(&global).unwrap();
+        let folder = d.path().join("exported");
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        fs::write(folder.join(".beads/README.md"), "mine").unwrap();
+        fs::write(d.path().join("fail-init"), "").unwrap();
+        bd_init_in(d.path(), &folder, &global);
+        let mut left: Vec<_> = fs::read_dir(folder.join(".beads"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["README.md", "issues.jsonl"],
+            "only init's own files go"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_only_an_exported_task_list_has_no_beads_yet() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("exported");
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        // What another Mac runs for the same question.
+        let remote = || {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(has_beads_script(folder.to_str().unwrap()))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim() == "yes"
+        };
+        fs::create_dir_all(folder.join(".beads")).unwrap();
+        fs::write(folder.join(".beads/issues.jsonl"), "{}\n").unwrap();
+        assert!(!rig.bridge.has_beads(&p).unwrap() && !remote());
+        for set_up in ["metadata.json", "redirect", "beads.db"] {
+            fs::write(folder.join(".beads").join(set_up), "{}").unwrap();
+            assert!(rig.bridge.has_beads(&p).unwrap() && remote(), "{set_up}");
+            fs::remove_file(folder.join(".beads").join(set_up)).unwrap();
+        }
     }
 
     #[test]
