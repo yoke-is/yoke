@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { PRIORITIES } from "./boardLogic";
 
@@ -71,10 +71,16 @@ describe("text contrast", () => {
   }
 
   it("draws only agent marks in the status green --ok; words use --ok-text", () => {
-    const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{[^}]*(?:^|[;\s{])color:\s*var\(--ok\)/gm)].map((m) => m[1].trim());
+    // Every stylesheet, not only the ones above. A keyframe step is allowed: the only one today
+    // animates an agent mark in a What's new demo.
+    const sheets = readdirSync(new URL(".", import.meta.url), { recursive: true, encoding: "utf8" })
+      .filter((f) => f.endsWith(".css"))
+      .map((f) => readFileSync(new URL(f, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, ""))
+      .join("\n");
+    const rules = [...sheets.matchAll(/([^{}]+)\{[^{}]*(?:^|[;\s])color:\s*var\(--ok[,)]/gm)].map((m) => m[1].trim());
     expect(rules.length).toBeGreaterThan(0);
     for (const selector of rules) {
-      for (const one of selector.split(",")) expect(one.trim()).toMatch(/\.kind$/);
+      for (const one of selector.split(",")) expect(one.trim()).toMatch(/\.kind$|^(?:from|to|\d+%)$/);
     }
   });
 
