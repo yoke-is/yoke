@@ -1186,7 +1186,7 @@ impl Threads {
                 ..author.clone()
             },
             ticket: None,
-            group_id,
+            group_id: group_id.clone(),
         };
         let sent = if let Some(desk) = desk.as_deref() {
             if text.trim().is_empty() {
@@ -1226,6 +1226,13 @@ impl Threads {
                     file: format!("send-unconfirmed-{id}.md"),
                     text: unconfirmed_note(&label),
                 })
+            }
+            Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
+                // The chosen desk left the swarm; nothing was queued, so the lead takes it.
+                front_desk::forget_route(bridge, &id);
+                return self.send_ticket(
+                    bridge, thread, to, None, text, context, author, group_id, sketches, false,
+                );
             }
             Err(e) => {
                 if desk.is_some() {

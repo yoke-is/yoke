@@ -212,6 +212,11 @@ pub(crate) fn with_library(
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
+/// The swarm has no agent by the name a ticket went to, for example one clocked out since.
+pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
+}
+
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
@@ -1562,13 +1567,11 @@ impl KitchenBridge {
         let kitchen = self.kitchen_of(project)?;
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
-        self.queue_message(&kitchen, cook, id, body).map_err(|error| match error {
-            BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook ") => {
-                BridgeError::Refused("The chosen agent is unavailable. Pick an available front desk agent in the Agents panel.".into())
-            }
-            BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-            other => other,
-        })
+        self.queue_message(&kitchen, cook, id, body)
+            .map_err(|error| match error {
+                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
+                other => other,
+            })
     }
 
     fn queue_message(
