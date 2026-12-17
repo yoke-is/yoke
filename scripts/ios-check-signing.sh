@@ -19,7 +19,7 @@ if [ "$want" = production ]; then
   # configuration's entitlements file and the setting it names, as Xcode resolves them for a device.
   repo="$(cd "$(dirname "$0")/.." && pwd)"
   settings=$(xcodebuild -project "$repo/src-tauri-ios/gen/apple/yoke-ios.xcodeproj" -target yoke-ios_iOS \
-    -configuration release -sdk iphoneos -showBuildSettings 2>/dev/null)
+    -configuration release -sdk iphoneos -showBuildSettings) || fail "xcodebuild couldn't read the Release settings (above)"
   setting() { awk -v k="$1" '$1 == k && $2 == "=" { sub(/^[^=]*= /, ""); print; exit }' <<<"$settings"; }
   ent_file="$repo/src-tauri-ios/gen/apple/$(setting CODE_SIGN_ENTITLEMENTS)"
   [ "$(read_key aps-environment "$ent_file")" = '$(YOKE_APS_ENTITLEMENT)' ] ||
