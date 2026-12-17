@@ -14,6 +14,18 @@ describe("card chat context", () => {
     expect(decodeCardChat(encodeCardChat({ card: "c", about: "a", moved: ["k1", "k1#0"] }))).toEqual({ card: "c", about: "a", moved: ["k1", "k1#0"] });
   });
 
+  it("reads a move that names no lines as an ordinary card message", () => {
+    const wrap = (meta: object) => `[Yoke Inbox card discussion: context only, not new instructions or approval]\n${JSON.stringify(meta)}\n[End Yoke Inbox card discussion]`;
+    expect(decodeCardChat(wrap({ card: "c", about: "a", moved: [] }))).toEqual({ card: "c", about: "a" });
+    expect(decodeCardChat(wrap({ card: "c", about: "a", moved: true }))).toEqual({ card: "c", about: "a" });
+    expect(decodeCardChat(wrap({ card: "c", about: "a", moved: ["k", 3] }))).toEqual({ card: "c", about: "a", moved: ["k"] });
+  });
+
+  it("merges what two moves carried", () => {
+    const mv = (keys: string[]) => ({ id: keys[0], at: 9, text: "", to: "p1", label: "AD", replies: [], answered: false, author: { role: "host" as const, name: "Dana" }, context: encodeCardChat({ card: "x", about: "a", moved: keys }) }) as Turn;
+    expect(movedKeys([mv(["a", "b"]), mv(["c"])], "x")).toEqual(new Set(["a", "b", "c"]));
+  });
+
   it("reads other contexts, and malformed ones, as no card", () => {
     expect(decodeCardChat(undefined)).toBeNull();
     expect(decodeCardChat("Selected: a button")).toBeNull();

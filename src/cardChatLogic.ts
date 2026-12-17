@@ -29,7 +29,8 @@ export function decodeCardChat(context: string | undefined): CardChat | null {
     const meta = JSON.parse(context.slice(HEADER.length, -END.length));
     if (!meta || typeof meta.card !== "string" || !meta.card || typeof meta.about !== "string") return null;
     const moved = Array.isArray(meta.moved) ? meta.moved.filter((k: unknown): k is string => typeof k === "string") : null;
-    return { card: meta.card, about: meta.about, ...(moved ? { moved } : {}) };
+    // A move carried at least one line; an empty or unreadable list is an ordinary card message.
+    return { card: meta.card, about: meta.about, ...(moved?.length ? { moved } : {}) };
   } catch {
     return null;
   }
