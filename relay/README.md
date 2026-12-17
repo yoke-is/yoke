@@ -123,6 +123,18 @@ missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLI
 the first instance, so two identical answers mean "no such second instance", not a second instance
 equal to the first.
 
+## Storage reads
+
+Durable Object SQL storage is billed by rows read, and a hibernating object runs its
+constructor again on every wake. So a constructor's schema setup and any lookup each message
+repeats count as much as the handler's own query. A full room once read about 820 rows per
+wake, from a `count(*)` over its messages, `pragma_table_info` and whole `sqlite_master`
+scans, while each append had been measured at a few. To ask whether a table or column exists,
+select it with `LIMIT 0` (`has()` in `src/room.ts`), which reads no row. Bound new storage work
+with a test that sums `cursor.rowsRead` over a fresh object built on a full store, as
+`relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
+as well as over the handler's own path.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
