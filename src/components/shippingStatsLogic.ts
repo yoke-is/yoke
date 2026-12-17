@@ -14,8 +14,9 @@ const SHIPPED = /\b(merged|landed|shipped|released|published|deployed|went live|
  *  obsolete task, work that didn't go out ("not yet merged", "wasn't deployed"), or work that
  *  went out before ("already landed"), or a lesson merged into a memory whose name may itself
  *  say "merged". */
+const DROPPED = String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`;
 const NOT_SHIPPED = new RegExp([
-  String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`,
+  DROPPED,
   String.raw`\b(not|never|isn'?t|wasn'?t|hasn'?t|haven'?t|aren'?t|weren'?t|didn'?t)(\s+yet)?(\s+been)?(\s+get)?\s+(merged|shipped|shipping|deployed|released|published|live)\b`,
   String.raw`\bunmerged\b`,
   String.raw`\b(merged|folded) into\b[^.;]*\bmemor(y|ies)\b`,
@@ -30,6 +31,14 @@ export function shippedWork(b: ClosedTask): boolean {
   if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
   const why = b.close_reason ?? "";
   return SHIPPED.test(why.replace(MERGED_ELSEWHERE, " ")) && !NOT_SHIPPED.test(why);
+}
+
+/** A closed task, not an epic, whose closing names no merge, release or deploy at all, often a
+ *  bare "Closed", and doesn't say it was dropped: it may have shipped, but the closing can't tell. */
+export function closedQuietly(b: ClosedTask): boolean {
+  if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
+  const why = b.close_reason ?? "";
+  return !SHIPPED.test(why) && !new RegExp(DROPPED, "i").test(why);
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -50,6 +59,9 @@ export interface PersonShipped {
   days: Map<string, number>;
   /** The most shipped on any one day shown. */
   busiest: number;
+  /** Tasks closed quietly over the days shown, by day key as `days` is, and in all. */
+  closed: Map<string, number>;
+  closedTotal: number;
 }
 
 /** Each person's shipped tasks over `days` (day keys, oldest first), most shipped first. Everyone
@@ -64,17 +76,23 @@ export function shippedBy<T extends ClosedTask>(
   const out: PersonShipped[] = [];
   const of = (name: string) => {
     let p = out.find((x) => x.name.toLowerCase() === name.toLowerCase());
-    if (!p) out.push((p = { name, total: 0, days: new Map(), busiest: 0 }));
+    if (!p) out.push((p = { name, total: 0, days: new Map(), busiest: 0, closed: new Map(), closedTotal: 0 }));
     return p;
   };
   for (const name of people) of(name);
   for (const b of beads) {
-    if (!shippedWork(b)) continue;
+    const shipped = shippedWork(b);
+    if (!shipped && !closedQuietly(b)) continue;
     const at = new Date(b.closed_at!);
     if (Number.isNaN(at.getTime())) continue;
     const day = dayKey(at);
     if (!shown.has(day)) continue;
     const p = of(accountable(b));
+    if (!shipped) {
+      p.closed.set(day, (p.closed.get(day) ?? 0) + 1);
+      p.closedTotal += 1;
+      continue;
+    }
     const n = (p.days.get(day) ?? 0) + 1;
     p.days.set(day, n);
     p.total += 1;

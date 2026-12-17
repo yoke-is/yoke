@@ -62,6 +62,7 @@ export function shippingSection(p: Project): HTMLElement | null {
 }
 
 const shipped = (n: number) => `${n} shipped`;
+const QUIET = "closed without naming a merge";
 const longDay = (key: string) => {
   const [y, m, d] = key.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
@@ -72,7 +73,9 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
   const cells = weeks.flat().map((day) => {
     if (day > today) return h("span", { class: "ship-day ship-future", "aria-hidden": "true" });
     const n = person.days.get(day) ?? 0;
-    return h("span", { class: `ship-day ship-l${level(n, person.busiest)}`, title: `${n ? shipped(n) : "Nothing shipped"} on ${longDay(day)}`, "data-day": day, "data-count": String(n) });
+    const quiet = person.closed.get(day) ?? 0;
+    const what = `${n ? shipped(n) : "Nothing shipped"}${quiet ? `; ${quiet} ${QUIET}` : ""}`;
+    return h("span", { class: `ship-day ship-l${level(n, person.busiest)}${quiet && !n ? " ship-closed" : ""}`, title: `${what} on ${longDay(day)}`, "data-day": day, "data-count": String(n), ...(quiet ? { "data-closed": String(quiet) } : {}) });
   });
   const months = weeks.map((w, i) => {
     const first = w.find((d) => d.endsWith("-01"));
@@ -88,7 +91,7 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
 export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date()): HTMLElement {
   const head = [
     h("h3", {}, "Shipped by person"),
-    h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. Tasks closed without one aren't counted. Each person's darkest square is their busiest day."),
+    h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day."),
   ];
   if (!value) {
     return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head,
@@ -102,11 +105,12 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   const rows = shippedBy(value.beads, (b) => accountableFor(b, byId, value.chosen, people, value.host, author).name, weeks.flat(), people);
   const today = dayKey(now);
   const legend = h("div", { class: "ship-legend", "aria-hidden": "true" }, "Less",
-    ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More");
+    ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More",
+    h("span", { class: "ship-day ship-l0 ship-closed ship-legend-gap" }), "Closed without naming a merge");
   return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head, stale,
-    rows.some((r) => r.total) ? null : h("p", {}, "Nothing shipped in the last year yet."),
+    rows.some((r) => r.total || r.closedTotal) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
-      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, `${shipped(r.total)} in the last year`)),
+      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, `${shipped(r.total)} in the last year${r.closedTotal ? `, and ${r.closedTotal} more ${QUIET}` : ""}`)),
       graph(r, weeks, today)))),
     legend);
 }

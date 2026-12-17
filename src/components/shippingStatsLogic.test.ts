@@ -84,6 +84,24 @@ describe("shippedBy", () => {
     expect(people[0].busiest).toBe(2);
   });
 
+  it("keeps tasks closed without naming a merge apart from shipped ones, by day, and leaves dropped ones out", () => {
+    const beads = [
+      task("a", "Merged in #1", "2026-12-09T10:00:00"),
+      task("b", "Closed", "2026-12-09T11:00:00"),
+      task("c", "Closed", "2026-12-11T11:00:00"),
+      task("d", "", "2026-12-11T12:00:00"),
+      task("e", "duplicate of x", "2026-12-11T12:00:00"),
+      task("f", "Not merged yet: the PR was closed", "2026-12-11T12:00:00"),
+      { ...task("g", "Closed", "2026-12-11T12:00:00"), issue_type: "epic" },
+    ];
+    const [ana] = shippedBy(beads, () => "Ana", days, ["Ana"]);
+    expect(ana.total).toBe(1);
+    expect(ana.closedTotal).toBe(3);
+    expect(ana.closed.get("2026-12-09")).toBe(1);
+    expect(ana.closed.get("2026-12-11")).toBe(2);
+    expect(ana.busiest).toBe(1);
+  });
+
   it("keeps work closed before the first day shown out of the counts", () => {
     const beads = [task("a", "Merged in #1", "2024-01-02T10:00:00")];
     expect(shippedBy(beads, () => "Ana", days, ["Ana"])[0].total).toBe(0);
