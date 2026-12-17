@@ -121,12 +121,10 @@ window.addEventListener('load', async () => {
     if (!token) throw new Error();
     const channel = new BroadcastChannel('yoke-item-share:${channel}');
     let answered = false;
-    const late = setTimeout(() => {
-      if (!answered) status.textContent = 'Signed in. Return to the shared item tab, or open the link again if you closed it.';
-    }, 15000);
+    let late;
     channel.addEventListener('message', (event) => {
       const done = event.data?.done;
-      if (!done || answered) return;
+      if (!done || typeof done !== 'object' || answered) return;
       answered = true;
       clearTimeout(late);
       channel.close();
@@ -144,6 +142,9 @@ window.addEventListener('load', async () => {
     });
     channel.postMessage({ token });
     status.textContent = 'Signed in. Opening the shared item…';
+    late = setTimeout(() => {
+      if (!answered) status.textContent = 'Signed in. Return to the shared item tab, or open the link again if you closed it.';
+    }, 15000);
   } catch {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }

@@ -143,5 +143,4 @@ describe("shared item page routing", () => {
     expect(production).not.toContain("Signed in. Return to the shared item tab.");
     expect(await token("https://other.example")).toContain('const webApp = "";');
   });
-
 });
