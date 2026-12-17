@@ -42,8 +42,7 @@
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
-//   hands               the Hands list has items
-//   handsfail           saving that the Hands list was shown today fails once, to show the retry
+//   hands               the Inbox lists two things only you can do
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -122,6 +121,7 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
@@ -1927,9 +1927,16 @@ mockIPC(async (cmd, args) => {
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
-      const r = { online: !cutOff, cut_off: cutOff, hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
+      const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
+    }
+    case "room_move": {
+      const r = rooms.get(a.id) as Record<string, unknown> | undefined;
+      if (!r) throw { kind: "failed", message: "this project has no room" };
+      const moved = { ...r, movable: false };
+      rooms.set(a.id, moved);
+      return moved;
     }
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
@@ -2329,15 +2336,6 @@ mockIPC(async (cmd, args) => {
       const next = hands();
       const item = next.items.find(i => i.id === a.id);
       if (item) item.done = Boolean(a.done);
-      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
-      return next;
-    }
-    case "hands_seen": {
-      if (params.has("handsfail") && !sessionStorage.getItem("yoke-mock-hands-failed")) {
-        sessionStorage.setItem("yoke-mock-hands-failed", "1");
-        throw { kind: "failed", message: "disk full" };
-      }
-      const next = hands(); next.last_shown = String(a.day);
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;
     }

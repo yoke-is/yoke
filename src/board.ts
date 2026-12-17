@@ -26,6 +26,7 @@ import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
+import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
@@ -72,7 +73,9 @@ import {
   statusColumn,
   unblockPlan,
   APPROVED,
+  citedMessages,
 } from "./boardLogic";
+import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
@@ -116,6 +119,12 @@ export interface ChatLinks {
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
   messageAuthor?: MessageAuthor;
+  /** An epic's discussion: the chat's messages about it, oldest first. */
+  discussion?: (id: string) => DiscussionLine[];
+  /** Post words to an epic's discussion, as a chat message about it: null once sent, else why not. */
+  discuss?: (id: string, words: string) => Promise<string | null>;
+  /** Whether this person may post there now: a Viewer only reads. */
+  mayDiscuss?: () => boolean;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -123,6 +132,7 @@ export const POLL_MS = 4000;
 /** How often a card's "Last update" counts on, and the stale filter looks again. */
 export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
+const KINDS_KEY = "yoke.board.kinds.";
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -187,6 +197,8 @@ class Board {
   private labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
   private staleFilter: StaleFilter = { key: "any" };
+  /** Which kinds of card the lanes show: epics, tasks or both. */
+  private kinds: BoardKinds = { epics: true, tasks: true };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
@@ -258,6 +270,13 @@ class Board {
   private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
+  /** Each epic's half-typed discussion post, kept across re-renders. */
+  private discussionDrafts = new Map<string, string>();
+  private discussing = false;
+  /** Why the last post to an epic's discussion didn't go, by epic. */
+  private discussionErrors = new Map<string, string>();
+  /** The discussion the open panel last drew, so a new line in the chat redraws it. */
+  private drawnDiscussion = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
@@ -319,6 +338,7 @@ class Board {
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
     if (!room) this.staleFilter = savedStaleFilter(project.id);
+    this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
   }
@@ -1218,6 +1238,7 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    if (!this.presentation) nodes.push(this.kindsBar());
     if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     if (!this.presentation) nodes.push(
@@ -1231,20 +1252,24 @@ class Board {
           "div",
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
-            const all = model.columns[key];
+            const all = model.columns[key].filter((b) => keptByKind(b, this.kinds));
+            // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
+            const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
-              key === "backlog" ? this.claimable(all, byId) : null,
+              // What agents may claim doesn't change with what the lanes show.
+              key === "backlog" ? this.claimable(model.columns.backlog, byId) : null,
               h(
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
                 hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
-                key === "in_progress" && this.staleHidden ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
-                all.length === 0 && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+                key === "in_progress" && this.staleHidden && this.kinds.tasks ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
+                kindHidden ? h("p", { class: "more" }, kindHidden) : null,
+                all.length === 0 && !kindHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
           }),
@@ -1359,6 +1384,27 @@ class Board {
     const el = h("p", { class: "card-age", "data-moved": String(moved) }, lastUpdateText(Date.now() - moved));
     el.title = new Date(moved).toLocaleString();
     return el;
+  }
+
+  /** Show: Epics and Tasks. The one left ticked can't be unticked, so a lane always has something to show. */
+  private kindsBar(): HTMLElement {
+    const box = (kind: BoardKind, label: string) => {
+      const input = h("input", { type: "checkbox", name: `show-${kind}` }) as HTMLInputElement;
+      input.checked = this.kinds[kind];
+      input.disabled = this.kinds[kind] && !(kind === "epics" ? this.kinds.tasks : this.kinds.epics);
+      input.addEventListener("change", () => {
+        this.kinds = toggleBoardKind(this.kinds, kind);
+        try {
+          localStorage.setItem(KINDS_KEY + this.project.id, JSON.stringify(this.kinds));
+        } catch {
+          // Not saved: it still holds for this board.
+        }
+        this.render();
+        this.el.querySelector<HTMLElement>(`.board-kinds [name="show-${kind}"]`)?.focus({ preventScroll: true });
+      });
+      return h("label", {}, input, label);
+    };
+    return h("div", { class: "board-kinds", role: "group", "aria-label": "Show" }, "Show", box("epics", "Epics"), box("tasks", "Tasks"));
   }
 
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
@@ -1968,7 +2014,7 @@ class Board {
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
-        this.mentionsSection(b.id),
+        isEpic(known) && this.links.discussion ? this.discussionSection(b.id, byId) : this.mentionsSection(b.id),
         // Each child as its task ID pill, under its status column.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
@@ -2355,19 +2401,22 @@ class Board {
     }
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
-    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
+    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none, .drawer .epic-discussion")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
+    const sameDiscussion = !this.el.querySelector(".drawer .epic-discussion") || discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion;
+    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia && sameDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
+    const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
     const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
     const target = onToggle
       ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
-      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`)
+      : onPill ? this.el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${CSS.escape(onPill)}"]`) : null;
     target?.focus();
     // The outer app render can reparent the board after this redraw, blurring its new control.
     if (target) queueMicrotask(() => {
@@ -2393,6 +2442,76 @@ class Board {
     // A re-render takes the field away mid-edit; only a real blur saves.
     t.addEventListener("blur", () => t.isConnected && t.value !== title && void this.rename(b, t.value));
     return t;
+  }
+
+  /**
+   * An epic's discussion: the project chat's messages about it with their replies, each with the
+   * tasks filed from it, and a box that posts to the chat about the epic.
+   */
+  private discussionSection(id: string, byId: Map<string, Bead>): HTMLElement {
+    const lines = this.links.discussion?.(id) ?? [];
+    this.drawnDiscussion = discussionSignature(lines);
+    this.drawnMentions = this.links.mentions(id).map((mention) => ({ ...mention }));
+    const filed = citedMessages(this.beads ?? []);
+    const list = h("ol", { class: "discussion-list" }, ...lines.map((l) => {
+      // A task cites the message its ask came in, so its pill sits under that message.
+      const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
+      const jump = messagePill(l.key, (key) => this.links.show(key));
+      jump.dataset.msg = l.key;
+      return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
+        h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
+        h("div", { class: "text" }, ...this.mediaProse(l.text)),
+        tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
+    }));
+    const empty = lines.length ? null : h("p", { class: "muted" }, "No messages about this epic yet.");
+    return h("section", { class: "task-section epic-discussion", "data-task-section": "discussion" },
+      h("h3", {}, `Discussion (${lines.length})`), empty, lines.length ? list : null, this.discussionBox(id));
+  }
+
+  /** Posts to the project chat about the epic: a person or an agent answers as in the chat. */
+  private discussionBox(id: string): HTMLElement | null {
+    const discuss = this.links.discuss;
+    if (!discuss || this.links.mayDiscuss?.() === false) return null;
+    const text = h("textarea", { name: "discussion", rows: "3", placeholder: "Message about this epic…", "aria-label": "Message about this epic" });
+    text.value = this.discussionDrafts.get(id) ?? "";
+    text.addEventListener("input", () => {
+      this.discussionDrafts.set(id, text.value);
+      // The reason was about the words as they were; editing them takes it away.
+      if (this.discussionErrors.delete(id)) form.querySelector(".discussion-error")?.remove();
+    });
+    const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
+    send.disabled = this.discussing;
+    const why = this.discussionErrors.get(id);
+    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
+    const submit = async () => {
+      const words = text.value;
+      if (this.discussing || !words.trim()) return;
+      this.discussing = true;
+      this.render();
+      let failure: string | null;
+      try {
+        failure = await discuss(id, words);
+      } catch {
+        failure = "Not sent.";
+      } finally {
+        this.discussing = false;
+      }
+      if (failure) this.discussionErrors.set(id, failure);
+      else {
+        this.discussionErrors.delete(id);
+        if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+      }
+      this.render();
+      this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void submit();
+    });
+    text.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
+    });
+    return form;
   }
 
   /** Details and comments alike are bead comments; each is also sent to the Concierge. */
@@ -2574,6 +2693,15 @@ function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
 /** Open the Board at a label selected in a task panel. */
 export function filterBoardLabel(label: string) {
   current?.filterLabel(label);
+}
+
+/** The project's Show: Epics, Tasks choice as last saved on this Mac. */
+function savedKinds(project: string): BoardKinds {
+  try {
+    return readBoardKinds(JSON.parse(localStorage.getItem(KINDS_KEY + project) ?? "null"));
+  } catch {
+    return readBoardKinds(null);
+  }
 }
 
 /** The project's "Not updated in" choice as last saved on this Mac. */

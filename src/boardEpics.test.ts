@@ -51,7 +51,9 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const main = el.querySelector(".board-main")!;
     expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
-    expect(el.querySelector(".board-main")!.previousElementSibling).toBeNull();
+    // Only the Show: Epics, Tasks row comes before them.
+    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-kinds");
+    expect(el.querySelector(".board-kinds")!.previousElementSibling).toBeNull();
     expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
     el.querySelector<HTMLElement>(".epic")!.click();
     expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["e-1.1", "e-1.2", "e-1.3"]);

@@ -41,6 +41,15 @@ pub enum Sealed {
         from: String,
         to: String,
     },
+    /// From the host's app: the project moved to room `room` on `relay`, and `secret` is the
+    /// reusable link of this person's role there. The room key stays the same.
+    Moved {
+        from: String,
+        to: String,
+        relay: String,
+        room: String,
+        secret: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,7 +77,7 @@ impl Sealed {
     fn ends(&self) -> (&str, &str) {
         match self {
             Sealed::Message(m) => (&m.from, &m.to),
-            Sealed::Receipt { from, to, .. } => (from, to),
+            Sealed::Receipt { from, to, .. } | Sealed::Moved { from, to, .. } => (from, to),
         }
     }
 }
@@ -107,6 +116,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
     let id = match s {
         Sealed::Message(m) => m.id.clone(),
         Sealed::Receipt { .. } => new_id("dr-"),
+        Sealed::Moved { .. } => new_id("dv-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {
@@ -145,6 +155,11 @@ pub fn open(
             if m.id != id || m.text.trim().is_empty() || m.text.chars().count() > MAX_TEXT =>
         {
             Err("a direct message that doesn't match its seal".into())
+        }
+        Sealed::Moved { room, secret, .. }
+            if !crate::seal::valid_id(room) || !crate::seal::valid_id(secret) =>
+        {
+            Err("a move notice that doesn't name a room".into())
         }
         _ => Ok(s),
     }

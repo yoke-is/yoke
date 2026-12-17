@@ -60,6 +60,8 @@ export interface RoomView {
   online: boolean;
   /** The host is no longer in the room's organization: it stays offline until Yoke starts again. */
   cut_off?: boolean;
+  /** The room is on Yoke's test server, so the host can move it to the live one. */
+  movable?: boolean;
   hold: boolean;
   members: Member[];
   held: Held[];
@@ -636,6 +638,60 @@ export async function prepareInvite(p: Project) {
   signedIn(sharing(p), () => create(true), true);
 }
 
+/** Projects whose move to the live server is under way. */
+const moving = new Set<string>();
+
+/** Move the project's room to Yoke's live server; its links are read again from there. */
+function moveRoom(p: Project) {
+  if (moving.has(p.id)) return;
+  moving.add(p.id);
+  render();
+  void runSignedIn(p, () => call<RoomView>("room_move", { id: p.id })).finally(() => {
+    moving.delete(p.id);
+    staleInvites.add(p.id);
+    render();
+  });
+}
+
+/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Stop waiting for the second press. */
+function unconfirm(id: string) {
+  clearTimeout(confirmingMove.get(id));
+  confirmingMove.delete(id);
+}
+
+/** For a room on Yoke's test server: what moving it does, and the button that does it, which
+ *  asks once more since a move can't be undone. */
+function moveCard(p: Project): HTMLElement {
+  const busy = moving.has(p.id);
+  // The second press stays offered only briefly, so a later visit never finds it armed.
+  const ask = () => {
+    unconfirm(p.id);
+    confirmingMove.set(p.id, setTimeout(() => (confirmingMove.delete(p.id), render()), 10_000));
+    render();
+  };
+  const go = () => (unconfirm(p.id), moveRoom(p));
+  const controls = confirmingMove.has(p.id) && !busy
+    ? h(
+        "span",
+        {},
+        "It can't be moved back. ",
+        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        " · ",
+        button("Cancel", () => (unconfirm(p.id), render()), "link"),
+      )
+    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+  if (controls instanceof HTMLButtonElement) controls.disabled = busy;
+  return h(
+    "div",
+    { class: "room-note" },
+    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    controls,
+  );
+}
+
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
  *  the invite link opens on that canvas of that card. */
 export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
@@ -693,6 +749,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
+    r.movable ? moveCard(p) : null,
     section(
       Link,
       "Share a secret link",
