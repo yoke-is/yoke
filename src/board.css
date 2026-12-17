@@ -153,7 +153,7 @@
 /* Needs you is red like its dot: its person must act. A wait is amber, with an ink heading. */
 .board-view .drawer .unblock.needs-you { border-color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock.needs-you h3 { color: var(--bad, #a61b1b); }
-.board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how { margin: 0 0 6px; }
+.board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how, .board-view .drawer .unblock .proposal { margin: 0 0 6px; }
 .board-view .drawer .unblock :is(.how, .proposal) { white-space: pre-wrap; }
 .board-view .drawer .needs-you-part + .needs-you-part { margin-top: 8px; }
 .board-view .drawer .needs-you-part :is(.why, .proposal, .how) { margin-bottom: 0; overflow-wrap: anywhere; }
