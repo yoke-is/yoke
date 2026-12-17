@@ -362,6 +362,33 @@ describe("a failed move", () => {
     expect(limitBar(NOW * 1000)).toBeNull();
   });
 
+  it("says which agents a logged handover problem is about, by the person's names, never kitchen names", async () => {
+    state.role = "host";
+    state.status.clear();
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
+    agents.aliases = { p1: { finch: "Ada" } };
+    call.mockReset();
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : {
+      last: null, held: [],
+      failures: [
+        { at: NOW - 60, detail, project: "p1", cook: "eng" },
+        { at: NOW - 60, detail, project: "p1", cook: "qa" },
+        { at: NOW - 60, detail, project: "p1", cook: "finch" },
+      ],
+    });
+    try {
+      await refreshLimits();
+      const lines = [...limitBar(NOW * 1000)!.querySelectorAll(".limit-problem")].map((p) => p.textContent);
+      expect(lines).toEqual([`Ada, 2 agents in Yoke: ${detail}`]);
+      expect(lines.join(" ")).not.toMatch(/\b(eng|qa|finch)\b/);
+    } finally {
+      agents.aliases = {};
+      call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+      await refreshLimits();
+    }
+  });
+
   it("shows one detail when a manual move fails and the same handoff is logged", async () => {
     state.role = "host";
     const now = Date.now();
