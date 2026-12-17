@@ -138,8 +138,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     b.textContent = MODE_LABEL[m];
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
     b.addEventListener("click", () => {
-      if (m === "speak" && b.dataset.mic === "error") return void controller.retry();
-      controller.setMode(m);
+      if (m === "speak" && b.dataset.mic === "error") controller.retry();
+      else controller.setMode(m);
       if (m === "speak" && controller.view().mode === "speak") speakPicked();
     });
     return b;
