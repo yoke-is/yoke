@@ -1,7 +1,7 @@
 // Settings > Push to talk: which key is held to talk. Hidden in a build without voice.
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
-import { setTalkKey, talkKey, TALK_KEYS, type TalkKey } from "./voice/talkKey";
+import { setTalkKey, talkKey, TALK_KEY_CHANGED, TALK_KEYS, type TalkKey } from "./voice/talkKey";
 
 export function talkKeySection(call: Call): HTMLElement {
   const el = document.createElement("section");
@@ -20,12 +20,19 @@ export function talkKeySection(call: Call): HTMLElement {
   }
   select.value = talkKey();
   select.onchange = () => setTalkKey(select.value as TalkKey);
+  // Built once while Settings is open; a choice made elsewhere still shows here. A section
+  // Settings has dropped stops listening at the next change.
+  const sync = () => {
+    if (select.isConnected) select.value = talkKey();
+    else document.removeEventListener(TALK_KEY_CHANGED, sync);
+  };
+  document.addEventListener(TALK_KEY_CHANGED, sync);
   const field = document.createElement("label");
   field.className = "field";
   field.append("Key to hold", select);
   el.append(
     title,
-    settingsHelp("In Push to talk, hold this key anywhere in Yoke to talk and let go to send. Pressing another key or clicking while you hold it sends nothing. While Fn is the key, holding it in Yoke doesn't open the emoji picker or dictation; in other apps Fn works as before."),
+    settingsHelp("In Push to talk, hold this key anywhere in Yoke to talk and let go to send. Pressing another key or clicking while you hold it sends nothing, and in the terminal the key is never Push to talk. While Fn is the key and Push to talk is on, Fn in Yoke doesn't open the emoji picker or dictation; in Send and Speak, and in other apps, Fn works as before."),
     field,
   );
 

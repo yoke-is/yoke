@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { bindPushToTalk } from "./pushToTalk";
-import { bridgeFnKey, setTalkKey, talkKey, talkKeyShort, TALK_KEY_PREF } from "./talkKey";
+import { bridgeFnKey, holdFnFor, setTalkKey, talkKey, talkKeyShort, TALK_KEY_PREF } from "./talkKey";
 import { talkKeySection } from "../talkKeySettings";
 
 function hold(log: string[]) {
@@ -55,17 +55,44 @@ describe("the talk key", () => {
     const unbind = hold(log);
     bridgeFnKey();
     await vi.waitFor(() => expect(tauri.handler).not.toBeNull());
-    // Fn is the talk key, so the Rust side keeps it from the emoji picker and dictation.
-    expect(tauri.invoke).toHaveBeenCalledWith("voice_talk_key", { fnKey: true });
     tauri.handler!({ payload: { down: true } });
     tauri.handler!({ payload: { down: false } });
     expect(log).toEqual(["start", "end"]);
     unbind();
   });
 
+  it("Fn is kept from the emoji picker and dictation only while a composer is in Push to talk", () => {
+    const composer = {};
+    holdFnFor(composer, true);
+    expect(tauri.invoke).toHaveBeenLastCalledWith("voice_talk_key", { fnKey: true });
+    // Send or Speak, or the composer gone: Fn works as macOS set it.
+    holdFnFor(composer, false);
+    expect(tauri.invoke).toHaveBeenLastCalledWith("voice_talk_key", { fnKey: false });
+  });
+
+  it("Fn in the terminal drawer is never Push to talk", async () => {
+    const log: string[] = [];
+    const unbind = hold(log);
+    bridgeFnKey();
+    await vi.waitFor(() => expect(tauri.handler).not.toBeNull());
+    // The drawer's own guard, as terminalDrawer.ts binds it.
+    const drawer = document.body.appendChild(document.createElement("section"));
+    const shell = drawer.appendChild(document.createElement("textarea"));
+    drawer.addEventListener("keydown", (e) => e.stopPropagation());
+    shell.focus();
+    tauri.handler!({ payload: { down: true } });
+    tauri.handler!({ payload: { down: false } });
+    expect(log).toEqual([]);
+    drawer.remove();
+    unbind();
+  });
+
   it("a key chosen in Settings is used instead of Fn, and Fn goes back to macOS", async () => {
     const call = vi.fn(async () => ({})) as unknown as Parameters<typeof talkKeySection>[0];
+    const composer = {};
+    holdFnFor(composer, true);
     const section = talkKeySection(call);
+    document.body.append(section);
     await vi.waitFor(() => expect(section.hidden).toBe(false));
     const select = section.querySelector("select")!;
     expect(select.value).toBe("Fn");
@@ -82,6 +109,11 @@ describe("the talk key", () => {
     press("MetaLeft", "Meta");
     expect(log).toEqual(["start", "end"]);
     expect(talkKeyShort()).toBe("left ⌘");
+    // A choice made elsewhere shows in the section.
+    setTalkKey("AltRight");
+    expect(select.value).toBe("AltRight");
+    holdFnFor(composer, false);
+    section.remove();
     unbind();
   });
 

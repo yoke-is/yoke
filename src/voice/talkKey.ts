@@ -2,8 +2,9 @@
 // picked another, so everyone who never chose one moves with the default.
 //
 // The page never sees Fn: WKWebView drops it. The Rust side (src-tauri/src/voice/talk_key.rs)
-// reads it and sends each press and release on TALK_KEY_EVENT, which `bridgeFnKey` replays on
-// `window` as a keydown or keyup with the code "Fn", so the hold gesture hears it like any key.
+// reads it and sends each press and release on TALK_KEY_EVENT, which `bridgeFnKey` replays where
+// the keyboard is as a keydown or keyup with the code "Fn", so the hold gesture hears it like any
+// key and the terminal drawer can keep it from the hold as it keeps ⌘.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -46,11 +47,27 @@ export function isTalkKey(e: { code?: string }, key = talkKey()): boolean {
   return e.code === key;
 }
 
-/** Tell the Rust side whether to keep Fn from macOS (its emoji picker and dictation) while it talks. */
-function tellNative(key: TalkKey) {
-  invoke("voice_talk_key", { fnKey: key === "Fn" }).catch(() => {
+/** The composers in Push to talk now. Fn is kept from macOS only while one is, so in Send or
+ *  Speak, or with no composer, Fn opens the emoji picker or dictation as macOS set it. */
+const holding = new Set<object>();
+let told: boolean | null = null;
+
+/** Tell the Rust side whether to keep Fn from macOS (its emoji picker and dictation). */
+function tellNative() {
+  const on = talkKey() === "Fn" && holding.size > 0;
+  if (on === told) return;
+  told = on;
+  invoke("voice_talk_key", { fnKey: on }).catch(() => {
     // a build without voice: there is no Push to talk to hold Fn for
+    told = null;
   });
+}
+
+/** A composer entered (`true`) or left Push to talk, or went away. */
+export function holdFnFor(owner: object, ptt: boolean) {
+  if (ptt) holding.add(owner);
+  else holding.delete(owner);
+  tellNative();
 }
 
 export function setTalkKey(key: TalkKey) {
@@ -59,7 +76,7 @@ export function setTalkKey(key: TalkKey) {
   } catch {
     // private mode or quota: the choice lasts until the window reloads
   }
-  tellNative(key);
+  tellNative();
   document.dispatchEvent(new Event(TALK_KEY_CHANGED));
 }
 
@@ -69,9 +86,9 @@ let bridged = false;
 export function bridgeFnKey() {
   if (bridged) return;
   bridged = true;
-  tellNative(talkKey());
   void listen<{ down: boolean }>(TALK_KEY_EVENT, (e) => {
-    window.dispatchEvent(new KeyboardEvent(e.payload.down ? "keydown" : "keyup", { key: "Fn", code: "Fn" }));
+    const at = document.activeElement ?? document.body;
+    at.dispatchEvent(new KeyboardEvent(e.payload.down ? "keydown" : "keyup", { key: "Fn", code: "Fn", bubbles: true }));
   }).catch(() => {
     bridged = false;
   });

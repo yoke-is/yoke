@@ -15,7 +15,7 @@ import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
-import { bridgeFnKey, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
+import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
 import { runNodes, textBox } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
@@ -244,6 +244,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   function publishSpeakMode(v: VoiceView) {
     setSpeakPolicy(controller, speakPolicy);
     setSpeakMode(v.mode === "speak", controller);
+    holdFnFor(controller, v.mode === "ptt");
   }
   const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });
@@ -422,6 +423,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener(TALK_KEY_CHANGED, onTalkKey);
+      holdFnFor(controller, false);
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();

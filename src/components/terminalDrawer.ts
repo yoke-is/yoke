@@ -14,6 +14,7 @@ import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { icon, iconButton } from "./icons";
 import type { CodeAction } from "./markdownView";
+import { isTalkKey } from "../voice/talkKey";
 
 type TermEvent = { kind: "output"; id: number; data: string } | { kind: "exit"; id: number; code: number | null };
 
@@ -367,9 +368,10 @@ function build() {
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
   const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
-  // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), never Push to talk.
+  // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), and the talk key (Fn←, ⌥→) is one too:
+  // neither is ever Push to talk.
   el.addEventListener("keydown", (e) => {
-    if (e.key === "Meta") e.stopPropagation();
+    if (e.key === "Meta" || isTalkKey(e)) e.stopPropagation();
   });
   grip.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
