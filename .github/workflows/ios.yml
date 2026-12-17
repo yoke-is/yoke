@@ -41,6 +41,9 @@ jobs:
       # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      # The Apple team signs only from a secret, never the repo. A fork's pull request has none,
+      # so it is exported only when set: Tauri reads APPLE_DEVELOPMENT_TEAM at init and at build.
+      YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -69,6 +72,7 @@ jobs:
       - name: Xcode project
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
+          if [ -n "$YOKE_IOS_TEAM" ]; then export APPLE_DEVELOPMENT_TEAM="$YOKE_IOS_TEAM"; fi
           npx tauri ios init --ci --skip-targets-install
           scripts/ios-project.sh
       # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the build
@@ -107,11 +111,10 @@ jobs:
           # Still running 20 s after launch: it didn't crash on start.
           xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
       # The build a TestFlight upload starts from, without signing: production APNs, and a build
-      # number that rises with every run. The team comes from a secret, never the repo.
+      # number that rises with every run.
       - name: Build for a device in Release, unsigned
-        env:
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
         run: |
+          if [ -n "$YOKE_IOS_TEAM" ]; then export APPLE_DEVELOPMENT_TEAM="$YOKE_IOS_TEAM"; fi
           npx tauri ios build --target aarch64 --no-sign --ci --build-number "$GITHUB_RUN_NUMBER"
           apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -path '*elease-iphoneos*' -name '*.app' -type d -prune 2>/dev/null || true)
           echo "$apps"

@@ -17,8 +17,8 @@ if [ -n "$build" ]; then
 fi
 if [ "$want" = production ]; then
   repo="$(cd "$(dirname "$0")/.." && pwd)"
-  xcent=$(find "$repo/src-tauri-ios/gen/apple" "$HOME/Library/Developer/Xcode/DerivedData" -path '*elease-iphoneos*' -name '*.xcent' 2>/dev/null | head -1)
-  [ -n "$xcent" ] || fail "no release iphoneos .xcent found in gen/apple or DerivedData"
+  xcent=$(find "$repo/src-tauri-ios/gen/apple" "$HOME"/Library/Developer/Xcode/DerivedData/yoke-ios-* -path '*elease-iphoneos*' -name '*.xcent' 2>/dev/null | head -1)
+  [ -n "$xcent" ] || fail "no release iphoneos .xcent found in gen/apple or yoke-ios's DerivedData"
   ent=$(read_key aps-environment "$xcent")
   [ "$ent" = production ] || fail "aps-environment in $xcent is '$ent', expected 'production'"
 fi

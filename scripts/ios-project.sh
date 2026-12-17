@@ -12,5 +12,6 @@ if ! grep -q '^include:' "$spec"; then
 fi
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1; }
 (cd "$apple" && xcodegen --quiet)
-grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" ||
+grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&
+  grep -q 'YOKE_APS_ENTITLEMENT' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" ||
   { echo "the generated project lacks the APNs settings from signing.yml" >&2; exit 1; }
