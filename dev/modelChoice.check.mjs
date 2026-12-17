@@ -19,8 +19,8 @@ try {
   await page.locator('aside.panel').screenshot({ path: `${out}/1-row-model.png` });
 
   const openAdd = async () => {
-    await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-    return page.getByRole('dialog', { name: 'Add agent' });
+    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    return page.getByRole('dialog', { name: 'Add agents' });
   };
   let dialog = await openAdd();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

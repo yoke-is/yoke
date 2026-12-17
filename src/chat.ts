@@ -335,7 +335,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     if (saysSomething(body)) return sendTo(p, t.project, text, context, t.cook, false, sketches);
   }
   chat.sendError.delete(p.id);
-  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agent in the toolbar.`);
+  if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
   else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
   else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);

@@ -563,7 +563,7 @@ fn hire_in(
             };
             if !signed_in {
                 return problem(
-                    format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
+                    format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
                 );
             }
             Some(acc)
