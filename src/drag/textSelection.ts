@@ -43,9 +43,14 @@ export function installTextSelection(
   makeReply: (text: string, origin: Element | null) => (() => void) | null = () => null,
 ): () => void {
   let press: { at: Point; origin: Element; read?: () => string } | null = null;
-  let shown: { el: HTMLElement; reply: HTMLElement | null; origin: Element; text: string; native: boolean } | null = null;
+  // `el` is the Copy/Ask popover. A keyboard selection, or a scroll or resize, leaves only the reply icon.
+  type Shown = { el: HTMLElement | null; reply: HTMLElement | null; origin: Element; text: string; native: boolean };
+  let shown: Shown | null = null;
   let observer: MutationObserver | null = null;
   let restoreHighlight = () => {};
+  /** The latest selection change came from the keyboard, not a press. */
+  let keyed = false;
+  let frame = 0;
   const editable = (target: EventTarget | null) => target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
   const fields = "input, textarea, select, [contenteditable], .vc, .yk-pop, .image-scrim, .canvas-host, button, a, [role='button']";
 
@@ -53,61 +58,59 @@ export function installTextSelection(
     observer?.disconnect();
     observer = null;
     restoreHighlight = () => {};
-    shown?.el.remove();
+    shown?.el?.remove();
     shown?.reply?.remove();
     shown = null;
   };
-  function down(e: MouseEvent) {
-    const target = e.target instanceof Element ? e.target : null;
-    if (target?.closest(".yk-copy, .yk-quote-reply")) return;
-    dismiss();
-    press = null;
-    if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
-    const source = target.closest("[data-text-selection]");
-    const read = source ? sources.get(source) : undefined;
-    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
-    press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
-  }
-  function up(e: MouseEvent) {
-    const started = press;
-    press = null;
-    if (!started || !started.origin.isConnected || !isDrag(started.at, { x: e.clientX, y: e.clientY })) return;
+  const elementOf = (node: Node) => (node instanceof Element ? node : node.parentElement);
+
+  /** Beside the end of the selection's last line, inside the thread; hidden once that end leaves it. */
+  function placeReply(mine: Shown) {
+    const reply = mine.reply;
+    if (!reply) return;
     const selection = window.getSelection();
-    const text = started.read ? started.read() : selection?.toString() ?? "";
-    if (!text.trim()) return;
-    const range = !started.read && selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const lines = selection?.rangeCount && selection.toString() === mine.text ? selection.getRangeAt(0).getClientRects() : null;
+    const end = lines?.length ? lines[lines.length - 1]! : null;
+    const thread = mine.origin.isConnected ? mine.origin.closest(".thread")?.getBoundingClientRect() : null;
+    // 8px in from the thread's edges, clear of its scrollbar, and from the window's.
+    const clip = {
+      left: Math.max(0, thread?.left ?? 0) + 8, right: Math.min(window.innerWidth, thread?.right ?? window.innerWidth) - 8,
+      top: Math.max(0, thread?.top ?? 0) + 8, bottom: Math.min(window.innerHeight, thread?.bottom ?? window.innerHeight) - 8,
+    };
+    const middle = end ? (end.top + end.bottom) / 2 : NaN;
+    if (!end || !(middle >= clip.top && middle <= clip.bottom)) {
+      reply.style.visibility = "hidden";
+      return;
+    }
+    reply.style.visibility = "";
+    const size = reply.getBoundingClientRect();
+    reply.style.left = `${Math.max(clip.left, Math.min(end.right + 4, clip.right - size.width))}px`;
+    reply.style.top = `${Math.max(clip.top, Math.min(end.top + (end.bottom - end.top - size.height) / 2, clip.bottom - size.height))}px`;
+  }
+  const replace = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (shown) placeReply(shown);
+    });
+  };
+
+  function addReply(mine: Shown, answer: () => void) {
+    const reply = h("button", { type: "button", class: "yk-quote-reply", "aria-label": "Reply quoting this", title: "Reply quoting this" }, icon(Reply, 14));
+    reply.addEventListener("mousedown", (event) => event.preventDefault());
+    reply.addEventListener("click", () => { if (shown !== mine) return; dismiss(); answer(); });
+    document.body.append(reply);
+    mine.reply = reply;
+    placeReply(mine);
+  }
+
+  /** Follow the selection through poll redraws that move or rebuild its message. */
+  function follow(mine: Shown, range: Range | null, selection: Selection | null) {
     const anchors = range && selection?.anchorNode && selection.focusNode ? {
       start: keepPoint(range.startContainer, range.startOffset), end: keepPoint(range.endContainer, range.endOffset),
       anchor: keepPoint(selection.anchorNode, selection.anchorOffset), focus: keepPoint(selection.focusNode, selection.focusOffset),
     } : null;
-    const r = range?.getBoundingClientRect();
-    const rect: Rect = r && (r.width || r.height) ? r : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
-    const origin = range?.commonAncestorContainer ?? started.origin;
-    const ask = makeAsk(text, rect, origin instanceof Element ? origin : origin.parentElement);
-    const answer = range ? makeReply(text, origin instanceof Element ? origin : origin.parentElement) : null;
-    const status = h("span", { class: "yk-copy-status", role: "status", "aria-live": "polite" }, "Copying…");
-    const retry = h("button", { type: "button", class: "yk-copy-retry", hidden: "" }, "Copy");
-    const button = h("button", { type: "button", class: "yk-copy-ask" }, "Ask about this");
-    button.disabled = !ask;
-    const el = h("div", { class: "yk-copy", role: "group", "aria-label": "Selected text" }, status, retry, button);
-    // Clicking the action must not collapse the highlight before the person sees what it applies to.
-    el.addEventListener("mousedown", (event) => event.preventDefault());
-    button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); ask?.(); });
-    document.body.append(el);
-    const reply = answer ? h("button", { type: "button", class: "yk-quote-reply", "aria-label": "Reply quoting this", title: "Reply quoting this" }, icon(Reply, 14)) : null;
-    if (reply) {
-      reply.addEventListener("mousedown", (event) => event.preventDefault());
-      reply.addEventListener("click", () => { if (shown !== mine) return; dismiss(); answer?.(); });
-      document.body.append(reply);
-      // Beside the end of the selection's last line.
-      const lines = range!.getClientRects();
-      const end = lines.length ? lines[lines.length - 1]! : rect;
-      const size = reply.getBoundingClientRect();
-      reply.style.left = `${Math.max(8, Math.min(end.right + 4, window.innerWidth - size.width - 8))}px`;
-      reply.style.top = `${Math.max(8, end.top + (end.bottom - end.top - size.height) / 2)}px`;
-    }
-    const mine = { el, reply, origin: started.origin, text, native: Boolean(started.read) };
-    shown = mine;
+    const { text } = mine;
     if (anchors) {
       // Poll redraws move or rebuild message nodes. Keep endpoint identities and offsets,
       // then restore only if those endpoints still describe exactly the same selected text.
@@ -135,6 +138,62 @@ export function installTextSelection(
       else if (!mine.origin.isConnected) dismiss();
     });
     observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  /** Shift+arrow keys select without a press: such a selection gets the reply icon alone. */
+  function keyboardSelection() {
+    if (!keyed || press || shown || editable(document.activeElement)) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    const text = selection.toString();
+    if (!text.trim()) return;
+    const range = selection.getRangeAt(0);
+    const origin = elementOf(range.commonAncestorContainer);
+    const answer = origin ? makeReply(text, origin) : null;
+    if (!origin || !answer) return;
+    const mine: Shown = { el: null, reply: null, origin, text, native: false };
+    shown = mine;
+    addReply(mine, answer);
+    follow(mine, range, selection);
+  }
+  function down(e: MouseEvent) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest(".yk-copy, .yk-quote-reply")) return;
+    dismiss();
+    press = null;
+    keyed = false;
+    if (!target || !mayStartDrag(e) || isResizeHandle(target)) return;
+    const source = target.closest("[data-text-selection]");
+    const read = source ? sources.get(source) : undefined;
+    if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
+    press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
+  }
+  function up(e: MouseEvent) {
+    const started = press;
+    press = null;
+    if (!started || !started.origin.isConnected || !isDrag(started.at, { x: e.clientX, y: e.clientY })) return;
+    const selection = window.getSelection();
+    const text = started.read ? started.read() : selection?.toString() ?? "";
+    if (!text.trim()) return;
+    const range = !started.read && selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const r = range?.getBoundingClientRect();
+    const rect: Rect = r && (r.width || r.height) ? r : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
+    const origin = range ? elementOf(range.commonAncestorContainer) : started.origin;
+    const ask = makeAsk(text, rect, origin);
+    const answer = range ? makeReply(text, origin) : null;
+    const status = h("span", { class: "yk-copy-status", role: "status", "aria-live": "polite" }, "Copying…");
+    const retry = h("button", { type: "button", class: "yk-copy-retry", hidden: "" }, "Copy");
+    const button = h("button", { type: "button", class: "yk-copy-ask" }, "Ask about this");
+    button.disabled = !ask;
+    const el = h("div", { class: "yk-copy", role: "group", "aria-label": "Selected text" }, status, retry, button);
+    // Clicking the action must not collapse the highlight before the person sees what it applies to.
+    el.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => { if (shown !== mine) return; dismiss(); ask?.(); });
+    document.body.append(el);
+    const mine: Shown = { el, reply: null, origin: started.origin, text, native: Boolean(started.read) };
+    shown = mine;
+    if (answer) addReply(mine, answer);
+    follow(mine, range, range ? selection : null);
     const gap = 8;
     const b = el.getBoundingClientRect();
     el.style.left = `${Math.max(gap, Math.min(rect.left, window.innerWidth - b.width - gap))}px`;
@@ -169,10 +228,26 @@ export function installTextSelection(
     cancel();
   };
   // Native selection autoscroll and redraw scroll restoration must not cancel a drag.
-  const wheel = () => { if (!press) dismiss(); };
-  const key = (e: KeyboardEvent) => { if (["Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) cancel(); };
+  // A reply icon stays and follows the selection; the Copy/Ask popover goes.
+  const wheel = () => {
+    if (press) return;
+    if (!shown?.reply) return dismiss();
+    shown.el?.remove();
+    shown.el = null;
+  };
+  const resized = () => {
+    if (!shown?.reply) return cancel();
+    wheel();
+    replace();
+  };
+  const key = (e: KeyboardEvent) => {
+    keyed = true;
+    if (["Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) cancel();
+  };
   const changed = () => {
     if (shown && !shown.native) restoreHighlight();
+    if (shown) placeReply(shown);
+    else keyboardSelection();
   };
   // Mouseup runs after xterm's selection handler, while still inside the trusted mouse gesture.
   window.addEventListener("mousedown", down, true);
@@ -180,8 +255,9 @@ export function installTextSelection(
   window.addEventListener("pointercancel", cancel);
   window.addEventListener("keydown", key);
   window.addEventListener("blur", cancel);
-  window.addEventListener("resize", cancel);
+  window.addEventListener("resize", resized);
   window.addEventListener("wheel", wheel, { capture: true, passive: true });
+  document.addEventListener("scroll", replace, { capture: true, passive: true });
   document.addEventListener("selectionchange", changed);
   document.addEventListener("focusin", focused);
   return () => {
@@ -191,8 +267,10 @@ export function installTextSelection(
     window.removeEventListener("pointercancel", cancel);
     window.removeEventListener("keydown", key);
     window.removeEventListener("blur", cancel);
-    window.removeEventListener("resize", cancel);
+    window.removeEventListener("resize", resized);
     window.removeEventListener("wheel", wheel, true);
+    document.removeEventListener("scroll", replace, true);
+    cancelAnimationFrame(frame);
     document.removeEventListener("selectionchange", changed);
     document.removeEventListener("focusin", focused);
   };

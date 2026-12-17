@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/dm.check.mjs OUT_DIR
 // Direct messages: the Inbox lists unread ones and opening one reads it; the person card's
 // Message opens the conversation, which warns before the first send that it can't be recalled;
-// a sent message says Delivered, or Not delivered yet with Send again.
+// a sent message says Delivered, or Not delivered yet with Send again. Delete my copy takes the
+// conversation off this Mac, and Undo brings it back.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -77,6 +78,20 @@ try {
   await panel.waitFor();
   assert.equal(await panel.locator('.dm-line').count(), 4);
   await page.screenshot({ path: join(output, `dm-from-card${tag}.png`) });
+
+  // Delete my copy empties this Mac's conversation and says the other person keeps theirs.
+  await panel.locator('.dm-forget').click();
+  const gone = panel.locator('.dm-deleted');
+  await gone.waitFor();
+  assert.match(await gone.innerText(), /Deleted your copy of this conversation\. Priya Nair still has theirs\./);
+  assert.equal(await panel.locator('.dm-line').count(), 0);
+  assert.ok(await panel.locator('.dm-forget').isHidden(), 'nothing left to delete');
+  await page.screenshot({ path: join(output, `dm-deleted${tag}.png`) });
+  // Undo brings every message back.
+  await gone.locator('.dm-undo').click();
+  await gone.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelectorAll('aside.dm-panel .dm-line').length === 4);
+  assert.ok(await panel.locator('.dm-forget').isVisible());
 
   assert.deepEqual(errors, []);
 

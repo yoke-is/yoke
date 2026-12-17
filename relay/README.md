@@ -42,6 +42,24 @@ After a staging deploy, check the sign-in page the way the app reaches it, throu
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
 
+Before asking for a redirect URI to be registered on a Clerk OAuth client (a dashboard step only
+the Clerk account's owner can take), check whether it already is. Without signing in, follow Clerk's authorize URL
+for that client and redirect; the first hop is a 302 either way, so follow the redirects:
+
+```sh
+issuer=https://clerk.yoke.is   # or the development instance's issuer
+client=…                       # the client id, as the relay's /sign-in page shows it
+redirect=https://app.yoke.is/oauth/callback
+curl -s -o /dev/null -L --max-redirs 4 -w '%{http_code} %{url_effective}\n' -G "$issuer/oauth/authorize" \
+  --data-urlencode response_type=code --data-urlencode "client_id=$client" --data-urlencode "redirect_uri=$redirect" \
+  --data-urlencode code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM \
+  --data-urlencode code_challenge_method=S256 --data-urlencode state=x
+```
+
+Read the last URL, not the status: a registered redirect goes on to the sign-in page
+(`403 https://accounts.yoke.is/sign-in` as of December 2026), and an unregistered one ends at
+Clerk's `400 https://clerk.yoke.is/oauth/authorize/continue` (`redirect_uri does not match`). Ask only for what the probe can't confirm.
+
 Then re-check multiplayer with two Clerk test-mode accounts on different teams. Sign each in with
 `YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
 Then, before the tokens expire, run `node relay/scripts/project-smoke.mjs <host file> <guest file>`
@@ -50,9 +68,42 @@ moves the guest up to Collaborator on its open socket, and passes frames both wa
 fresh room, a reusable Collaborator link lets the guest in without Admit. It targets staging only
 and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
 
+To check a waiting browser member's Leave, sign in three test-mode accounts (host, Viewer,
+Collaborator) the same way, reading the Clerk key once for all three: one `op run` (or `yoke-op
+run`) around the three sign-ins, with `CLERK_SECRET_KEY` given as an `op://` reference by item id.
+Then run `node relay/scripts/leave-smoke.mjs <host file> <viewer file> <collaborator file> [screenshot]`
+and delete the files and browser profiles. It shares a disposable room, admits the Viewer and leaves the
+Collaborator waiting. Then, in headless Chromium on `https://app-staging.yoke.is`, the Collaborator's
+socket opens and the page sends the web client's own Leave request. The script checks the CORS
+preflight and the POST's allowed origin, the host's `member` frame with `left: true`, and a
+member list holding only the admitted, online Viewer. It deletes the room even when a check fails.
+The script's header has the full commands.
+
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
+
+To read which Clerk instances a relay is configured with, without the dashboard or a secret, ask
+its sign-in page, on the real hosts: production is `https://yoke.is` (there is no `relay.yoke.is`)
+and staging `https://relay-staging.yoke.is`. A bare `/sign-in` shows only the first instance
+(`CLERK_ISSUER`); the page serves the second (`CLERK_ALT_*`) only when `?redirect_url=` (or
+`?resume=`) points at that instance's issuer, so ask once for each:
+
+```sh
+for relay in https://yoke.is https://relay-staging.yoke.is; do
+  for to in "" "?redirect_url=https://clerk.yoke.is/x" "?redirect_url=https://accepted-rattler-8017.clerk.accounts.dev/x"; do
+    echo "$relay/sign-in$to: $(curl -s "$relay/sign-in$to" | grep -o '{"issuer"[^}]*}' | head -1)"
+  done
+done
+```
+
+Each answer names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second);
+an empty one means the page couldn't serve sign-in. The two issuers above are the instances in use
+as of December 2026. A `redirect_url` that isn't a configured second instance, or a second instance
+missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLISHABLE_KEY`, gets
+the first instance, so two identical answers mean "no such second instance", not a second instance
+equal to the first.
 
 ## Identity (Clerk)
 

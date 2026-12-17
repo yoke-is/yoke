@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Rect } from "./selection";
 import { installTextSelection, registerTextSelection } from "./textSelection";
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => target.matches("p") }));
@@ -213,4 +213,95 @@ it("puts a reply icon at the selection's right end when there is a reply to make
   expect(document.querySelector(".yk-quote-reply")).not.toBeNull();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   expect(document.querySelector(".yk-quote-reply")).toBeNull();
+});
+
+describe("the reply icon", () => {
+  const replied = vi.fn();
+  let lines: { left: number; top: number; right: number; bottom: number; width: number; height: number }[];
+  beforeEach(() => {
+    off();
+    replied.mockReset();
+    lines = [{ left: 20, top: 100, right: 90, bottom: 120, width: 70, height: 20 }];
+    Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => lines });
+    off = installTextSelection(makeAsk, (text, origin) => (origin?.closest(".msg") ? () => replied(text) : null));
+  });
+  function thread() {
+    const box = document.createElement("div");
+    box.className = "thread";
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue({ left: 0, top: 50, right: 400, bottom: 300, width: 400, height: 250 } as DOMRect);
+    const msg = document.createElement("div");
+    msg.className = "msg";
+    msg.dataset.msg = "m1";
+    const p = document.createElement("p");
+    p.textContent = "words in a message";
+    msg.append(p); box.append(msg); document.body.append(box);
+    return p;
+  }
+  function select(p: Element) {
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+  const reply = () => document.querySelector<HTMLElement>(".yk-quote-reply");
+
+  it("shows for a Shift+arrow selection inside one message, alone, and replies with its words", () => {
+    const p = thread();
+    p.parentElement!.tabIndex = 0;
+    p.parentElement!.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true }));
+    select(p);
+    expect(reply()?.style.left).toBe("94px");
+    expect(document.querySelector(".yk-copy")).toBeNull();
+    expect(writeText).not.toHaveBeenCalled();
+    reply()!.click();
+    expect(replied).toHaveBeenCalledExactlyOnceWith("words in a message");
+    expect(reply()).toBeNull();
+  });
+
+  it("follows a growing keyboard selection and ignores selections a press made or outside a message", () => {
+    const p = thread();
+    const other = document.createElement("p");
+    other.textContent = "not a message";
+    document.body.append(other);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true }));
+    select(other);
+    expect(reply()).toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true }));
+    select(p);
+    lines = [{ left: 20, top: 100, right: 150, bottom: 120, width: 130, height: 20 }];
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true }));
+    select(p.firstChild!.parentElement!);
+    expect(document.querySelectorAll(".yk-quote-reply")).toHaveLength(1);
+    expect(reply()?.style.left).toBe("154px");
+    // A double-click selects without a drag: no icon, as before.
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 20, clientY: 110 }));
+    select(p);
+    expect(reply()).toBeNull();
+  });
+
+  it("keeps beside the selection's end on scroll and resize, inside the thread, and hides once the end leaves it", async () => {
+    const p = thread();
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 20, clientY: 110 }));
+    select(p);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 90, clientY: 110 }));
+    expect(document.querySelector(".yk-copy")).not.toBeNull();
+    expect(reply()?.style.top).toBe("110px");
+    window.dispatchEvent(new WheelEvent("wheel"));
+    expect(document.querySelector(".yk-copy")).toBeNull();
+    lines = [{ left: 20, top: 60, right: 90, bottom: 80, width: 70, height: 20 }];
+    p.closest(".thread")!.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(reply()?.style.top).toBe("70px"));
+    expect(reply()!.style.visibility).toBe("");
+    lines = [{ left: 20, top: 20, right: 90, bottom: 40, width: 70, height: 20 }];
+    p.closest(".thread")!.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(reply()?.style.visibility).toBe("hidden"));
+    lines = [{ left: 300, top: 200, right: 420, bottom: 220, width: 120, height: 20 }];
+    window.dispatchEvent(new Event("resize"));
+    await vi.waitFor(() => expect(reply()?.style.visibility).toBe(""));
+    expect(reply()!.style.left).toBe(`${392 - reply()!.getBoundingClientRect().width}px`);
+    reply()!.click();
+    expect(replied).toHaveBeenCalledExactlyOnceWith("words in a message");
+  });
 });

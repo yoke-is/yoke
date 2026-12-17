@@ -105,7 +105,7 @@ describe("buildBoard", () => {
     expect(NEEDS_YOU_COLOR).toBe("var(--bad, #a61b1b)");
     expect(STATUS_COLOR).toEqual({
       backlog: "var(--idle, #a8a69f)",
-      blocked: "var(--warn, #e07b00)",
+      blocked: "var(--warn-mark, #b05e00)",
       in_progress: "var(--ok, #2a8f52)",
       done: "var(--ink, #15140f)",
     });

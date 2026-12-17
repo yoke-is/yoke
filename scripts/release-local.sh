@@ -27,8 +27,10 @@
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. --waive KEY=REASON (repeatable) lets one gap through; the reason
-# goes into the gate's report, kept as bundle/release-gate.log. Test builds skip the gate.
+# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# stops until they are checked against the release's scope (--waive switches=…).
+# --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
+# report, kept as bundle/release-gate.log. Test builds skip the gate.
 #
 # --notes FILE puts the release notes (Markdown, as in the GitHub Release) into latest.json, so
 # the app can show "What's new" after the update restarts it.

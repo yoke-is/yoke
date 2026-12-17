@@ -17,6 +17,8 @@ use std::{
 pub(crate) const WAIT_MS: u64 = 120_000;
 const DISPATCH_RETRY_MS: u64 = 15_000;
 const UNCONFIRMED_RETRY_MS: u64 = 5 * WAIT_MS;
+/// How long a reply held past `WAIT_MS` waits between failed sends for review.
+const HELD_RETRY_MS: u64 = 300_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Review {
@@ -110,7 +112,7 @@ impl DispatchRetry {
     fn after_failure(previous: Option<Self>, now: u64) -> Self {
         let failed_since = previous.map_or(now, |retry| retry.failed_since);
         let delay = if now.saturating_sub(failed_since) >= WAIT_MS {
-            300_000
+            HELD_RETRY_MS
         } else {
             DISPATCH_RETRY_MS
         };
@@ -590,108 +592,128 @@ pub(crate) fn allows(
                 // A lost ticket can be requested again after a long grace period.
             }
             _ if submitting && age >= WAIT_MS => {
-                return Err(BridgeError::Invalid("Reply review: Yoke couldn't confirm this review was sent. Check the project's Concierge in Agents.".into()));
+                return Err(BridgeError::Invalid("Reply review: Yoke couldn't confirm this review was sent. It will send it again if no answer comes.".into()));
             }
             _ => return Err(held()),
         }
     }
     try_dispatch(bridge, project, || {
-        let now = crate::chat::now_ms();
-        let (id, retry, previous, pinned) = match store::read_json::<Review>(&path)? {
-            Some(review) if review.submitting => {
-                if now.saturating_sub(review.at) < UNCONFIRMED_RETRY_MS {
-                    return Err(held());
-                }
-                let mut retry = review.retry.unwrap_or(DispatchRetry {
-                    failed_since: review.at,
-                    next_attempt: now,
-                    reported: false,
-                });
-                if !retry.reported {
-                    retry.reported = report_held_reply(bridge, project, source, &hash);
-                }
-                // Reuse the ID so a late verdict for the original send is still usable. If this
-                // resend fails, it keeps the original failed_since, so the next retry may go to
-                // another agent: the first ticket is five notice windows old by then.
-                (review.id, Some(retry), review.reviewer, true)
-            }
-            Some(mut review) => {
-                let Some(mut retry) = review.retry else {
-                    return Err(held());
-                };
-                if !retry.reported
-                    && now.saturating_sub(retry.failed_since) >= WAIT_MS
-                    && report_held_reply(bridge, project, source, &hash)
-                {
-                    retry.reported = true;
-                    review.retry = Some(retry);
-                    store::write_json(&path, &review)?;
-                }
-                if retry.next_attempt > now {
-                    return Err(retry_notice(retry, now));
-                }
-                // An unreachable host may have queued the ticket before the connection dropped,
-                // so the same agent is tried first. Once the held-reply notice is due, another
-                // agent takes it: a late verdict still counts, since the review ID is reused.
-                let pinned = now.saturating_sub(retry.failed_since) < WAIT_MS;
-                (review.id, Some(retry), review.reviewer, pinned)
-            }
-            None => (store::new_id(), None, None, false),
-        };
-        if !enabled(bridge) {
-            return Ok(true);
-        }
-        let reviewer = match (pinned, previous) {
-            (true, None) => None,
-            (true, Some(name)) if still_listed(bridge, project, &name) => Some(name),
-            (true, Some(_)) => idle_reviewer(bridge, project, None),
-            (false, previous) => idle_reviewer(bridge, project, previous.as_deref()),
-        };
-        let mut review = Review {
-            id,
-            at: now,
-            verdict: None,
-            sent: false,
-            retried: false,
-            project: project.id.clone(),
-            swept: false,
-            submitting: true,
-            retry,
-            reviewer: reviewer.clone(),
-        };
-        // Until receipt is confirmed, hold the reply and keep polling the same ID.
-        store::write_json(&path, &review)?;
-        let body = prompt(source, text, &policy, &review.id, &hash, reviewer.is_some());
-        let sent = match &reviewer {
-            Some(reviewer) => bridge.send_review_to(project, reviewer, &review.id, &body, threads),
-            None => bridge.send_background_review(project, &review.id, &body, threads),
-        };
-        match sent {
-            Err(BridgeError::Unconfirmed(_)) => return Err(held()),
-            Ok(()) => {
-                review.retry = None;
-            }
-            Err(_) => {
-                let now = crate::chat::now_ms();
-                let mut retry = DispatchRetry::after_failure(review.retry, now);
-                if !retry.reported && now.saturating_sub(retry.failed_since) >= WAIT_MS {
-                    retry.reported = report_held_reply(bridge, project, source, &hash);
-                }
-                review.submitting = false;
-                review.retry = Some(retry);
-                store::write_json(&path, &review)?;
-                return Err(retry_notice(retry, now));
-            }
-        }
-        review.submitting = false;
-        store::write_json(&path, &review)?;
-        Err(held())
+        dispatch(
+            bridge, threads, project, source, text, &policy, &hash, &path,
+        )
     })
     .unwrap_or_else(|| {
         Err(BridgeError::Invalid(
             "Reply review: Waiting to send this reply for review.".into(),
         ))
     })
+}
+
+/// Sends a held reply for review, or says why it stays held. Runs under the dispatch lock, so
+/// it checks again that review is on before touching the record or asking for help.
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    bridge: &KitchenBridge,
+    threads: &Threads,
+    project: &Project,
+    source: &str,
+    text: &str,
+    policy: &str,
+    hash: &str,
+    path: &std::path::Path,
+) -> Result<bool> {
+    // Review may have been paused since the caller checked: then the reply goes out unreviewed,
+    // and nothing is added to Hands for it.
+    if !enabled(bridge) {
+        return Ok(true);
+    }
+    let now = crate::chat::now_ms();
+    let (id, retry, previous, pinned) = match store::read_json::<Review>(path)? {
+        Some(review) if review.submitting => {
+            if now.saturating_sub(review.at) < UNCONFIRMED_RETRY_MS {
+                return Err(held());
+            }
+            let mut retry = review.retry.unwrap_or(DispatchRetry {
+                failed_since: review.at,
+                next_attempt: now,
+                reported: false,
+            });
+            if !retry.reported {
+                retry.reported = report_held_reply(bridge, project, source, hash);
+            }
+            // Reuse the ID so a late verdict for the original send is still usable. If this
+            // resend fails, it keeps the original failed_since, so the next retry may go to
+            // another agent: the first ticket is five notice windows old by then.
+            (review.id, Some(retry), review.reviewer, true)
+        }
+        Some(mut review) => {
+            let Some(mut retry) = review.retry else {
+                return Err(held());
+            };
+            if !retry.reported
+                && now.saturating_sub(retry.failed_since) >= WAIT_MS
+                && report_held_reply(bridge, project, source, hash)
+            {
+                retry.reported = true;
+                review.retry = Some(retry);
+                store::write_json(path, &review)?;
+            }
+            if retry.next_attempt > now {
+                return Err(retry_notice(retry, now));
+            }
+            // An unreachable host may have queued the ticket before the connection dropped,
+            // so the same agent is tried first. Once the held-reply notice is due, another
+            // agent takes it: a late verdict still counts, since the review ID is reused.
+            let pinned = now.saturating_sub(retry.failed_since) < WAIT_MS;
+            (review.id, Some(retry), review.reviewer, pinned)
+        }
+        None => (store::new_id(), None, None, false),
+    };
+    let reviewer = match (pinned, previous) {
+        (true, None) => None,
+        (true, Some(name)) if still_listed(bridge, project, &name) => Some(name),
+        (true, Some(_)) => idle_reviewer(bridge, project, None),
+        (false, previous) => idle_reviewer(bridge, project, previous.as_deref()),
+    };
+    let mut review = Review {
+        id,
+        at: now,
+        verdict: None,
+        sent: false,
+        retried: false,
+        project: project.id.clone(),
+        swept: false,
+        submitting: true,
+        retry,
+        reviewer: reviewer.clone(),
+    };
+    // Until receipt is confirmed, hold the reply and keep polling the same ID.
+    store::write_json(path, &review)?;
+    let body = prompt(source, text, policy, &review.id, hash, reviewer.is_some());
+    let sent = match &reviewer {
+        Some(reviewer) => bridge.send_review_to(project, reviewer, &review.id, &body, threads),
+        None => bridge.send_background_review(project, &review.id, &body, threads),
+    };
+    match sent {
+        Err(BridgeError::Unconfirmed(_)) => return Err(held()),
+        Ok(()) => {
+            review.retry = None;
+        }
+        Err(_) => {
+            let now = crate::chat::now_ms();
+            let mut retry = DispatchRetry::after_failure(review.retry, now);
+            if !retry.reported && now.saturating_sub(retry.failed_since) >= WAIT_MS {
+                retry.reported = report_held_reply(bridge, project, source, hash);
+            }
+            review.submitting = false;
+            review.retry = Some(retry);
+            store::write_json(path, &review)?;
+            return Err(retry_notice(retry, now));
+        }
+    }
+    review.submitting = false;
+    store::write_json(path, &review)?;
+    Err(held())
 }
 
 pub(crate) fn without_attention_markers(text: &str) -> String {
@@ -2212,6 +2234,122 @@ mod failure_tests {
         assert!(!dir.join("r00000.json").exists() && !dir.join("r00001.json").exists());
         assert!(dir.join("r00002.json").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), KEEP);
+    }
+
+    /// A reply whose send for review has failed since `WAIT_MS` ago, due for its next attempt.
+    fn failing_past_the_deadline(rig: &Rig) -> (Project, Threads, &'static str, &'static str) {
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        fs::write(
+            rig.dir.path().join("ticket-fails"),
+            "ERR_KITCHEN unknown cook sous",
+        )
+        .unwrap();
+        let (source, text) = ("~/.yoke/replies/msg-orphan.md", "Please open Accounts.");
+        assert!(candidate_text(&rig.bridge, &threads, &project, source, text).is_err());
+        let (path, mut review, _) = record(rig, &project, source, text);
+        review.retry = Some(DispatchRetry {
+            failed_since: crate::chat::now_ms().saturating_sub(WAIT_MS),
+            next_attempt: 0,
+            reported: false,
+        });
+        store::write_json(&path, &review).unwrap();
+        (project, threads, source, text)
+    }
+
+    #[test]
+    fn review_paused_before_the_dispatch_lock_adds_no_hands_item_for_the_reply_it_lets_out() {
+        let rig = reviewer_rig();
+        let (project, threads, source, text) = failing_past_the_deadline(&rig);
+        rig.bridge.set_ai_enabled(false).unwrap();
+        let policy = policy(&rig.bridge).unwrap();
+        let hash = key(&project.id, source, text, &policy);
+        let path = review_path(&rig.bridge, &hash);
+
+        // As when review is paused between `allows`'s own check and taking the dispatch lock.
+        let sent = dispatch(
+            &rig.bridge,
+            &threads,
+            &project,
+            source,
+            text,
+            &policy,
+            &hash,
+            &path,
+        );
+
+        assert!(sent.unwrap(), "a paused review lets the reply out");
+        assert!(crate::hands::read(&rig.bridge).unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn an_unconfirmed_review_past_the_deadline_asks_nothing_of_the_person_yet() {
+        let rig = reviewer_rig();
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let (source, text) = ("~/.yoke/replies/msg-orphan.md", "Please open Accounts.");
+        assert!(candidate_text(&rig.bridge, &threads, &project, source, text).is_err());
+        let (path, mut review, _) = record(&rig, &project, source, text);
+        review.submitting = true;
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &review).unwrap();
+
+        let notice = candidate_text(&rig.bridge, &threads, &project, source, text)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(
+            notice,
+            "Reply review: Yoke couldn't confirm this review was sent. It will send it again if no answer comes."
+        );
+        assert!(crate::hands::read(&rig.bridge).unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn a_reply_that_keeps_failing_past_the_deadline_stays_held_reports_once_and_waits_five_minutes()
+    {
+        let rig = reviewer_rig();
+        let (project, threads, source, text) = failing_past_the_deadline(&rig);
+        let held = "Reply review: This reply is held. Check the project's Concierge in Agents to restore review.";
+        let tickets = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+        let before = tickets();
+
+        for attempt in 1..=3 {
+            let started = crate::chat::now_ms();
+            let notice = candidate_text(&rig.bridge, &threads, &project, source, text)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(notice, held);
+            assert_eq!(tickets(), before + attempt, "each due attempt sends once");
+            let (path, mut review, _) = record(&rig, &project, source, text);
+            assert!(!review.submitting);
+            let retry = review.retry.as_mut().unwrap();
+            assert!(retry.reported);
+            assert!(
+                retry.next_attempt >= started + HELD_RETRY_MS,
+                "the next attempt is five minutes away"
+            );
+            // Not yet due: held without another ticket.
+            assert_eq!(
+                candidate_text(&rig.bridge, &threads, &project, source, text)
+                    .unwrap_err()
+                    .to_string(),
+                held
+            );
+            assert_eq!(tickets(), before + attempt);
+            retry.next_attempt = 0;
+            store::write_json(&path, &review).unwrap();
+        }
+        let items = crate::hands::read(&rig.bridge).unwrap().items;
+        assert_eq!(items.len(), 1, "one Hands item for the held reply");
+        assert_eq!(items[0].need.title, "Restore review for a held reply");
     }
 }
 
