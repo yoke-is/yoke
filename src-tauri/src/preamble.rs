@@ -468,6 +468,11 @@ A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
     };
 }
 
+/// The room rule's limits, shared with automatic staffing (`crate::autoscale`): free memory
+/// (kern.memorystatus_level) at least this percent, and the CPU under this percent busy.
+/// The awk text above spells them out; a test keeps the two in step.
+pub const ROOM_MIN_MEMORY: f64 = 25.0;
+pub const ROOM_MAX_BUSY_CPU: f64 = 85.0;
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
@@ -1262,6 +1267,16 @@ mod tests {
         assert_eq!(room_ok(&readings("69", &["80", "10", "15"])), Some(1));
         // The since-boot line doesn't count.
         assert_eq!(room_ok(&readings("69", &["0", "60", "60"])), Some(0));
+    }
+
+    #[test]
+    fn the_room_check_uses_the_limits_staffing_shares() {
+        let mem = |m: f64| format!("{m:.0}");
+        let idle = |busy: f64| format!("{:.1}", 100.0 - busy);
+        let at = |m: f64, busy: f64| room_ok(&readings(&mem(m), &["0", &idle(busy), &idle(busy)]));
+        assert_eq!(at(ROOM_MIN_MEMORY, ROOM_MAX_BUSY_CPU - 0.5), Some(0));
+        assert_eq!(at(ROOM_MIN_MEMORY - 1.0, ROOM_MAX_BUSY_CPU - 0.5), Some(1));
+        assert_eq!(at(ROOM_MIN_MEMORY, ROOM_MAX_BUSY_CPU), Some(1));
     }
 
     #[test]

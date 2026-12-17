@@ -16,8 +16,9 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
-/// Idle CPU, in percent, a Mac needs before it takes on more work.
-const HIRE_IDLE_CPU: f64 = 35.0;
+/// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
+/// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
+const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
 const FILE: &str = "autoscaler.json";
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -212,11 +213,21 @@ impl ReviewLoad {
     }
 }
 
+/// The idle CPU staffing goes by: none while free memory is under the room rule's floor, so a
+/// Mac under memory pressure takes on no agent that couldn't then claim a task.
+fn room_idle(memory: f64, idle: f64) -> f64 {
+    if memory < crate::preamble::ROOM_MIN_MEMORY {
+        0.0
+    } else {
+        idle
+    }
+}
+
 /// A full host may give up a reviewer only when the build that takes its slot could start:
 /// the build hire also needs the same CPU headroom.
 fn can_make_build_room(host: &Host) -> bool {
     host.count >= host.capacity
-        && host.idle >= HIRE_IDLE_CPU
+        && host.idle > HIRE_IDLE_CPU
         && host.idle_reviewers > REVIEWER_FLOOR
         && host.pools.iter().any(Pool::needs_builder)
 }
@@ -339,7 +350,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             continue;
         }
         for p in &h.pools {
-            if p.ready > 0 && h.idle >= HIRE_IDLE_CPU && h.count <= h.capacity {
+            if p.ready > 0 && h.idle > HIRE_IDLE_CPU && h.count <= h.capacity {
                 if let Some(a) = p.agents.iter().find(|a| {
                     free(a)
                         && managed(state, p, a)
@@ -382,7 +393,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                             || (make_build_room && load.can_retire(1))
                     })
                 } else {
-                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle < 15.0)
+                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle < HIRE_IDLE_CPU)
                 };
                 if excess
                     && idle_for(a, reviewer)
@@ -407,7 +418,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 }
             }
         }
-        if h.count >= h.capacity || h.idle < HIRE_IDLE_CPU {
+        if h.count >= h.capacity || h.idle <= HIRE_IDLE_CPU {
             continue;
         }
         // Build and reviewer hires share the capacity check and host cooldown.
@@ -977,7 +988,7 @@ impl Live<'_> {
                 let mut h = Host {
                     name: host.clone(),
                     capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
-                    idle: if v[2] < 20.0 { 0.0 } else { v[3] },
+                    idle: room_idle(v[2], v[3]),
                     count: 0,
                     reviewers: 0,
                     idle_reviewers: 0,
@@ -2448,7 +2459,7 @@ mod tests {
 
         h.pools[0].reviews = Some(0);
         let busy_cpu = h.idle;
-        h.idle = 20.0;
+        h.idle = 15.0;
         assert!(
             pick(&mut state, &[h.clone_for_test()], IDLE).is_none(),
             "a build that can't be hired on a busy CPU frees no reviewer"
@@ -2584,8 +2595,20 @@ mod tests {
         h.count = 18;
         assert!(pick(&mut State::default(), &[h.clone_for_test()], 100).is_none());
         h.count = 2;
-        h.idle = 34.0;
+        h.idle = 15.0;
         assert!(pick(&mut State::default(), &[h], 100).is_none());
+    }
+    #[test]
+    fn staffing_grows_by_the_room_rule_agents_claim_by() {
+        // CPU at 85.0% busy is no room; just under it is room.
+        let mut h = host();
+        h.idle = 15.0;
+        assert!(pick(&mut State::default(), &[h.clone_for_test()], 100).is_none());
+        h.idle = 15.5;
+        assert!(pick(&mut State::default(), &[h], 100).unwrap().hire);
+        // Free memory 24% is no room; 25% is.
+        assert_eq!(room_idle(24.0, 60.0), 0.0);
+        assert_eq!(room_idle(25.0, 60.0), 60.0);
     }
     #[test]
     fn unavailable_first_host_does_not_hide_work_on_another_mac() {
