@@ -133,7 +133,9 @@ impl World {
         relay
             .epochs
             .push(self.h.announce(&self.host, &n, key, last_seq).unwrap());
-        relay.rows.extend(self.h.rows(&self.host, &n, key).unwrap());
+        let made = self.h.rows(&self.host, &n, key).unwrap();
+        assert!(made.missed.is_empty());
+        relay.rows.extend(made.rows);
     }
 }
 
@@ -165,11 +167,16 @@ fn a_device_offline_during_a_change_opens_new_frames_after_reading_its_row() {
     w.change_to(&mut relay, &next, 40);
     let after = host_frame(&next, "e1");
 
-    // Back online, it first sees a frame under the new epoch: it waits and sends nothing.
+    // Back online, it first sees a frame under the new epoch: it can't read it, and goes to
+    // the relay for the announcements.
     assert_eq!(
         ann.open(Sender::Host, "event", &after, Some(41)),
         Err(Unread::Newer(1))
     );
+    for a in &relay.epochs {
+        assert!(ann.announced(a));
+    }
+    // The host's signed word that epoch 1 began: it waits and sends nothing.
     assert!(ann.waiting());
     assert_eq!(ann.sealing().err(), Some(WAITING));
 
@@ -383,12 +390,14 @@ fn a_device_admitted_after_a_change_gets_the_current_epoch_only() {
         .h
         .rows_for_new(&w.host, &n, "user_joe", &joe.id(), &keys)
         .unwrap()
+        .rows
         .is_empty());
     w.h.admit_device(&w.host, "user_joe", joe.public(), "Joe's Mac", 5)
         .unwrap();
     let rows =
         w.h.rows_for_new(&w.host, &n, "user_joe", &joe.id(), &keys)
-            .unwrap();
+            .unwrap()
+            .rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].body.epoch, 2);
     let mut jk = w.keys("user_joe");
@@ -453,11 +462,74 @@ fn an_announcement_of_a_newer_epoch_stops_sending_until_its_row_opens() {
     assert!(ann
         .open(Sender::Host, "event", &host_frame(&one, "o1"), Some(20))
         .is_ok());
-    let row = w.h.rows(&w.host, &n, &two).unwrap();
+    let row = w.h.rows(&w.host, &n, &two).unwrap().rows;
     let mine = row.iter().find(|r| r.body.device == w.a.id()).unwrap();
     assert_eq!(ann.take_row(&w.a, &w.view(), mine), Ok(2));
     assert!(!ann.waiting());
     assert_eq!(ann.sealing().unwrap().epoch(), 2);
+}
+
+#[test]
+fn a_frame_labeled_with_an_epoch_the_host_never_announced_doesnt_stop_sending() {
+    let w = world();
+    let mut relay = Relay::default();
+    let one = RoomKey::random().at(1);
+    w.change_to(&mut relay, &one, 0);
+    let mut ann = w.keys(ANN);
+    catch_up(&mut ann, &w.a, &w.view(), &relay);
+    // The relay relabels a frame with an epoch nobody made.
+    let forged = host_frame(&one, "f1").replacen(".v3.1.", ".v3.999999.", 1);
+    assert_eq!(
+        ann.open(Sender::Host, "event", &forged, Some(5)),
+        Err(Unread::Newer(999_999))
+    );
+    assert!(!ann.waiting());
+    assert_eq!(ann.sealing().unwrap().epoch(), 1);
+    // With no key at all, a first-key frame is one it lacks, not a newer one.
+    let mut fresh = w.keys(ANN);
+    assert_eq!(
+        fresh.open(
+            Sender::Host,
+            "event",
+            &host_frame(&RoomKey::random(), "z"),
+            Some(1)
+        ),
+        Err(Unread::NoKey)
+    );
+}
+
+#[test]
+fn a_member_counts_as_told_only_once_the_announcement_went() {
+    let old = RoomKey::random()
+        .at(1)
+        .seal(Sender::Guest, "send", ROOM, "m1", b"{}");
+    let mut told = BTreeMap::new();
+    assert_eq!(
+        from_member(2, &mut told, ANN, &old, false),
+        FromMember::Drop { answer: false }
+    );
+    assert_eq!(
+        from_member(2, &mut told, ANN, &old, true),
+        FromMember::Drop { answer: true }
+    );
+}
+
+#[test]
+fn a_device_the_key_cant_be_wrapped_to_is_named() {
+    let mut w = world();
+    let mut bad = w.a.public();
+    bad.kx = B64.encode([0u8; 32]);
+    w.h.members
+        .get_mut(ANN)
+        .unwrap()
+        .devices
+        .get_mut(&w.a.id())
+        .unwrap()
+        .public = bad.clone();
+    let n = RoomNumbers::new(&w.kc);
+    let made = w.h.rows(&w.host, &n, &RoomKey::random().at(1)).unwrap();
+    assert_eq!(made.missed, vec![(ANN.to_string(), bad.id())]);
+    assert_eq!(made.rows.len(), 2);
 }
 
 #[test]
@@ -467,29 +539,32 @@ fn the_host_drops_older_epoch_frames_and_answers_once_per_member_per_epoch() {
     let old = one.seal(Sender::Guest, "send", ROOM, "m1", b"{}");
     let mut told = BTreeMap::new();
     assert_eq!(
-        from_member(2, &mut told, ANN, &old),
+        from_member(2, &mut told, ANN, &old, true),
         FromMember::Drop { answer: true }
     );
     // Replayed, or sent again: dropped without another answer.
     assert_eq!(
-        from_member(2, &mut told, ANN, &old),
+        from_member(2, &mut told, ANN, &old, true),
         FromMember::Drop { answer: false }
     );
     assert_eq!(
-        from_member(2, &mut told, BO, &old),
+        from_member(2, &mut told, BO, &old, true),
         FromMember::Drop { answer: true }
     );
     let current = two.seal(Sender::Guest, "send", ROOM, "m2", b"{}");
-    assert_eq!(from_member(2, &mut told, ANN, &current), FromMember::Take);
+    assert_eq!(
+        from_member(2, &mut told, ANN, &current, true),
+        FromMember::Take
+    );
     // After the next change, a member behind again is told again.
     assert_eq!(
-        from_member(3, &mut told, ANN, &current),
+        from_member(3, &mut told, ANN, &current, true),
         FromMember::Drop { answer: true }
     );
     // Before any key change, nothing is older.
     let first = RoomKey::random().seal(Sender::Guest, "send", ROOM, "m3", b"{}");
     assert_eq!(
-        from_member(0, &mut BTreeMap::new(), ANN, &first),
+        from_member(0, &mut BTreeMap::new(), ANN, &first, true),
         FromMember::Take
     );
 }

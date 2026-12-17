@@ -339,8 +339,7 @@ impl Room {
     pub fn sealing_key(&self) -> Option<RoomKey> {
         match self.keys.iter().max_by_key(|k| k.epoch) {
             Some(k) if k.epoch > 0 => RoomKey::decode(&k.key).map(|r| r.at(k.epoch)),
-            Some(_) => None,
-            None => RoomKey::decode(&self.key),
+            _ => RoomKey::decode(&self.key),
         }
     }
 }
@@ -1105,8 +1104,27 @@ impl HostRoom {
             (HOST | RELAY | "", _) | (_, None) => None,
             (member, Some(body)) => self.old_epoch(member, body),
         };
-        let out = match f.kind.as_str() {
-            _ if old.is_some() => old.unwrap_or_default(),
+        let out = if let Some(answer) = old {
+            answer
+        } else {
+            self.dispatch(&f, &from, sous, members)
+        };
+        if let Some(seq) = f.seq {
+            self.room.last_seq = seq;
+        }
+        self.persist();
+        out
+    }
+
+    /// A stored frame from the relay or a member, after the epoch check.
+    fn dispatch(
+        &mut self,
+        f: &Frame,
+        from: &str,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        match f.kind.as_str() {
             "send" if from != HOST && !from.is_empty() => {
                 // An ask with no place in the room's order counts as late: refused, not done.
                 let backlog = match (f.seq, self.backlog_until) {
@@ -1114,7 +1132,7 @@ impl HostRoom {
                     _ => true,
                 };
                 self.on_send(
-                    &from,
+                    from,
                     f.body.as_deref().unwrap_or(""),
                     backlog,
                     sous,
@@ -1151,23 +1169,18 @@ impl HostRoom {
                 _ => Vec::new(),
             },
             "yjs" if from != HOST && !from.is_empty() => {
-                self.on_canvas(&from, f.body.as_deref().unwrap_or(""));
+                self.on_canvas(from, f.body.as_deref().unwrap_or(""));
                 Vec::new()
             }
             "yjs" => Vec::new(),
             crate::dm::KIND if from != HOST && !from.is_empty() => {
-                self.on_dm(&from, f.body.as_deref().unwrap_or(""))
+                self.on_dm(from, f.body.as_deref().unwrap_or(""))
             }
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
                 Vec::new()
             }
-        };
-        if let Some(seq) = f.seq {
-            self.room.last_seq = seq;
         }
-        self.persist();
-        out
     }
 
     /// A member's frame under an epoch older than the room's current one, live or replayed, is
@@ -1176,22 +1189,23 @@ impl HostRoom {
     fn old_epoch(&mut self, member: &str, body: &str) -> Option<Vec<Frame>> {
         use crate::device::epochs::{from_member, FromMember};
         let current = self.key.epoch();
-        match from_member(current, &mut self.room.epoch_told, member, body) {
+        let announced = self
+            .room
+            .announcement
+            .clone()
+            .filter(|a| a.body.epoch == current);
+        let can_answer = announced.is_some();
+        match from_member(current, &mut self.room.epoch_told, member, body, can_answer) {
             FromMember::Take => None,
             FromMember::Drop { answer } => {
                 eprintln!("yoke: dropped a frame from {member} under an older room key");
-                let told = self
-                    .room
-                    .announcement
-                    .as_ref()
-                    .filter(|a| answer && a.body.epoch == current)
-                    .map(|a| Frame {
-                        v: 1,
-                        kind: EPOCH.into(),
-                        to: Some(member.into()),
-                        body: Some(serde_json::to_string(a).expect("an announcement serializes")),
-                        ..Frame::default()
-                    });
+                let told = announced.as_ref().filter(|_| answer).map(|a| Frame {
+                    v: 1,
+                    kind: EPOCH.into(),
+                    to: Some(member.into()),
+                    body: Some(serde_json::to_string(a).expect("an announcement serializes")),
+                    ..Frame::default()
+                });
                 Some(told.into_iter().collect())
             }
         }

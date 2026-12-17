@@ -177,13 +177,9 @@ impl HostChains {
         host: &DeviceKey,
         numbers: &RoomNumbers<V>,
         key: &RoomKey,
-    ) -> Result<Vec<KeyRow>, Halt> {
+    ) -> Result<Rows, Halt> {
         self.may_act(numbers)?;
-        Ok(self
-            .trusted_devices()
-            .iter()
-            .filter_map(|(member, d)| self.host_row(host, key, member, d))
-            .collect())
+        Ok(self.rows_to(host, key, self.trusted_devices()))
     }
 
     /// The rows for a device the host has just trusted (an Admit or a K4 code): the current
@@ -195,30 +191,38 @@ impl HostChains {
         member: &str,
         device: &str,
         keys: &[RoomKey],
-    ) -> Result<Vec<KeyRow>, Halt> {
+    ) -> Result<Rows, Halt> {
         self.may_act(numbers)?;
         let Some(current) = keys.iter().max_by_key(|k| k.epoch()) else {
-            return Ok(Vec::new());
+            return Ok(Rows::default());
         };
-        Ok(self
+        let to = self
             .trusted_devices()
-            .iter()
+            .into_iter()
             .filter(|(m, d)| m == member && d.id() == device)
-            .filter_map(|(m, d)| self.host_row(host, current, m, d))
-            .collect())
+            .collect();
+        Ok(self.rows_to(host, current, to))
     }
 
-    fn host_row(
-        &self,
-        host: &DeviceKey,
-        key: &RoomKey,
-        member: &str,
-        to: &DevicePublic,
-    ) -> Option<KeyRow> {
-        KeyRow::make(host, Signer::Host, key, &self.room, member, to)
-            .inspect_err(|e| eprintln!("yoke: no key row for a device of {member}: {e}"))
-            .ok()
+    fn rows_to(&self, host: &DeviceKey, key: &RoomKey, to: Vec<(String, DevicePublic)>) -> Rows {
+        let mut out = Rows::default();
+        for (member, d) in to {
+            match KeyRow::make(host, Signer::Host, key, &self.room, &member, &d) {
+                Ok(row) => out.rows.push(row),
+                Err(_) => out.missed.push((member, d.id())),
+            }
+        }
+        out
     }
+}
+
+/// The rows a key change made, and the devices it couldn't wrap the key to (a key no device
+/// has): a change with any missed isn't complete, and the caller says so.
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub rows: Vec<KeyRow>,
+    /// (member, device id).
+    pub missed: Vec<(String, String)>,
 }
 
 /// Why a device didn't take a key row.
@@ -251,7 +255,8 @@ pub enum Unread {
 }
 
 /// One device's keys for one room it is a member of, and the announcements it has checked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// No Debug: it holds the room's keys.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceKeys {
     pub room: String,
     pub member: String,
@@ -259,8 +264,20 @@ pub struct DeviceKeys {
     pub host: String,
     keys: BTreeMap<u64, String>,
     announced: BTreeMap<u64, Announcement>,
-    /// The newest epoch an announcement or a frame has named.
+    /// The newest epoch a signed announcement has named.
     heard: u64,
+}
+
+impl std::fmt::Debug for DeviceKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceKeys")
+            .field("room", &self.room)
+            .field("member", &self.member)
+            .field("epochs", &self.keys.keys().collect::<Vec<_>>())
+            .field("announced", &self.announced.keys().collect::<Vec<_>>())
+            .field("heard", &self.heard)
+            .finish()
+    }
 }
 
 impl DeviceKeys {
@@ -378,9 +395,13 @@ impl DeviceKeys {
     ) -> Result<(String, Vec<u8>), Unread> {
         let epoch = crate::seal::epoch_of(body).map_err(Unread::Seal)?;
         let current = self.current();
+        // A body's epoch is the relay's to write until the body opens, so it isn't kept: the
+        // caller reads the announcements, and only a signed one makes this device wait.
         if current.is_none_or(|c| epoch > c) {
-            self.heard = self.heard.max(epoch);
-            return Err(Unread::Newer(epoch));
+            return Err(match current {
+                None if epoch == 0 => Unread::NoKey,
+                _ => Unread::Newer(epoch),
+            });
         }
         let key = self.key(epoch).ok_or(Unread::NoKey)?;
         if current.is_some_and(|c| epoch < c) {
@@ -405,15 +426,18 @@ pub enum FromMember {
 }
 
 /// K6a on the host: `told` keeps, per member, the newest epoch it answered them about.
+/// `can_answer` says whether the host holds the current epoch's announcement to send: a member
+/// counts as told only once it went.
 pub fn from_member(
     current: u64,
     told: &mut BTreeMap<String, u64>,
     member: &str,
     body: &str,
+    can_answer: bool,
 ) -> FromMember {
     match crate::seal::epoch_of(body) {
         Ok(e) if e < current => {
-            let answer = told.get(member).is_none_or(|t| *t < current);
+            let answer = can_answer && told.get(member).is_none_or(|t| *t < current);
             if answer {
                 told.insert(member.into(), current);
             }

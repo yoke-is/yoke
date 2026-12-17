@@ -266,6 +266,35 @@ mod tests {
         }
     }
 
+    /// The fixture's `seal_v3` cases: a later epoch's body, byte for byte, for other
+    /// implementations to match when they learn epochs.
+    #[test]
+    fn shared_v3_vectors() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/seal-vectors.json")).unwrap();
+        let s = |c: &serde_json::Value, f: &str| c[f].as_str().unwrap().to_string();
+        let base = RoomKey::decode(&s(&v, "key")).unwrap();
+        let cases = v["seal_v3"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for c in cases {
+            let epoch = c["epoch"].as_u64().unwrap();
+            let key = base.clone().at(epoch);
+            let nonce: [u8; 24] = B64.decode(s(c, "nonce")).unwrap().try_into().unwrap();
+            let (kind, room, id) = (s(c, "kind"), s(c, "room"), s(c, "id"));
+            let body = key.seal_with_nonce(
+                Sender::Host,
+                &kind,
+                &room,
+                &id,
+                s(c, "plain").as_bytes(),
+                &nonce,
+            );
+            assert_eq!(body, s(c, "body"), "{id}");
+            assert_eq!(epoch_of(&body), Ok(epoch));
+            assert!(key.open(Sender::Host, &kind, &room, &body).is_ok());
+        }
+    }
+
     #[test]
     fn seal_version_is_explicit_on_the_wire() {
         let key = RoomKey::random();

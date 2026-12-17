@@ -1024,6 +1024,13 @@ impl GuestRoom {
                     if self.problem.as_deref() == Some(crate::seal::UPDATE_REQUIRED) {
                         self.problem = None;
                     }
+                    // The host still seals under this guest's key: a newer epoch only a frame's
+                    // unauthenticated label named was the relay's word, not the host's.
+                    if self.newer.take().is_some()
+                        && self.problem.as_deref() == Some(crate::device::epochs::WAITING)
+                    {
+                        self.problem = None;
+                    }
                     Some((id, v))
                 }
                 Err(e) => {
@@ -1184,7 +1191,8 @@ impl GuestRoom {
         }
         if let Ok(epoch) = crate::seal::epoch_of(&body) {
             if epoch > self.key.epoch() {
-                // Kept unread for the same reason, until the new key's row is opened.
+                // Kept unread for the same reason, until the new key's row is opened. Only a label
+                // until a body opens: a frame the host seals under this guest's key clears it.
                 self.newer = Some(self.newer.unwrap_or(0).max(epoch));
                 self.problem = Some(crate::device::epochs::WAITING.into());
                 return;
@@ -1317,9 +1325,6 @@ impl GuestRoom {
         std::mem::take(&mut self.rejoin)
     }
 
-    /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
-    /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
-    /// sealed without it.
     /// Let in, and not waiting for a newer room key.
     fn may_send(&self) -> Result<(), String> {
         if self.newer.is_some() {
@@ -1328,6 +1333,9 @@ impl GuestRoom {
         self.let_in()
     }
 
+    /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
+    /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
+    /// sealed without it.
     fn let_in(&self) -> Result<(), String> {
         if self.j.admitted && self.key_ask.is_none() {
             return Ok(());
@@ -2698,11 +2706,14 @@ pub(crate) mod tests {
         // What was queued before waits in the outbox; nothing goes under the old key.
         assert!(g.outgoing(&HashSet::new()).is_empty());
         assert_eq!(g.j.outbox.len(), 1);
-        // A frame under the key it holds still reads.
+        // The epoch in a body is only a label until it opens: once the host is heard sealing
+        // under this guest's key, a label the relay forged stops holding it up.
         let mut beat = h.presence();
         beat.from = Some(HOST.into());
         g.on_frame(beat, Instant::now());
-        assert!(g.host_seen.is_some());
+        assert!(g.problem.is_none());
+        g.queue("after", None).unwrap();
+        assert!(!g.outgoing(&HashSet::new()).is_empty());
     }
 
     #[test]

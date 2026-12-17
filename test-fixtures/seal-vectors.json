@@ -176,5 +176,16 @@
       "body": "e1.v2.",
       "error": "malformed"
     }
+  ],
+  "seal_v3": [
+    {
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "e3",
+      "plain": "{\"text\":\"hello\"}",
+      "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+      "body": "e3.v3.3.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH79lWRXBGHGE6HMLOV3goNyI",
+      "epoch": 3
+    }
   ]
 }
