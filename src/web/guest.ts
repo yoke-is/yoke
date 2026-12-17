@@ -98,7 +98,7 @@ export class GuestRoom {
     if (!r.ok) {
       if (r.status === 403 || r.status === 410) await this.store.removePending(this.sub, pending);
       const code = await r.json().then(v => v?.error).catch(() => '');
-      const message = code === 'removed' ? 'The host removed you from this project. Ask them for a new invite.' : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
+      const message = code === 'removed' ? "The host removed you, and this link can't let you back in. Ask them for a new one." : code === 'not_member' ? "This link can't let your Yoke account in. Ask the host for a new link." : r.status === 410 ? 'This invite has expired. Ask the host for a new link.' : r.status === 403 ? "This invite was already used, or isn't valid. Ask the host for a new link." : "Yoke couldn't join this project just now. Try again.";
       throw new Error(message);
     }
     const reply = await r.json();
