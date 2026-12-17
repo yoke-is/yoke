@@ -200,6 +200,8 @@ const peopleDemo = params.has("people");
 type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
+/** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
+const mockDmDeleted = new Map<string, MockDm[]>();
 if (params.has("dms") && params.get("mode") === "guest") {
   // An invited person's window: the host wrote to Sam.
   const t = Date.now() - 20 * 60_000;
@@ -1811,7 +1813,9 @@ mockIPC(async (cmd, args) => {
     case "dm_conversation":
     case "dm_read":
     case "dm_send":
-    case "dm_resend": {
+    case "dm_resend":
+    case "dm_forget":
+    case "dm_unforget": {
       const me = guestIn(a.id) ? "user_sam" : "host-me";
       const of = mockDms.get(a.id) ?? new Map<string, MockDm[]>();
       mockDms.set(a.id, of);
@@ -1826,6 +1830,21 @@ mockIPC(async (cmd, args) => {
       if (cmd === "dm_conversation") return { me, messages: (of.get(a.with) ?? []).map(shown) };
       if (cmd === "dm_read") {
         mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
+        return null;
+      }
+      if (cmd === "dm_forget") {
+        const had = of.get(a.with) ?? [];
+        if (!had.length) throw { kind: "invalid", message: "There's no conversation with them here to delete" };
+        mockDmDeleted.set(`${a.id}|${a.with}`, had);
+        of.delete(a.with);
+        return null;
+      }
+      if (cmd === "dm_unforget") {
+        const kept = mockDmDeleted.get(`${a.id}|${a.with}`);
+        if (!kept) throw { kind: "invalid", message: "That conversation was deleted more than a day ago, so it can't be brought back" };
+        mockDmDeleted.delete(`${a.id}|${a.with}`);
+        const since = of.get(a.with) ?? [];
+        of.set(a.with, [...kept, ...since.filter((m) => !kept.some((k) => k.id === m.id))]);
         return null;
       }
       const list = of.get(a.to) ?? [];
