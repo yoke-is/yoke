@@ -1160,6 +1160,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_merged_count",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
