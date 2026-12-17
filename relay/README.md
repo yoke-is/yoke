@@ -223,7 +223,9 @@ and is delivered as ordinary `presence` without the routing field.
 A `dm` is one person's sealed message to one other: its `to` must name the host
 or an admitted member other than the sender, or the relay answers `bad_dm`. It
 is stored, so a recipient who is offline gets it on replay within the backlog
-window, and is forwarded without `to`. Who may start one is the apps' rule; the
+window, and is forwarded without `to`. Direct messages keep a backlog budget of
+their own (`DM_BACKLOG_MAX`), as `yjs` updates do, so many of them can't push
+the host's frames out of the replay. Who may start one is the apps' rule; the
 relay sees only who sent it to whom, when, and how big it is. Removing a member
 deletes the direct messages to and from them. Every `hello` but the phone's
 says `dm: true`, so a client can tell this relay carries them.
