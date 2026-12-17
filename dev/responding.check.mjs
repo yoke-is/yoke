@@ -45,7 +45,7 @@ try {
   await page.screenshot({ path: join(out, 'responding-muted.png') });
   assert(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_speak').at(-1)[1].muted));
   assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
-  await page.getByRole('button', { name: 'Unmute reply audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Mute reply audio', exact: true, pressed: true }).click();
   await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding');
   assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
   await page.evaluate(() => window.responseFixture.player.stop());

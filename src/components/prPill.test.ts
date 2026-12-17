@@ -203,3 +203,17 @@ it("retries the state of a mounted pill after a failure", async () => {
     vi.useRealTimers();
   }
 });
+
+it("shows a number to confirm as text until GitHub says the pull request exists, then as its pill", async () => {
+  const invoke = vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>
+    args?.number === 955 ? { repo: "team/app", url: "https://github.com/team/app/pull/955", state: "open" } : { repo: "team/app", url: "https://github.com/team/app/pull/956", state: null });
+  const line = document.createElement("p");
+  line.append(...prText("See #955 and #956", "confirm-project", t => [t], invoke as never, false, true));
+  document.body.replaceChildren(line);
+  expect(line.querySelector(".pr-pill")).toBeNull();
+  expect(line.textContent).toBe("See #955 and #956");
+  await vi.waitFor(() => expect(line.querySelector(".pr-pill")?.getAttribute("data-href")).toBe("https://github.com/team/app/pull/955"));
+  expect(line.querySelectorAll(".pr-pill")).toHaveLength(1);
+  expect(line.textContent).toMatch(/^See #955 · open and #956$/);
+  expect(invoke).toHaveBeenCalledWith("pull_request", { id: "confirm-project", repo: null, number: 956 });
+});

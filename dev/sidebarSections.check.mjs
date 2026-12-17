@@ -116,7 +116,7 @@ try {
       assert(shown, 'keyboard focus never stops on a row under the heading');
     }
 
-    // Put the selected row across the lower edge of the scrollport, directly above Inbox.
+    // Put the selected row across the lower edge of the scrollport, directly above People.
     await talk.first().click();
     await talk.first().evaluate((row) => {
       const list = row.closest('.side-lists');
@@ -127,12 +127,12 @@ try {
       const { top, bottom } = row.getBoundingClientRect();
       return { top, bottom, clip: list.bottom, width: row.closest('.side').clientWidth };
     });
-    await page.screenshot({ path: `${out}/${tag}-${width}-sidebar-inbox.png`, clip: {
+    await page.screenshot({ path: `${out}/${tag}-${width}-sidebar-people.png`, clip: {
       x: 0, y: Math.floor(boundary.clip) - 90, width: boundary.width, height: 150,
     } });
     assert(boundary.top < boundary.clip && boundary.clip < boundary.bottom, 'the selected row straddles the bottom of the scrollport');
-    const inbox = await page.getByRole('button', { name: /^Inbox\b/ }).boundingBox();
-    assert(boundary.clip < inbox.y, `the scrollport ends at ${boundary.clip} and Inbox starts at ${inbox.y}`);
+    const people = await page.getByRole('button', { name: /^People\b/ }).boundingBox();
+    assert(boundary.clip < people.y, `the scrollport ends at ${boundary.clip} and People starts at ${people.y}`);
     await page.close();
   } catch (e) {
     failures.push(`${width}x${height}: ${e.message}`);

@@ -114,9 +114,26 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
   return pill;
 }
 
-/** Code and existing links are excluded by the caller's Markdown traversal. */
+/** A number that may be a pull request stays text until GitHub confirms one exists there, and
+ *  then becomes its pill. */
+function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke): Text {
+  const text = document.createTextNode(ref.text);
+  const check = async (retries: number) => {
+    const info = await read(project, ref.repo, ref.number, invoke);
+    if (!text.parentNode) return;
+    if (info?.state) text.replaceWith(prPill(ref, project, invoke));
+    // A failed read looks the same as no such pull request; try again while it is shown.
+    else if (retries > 0) setTimeout(() => { if (text.isConnected) void check(retries - 1); }, RETRY_MS);
+  };
+  void check(2);
+  return text;
+}
+
+/** Code and existing links are excluded by the caller's Markdown traversal. `agent`: an agent's
+ *  message, whose bare numbers can be pull requests without saying so. */
+export function prText<T extends Child>(text: string, project: string | null, decorate: (text: string) => T[], invoke: Invoke | undefined, prContext: boolean, agent: true): (T | HTMLElement | Text)[];
 export function prText<T extends Child>(text: string, project: string | null, decorate: (text: string) => T[], invoke?: Invoke, prContext?: boolean): (T | HTMLElement)[];
 export function prText(text: string, project: string | null): (string | HTMLElement)[];
-export function prText(text: string, project: string | null, decorate: (text: string) => Child[] = t => [t], invoke: Invoke = invokeApp, prContext = false): Child[] {
-  return prReferences(text, prContext).flatMap(ref => ref.kind === "pr" ? [prPill(ref, project, invoke)] : decorate(ref.text));
+export function prText(text: string, project: string | null, decorate: (text: string) => Child[] = t => [t], invoke: Invoke = invokeApp, prContext = false, agent = false): Child[] {
+  return prReferences(text, prContext, agent).flatMap(ref => ref.kind === "text" ? decorate(ref.text) : ref.confirm ? [confirmed(ref, project, invoke)] : [prPill(ref, project, invoke)]);
 }

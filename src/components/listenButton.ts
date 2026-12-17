@@ -137,9 +137,12 @@ document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square)
 function draw(button: HTMLElement, s: PlayerState) {
   const key = button.dataset.listen!;
   const on = playing(s, key);
-  button.setAttribute("aria-label", on ? "Stop" : "Listen");
-  button.dataset.tip = on ? "Stop" : "Listen";
-  button.title = on ? "Stop reading aloud" : "Read this reply aloud";
+  // A reading started in Speak with reply audio muted plays silently, and is charged all the same.
+  const muted = on && !!s.muted;
+  const stop = muted ? "Stop (muted)" : "Stop";
+  button.setAttribute("aria-label", on ? stop : "Listen");
+  button.dataset.tip = on ? stop : "Listen";
+  button.title = on ? (muted ? "Stop reading aloud. It's muted and uses credits as usual." : "Stop reading aloud") : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";
