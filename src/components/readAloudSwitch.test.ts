@@ -173,6 +173,25 @@ it("Escape blocks later automatic replies until Speak is selected again", async 
   playback.setSpeakMode(false);
 });
 
+it("keeps Escape blocked when the composer is rebuilt in Speak, until a person picks Speak", async () => {
+  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
+  const mod = await load(), playback = await import("../speech/playback");
+  const before = {}, rebuilt = {};
+  playback.setSpeakMode(true, before);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  // Opening or closing a popover destroys the composer and builds one that restores Speak.
+  playback.setSpeakMode(false, before);
+  playback.setSpeakMode(true, rebuilt);
+  mod.readNewReply("p:second", Date.now() + 2, "p:second#0", () => body("Second reply.")); await flush();
+  expect(spoken()).toHaveLength(1);
+  expect(cmds().filter(c => c === "tts_charge")).toHaveLength(1);
+  playback.speakPicked();
+  mod.readNewReply("p:third", Date.now() + 3, "p:third#0", () => body("Third reply.")); await flush();
+  expect(spoken().map(s => s.text)).toEqual(["First reply.", "Third reply."]);
+  playback.setSpeakMode(false, rebuilt);
+});
+
 it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");
@@ -232,7 +251,7 @@ it("global Stop blocks new replies until Speak is selected again", async () => {
   (await import("../stopSignal")).stopped();
   mod.readNewReply("p:blocked", Date.now() + 1, "blocked", () => body("Blocked.")); await flush();
   expect(spoken()).toHaveLength(0);
-  playback.setSpeakMode(false); playback.setSpeakMode(true);
+  playback.setSpeakMode(false); playback.setSpeakMode(true); playback.speakPicked();
   mod.readNewReply("p:resumed", Date.now() + 2, "resumed", () => body("Resumed.")); await flush();
   expect(spoken().map(x => x.text)).toEqual(["Resumed."]);
 });

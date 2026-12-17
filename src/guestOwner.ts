@@ -11,7 +11,7 @@ import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
-import { ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -124,7 +124,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
           "div",
           {},
           memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
-          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
+          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"} · `,
           m.admitted ? null : button(`Admit ${m.name}`, () => void members(at, "admit", m.id), "link"),
           m.admitted ? null : " · ",
           removing === m.id

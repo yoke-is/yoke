@@ -128,20 +128,50 @@ const STAYS: Partial<Record<PlanHow, string>> = {
   not_running: "not running",
 };
 
+/** How the banner names agents: by a name the person gave one, or else counted by project, since an
+ * agent's kitchen name isn't one people set up or know. `project` is null when only one is involved. */
+export interface AgentNames {
+  given: (p: { project: string; cook: string }) => string | null;
+  project: (id: string) => string | null;
+}
+
+const UNNAMED: AgentNames = { given: () => null, project: () => null };
+
+/** ["Ada", "2 agents in Yoke", "an agent in Site"]: the named ones, then the rest counted per project
+ * (by id, so two projects that share a name keep their own counts). */
+function whoOf(list: readonly { project: string; cook: string }[], names: AgentNames): string[] {
+  const named: string[] = [];
+  const counts = new Map<string, number>();
+  for (const p of list) {
+    const given = names.given(p);
+    if (given) named.push(given);
+    else counts.set(p.project, (counts.get(p.project) ?? 0) + 1);
+  }
+  const rest = [...counts].map(([id, n]) => {
+    const where = names.project(id);
+    return `${n === 1 ? "an agent" : `${n} agents`}${where ? ` in ${where}` : ""}`;
+  });
+  return [...named, ...rest];
+}
+
 /** The banner's lines about the agents on `account`: which switch in place, which a new agent
- * replaces, which wait for the person, and which stay and why. `name` labels an agent. */
-export function planLines(plan: PlannedAgent[], account: string, name: (p: PlannedAgent) => string = (p) => p.cook): string[] {
+ * replaces, which wait for the person, and which stay and why. */
+export function planLines(plan: PlannedAgent[], account: string, names: AgentNames = UNNAMED): string[] {
   const here = plan.filter((p) => p.account === account);
-  const of = (how: PlanHow) => here.filter((p) => p.how === how).map(name).join(", ");
+  const of = (how: PlanHow) => whoOf(here.filter((p) => p.how === how), names);
   const lines: string[] = [];
-  const inPlace = of("in_place");
+  const inPlace = of("in_place").join(", ");
   if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
-  const replaced = of("replaced");
-  if (replaced) lines.push(`A new agent takes over their tickets: ${replaced}.`);
-  const held = of("held");
+  const replaced = of("replaced").join(", ");
+  if (replaced) lines.push(`Replaced by a new agent with the same tickets: ${replaced}.`);
+  const held = of("held").join(", ");
   if (held) lines.push(`Wait for you after a Move back or a failed move: ${held}.`);
-  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role.
-  const stays = here.filter((p) => STAYS[p.how]).map((p) => (p.how === "concierge" ? "the Concierge" : `${name(p)} (${STAYS[p.how]})`)).join(", ");
+  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role. Each
+  // other item carries its own reason, so a name never reads as staying for no reason.
+  const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
+    if (!here.some((p) => p.how === how)) return [];
+    return how === "concierge" ? ["the Concierge"] : of(how).map((who) => `${who} (${STAYS[how]})`);
+  }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
   return lines;
 }
@@ -302,12 +332,30 @@ export interface LastMove {
 /** How long after a move the banner offers Move back. */
 const MOVED_FOR_SEC = 24 * 3600;
 
-/** The line above Move back, for a day after the move; null when there is none to offer. */
-export function movedLine(last: LastMove | null, nowSec: number): string | null {
+/** The line above Move back, for a day after the move; null when there is none to offer. The agent
+ * goes by the name the person gave it, else as an agent in its project. */
+export function movedLine(last: LastMove | null, nowSec: number, names: AgentNames = UNNAMED): string | null {
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const why = last.at_percent ? `reached ${last.at_percent}% of its limit` : "hit its limit";
-  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
-  return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
+  const where = names.project(last.project);
+  const who = names.given(last) ?? `an agent${where ? ` in ${where}` : ""}`;
+  const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
+  return last.renamed ? `${moved} A new agent continues its work there.` : moved;
+}
+
+/** A handover the core logged as needing attention, and the agent it was moving. */
+export interface HandoffFailure { at: number; detail: string; project: string; cook: string }
+
+/** One line per distinct problem, led by who it is about: the core's words name no agent, so two
+ * agents' identical problems would otherwise read as one with no way to tell whom to check. */
+export function handoffLines(failures: readonly HandoffFailure[], names: AgentNames): string[] {
+  const byDetail = new Map<string, HandoffFailure[]>();
+  for (const f of failures) byDetail.set(f.detail, [...(byDetail.get(f.detail) ?? []), f]);
+  return [...byDetail].map(([detail, list]) => {
+    const who = whoOf(list, names).join(", ");
+    // Only Yoke's own "an agent in …" gets a capital; a name the person gave stays as they wrote it.
+    return `${who.startsWith("an agent") ? `A${who.slice(1)}` : who}: ${detail}`;
+  });
 }
 
 const MOVE_FAILED = "Yoke couldn't move the agent";

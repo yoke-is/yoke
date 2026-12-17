@@ -42,6 +42,33 @@ try {
   const own = page.locator(`.msg.me[data-msg="${turn}"]`);
   await own.waitFor();
   assert.equal(await share(own).count(), 1, 'The host toolbar has a registered publisher');
+  const copy = (row) => row.getByRole('button', { name: 'Copy message', exact: true });
+  const replyTo = (row) => row.getByRole('button', { name: 'Reply', exact: true });
+  const more = (row) => row.locator('.msg-menu > summary');
+  const lefts = async (buttons) => {
+    const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
+    assert.ok(boxes.every(Boolean), 'Every action is visible');
+    return boxes;
+  };
+  const ascending = (boxes) => boxes.every((box, i) => i === 0 || box.x > boxes[i - 1].x);
+
+  // Without a publisher, a sent message keeps its earlier toolbar: More, Reply, then Copy on the outer corner.
+  await page.evaluate(async () => {
+    const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
+    registerSecretItemPublisher({ canShare: () => false, open() {} });
+  });
+  await own.hover();
+  assert.equal(await share(own).count(), 0, 'No Secret link without a publisher');
+  const plain = await lefts([more(own), replyTo(own), copy(own)]);
+  assert.ok(ascending(plain), 'More, Reply, Copy without a Secret link');
+  const bubble = await own.locator('.bubble').boundingBox();
+  assert.ok(plain[2].x + plain[2].width > bubble.x + bubble.width, 'Copy sits on the outer corner');
+  await page.screenshot({ path: join(output, 'sent-message-no-publisher.png'), clip: {
+    x: Math.max(0, bubble.x - 120), y: Math.max(0, bubble.y - 24), width: Math.min(width - Math.max(0, bubble.x - 120), bubble.width + 150), height: bubble.height + 40,
+  } });
+  const incoming = page.locator(`.msg[data-msg="${turn}#1"]`);
+  await incoming.hover();
+  assert.ok(ascending(await lefts([copy(incoming), replyTo(incoming), more(incoming)])), 'Copy, Reply, More on an incoming row');
   await page.evaluate(async (project) => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     const { openSecretShare } = await import('/src/components/secretShare.ts');
@@ -84,6 +111,19 @@ try {
     assert.ok(x.every((value, i) => i === 0 || value > x[i - 1]), 'Copy, Reply, Secret link, More');
   }
 
+  // The Secret link's hover tip is the same dark tip as Copy's, and its name is still read out.
+  async function styledTip(row) {
+    await row.hover();
+    await copy(row).hover();
+    const copyTip = await copy(row).evaluate((el) => { const s = getComputedStyle(el, '::after'); return [s.backgroundColor, s.color, s.font]; });
+    await share(row).hover();
+    const tip = await share(row).evaluate((el) => {
+      const s = getComputedStyle(el, '::after');
+      return { content: s.content, look: [s.backgroundColor, s.color, s.font], title: el.getAttribute('title'), name: el.getAttribute('aria-label') };
+    });
+    assert.deepEqual(tip, { content: '"Secret link"', look: copyTip, title: null, name: 'Secret link' }, 'The styled tip, not the browser tooltip');
+  }
+
   async function messageScreenshot(row, filename) {
     await share(row).hover();
     const box = await row.boundingBox();
@@ -96,9 +136,11 @@ try {
   }
 
   await messageActions(own);
+  await styledTip(own);
   await messageScreenshot(own, 'sent-message-secret-link.png');
   const received = page.locator(`.msg[data-msg="${turn}#1"]`);
   await messageActions(received);
+  await styledTip(received);
   await messageScreenshot(received, 'message-secret-link.png');
   await share(received).click();
   await dialog.waitFor();

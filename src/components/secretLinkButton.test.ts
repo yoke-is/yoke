@@ -20,6 +20,9 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(secretLinkButton("another-project", read)).toBeNull();
   const control = secretLinkButton("project", read)!;
   expect(control.getAttribute("aria-label")).toBe("Secret link");
+  expect([control.title, control.dataset.tip]).toEqual(["Secret link", undefined]);
+  const styled = secretLinkButton("project", read, "secret-link-button", "styled")!;
+  expect([styled.getAttribute("aria-label"), styled.title, styled.dataset.tip]).toEqual(["Secret link", "", "Secret link"]);
   expect(document.documentElement.style.getPropertyValue("--secret-link-icon")).toBe(maskUrl(Link));
   expect(read).not.toHaveBeenCalled();
 

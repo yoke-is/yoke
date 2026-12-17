@@ -21,9 +21,9 @@ import { secretLinkButton } from "./secretLinkButton";
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
  *  drawer, such as an assignment, is read here first). */
-export function onBeads(id: string, beads: Bead[]) {
+export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
-  const news = noteBeads(id, beads);
+  const news = noteBeads(id, beads, read);
   if (changed || (news && state.view === "chat")) render();
 }
 
@@ -49,7 +49,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     messageAuthor: (id) => messageAuthor(p.id, id),

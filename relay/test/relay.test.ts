@@ -1240,6 +1240,84 @@ describe("sockets", () => {
     }
   });
 
+  it("classifies a direct message for its admitted recipient's Mac alone", () => {
+    const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
+    const phone = { ...host, role: "remote" } as const;
+    const ada = { deadline: 0, member: "ada", role: "guest", admitted: true } as const;
+    const bo = { ...ada, member: "bo" } as const;
+    const toBo = { v: 1, from: "ada", type: "dm", body: "sealed", to: "bo" } as const;
+    expect(deliverable(toBo, bo)).toBe(true);
+    expect(deliverable(toBo, { ...bo, admitted: false })).toBe(false);
+    for (const other of [host, phone, ada, { ...ada, member: "cy" }]) expect(deliverable(toBo, other)).toBe(false);
+    const toHost = { v: 1, from: "ada", type: "dm", body: "sealed", to: "host" } as const;
+    expect(deliverable(toHost, host)).toBe(true);
+    for (const other of [phone, ada, bo]) expect(deliverable(toHost, other)).toBe(false);
+  });
+
+  it("carries a direct message between two people and keeps it for one who is offline", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { name: "Ada" });
+    const bo = await guest(r, { name: "Bo", access: "viewer" });
+    const cy = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 3);
+    const phone = await remote(r.room, r.hostToken, 3);
+    const ac = await authed(r.room, ada.token);
+    const cc = await authed(r.room, cy.token);
+    expect(ac.hello.dm).toBe(true);
+    expect(host.hello.dm).toBe(true);
+
+    // Bo is offline: the relay keeps it for when they connect.
+    ac.send({ type: "dm", to: bo.member, body: "sealed-1" });
+    await Promise.all([host.quiet(), phone.quiet(), cc.quiet(), ac.quiet()]);
+    const bc = await authed(r.room, bo.token);
+    expect(await bc.next()).toMatchObject({ from: ada.member, type: "dm", body: "sealed-1" });
+
+    // A Viewer may answer, and the host's app can be either end.
+    bc.send({ type: "dm", to: ada.member, body: "sealed-2" });
+    const got = await ac.next();
+    expect(got).toMatchObject({ from: bo.member, type: "dm", body: "sealed-2" });
+    expect(got.to).toBeUndefined();
+    host.send({ type: "dm", to: cy.member, body: "sealed-3" });
+    expect(await cc.next()).toMatchObject({ from: r.host, device: "host", type: "dm", body: "sealed-3" });
+    cc.send({ type: "dm", to: r.host, body: "sealed-4" });
+    expect(await host.next()).toMatchObject({ from: cy.member, type: "dm", body: "sealed-4" });
+    await Promise.all([phone.quiet(), bc.quiet(), ac.quiet()]);
+  });
+
+  it("refuses a direct message with no one to take it, or from someone who can't send one", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { name: "Ada" });
+    const waiting = await guest(r, { name: "Wai", admit: false });
+    const ac = await authed(r.room, ada.token);
+    const wc = await authed(r.room, waiting.token);
+    const phone = await remote(r.room, r.hostToken, 3);
+    for (const to of [undefined, "", ada.member, waiting.member, "user_nobody"]) {
+      ac.send({ type: "dm", ...(to !== undefined && { to }), body: "sealed" });
+      expect(await ac.next()).toMatchObject({ type: "error", error: "bad_dm" });
+    }
+    wc.send({ type: "dm", to: r.host, body: "sealed" });
+    expect(await wc.next()).toMatchObject({ type: "error", error: "not_admitted" });
+    phone.send({ type: "dm", to: ada.member, body: "sealed" });
+    expect(await phone.next()).toMatchObject({ type: "error", error: "host_only" });
+  });
+
+  it("forgets the direct messages to and from someone the host removes", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { name: "Ada" });
+    const bo = await guest(r, { name: "Bo" });
+    const ac = await authed(r.room, ada.token);
+    const host = await authed(r.room, r.hostToken, 3);
+    ac.send({ type: "dm", to: bo.member, body: "to-bo" });
+    host.send({ type: "dm", to: ada.member, body: "to-ada" });
+    expect(await ac.next()).toMatchObject({ body: "to-ada" });
+    await stored(r.room, host.hello.seq + 2);
+    expect((await call(`/api/rooms/${r.room}/members/${bo.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const left = await runInDurableObject(stub(r.room), (_: Room, state) =>
+      state.storage.sql.exec<{ b: string }>("SELECT json_extract(frame, '$.body') AS b FROM frames WHERE json_extract(frame, '$.type') = 'dm'").toArray().map((x) => x.b),
+    );
+    expect(left).toEqual(["to-ada"]);
+  });
+
   it("routes a guest's Library presence only to the host", () => {
     const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
     const remote = { ...host, role: "remote" } as const;
@@ -1370,6 +1448,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     gc.send({ type: "send", body: keyAsk.body });
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    gc.send({ type: "send", body: "still here" });
+    expect((await host.next()).body).toBe("still here");
   });
 
   it("a waiting guest's message that only starts like a key ask counts as a message", async () => {
@@ -1401,6 +1481,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    gc.send(ask);
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
     const again = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: {} })).json()) as Msg;
     expect((await redeem(r.room, again.secret, g.token)).status).toBe(201);
     // Through another invite: the host hears which, for its invite history; nothing else moved.

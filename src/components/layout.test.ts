@@ -234,8 +234,9 @@ describe("sidebar", () => {
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
     expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
+    // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
+    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -344,7 +345,7 @@ describe("toolbar", () => {
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
     const names = [...bar.querySelectorAll(".bar-act")].map((b) => [b.getAttribute("aria-label"), b.querySelector(".bar-word")?.textContent]);
-    expect(names).toContainEqual(["Add agent", "Add agent"]);
+    expect(names).toContainEqual(["Add agents", "Add agents"]);
     expect(names).toContainEqual(["Stop", "Stop"]);
     stop.state = null;
   });
@@ -603,10 +604,10 @@ describe("toolbar", () => {
     expect(dialogOverlay()).toBeNull();
   });
 
-  /** Add agent, with Advanced's chat picker open unless `chats` is false. */
+  /** Add agents, with Advanced's chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
-    withText(bar, "Add agent")!.click();
+    withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
@@ -890,7 +891,7 @@ describe("toolbar", () => {
     expect(["model" in last, "effort" in last]).toEqual([false, false]);
   });
 
-  it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
+  it("starts a Claude account sign-in directly from Add agents without hiring", async () => {
     const { d } = await openAddAgent(false);
     document.body.append(d);
     withText(d, "Claude accountSign in")!.click();
@@ -1268,7 +1269,7 @@ describe("toolbar", () => {
 
   it("keeps a manual chat ID behind a link that says where to find it; Escape or a click outside closes", async () => {
     const { bar, d, dialogOverlay } = await openAddAgent();
-    expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
+    expect(await drawn(withText(bar, "Add agents")!, "BotPlus")).toBe(true);
     expect(dialogOverlay()).toBe(d);
     withText(d, "Enter a chat ID manually")!.click();
     expect(d.querySelector(".manual .code-block code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
@@ -1280,7 +1281,7 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
     esc();
     expect(dialogOverlay()).toBeNull();
-    withText(bar, "Add agent")!.click();
+    withText(bar, "Add agents")!.click();
     const again = dialogOverlay()!;
     again.dispatchEvent(new MouseEvent("click"));
     expect(dialogOverlay()).toBeNull();
@@ -1289,15 +1290,15 @@ describe("toolbar", () => {
   it("offers Invite people only once the room relay answers", async () => {
     app.state.relayUp = false;
     const { toolbar } = await import("./toolbar");
-    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agent") !== undefined]).toEqual([undefined, true]);
+    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agents") !== undefined]).toEqual([undefined, true]);
     app.state.relayUp = true;
     expect(withText(toolbar(), "Invite people")).toBeDefined();
   });
 
-  it("gives a guest neither Invite people nor Add agent (D9)", async () => {
+  it("gives a guest neither Invite people nor Add agents (D9)", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
-    expect([withText(bar, "Invite people"), withText(bar, "Add agent")]).toEqual([undefined, undefined]);
+    expect([withText(bar, "Invite people"), withText(bar, "Add agents")]).toEqual([undefined, undefined]);
   });
 
   it.each([
@@ -1309,15 +1310,15 @@ describe("toolbar", () => {
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
-    for (const label of ["Deploy", "Shipped", "Invite people", "Add agent", "Here", "Away"]) {
+    for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     const add = byLabel(sidebar(), "Add project");
-    expect(!!add).toBe(owner);
-    if (!owner) return;
+    expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
-    expect((byLabel(bar, "Add agent") as HTMLButtonElement).disabled).toBe(true);
+    if (!owner) return;
+    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(true);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
@@ -1325,6 +1326,13 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
+  });
+
+  it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
+    app.state.role = "guest";
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    byLabel((await import("./sidebar")).sidebar(), "Add project").click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });
 

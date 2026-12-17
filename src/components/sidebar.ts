@@ -15,7 +15,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { canAddProject, isGuestIn } from "../role";
+import { isGuestIn } from "../role";
 import { openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 
@@ -68,17 +68,19 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     "nav",
     { class: "side", "aria-label": "Projects" },
     img(logoUrl, "lockup", "Yoke"),
+    // What waits on you comes first, above the projects.
+    inboxRow(navigate),
     h(
       "div",
       { class: "side-head" },
       h("h2", {}, "Projects"),
-      canAddProject() ? withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")) : null,
+      // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
+      withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     // One scroll for both lists, projects first, so agent conversations never take their room.
     h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
-    inboxRow(navigate),
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),

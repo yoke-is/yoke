@@ -92,6 +92,7 @@ import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
+import { beadsRead } from "./beadsReads";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -267,7 +268,7 @@ class Board {
     private readonly room = false,
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
-    private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly onBeads: (beads: Bead[], read: number) => void = () => {},
     private readonly links: ChatLinks = NO_LINKS,
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
@@ -322,6 +323,7 @@ class Board {
     const gen = this.generation;
     try {
       const known = this.listed?.version ?? null;
+      const read = beadsRead();
       const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
       // Unchanged: the list already held, taken as if it had come again.
@@ -344,7 +346,7 @@ class Board {
       if (changed) this.render();
       this.land(beads);
       this.landShared(beads);
-      this.onBeads(beads);
+      this.onBeads(beads, read);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // A guest may have changed who is Accountable since the host's open task was drawn.
@@ -1831,7 +1833,9 @@ class Board {
     if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
+      // A long label is cut short on one line; the tooltip carries all of it.
+      const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
+      const open = h("button", { type: "button", title: label }, label);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
@@ -1853,7 +1857,7 @@ class Board {
         h("h3", {}, "Needs you"),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
-        h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
+        h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
           h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
       );
     }
@@ -2293,7 +2297,7 @@ export function boardView(
   call: Call,
   room = false,
   tell?: Tell,
-  onBeads?: (beads: Bead[]) => void,
+  onBeads?: (beads: Bead[], read: number) => void,
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
