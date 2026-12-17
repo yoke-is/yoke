@@ -110,9 +110,11 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const problemsKey = JSON.stringify(found);
   const problems = found.length && !isClosed(PROBLEMS, problemsKey) ? found : [];
   const compact = pausedClosed && pausedNow?.moveTo ? pausedNow : null;
-  // The note ends with its window, or as soon as the core reports a newer move or a problem with the lead.
+  // The note ends with its window, or as soon as the core reports a newer move of the lead or a
+  // problem with it. Other agents' moves, which Move paused agents makes too, leave it be.
   const note = leadNote;
-  if (note && (nowSec - note.at > LEAD_PENDING_FOR_SEC || (key !== null && key !== note.offered) || failures.some((f) => f.cook === "sous" && (!note.project || f.project === note.project) && f.at >= note.at))) leadNote = null;
+  const lead = (x: { project: string; cook: string }) => x.cook === "sous" && (!note?.project || x.project === note.project);
+  if (note && (nowSec - note.at > LEAD_PENDING_FOR_SEC || (lastMove && lead(lastMove) && key !== note.offered) || failures.some((f) => lead(f) && f.at >= note.sent))) leadNote = null;
   const asked = leadNote?.text ?? null;
   announce(paused?.text ?? announcement(usage), [moved, asked].filter(Boolean).join(" ") || null, problems);
   if (!usage) expanded = false;
@@ -182,7 +184,8 @@ let moving = false;
 let problem: { text: string; move?: string } | null = null;
 // A lead move the swarm took: when its answer came back, the project it was pressed for (empty for
 // Move paused agents) and the move the banner offered then, so a newer one ends the note.
-let leadNote: { text: string; at: number; project: string; offered: string | null } | null = null;
+// `sent` is when the request went, so a problem the core logged before the answer came back counts.
+let leadNote: { text: string; at: number; sent: number; project: string; offered: string | null } | null = null;
 
 /** One press of either button: once at a time, its failure in plain words under the buttons. */
 async function runMove(command: string, args?: Record<string, unknown>, move?: string): Promise<void> {
@@ -193,10 +196,11 @@ async function runMove(command: string, args?: Record<string, unknown>, move?: s
   const back = command === "agent_move_back" ? lastMove : null;
   const offered = lastMove ? moveKey(lastMove) : null;
   leadNote = null;
+  const sent = Math.floor(Date.now() / 1000);
   try {
     const text = leadPendingLine(await (args ? call(command, args) : call(command)), back);
     const project = typeof args?.project === "string" ? args.project : "";
-    if (text) leadNote = { text, at: Date.now() / 1000, project, offered };
+    if (text) leadNote = { text, at: Date.now() / 1000, sent, project, offered };
   } catch (e) {
     problem = { text: moveProblem(e), move };
   } finally {
