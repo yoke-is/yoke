@@ -4,6 +4,8 @@
 //! recipient's app answers with a sealed receipt, so the sender can say "Delivered" rather than
 //! guess. Each Mac keeps its own copy in plain files, `dm/<project>/<other member>.jsonl`, apart
 //! from the project's thread: no agent, Memory, preamble or Away copy ever reads them.
+//! Deleting a conversation moves this Mac's copy into `deleted/` for [`KEEP_DELETED_MS`] so Undo
+//! can bring it back, and notes each delete and Undo in `deleted/changes.jsonl`.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -23,6 +25,12 @@ pub const NO_RELAY: &str =
     "This project's server can't carry direct messages yet; try again after it's updated";
 pub const NOT_IN: &str = "Wait for the host to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
+pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
+pub const NOTHING_TO_UNDO: &str =
+    "That conversation was deleted more than a day ago, so it can't be brought back";
+
+/// How long a deleted conversation can still be brought back.
+pub const KEEP_DELETED_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What a sealed `dm` frame carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -324,11 +332,7 @@ impl Store {
             return Ok(());
         }
         *mark = at;
-        std::fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join("read.json");
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&marks).map_err(io::Error::other)?)?;
-        std::fs::rename(tmp, path)
+        self.write_marks(&marks)
     }
 
     /// Every conversation in the project, newest first.
@@ -364,6 +368,173 @@ impl Store {
         }
         out.sort_by_key(|c| std::cmp::Reverse(c.last.message.when()));
         Ok(out)
+    }
+}
+
+/// One line of `deleted/changes.jsonl`: a delete or its Undo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Change {
+    at: u64,
+    /// `delete` or `undo`.
+    what: String,
+    with: String,
+    /// For a delete: the read mark it took away, which Undo puts back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read: Option<u64>,
+    /// For an Undo: the `at` of the delete it undid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undid: Option<u64>,
+}
+
+impl Store {
+    fn deleted_dir(&self) -> PathBuf {
+        self.dir.join("deleted")
+    }
+
+    fn kept(&self, other: &str, at: u64) -> PathBuf {
+        self.deleted_dir().join(format!("{other}.{at}.jsonl"))
+    }
+
+    fn changes(&self) -> Vec<Change> {
+        std::fs::read_to_string(self.deleted_dir().join("changes.jsonl"))
+            .map(|s| {
+                s.lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn note(&self, c: &Change) -> io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.deleted_dir().join("changes.jsonl"))?;
+        let mut text = serde_json::to_string(c).map_err(io::Error::other)?;
+        text.push('\n');
+        f.write_all(text.as_bytes())
+    }
+
+    fn write_marks(&self, marks: &std::collections::BTreeMap<String, u64>) -> io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.dir.join("read.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(marks).map_err(io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    /// Deletes kept copies older than [`KEEP_DELETED_MS`] at `now`.
+    fn prune(&self, now: u64) {
+        let Ok(entries) = std::fs::read_dir(self.deleted_dir()) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some(at) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(".jsonl"))
+                .and_then(|n| n.rsplit_once('.'))
+                .and_then(|(_, at)| at.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if now.saturating_sub(at) >= KEEP_DELETED_MS {
+                if let Err(e) = std::fs::remove_file(e.path()) {
+                    eprintln!("yoke: couldn't delete an old direct-message copy: {e}");
+                }
+            }
+        }
+    }
+
+    /// Deletes this Mac's copy of the conversation with `other` and its read mark, keeping both
+    /// a day for [`Store::unforget`]. The other person's copy is on their Mac and stays. False
+    /// when there was no conversation to delete.
+    pub fn forget(&self, other: &str, now: u64) -> io::Result<bool> {
+        let file = self.file(other)?;
+        self.prune(now);
+        if !file.exists() {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(self.deleted_dir())?;
+        let kept = self.kept(other, now);
+        std::fs::rename(&file, &kept)?;
+        let mut marks = self.read_marks();
+        let read = marks.remove(other);
+        let change = Change {
+            at: now,
+            what: "delete".into(),
+            with: other.into(),
+            read,
+            undid: None,
+        };
+        if let Err(e) = self.note(&change) {
+            // Unlogged, it isn't done: put the copy back.
+            std::fs::rename(&kept, &file)?;
+            return Err(e);
+        }
+        if read.is_some() {
+            self.write_marks(&marks)?;
+        }
+        Ok(true)
+    }
+
+    /// Brings back the latest copy of the conversation with `other` deleted within the day at
+    /// `now`, beside anything that arrived since, with its read mark. False when there is none.
+    pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
+        let file = self.file(other)?;
+        let changes = self.changes();
+        let Some(del) = changes.iter().rev().find(|c| {
+            c.what == "delete"
+                && c.with == other
+                && now.saturating_sub(c.at) < KEEP_DELETED_MS
+                && !changes
+                    .iter()
+                    .any(|u| u.undid == Some(c.at) && u.with == other)
+        }) else {
+            return Ok(false);
+        };
+        let kept = self.kept(other, del.at);
+        let old = match std::fs::read_to_string(&kept) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let mut lines: Vec<Line> = old
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        for l in self.lines(other)? {
+            let dup = lines.iter().any(|x| match (x, &l) {
+                (Line::Message(a), Line::Message(b)) => a.id == b.id,
+                (a, b) => a == b,
+            });
+            if !dup {
+                lines.push(l);
+            }
+        }
+        let mut text = String::new();
+        for l in &lines {
+            text.push_str(&serde_json::to_string(l).map_err(io::Error::other)?);
+            text.push('\n');
+        }
+        let tmp = file.with_extension("jsonl.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &file)?;
+        if let Some(read) = del.read {
+            let mut marks = self.read_marks();
+            let mark = marks.entry(other.to_string()).or_default();
+            *mark = (*mark).max(read);
+            self.write_marks(&marks)?;
+        }
+        self.note(&Change {
+            at: now,
+            what: "undo".into(),
+            with: other.into(),
+            read: None,
+            undid: Some(del.at),
+        })?;
+        std::fs::remove_file(&kept)?;
+        Ok(true)
     }
 }
 
@@ -498,5 +669,69 @@ mod tests {
             "a mark never goes back"
         );
         assert!(bo.mark_read("../x", 5).is_err());
+    }
+
+    #[test]
+    fn deleting_a_conversation_removes_only_this_macs_copy_until_undo() {
+        let d = tmp();
+        let (ada, bo) = (
+            Store::new(&d.path().join("a"), "p1"),
+            Store::new(&d.path().join("b"), "p1"),
+        );
+        let m = compose("ada", "bo", "hello", 10).unwrap();
+        ada.keep("ada", &m, 10).unwrap();
+        bo.keep("bo", &m, 11).unwrap();
+        bo.mark_read("ada", 11).unwrap();
+        assert!(bo.forget("ada", 100).unwrap());
+        assert!(bo.conversations("bo").unwrap().is_empty());
+        assert!(bo.conversation("bo", "ada").unwrap().is_empty());
+        assert_eq!(
+            ada.conversation("ada", "bo").unwrap().len(),
+            1,
+            "the other copy stays"
+        );
+        assert!(!bo.forget("ada", 101).unwrap(), "nothing left to delete");
+        let log = std::fs::read_to_string(bo.dir.join("deleted/changes.jsonl")).unwrap();
+        assert!(log.contains(r#""what":"delete","with":"ada""#), "{log}");
+
+        // Something that arrives after the delete starts a new copy, and Undo keeps both.
+        let later = compose("ada", "bo", "again", 200).unwrap();
+        bo.keep("bo", &later, 200).unwrap();
+        assert!(bo.unforget("ada", 300).unwrap());
+        let back = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(
+            back.iter()
+                .map(|s| s.message.text.as_str())
+                .collect::<Vec<_>>(),
+            ["hello", "again"]
+        );
+        assert_eq!(
+            bo.conversations("bo").unwrap()[0].unread,
+            1,
+            "its read mark came back"
+        );
+        assert!(!bo.unforget("ada", 301).unwrap(), "undone once");
+        assert!(
+            std::fs::read_to_string(bo.dir.join("deleted/changes.jsonl"))
+                .unwrap()
+                .contains(r#""what":"undo""#)
+        );
+    }
+
+    #[test]
+    fn a_deleted_conversation_is_gone_after_a_day() {
+        let d = tmp();
+        let bo = Store::new(d.path(), "p1");
+        bo.keep("bo", &compose("ada", "bo", "hello", 10).unwrap(), 10)
+            .unwrap();
+        bo.keep("bo", &compose("cy", "bo", "hi", 10).unwrap(), 10)
+            .unwrap();
+        assert!(bo.forget("ada", 100).unwrap());
+        assert!(!bo.unforget("ada", 100 + KEEP_DELETED_MS).unwrap());
+        // The next delete clears what is past its day.
+        assert!(bo.forget("cy", 100 + KEEP_DELETED_MS).unwrap());
+        assert!(!bo.kept("ada", 100).exists());
+        assert!(bo.kept("cy", 100 + KEEP_DELETED_MS).exists());
+        assert!(bo.forget("../x", 5).is_err());
     }
 }

@@ -385,6 +385,8 @@ const GUEST_SAFE: &[&str] = &[
     "dm_read",
     "dm_send",
     "dm_resend",
+    "dm_forget",
+    "dm_unforget",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
@@ -4892,6 +4894,35 @@ async fn dm_resend(
     .await
 }
 
+/// Delete this Mac's copy of the conversation with `with` in project `id`; the other person's
+/// copy stays on their Mac. It is kept a day for `dm_unforget`.
+#[tauri::command]
+async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        let (store, _) = dm_store(g, r, &id)?;
+        match store.forget(&with, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(dm::NOTHING_TO_DELETE.into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Undo: bring back the conversation with `with` deleted from this Mac within the day.
+#[tauri::command]
+async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        let (store, _) = dm_store(g, r, &id)?;
+        match store.unforget(&with, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(dm::NOTHING_TO_UNDO.into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| Ok(r.view(&id))).await
@@ -6352,6 +6383,8 @@ pub fn run() {
             dm_read,
             dm_send,
             dm_resend,
+            dm_forget,
+            dm_unforget,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
