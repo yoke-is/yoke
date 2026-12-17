@@ -348,8 +348,12 @@ pub(crate) fn reviewer_ready(agent: &AgentState) -> bool {
 /// An orphaned reply has no known author to exclude. Reviewers only answer review tickets, so
 /// any idle one may check it. The Concierge takes the check when no reviewer is free, because
 /// the reply stays hidden until a verdict arrives.
-fn idle_reviewer(bridge: &KitchenBridge, project: &Project) -> Option<String> {
-    available_reviewer(bridge, project, |_| false)
+fn idle_reviewer(
+    bridge: &KitchenBridge,
+    project: &Project,
+    failing: Option<&str>,
+) -> Option<String> {
+    available_reviewer(bridge, project, |name| Some(name) == failing)
         .unwrap_or_else(|error| {
             crate::report::record(&format!(
                 "Reply review: couldn't list reviewers, so the Concierge gets this check: {error}"
@@ -593,7 +597,7 @@ pub(crate) fn allows(
     }
     try_dispatch(bridge, project, || {
         let now = crate::chat::now_ms();
-        let (id, retry, sent_to) = match store::read_json::<Review>(&path)? {
+        let (id, retry, previous, pinned) = match store::read_json::<Review>(&path)? {
             Some(review) if review.submitting => {
                 if now.saturating_sub(review.at) < UNCONFIRMED_RETRY_MS {
                     return Err(held());
@@ -606,8 +610,10 @@ pub(crate) fn allows(
                 if !retry.reported {
                     retry.reported = report_held_reply(bridge, project, source, &hash);
                 }
-                // Reuse the ID so a late verdict for the original send is still usable.
-                (review.id, Some(retry), Some(review.reviewer))
+                // Reuse the ID so a late verdict for the original send is still usable. If this
+                // resend fails, it keeps the original failed_since, so the next retry may go to
+                // another agent: the first ticket is five notice windows old by then.
+                (review.id, Some(retry), review.reviewer, true)
             }
             Some(mut review) => {
                 let Some(mut retry) = review.retry else {
@@ -626,20 +632,20 @@ pub(crate) fn allows(
                 }
                 // An unreachable host may have queued the ticket before the connection dropped,
                 // so the same agent is tried first. Once the held-reply notice is due, another
-                // agent may take it: a late verdict still counts, since the review ID is reused.
-                let sent_to =
-                    (now.saturating_sub(retry.failed_since) < WAIT_MS).then_some(review.reviewer);
-                (review.id, Some(retry), sent_to)
+                // agent takes it: a late verdict still counts, since the review ID is reused.
+                let pinned = now.saturating_sub(retry.failed_since) < WAIT_MS;
+                (review.id, Some(retry), review.reviewer, pinned)
             }
-            None => (store::new_id(), None, None),
+            None => (store::new_id(), None, None, false),
         };
         if !enabled(bridge) {
             return Ok(true);
         }
-        let reviewer = match sent_to {
-            Some(Some(name)) if still_listed(bridge, project, &name) => Some(name),
-            Some(None) => None,
-            _ => idle_reviewer(bridge, project),
+        let reviewer = match previous {
+            Some(name) if pinned && still_listed(bridge, project, &name) => Some(name),
+            None if pinned => None,
+            Some(name) if !pinned => idle_reviewer(bridge, project, Some(&name)),
+            _ => idle_reviewer(bridge, project, None),
         };
         let mut review = Review {
             id,
@@ -1451,10 +1457,14 @@ mod failure_tests {
         const TEXT: &str = "Return text only.";
         // How long ago a failed send failed; none for an unconfirmed send.
         let (recent, stale) = (Some(0), Some(WAIT_MS));
+        // "free" reads idle, so a stale failure there must go elsewhere: no other reviewer is
+        // idle, so the Concierge takes it.
         for (first, failed, resent, delivery) in [
             (Some("busy"), None, "busy", FILE),
             (Some("busy"), recent, "busy", FILE),
             (Some("busy"), stale, "free", FILE),
+            (Some("free"), stale, "sous", TEXT),
+            (None, stale, "free", FILE),
             (None, None, "sous", TEXT),
             (None, recent, "sous", TEXT),
             (Some("gone"), None, "free", FILE),
