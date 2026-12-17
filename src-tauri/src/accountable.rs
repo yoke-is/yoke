@@ -516,6 +516,29 @@ pub fn project_accountable(
     }
 }
 
+/// What the host's window shows of `project`'s own Accountable person: who it is now, whom the
+/// host may name instead, and the change count to send back with a change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectView {
+    pub now: ProjectAccountable,
+    pub choices: Vec<Entry>,
+    pub version: usize,
+}
+
+pub fn project_view(
+    dir: &Path,
+    project: &str,
+    host: &str,
+    members: &[Member],
+) -> Result<ProjectView> {
+    let choices = choices(host, members);
+    Ok(ProjectView {
+        now: project_accountable(&saved(dir, project)?, host, &choices),
+        choices,
+        version: project_version(dir, project)?,
+    })
+}
+
 /// How many changes `project`'s own Accountable person has had: a window sends back the count
 /// it read, so a change from a stale view, or an Undo after a newer change, changes nothing.
 pub fn project_version(dir: &Path, project: &str) -> Result<usize> {
@@ -544,7 +567,6 @@ pub fn set_project(
     let by_ok = match (by_id.filter(|i| !i.is_empty()), now.id.as_deref()) {
         (None, _) if same(host, by) => true,
         (Some(by_id), Some(id)) => now.chosen && by_id == id,
-        (None, None) => now.chosen && same(&now.name, by),
         _ => false,
     };
     if !by_ok {
@@ -1159,6 +1181,35 @@ mod tests {
         .unwrap();
         assert!(!now().chosen);
         assert_eq!(project_version(dir, "P").unwrap(), 2);
+    }
+
+    #[test]
+    fn the_hosts_window_reads_a_project_pick_back_after_the_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let members = [member("Ana", RoomRole::Owner, true)];
+        let view = || project_view(dir, "P", "DROdio", &members).unwrap();
+        assert_eq!(
+            (view().now.name, view().now.chosen, view().version),
+            ("DROdio".into(), false, 0)
+        );
+        let choices = choices("DROdio", &members);
+        set_project(
+            dir,
+            "P",
+            "Ana",
+            Some("ana"),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            0,
+        )
+        .unwrap();
+        let after = view();
+        assert_eq!(after.now.id.as_deref(), Some("ana"));
+        assert!(after.now.chosen);
+        assert_eq!(after.version, 1);
     }
 
     #[test]

@@ -2946,14 +2946,8 @@ fn project_accountable_view(
 ) -> bridge::Result<serde_json::Value> {
     let host = b.host_author().name;
     let members = rooms.view(id).map(|v| v.members).unwrap_or_default();
-    let choices = accountable::choices(&host, &members);
-    let now =
-        accountable::project_accountable(&accountable::list(b.store().dir(), id)?, &host, &choices);
-    Ok(serde_json::json!({
-        "now": now,
-        "choices": choices,
-        "version": accountable::project_version(b.store().dir(), id)?,
-    }))
+    let view = accountable::project_view(b.store().dir(), id, &host, &members)?;
+    serde_json::to_value(view).map_err(|e| bridge::BridgeError::Failed(e.to_string()))
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for all of
