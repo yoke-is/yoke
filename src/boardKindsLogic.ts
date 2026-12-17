@@ -22,7 +22,8 @@ export function toggleBoardKind(kinds: BoardKinds, kind: BoardKind): BoardKinds 
   return next.epics || next.tasks ? next : kinds;
 }
 
-/** One waiting on its person shows whatever is ticked: a choice of view never hides what they must do. */
+/** One waiting on its person shows whatever is ticked: a choice of view never hides what they must do.
+ *  An epic red only through a task isn't kept: that task's own card is, and it is what they act on. */
 export function keptByKind(b: Bead, kinds: BoardKinds): boolean {
   return needsYou(b) || (isEpic(b) ? kinds.epics : kinds.tasks);
 }

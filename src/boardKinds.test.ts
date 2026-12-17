@@ -78,11 +78,16 @@ describe("the Board's Epics and Tasks checkboxes", () => {
   it("never hide a task or epic waiting on its person", async () => {
     const asks = { ...beads[0], id: "t-2", title: "Approve the copy", labels: ["needs-you"] };
     const askingEpic = { ...beads[0], id: "e-2", title: "Pricing", issue_type: "epic", labels: ["needs-you"] };
-    const el = boardView(room, vi.fn(async () => [epic, kid, loose, asks, askingEpic]) as never, true);
+    // Done, it no longer waits on anyone, so it hides with its kind.
+    const answered = { ...beads[0], id: "t-3", title: "Approved", status: "closed", labels: ["needs-you"] };
+    const el = boardView(room, vi.fn(async () => [epic, kid, loose, asks, askingEpic, answered]) as never, true);
     document.body.append(el);
-    await vi.waitFor(() => expect(el.querySelectorAll(".lane .card")).toHaveLength(5));
+    await vi.waitFor(() => expect(el.querySelectorAll(".lane .card")).toHaveLength(6));
     flip(el, "tasks");
     expect(el.querySelector('.lane [data-bead-id="t-2"]')).not.toBeNull();
+    expect(el.querySelector('.lane [data-bead-id="t-3"]')).toBeNull();
+    // The kept one isn't counted among the hidden.
+    expect(lane(el).textContent).toContain("2 tasks hidden");
     flip(el, "tasks");
     flip(el, "epics");
     expect(el.querySelector('.lane [data-bead-id="e-2"]')).not.toBeNull();
