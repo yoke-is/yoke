@@ -217,6 +217,7 @@ mod tests {
             admitted,
             role,
             returning: false,
+            asked_again: false,
         }
     }
 
