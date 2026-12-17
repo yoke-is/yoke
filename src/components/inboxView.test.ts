@@ -207,3 +207,11 @@ it("an agent's message waiting on you carries its review pill, and one without a
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
 });
+
+it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
+  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
+    .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
+});
