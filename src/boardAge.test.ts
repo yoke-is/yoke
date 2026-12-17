@@ -165,6 +165,23 @@ describe("reading comment times", () => {
     expect(el.querySelector(".board-stale")?.textContent).not.toContain("Reading");
   });
 
+  it("says when the read failed, and the next poll's answer ends the wait", async () => {
+    let fail = true;
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [task("t-1", { updated_at: ago(HOUR) })];
+      if (cmd === "bead_activity") return fail ? Promise.reject(new Error("bd failed")) : {};
+      return null;
+    });
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".board-stale-reading")?.textContent).toBe("Couldn't read last updates. Trying again…"));
+    expect(age(el, "t-1")).toBeNull();
+    fail = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
+    await readDone(el);
+  });
+
   it("an answer with no comments ends the reading too", async () => {
     const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
     await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
