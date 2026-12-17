@@ -26,6 +26,7 @@ try {
 
   await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
   await page.locator('nav.side.collapsed').waitFor();
+  assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .side-toggle')), 'focus stays on the fold button');
   const rail = await page.evaluate(() => parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side-w'), 10));
   assert.equal(await width(), rail, 'folded to the rail');
   assert.ok(rail < 80, `the rail is narrow (${rail}px)`);
@@ -43,9 +44,11 @@ try {
   const menu = page.locator('.account-menu');
   await menu.waitFor();
   const box = await menu.boundingBox();
-  assert.ok(box.x >= 0 && box.x + box.width <= 1280 && box.y >= 0, 'the account menu is on screen');
+  const view = page.viewportSize();
+  assert.ok(box.x >= 0 && box.x + box.width <= view.width && box.y >= 0, 'the account menu is on screen');
   await page.screenshot({ path: join(output, `sidebar-collapsed-account${tag}.png`) });
   await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
 
   await page.reload();
   await ready();
