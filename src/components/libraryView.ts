@@ -148,7 +148,8 @@ function watch(p: Project) {
   unwatch();
   const w = { project: p.id, timer: 0, reading: false };
   w.timer = window.setInterval(() => {
-    if (w.reading || document.hidden || !connectionsRunning() || !Array.isArray(shelf(p.id).items)) return;
+    // A first read that failed is tried again too; only one still loading is left alone.
+    if (w.reading || document.hidden || !connectionsRunning() || shelf(p.id).items === "loading") return;
     w.reading = true;
     void load(p, true).finally(() => (w.reading = false));
   }, REFRESH_MS);
