@@ -452,29 +452,35 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
   expect(link("Open in app")).toBeDefined();
 });
 
-/** A Clerk session token as the page sees it: only its expiry is read, `seconds` from now. */
-function sessionToken(name: string, seconds: number) {
+/** A Clerk session token as the page sees it: only its account and expiry, `seconds` from now, are read. */
+function sessionToken(seconds: number, sub = "user_1") {
   const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return [part({ alg: "RS256" }), part({ sub: name, exp: Math.floor(Date.now() / 1000) + seconds }), "signature"].join(".");
+  return [part({ alg: "RS256" }), part({ sub, exp: Math.floor(Date.now() / 1000) + seconds, n: Math.random() }), "signature"].join(".");
 }
 
-it("a reply written after the sign-in's token ran out posts with a fresh one from the sign-in tab, with no second sign-in", async () => {
+/** Sign in as a member through a sign-in tab left open, whose session token has already run out. The
+ *  tab answers each ask for a fresh one with `answer` (nothing when it returns undefined). */
+async function memberWithSignInTab(answer: () => string | null | undefined) {
   answers = [membersOnly, member];
   await open();
   await vi.waitFor(() => expect(link("Sign in to Yoke")).toBeDefined());
   const id = /^\/s\/auth\/([0-9a-f]{32})$/.exec(link("Sign in to Yoke")!.getAttribute("href")!)![1];
-  // The sign-in tab, left open: it hands over its session, then a fresh token for each ask.
   const tab = new BroadcastChannel("yoke-item-share:" + id);
   const asks: string[] = [];
-  const renewed = sessionToken("renewed", 60);
   tab.addEventListener("message", (event) => {
     if (typeof event.data?.ask !== "string") return;
     asks.push(event.data.ask);
-    tab.postMessage({ ask: event.data.ask, fresh: renewed });
+    const fresh = answer();
+    if (fresh !== undefined) tab.postMessage({ ask: event.data.ask, fresh });
   });
-  const expired = sessionToken("first", -120);
-  tab.postMessage({ token: expired });
+  tab.postMessage({ token: sessionToken(-120) });
   await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+  return { tab, asks };
+}
+
+it("a reply written after the sign-in's token ran out posts with a fresh one from the sign-in tab, with no second sign-in", async () => {
+  const renewed = sessionToken(60);
+  const { tab, asks } = await memberWithSignInTab(() => renewed);
   replyBox().value = "Written minutes later";
   answers = [(token) => (token === renewed ? accepted() : membersOnly())];
   postButton().click();
@@ -491,6 +497,53 @@ it("a reply written after the sign-in's token ran out posts with a fresh one fro
   tab.close();
 });
 
+it("a token for another account signed in since in the sign-in tab doesn't post: it asks for a sign-in here", async () => {
+  const { tab, asks } = await memberWithSignInTab(() => sessionToken(60, "user_2"));
+  replyBox().value = "Mine";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined());
+  expect(asks).toHaveLength(1);
+  expect(claimsOf(fetched.at(-1)!).sub).toBe("user_1");
+  expect(sent()).toEqual([]);
+  tab.close();
+});
+
+function claimsOf(token: string) {
+  return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+}
+
+it("when the sign-in tab has no token to give, or has closed, Post asks for a sign-in again at once", async () => {
+  const { tab, asks } = await memberWithSignInTab(() => null);
+  replyBox().value = "No session there";
+  answers = [membersOnly];
+  postButton().click();
+  // Well under the 5 s the page waits for a tab that doesn't answer.
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined(), { timeout: 1000 });
+  expect(asks).toHaveLength(1);
+  tab.postMessage({ gone: true });
+  await new Promise((r) => setTimeout(r, 20));
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(requests.filter((r) => r.method === "POST")).toHaveLength(2), { timeout: 1000 });
+  // Closed: not asked again.
+  expect(asks).toHaveLength(1);
+  tab.close();
+});
+
+it("a sign-in tab that closes while asked for a token doesn't keep the reply waiting", async () => {
+  let tab: BroadcastChannel | undefined;
+  ({ tab } = await memberWithSignInTab(() => {
+    tab!.postMessage({ gone: true });
+    return undefined;
+  }));
+  replyBox().value = "Closing";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined(), { timeout: 1000 });
+  tab.close();
+});
+
 it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh token from its Clerk session", async () => {
   const { sharedItemSignIn } = await vi.importActual<typeof import("../relay/src/sharedItemPage")>("../relay/src/sharedItemPage");
   const page = await sharedItemSignIn(
@@ -499,8 +552,9 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
   ).text();
   document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(page)![1];
   const script = [...page.matchAll(/<script type="module"[^>]*>([\s\S]*?)<\/script>/g)].at(-1)![1];
-  const tokens = ["first", "second", "third"];
-  vi.stubGlobal("Clerk", { load: async () => {}, session: { getToken: vi.fn(async () => tokens.shift()) } });
+  const tokens = ["first", "second", "third", null];
+  const getToken = vi.fn(async (_options?: unknown) => tokens.shift());
+  vi.stubGlobal("Clerk", { load: async () => {}, session: { getToken } });
   const item = new BroadcastChannel("yoke-item-share:" + SHARE);
   const heard: unknown[] = [];
   item.addEventListener("message", (event) => heard.push(event.data));
@@ -517,8 +571,17 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "one", fresh: "second" }));
   item.postMessage({ ask: "two" });
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "two", fresh: "third" }));
-  // Closing it tells the item tab, which stops asking.
-  window.dispatchEvent(new Event("pagehide"));
+  // Each answer is a newly minted token, not one Clerk kept that may be about to run out.
+  expect(getToken.mock.calls.slice(1)).toEqual([[{ skipCache: true }], [{ skipCache: true }]]);
+  // With no session to give, it says so instead of leaving the item tab waiting.
+  item.postMessage({ ask: "three" });
+  await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "three", fresh: null }));
+  // Kept in the back/forward cache it may come back, so it doesn't say it closed; closing does.
+  const hidden = (persisted: boolean) => Object.assign(new Event("pagehide"), { persisted });
+  window.dispatchEvent(hidden(true));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(heard.at(-1)).toEqual({ ask: "three", fresh: null });
+  window.dispatchEvent(hidden(false));
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ gone: true }));
   item.close();
 });

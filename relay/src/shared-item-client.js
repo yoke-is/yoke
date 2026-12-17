@@ -259,15 +259,20 @@ function signInHref(key) {
   return '/s/auth/' + signIn.id;
 }
 
+/** A session token's claims, read without checking them (the relay does), or null. */
+function claims(token) {
+  try {
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    return null;
+  }
+}
+
 /** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
  *  is taken as it is: the relay's answer says whether it still holds. */
 function lastsAnother(token, seconds) {
-  try {
-    const { exp } = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
-  } catch {
-    return true;
-  }
+  const exp = claims(token)?.exp;
+  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
 }
 
 /** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
@@ -283,7 +288,7 @@ function freshSession(wait = 5000) {
     };
     const heard = event => {
       if (event.data?.gone === true) finish(null);
-      else if (event.data?.ask === ask && typeof event.data.fresh === 'string' && event.data.fresh) finish(event.data.fresh);
+      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
     };
     const timer = setTimeout(() => finish(null), wait);
     channel.addEventListener('message', heard);
@@ -353,7 +358,11 @@ async function post(key) {
   button.disabled = true;
   replyNote('Sending…');
   try {
-    if (!lastsAnother(session, 30)) session = (await freshSession()) ?? session;
+    if (!lastsAnother(session, 30)) {
+      // Only the account that signed in here posts: another one signed in since in that tab doesn't.
+      const fresh = await freshSession();
+      if (fresh && claims(fresh)?.sub === claims(session)?.sub) session = fresh;
+    }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     const response = await fetch(main.dataset.item + '/reply', {

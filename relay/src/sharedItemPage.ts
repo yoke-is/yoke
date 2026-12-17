@@ -135,20 +135,21 @@ window.addEventListener('load', async () => {
       // asks, so a reply written minutes later still posts. Clerk renews the session here.
       const ask = event.data?.ask;
       if (answered && typeof ask === 'string' && ask.length <= 64) {
+        let fresh = null;
         try {
-          const fresh = await window.Clerk.session?.getToken();
-          if (fresh) channel.postMessage({ ask, fresh });
+          fresh = (await window.Clerk.session?.getToken({ skipCache: true })) || null;
         } catch {}
+        channel.postMessage({ ask, fresh });
         return;
       }
       const done = event.data?.done;
       if (!done || typeof done !== 'object' || answered) return;
       answered = true;
       clearTimeout(late);
-      window.addEventListener('pagehide', () => {
-        channel.postMessage({ gone: true });
-        channel.close();
-      }, { once: true });
+      // A page kept in the back/forward cache may come back and answer again, so only a real close says so.
+      window.addEventListener('pagehide', (hidden) => {
+        if (!hidden.persisted) channel.postMessage({ gone: true });
+      });
       document.querySelector('h1').textContent = 'Signed in';
       const nav = document.querySelector('nav');
       for (const link of destinations(done, webApp)) {
