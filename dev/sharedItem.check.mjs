@@ -73,9 +73,26 @@ async function signIn(page, label = "Sign in to Yoke") {
   try {
     await auth.waitForURL("**/token", { timeout: 8000 });
     assert.equal(new URL(auth.url()).origin, base.origin, "the sign-in handoff stays on the relay");
-    await auth.getByText("Signed in. Return to the shared item tab.", { exact: true }).waitFor({ timeout: 8000 });
+    // The item tab answers, so the tab the reader is looking at shows the next step, not a dead end.
+    await auth.getByRole("heading", { name: "Signed in", exact: true }).waitFor({ timeout: 8000 });
   } catch (error) {
     throw new Error(`The local sign-in tab did not hand back a session (${auth.url()}): ` + await auth.locator("body").innerText(), { cause: error });
+  }
+  return auth;
+}
+
+/** The sign-in tab offers what the item tab offers: the same links for a member, its note otherwise. */
+async function assertHandBack(auth, page) {
+  const links = await page.locator("nav a:not([data-sign-in])").evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute("href")]));
+  if (links.length) {
+    await auth.getByRole("link", { name: "Open in app" }).waitFor();
+    const shown = await auth.locator("nav a").evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute("href")]));
+    assert.deepEqual(shown, links, "the sign-in tab offers the item tab's destinations");
+  } else {
+    const note = await page.locator('[role="status"]').innerText();
+    assert.ok(note, "the item tab says why it offers nothing");
+    await auth.getByText(note, { exact: true }).waitFor();
+    assert.equal(await auth.locator("nav a").count(), 0);
   }
 }
 
@@ -175,17 +192,21 @@ try {
   await memberPage.goto(privateShare.url.href);
   await memberPage.getByText("Sign in to Yoke", { exact: true }).waitFor();
   assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
-  await signIn(memberPage);
+  const memberAuth = await signIn(memberPage);
   await memberPage.getByText(privateItem.text).waitFor();
   await assertDestination(memberPage, room, privateItem);
+  await assertHandBack(memberAuth, memberPage);
   await memberPage.screenshot({ path: join(directory, "members.png") });
+  await memberAuth.screenshot({ path: join(directory, "members-sign-in-tab.png") });
 
   // With a browser app, a reader who isn't signed in reaches it by signing in from Open in browser.
   if (await anonymous.locator("main").getAttribute("data-web-app")) {
     const publicMember = await (await browserAs(browser, browserGuest)).newPage();
     await publicMember.goto(publicShare.url.href);
-    await signIn(publicMember, "Open in browser");
+    const publicAuth = await signIn(publicMember, "Open in browser");
     await assertDestination(publicMember, room, updated);
+    await assertHandBack(publicAuth, publicMember);
+    await publicAuth.screenshot({ path: join(directory, "open-in-browser-sign-in-tab.png") });
     assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
     assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
   }
@@ -204,10 +225,12 @@ try {
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
   await outsider.goto(privateShare.url.href);
-  await signIn(outsider);
+  const outsiderAuth = await signIn(outsider);
   await outsider.getByText(
     "Ask the person who sent the link to admit you to the project.", { exact: true },
   ).waitFor({ timeout: 5000 });
+  await assertHandBack(outsiderAuth, outsider);
+  await outsiderAuth.screenshot({ path: join(directory, "not-member-sign-in-tab.png") });
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
   await outsider.screenshot({ path: join(directory, "not-member.png") });
   await outsider.goto(publicShare.url.href);

@@ -132,7 +132,7 @@ const handler = {
     const sharedItem = pathname.match(/^\/s\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
     if (sharedItem && request.method === "GET") return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
-    if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2]);
+    if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);

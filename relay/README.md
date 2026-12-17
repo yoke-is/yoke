@@ -212,7 +212,7 @@ and run this relay on loopback with its `relay.env`. Omit the staging custom-dom
 route from the local Wrangler config so the loopback request keeps its own origin.
 From the repo root run
 `node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities, the join prompt that Post opens for a reader who
+room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, and revocation in Chromium, and deletes the room.
 
 Device routes on a project room get 409 `not_control_room`. A device name is

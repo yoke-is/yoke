@@ -1,24 +1,27 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import type { SecretShareActions, SecretShareItem, SecretShareLink } from "./components/secretShare";
+import type { SecretShareActions, SecretShareItem, SecretShareLink, SecretShareOpening } from "./components/secretShare";
 import { itemSharePublisher } from "./itemSharePublisher";
 
-const { state, auth, call, showDialog } = vi.hoisted(() => ({
+const { state, auth, call, showDialog, clipboard, signInAgain, signedIn } = vi.hoisted(() => ({
+  signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
+  signedIn: vi.fn((_title: string, then: () => void) => then()),
   state: {
     role: "host", joined: null as { room: string } | null,
     mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
   },
-  auth: { user_id: "user_first" },
+  auth: { current: { user_id: "user_first" } as { user_id: string } | null },
+  clipboard: vi.fn(async (_text: string) => {}),
   call: vi.fn(),
-  showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions) => void>(),
+  showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions, _opening?: SecretShareOpening) => void>(),
 }));
 vi.mock("./app", () => ({ state, call, showNotice: vi.fn() }));
 vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
-  signedIn: (_title: string, then: () => void) => then(),
-  signedInPerson: () => auth,
-  signInAgain: () => false,
+  signedIn,
+  signedInPerson: () => auth.current,
+  signInAgain,
 }));
 
 const selected = {
@@ -34,8 +37,11 @@ function opener(): HTMLButtonElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signInAgain.mockReset().mockReturnValue(false);
+  signedIn.mockReset().mockImplementation((_title, then) => then());
   call.mockReset().mockResolvedValue(link);
-  auth.user_id = "user_first";
+  auth.current = { user_id: "user_first" };
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
   state.role = "host";
   state.joined = null;
   state.selected = "project";
@@ -78,7 +84,7 @@ it.each(["project", "role", "joined room", "opener", "account"] as const)("disca
   if (changed === "role") state.role = "guest";
   if (changed === "joined room") state.joined = { room: selected.project };
   if (changed === "opener") control.remove();
-  if (changed === "account") auth.user_id = "user_second";
+  if (changed === "account") auth.current = { user_id: "user_second" };
   didLoad(link);
   await Promise.resolve();
   expect(showDialog).not.toHaveBeenCalled();
@@ -105,4 +111,64 @@ it("refuses guest access and does not dispatch aborted actions", async () => {
   cancelled.abort();
   expect(() => actions.createLink("anyone", cancelled.signal)).toThrow();
   expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
+});
+
+it("one click opens the dialog to make the link, and copies the address it hands back", async () => {
+  call.mockResolvedValue(null);
+  const copied = itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[item, , opening]] = showDialog.mock.calls;
+  expect(item.link).toBeUndefined();
+  expect(opening).toMatchObject({ create: true });
+  expect(clipboard).not.toHaveBeenCalled();
+  opening!.made!(link.url);
+  await expect(copied).resolves.toBe(true);
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(link.url);
+  await expect(opening!.copied).resolves.toBe(true);
+});
+
+it("copies nothing when no link comes of the click", async () => {
+  const copied = itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  showDialog.mock.calls[0][2]!.made!(null);
+  await expect(copied).resolves.toBe(false);
+  expect(clipboard).not.toHaveBeenCalled();
+});
+
+it("copies nothing when the read fails or the open is discarded", async () => {
+  call.mockRejectedValueOnce(new Error("relay down"));
+  await expect(itemSharePublisher.open(selected, opener())).resolves.toBe(false);
+  const control = opener();
+  let didLoad!: (link: SecretShareLink) => void;
+  call.mockReturnValueOnce(new Promise(resolve => { didLoad = resolve; }));
+  const copied = itemSharePublisher.open(selected, control);
+  control.remove();
+  didLoad(link);
+  await expect(copied).resolves.toBe(false);
+  expect(clipboard).not.toHaveBeenCalled();
+  expect(showDialog).not.toHaveBeenCalled();
+});
+
+it("opens without copying or publishing when the click has to wait for a first sign-in", async () => {
+  auth.current = null;
+  let finishSignIn!: () => void;
+  signedIn.mockImplementationOnce((_title, then) => { finishSignIn = then; });
+  call.mockResolvedValue(null);
+  const copied = itemSharePublisher.open(selected, opener());
+  auth.current = { user_id: "user_first" };
+  finishSignIn();
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+  await expect(copied).resolves.toBe(false);
+  expect(clipboard).not.toHaveBeenCalled();
+});
+
+it("opens a dialog after signing in again without the click's ended clipboard write", async () => {
+  call.mockRejectedValueOnce({ kind: "auth" }).mockResolvedValue(null);
+  signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
+  const copied = itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({});
+  await expect(copied).resolves.toBe(false);
+  expect(clipboard).not.toHaveBeenCalled();
 });
