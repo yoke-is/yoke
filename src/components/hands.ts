@@ -86,7 +86,8 @@ async function setDone(item: HandsItem) {
 export function handsOverlay(): HTMLElement | null {
   if (state.role !== "host") return null;
   const day = localDay();
-  const typing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
+  const active = document.activeElement;
+  const typing = active instanceof HTMLElement && (active.isContentEditable || active.matches("input, textarea"));
   if (!open && read && !document.querySelector('[role="dialog"]') && pendingCount() && snapshot.last_shown !== day && markedDay !== day && document.visibilityState === "visible" && connectionsRunning() && !typing && state.mode.kind === "view") open = true;
   if (!open) return null;
   if (!shown) {

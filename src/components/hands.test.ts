@@ -181,3 +181,17 @@ it("says how long a task closed on the Board takes to leave the list, only when 
     expect(document.body.textContent).toContain(delay);
   });
 });
+
+it("waits to open the day's list while the chat box has focus, and opens once it doesn't", async () => {
+  const { textBox } = await import("../voice/textBox");
+  const hands = await import("./hands");
+  app.call.mockResolvedValue({ items: [{ ...item }], last_shown: "2026-01-01" });
+  await hands.refreshHands(true);
+  const box = textBox({ label: "Message", className: "vc-text" });
+  document.body.append(box);
+  box.focus();
+  expect(document.activeElement).toBe(box);
+  expect(hands.handsOverlay()).toBeNull();
+  box.blur();
+  expect(hands.handsOverlay()).not.toBeNull();
+});
