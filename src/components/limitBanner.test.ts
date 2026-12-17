@@ -306,7 +306,7 @@ describe("a failed move", () => {
     setLastMove(null);
     call.mockReset();
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: eng stays paused on \"Main\": its replacement couldn't start (no folder)." };
+      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: the agent stays paused on \"Main\": the new agent couldn't start (no folder)." };
       if (cmd === "agent_move_back") throw { kind: "failed", message: "command failed: kitchen: exit status 2\nstack trace" };
       if (cmd === "accounts_list") return [main, work];
       return null;
@@ -314,7 +314,7 @@ describe("a failed move", () => {
     limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
     await flush();
     const why = limitBar(NOW * 1000)!.querySelector(".limit-problem")!;
-    expect(why.textContent).toBe("Yoke couldn't move the agent: eng stays paused on \"Main\": its replacement couldn't start (no folder).");
+    expect(why.textContent).toBe("Yoke couldn't move the agent: the agent stays paused on \"Main\": the new agent couldn't start (no folder).");
     expect(live().textContent).toContain(why.textContent!);
 
     setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
@@ -336,7 +336,7 @@ describe("a failed move", () => {
     state.role = "host";
     state.status.clear();
     call.mockReset();
-    const detail = "The handover to eng-moved could not be confirmed. Check its queued work.";
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
     call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : {
       last: null, held: [],
       failures: [
@@ -365,7 +365,7 @@ describe("a failed move", () => {
   it("shows one detail when a manual move fails and the same handoff is logged", async () => {
     state.role = "host";
     const now = Date.now();
-    const detail = "The handover to eng-moved could not be confirmed. Check its queued work.";
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
     setLimitAccounts([main, work]);
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     call.mockReset();
@@ -467,7 +467,7 @@ describe("the failure line", () => {
     setLastMove(null);
     call.mockReset();
     call.mockImplementation(async (cmd: string) => {
-      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: eng isn't your agent." };
+      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: the agent isn't yours." };
       if (cmd === "accounts_list") return [main, work];
       if (cmd === "agent_last_move") return { last: null, held: [] };
       return null;
@@ -476,7 +476,7 @@ describe("the failure line", () => {
     limitBar(Date.now())!.querySelector<HTMLButtonElement>(".limit-move")!.click();
     await new Promise((r) => setTimeout(r, 0));
     await refreshLimits();
-    expect(limitBar(Date.now())!.querySelector(".limit-problem")!.textContent).toBe("Yoke couldn't move the agent: eng isn't your agent.");
+    expect(limitBar(Date.now())!.querySelector(".limit-problem")!.textContent).toBe("Yoke couldn't move the agent: the agent isn't yours.");
     // The agent resumed elsewhere and there is no move to undo: the line goes with the bar.
     state.status.clear();
     await refreshLimits();
