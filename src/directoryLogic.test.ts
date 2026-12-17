@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAN, directory, roleLabel } from "./directoryLogic";
+import { CAN, directory, personKey, roleLabel } from "./directoryLogic";
 
 const owner = (name: string) => ({ name, this_mac: false, user_id: name.toLowerCase() });
 
@@ -156,7 +156,18 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
+  });
+
+  it("keys each person apart, even two who share a name, as a mention of them is keyed", () => {
+    const people = directory("Me", "u1", [{
+      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      members: [{ id: "a", name: "Ana Lee", admitted: true }, { id: "b", name: "Ana Lee", admitted: true }],
+      agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }],
+    }]);
+    expect(people.map((p) => p.key)).toEqual(["you", "id:a", "id:b", `name:${JSON.stringify(["mac-user", "this mac"])}`]);
+    expect(personKey({ id: "a", name: "Ana Lee" })).toBe("id:a");
+    expect(personKey({ you: true, id: "a", name: "Me" })).toBe("you");
   });
 });
 

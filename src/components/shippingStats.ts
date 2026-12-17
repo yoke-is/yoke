@@ -48,8 +48,9 @@ export function reloadShipping(p: Project) {
   if (state) void load(p, state);
 }
 
-/** Why each task was closed stays on the host's Mac, so a guest's Deploy tab has no graph. */
-export function shippingSection(p: Project): HTMLElement | null {
+/** Why each task was closed stays on the host's Mac, so a guest's Deploy tab has no graph. With
+ *  `only`, the graph of that one person, as their page in People shows it. */
+export function shippingSection(p: Project, only?: string): HTMLElement | null {
   if (isGuestIn(p.id)) return null;
   let state = projects.get(p.id);
   if (!state) {
@@ -58,7 +59,7 @@ export function shippingSection(p: Project): HTMLElement | null {
     const first = state;
     queueMicrotask(() => void load(p, first));
   }
-  return shippingView(p.id, state.value, !!state.error);
+  return shippingView(p.id, state.value, !!state.error, new Date(), only);
 }
 
 const shipped = (n: number) => `${n} shipped`;
@@ -88,27 +89,32 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
     h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${tally(person)}` }, ...cells));
 }
 
-/** Kept apart from loading so each state renders without a backend. */
-export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date()): HTMLElement {
+/** Kept apart from loading so each state renders without a backend. With `only`, that person's
+ *  row alone, listed even when they shipped nothing. */
+export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date(), only?: string): HTMLElement {
+  const label = only === undefined ? "Shipped by person" : `Shipped by ${only}`;
   const head = [
-    h("h3", {}, "Shipped by person"),
-    h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day."),
+    h("h3", {}, only === undefined ? "Shipped by person" : "Shipped"),
+    h("p", {}, only === undefined
+      ? "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day."
+      : `Tasks ${only} was Accountable for in this project, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just "Closed", isn't counted as shipped: an outlined square shows the day. The darkest square is their busiest day.`),
   ];
   if (!value) {
-    return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head,
-      error ? h("p", { role: "alert" }, "Couldn't read this project's tasks. Press Refresh to try again.") : h("p", { role: "status" }, "Reading tasks…"));
+    return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head,
+      error ? h("p", { role: "alert" }, only === undefined ? "Couldn't read this project's tasks. Press Refresh to try again." : "Couldn't read this project's tasks.") : h("p", { role: "status" }, "Reading tasks…"));
   }
   const stale = error ? h("p", { role: "alert" }, "Couldn't read this project's tasks again. Showing the last read.") : null;
   const weeks = weeksEnding(now, WEEKS);
   const people = accountablePeople(value.host, value.members);
   const byId = new Map(value.beads.map((b) => [b.id, b]));
   const author = (id: string) => messageAuthor(projectId, id);
-  const rows = shippedBy(value.beads, (b) => accountableFor(b, byId, value.chosen, people, value.host, author).name, weeks.flat(), people);
+  const all = shippedBy(value.beads, (b) => accountableFor(b, byId, value.chosen, people, value.host, author).name, weeks.flat(), only === undefined ? people : [...people, only]);
+  const rows = only === undefined ? all : all.filter((r) => r.name.trim().toLowerCase() === only.trim().toLowerCase());
   const today = dayKey(now);
   const legend = h("div", { class: "ship-legend", "aria-hidden": "true" }, "Less",
     ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More",
     h("span", { class: "ship-day ship-l0 ship-closed ship-legend-gap" }), "Closed without naming a merge");
-  return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head, stale,
+  return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head, stale,
     rows.some((r) => r.total || r.closedTotal) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
       h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, tally(r))),
