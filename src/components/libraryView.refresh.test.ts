@@ -87,3 +87,29 @@ describe("the Library list while it's on screen", () => {
     expect(app.render).not.toHaveBeenCalled();
   });
 });
+
+describe("the Library list after its first read fails", () => {
+  it("shows the list at the next refresh, without Try again", async () => {
+    leaveLibrary();
+    const other = { id: "p2", name: "Side", folder: "/", kitchen: { host: "local", name: "p2" } } as never;
+    const page = () => {
+      document.body.replaceChildren(libraryView(other));
+      return document.body;
+    };
+    let offline = true;
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "library_list" && (args as { id?: string })?.id === "p2" && offline) {
+        offline = false;
+        throw { message: "The host is offline." };
+      }
+      return answer(cmd);
+    });
+    page();
+    await flush();
+    expect(page().textContent).toContain("The host is offline.");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect([...page().querySelectorAll(".lib-name")].map((n) => n.textContent)).toEqual(["First note"]);
+    app.call.mockImplementation(answer);
+  });
+});
