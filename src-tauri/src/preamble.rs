@@ -1471,6 +1471,9 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         assert!(one_line.contains(
             r#"Record their ask on it as a plain comment with msg-01J, not a "Log: " line."#
         ));
+        assert!(one_line.contains(
+            "comments to what you ask the user, your answers, and asks you record from chat"
+        ));
     }
 
     #[test]
