@@ -1072,4 +1072,109 @@ export const SCENES = {
       return { selector: '[role="dialog"][aria-label="Add agents"] .claude-pointer', pad: 120 };
     },
   },
+  'inbox-card': {
+    alt: 'An Inbox question open as a card, with the recommendation and Approve',
+    query: 'asks',
+    steps: [
+      { text: 'Click an Inbox item: a card says what it needs from you, why, and what’s recommended.', at: '.inbox-card .inbox-card-part strong' },
+      { text: 'Approve sends the answer. Discuss opens the conversation instead.', at: '.inbox-card .inbox-card-actions button' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      const ask = page.locator("section[aria-label='Needs your answer'] .inbox-item").first();
+      await ask.waitFor();
+      await ask.click();
+      await page.locator('.inbox-card .inbox-card-actions button').first().waitFor();
+      return { selector: '.inbox-card', pad: 24 };
+    },
+  },
+  'board-stuck': {
+    alt: 'The Board’s In progress lane, each card saying when it last moved',
+    steps: [
+      { text: 'Each task in progress says when it was last updated.', at: 'main.board .lane-in_progress .card .card-age' },
+      { text: 'Choose how long, and the lane keeps only the tasks quiet that long.', at: 'main.board .board-stale select' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane-in_progress .card .card-age').first().waitFor();
+      await page.locator('main.board .board-stale select').waitFor();
+      return { selector: 'main.board .lane-in_progress', pad: 40 };
+    },
+  },
+  'join-requests': {
+    alt: 'Share’s People, with a request to join from a shared task and Admit',
+    query: 'members=3&requests&photos&relay=up',
+    steps: [
+      { text: 'Someone who opened a shared item asked to join. It says which item.', at: '.share-person.request .share-person-role' },
+      { text: 'Admit sends them an invite. Dismiss turns the request down. Each has Undo.', at: '.share-person.request button:text-is("Admit Lena Fischer")' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
+      const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
+      await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
+      await request.scrollIntoViewIfNeeded();
+      return { selector: '.share-person.request:has-text("Lena Fischer")', pad: 90 };
+    },
+  },
+  'project-accountable': {
+    alt: 'Project details, with who is Accountable for the whole project',
+    query: 'members=3&relay=up',
+    steps: [
+      { text: 'One person answers for everything done in the project, agents’ work included.', at: 'main.chat .project-facts dt:text-is("Accountable")' },
+      { text: 'You by default. Choose an Owner or Collaborator here instead.', at: 'main.chat .project-facts dd.project-accountable select, main.chat .project-facts .project-accountable select' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const details = page.locator('main.chat details.project-facts');
+      await details.waitFor();
+      if (!(await details.evaluate((d) => d.open))) await details.locator('summary').click();
+      await details.locator('.project-accountable select').waitFor();
+      return { selector: 'main.chat details.project-facts dl.facts', pad: 24 };
+    },
+  },
+  'sidebar-fold': {
+    alt: 'The sidebar folded to its icons, with the Inbox bell and its count',
+    query: 'asks',
+    steps: [
+      { text: 'Fold the sidebar to its icons. Point at one to see its name.', at: 'nav.side.collapsed .side-toggle' },
+      { text: 'The Inbox is a bell, with how many things wait for you.', at: 'nav.side.collapsed .inbox-badge' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 960, height: 540 });
+      await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
+      await page.locator('nav.side.collapsed .inbox-badge').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'person-page': {
+    alt: 'A person’s page: their roles, their agents and what they shipped',
+    query: 'people&relay=up',
+    steps: [
+      { text: 'Click a name in People, or a person’s @mention, to open their page.', at: 'nav[aria-label="Breadcrumb"] [aria-current="page"]' },
+      { text: 'It shows what they can do in each project and their agents.', at: 'main.person-page .dir-roles li' },
+    ],
+    run: async ({ page }) => {
+      await hostNamed(page, 'Ana Lee');
+      await page.locator('nav.side').getByRole('button', { name: 'People', exact: true }).click();
+      const names = page.locator('main.directory .dir-person-name');
+      await names.nth(1).waitFor();
+      await names.nth(1).click();
+      await page.locator('main.person-page .dir-roles li').first().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'talk-key': {
+    alt: 'Settings → Push to talk, with the key to hold',
+    query: 'voice=1',
+    steps: [
+      { text: 'Push to talk now holds Fn (Globe) unless you choose another key.', at: 'section[aria-label="Push to talk"] select' },
+      { text: 'Choose Fn, left ⌘, right ⌘ or right ⌥.', at: 'section[aria-label="Push to talk"] h2' },
+    ],
+    run: async ({ page }) => {
+      const section = await settings(page, 'Push to talk');
+      await section.getByLabel('Key to hold').waitFor();
+      return { selector: 'section[aria-label="Push to talk"]', pad: 24 };
+    },
+  },
 };
