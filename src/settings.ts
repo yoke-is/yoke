@@ -619,7 +619,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },

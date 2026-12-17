@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import readme from "../README.md?raw";
 import wrangler from "../wrangler.toml?raw";
 import worker from "../src/index";
+import source from "../src/index.ts?raw";
 
 // Production patterns from [env.production], up to the next table header.
 const section = wrangler.split(/^\[env\.production\]$/m)[1]?.split(/^\[(?!\s*\{)/m)[0] ?? "";
@@ -34,6 +35,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/health",
     "https://yoke.is/api/account",
     "https://yoke.is/api/account/photo",
+    "https://yoke.is/api/deploys",
     "https://yoke.is/api/deploys/test-project",
     "https://yoke.is/api/deploys/test-project/access",
     "https://yoke.is/api/deploys/test-project/grant",
@@ -59,6 +61,19 @@ describe("production routes on yoke.is", () => {
 
   it("reserves the /api/credits prefix for the relay, which answers unknown paths with 404", () => {
     expect(routed("https://yoke.is/api/credits-foo")).toBe(true);
+  });
+
+  // Staging serves its whole host, so a path the relay answers there can still miss every
+  // production pattern and reach the site instead. Paths matched by a regex are listed above.
+  it("routes every literal path the relay answers", () => {
+    const notDeployed = new Set(["/api/mail/"]);
+    const exact = [...source.matchAll(/pathname === "([^"]+)"/g)].map((m) => m[1]);
+    const prefixes = [...source.matchAll(/pathname\.startsWith\("([^"]+)"\)/g)].map((m) => m[1]);
+    expect(exact.length + prefixes.length).toBeGreaterThan(10);
+    const missing = [...exact.map((p) => p), ...prefixes.map((p) => `${p}x`)]
+      .filter((p) => ![...notDeployed].some((n) => p.startsWith(n)))
+      .filter((p) => !routed(`https://yoke.is${p}`));
+    expect(missing).toEqual([]);
   });
 });
 

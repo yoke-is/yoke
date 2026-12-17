@@ -556,7 +556,7 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
 });
 
 describe("a project with an empty chat", () => {
-  it("offers Add agent, and Invite people while the relay is up, to the host only", async () => {
+  it("offers Add agents, and Invite people while the relay is up, to the host only", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -565,10 +565,10 @@ describe("a project with an empty chat", () => {
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
-    expect(labels()).toEqual(["Add agent"]);
+    expect(labels()).toEqual(["Add agents"]);
     expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
     (app.state as { relayUp?: boolean }).relayUp = true;
-    expect(labels()).toEqual(["Add agent", "Invite people"]);
+    expect(labels()).toEqual(["Add agents", "Invite people"]);
     expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
     Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
     expect(start()).toBeNull();

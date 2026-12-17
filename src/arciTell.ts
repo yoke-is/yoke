@@ -57,7 +57,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     const b = nowById.get(change.id);
     return !!b && taskState(b, nowById) === change.to;
   });
-  if (addTaskNews(projectId, holds, Date.now())) render();
+  if (addTaskNews(projectId, holds, Date.now(), undefined, new Set(state.projects.map((p) => p.id)))) render();
   tell(projectId, heard);
 }
 
