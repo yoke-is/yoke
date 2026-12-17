@@ -355,10 +355,10 @@ pub(crate) fn show_checked(
 }
 
 /// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it, with
-/// who made it, for the task's audit log. bd keeps them all as audit events, which
-/// `bd history --events` prints from bd 1.3 on; for an older bd, its `interactions.jsonl` has the
-/// status, priority and assignee changes as `field_change` lines. A label change has `field` `label` and the
-/// label taken off in `before`, the one put on in `after`; a claim has `field` `claim` and who
+/// who made it, for the task's audit log. bd keeps them all as audit events, which `bd history
+/// --events` prints from bd 1.3 on; for an older bd, its `interactions.jsonl` has the status,
+/// priority and assignee changes as `field_change` lines. A label change has `field` `label` and
+/// the label taken off in `before`, the one put on in `after`; a claim has `field` `claim` and who
 /// claimed it in `after`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldChange {
