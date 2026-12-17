@@ -190,7 +190,7 @@ describe("turns", () => {
       const [t] = turns([
         sent,
         reply("A.md", 5, "_Shown before review._\n\nTests pass; merged."),
-        reply("review-abc.md", 9, "<!-- yoke:quiet -->\n_Reviewer edit: the merge hasn't happened yet_\n\nTests pass; queued to merge."),
+        reply("review-abc.md", 9, "<!-- yoke:quiet -->\n_Reviewer edit: the merge hasn't happened yet_\n\nTests pass; queued to merge.\n\n<!-- yoke:reviews A.md -->"),
       ]);
       expect(t.replies).toHaveLength(1);
       expect(t.replies[0]).toMatchObject({
@@ -200,19 +200,24 @@ describe("turns", () => {
       });
     });
 
-    it("pairs each edit with the latest unreviewed reply of its kind before it", () => {
+    it("replaces the note an edit names, even when a later note was shown before its check came back", () => {
       const [t] = turns([
         sent,
-        reply("A.1.md", 2, "_Shown before review._\n\nStarting.", false),
-        reply("A.md", 5, "_Shown before review._\n\nDone."),
-        reply("review-x.md", 9, "_Reviewer edit: not done_\n\nStill running."),
+        reply("A.1.md", 2, "_Shown before review._\n\nMerged the fix.", false),
+        reply("A.2.md", 3, "_Shown before review._\n\nRunning the tests.", false),
+        reply("review-x.md", 9, "_Reviewer edit: nothing is merged_\n\nThe fix is ready to merge.\n\n<!-- yoke:reviews A.1.md -->", false),
       ]);
-      expect(t.replies.map((r) => [r.text, r.review?.original])).toEqual([["_Shown before review._\n\nStarting.", undefined], ["Still running.", "Done."]]);
+      expect(t.replies.map((r) => [r.text, r.review?.original])).toEqual([
+        ["The fix is ready to merge.", "Merged the fix."],
+        ["_Shown before review._\n\nRunning the tests.", undefined],
+      ]);
     });
 
-    it("leaves an edit with nothing to replace as its own reply", () => {
-      const [t] = turns([sent, reply("A.md", 5, "Done."), reply("review-x.md", 9, "_Reviewer edit: wrong_\n\nNot done.")]);
-      expect(t.replies.map((r) => r.text)).toEqual(["Done.", "_Reviewer edit: wrong_\n\nNot done."]);
+    it("leaves an edit as its own reply when it names no reply, or one that wasn't shown before review", () => {
+      const unnamed = turns([sent, reply("A.md", 5, "_Shown before review._\n\nDone."), reply("review-x.md", 9, "_Reviewer edit: wrong_\n\nNot done.")])[0];
+      expect(unnamed.replies.map((r) => r.text)).toEqual(["_Shown before review._\n\nDone.", "_Reviewer edit: wrong_\n\nNot done."]);
+      const unshown = turns([sent, reply("A.md", 5, "Done."), reply("review-x.md", 9, "_Reviewer edit: wrong_\n\nNot done.\n\n<!-- yoke:reviews A.md -->")])[0];
+      expect(unshown.replies.map((r) => r.text)).toEqual(["Done.", "_Reviewer edit: wrong_\n\nNot done.\n\n<!-- yoke:reviews A.md -->"]);
     });
 
     it("reads an edit published with its original", () => {

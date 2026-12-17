@@ -170,7 +170,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
-  for (const t of out) t.replies = withEdits(t.replies);
+  for (const t of out) t.replies = withEdits(t.id, t.replies);
   // Two bot lines can share an event key (same exchange, same ms): number the later ones.
   for (const t of out) {
     const count = new Map<string, number>();
@@ -447,6 +447,8 @@ const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
 const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
 /** The edit of a posted message comes as its own post, naming the one it checked last. */
 const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
+/** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
 /** An edit made before the reply was shown arrives in one text with the original after it. */
 const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
 
@@ -461,9 +463,9 @@ function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
   return true;
 }
 
-/** Each reviewer edit shown in place of the reply it reviewed: the latest of the same kind
- *  (progress or answer) before it that was shown before review and has no edit yet. */
-function withEdits(replies: ReplyPart[]): ReplyPart[] {
+/** Each reviewer edit shown in place of the reply of `turn` it names. An edit that names none
+ *  (recorded before follow-ups named their reply) stays a line of its own. */
+function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
   const kept: ReplyPart[] = [];
   for (const r of replies) {
     const edited = EDITED.exec(leadingMarkers(r.text).rest);
@@ -472,10 +474,9 @@ function withEdits(replies: ReplyPart[]): ReplyPart[] {
       kept.push({ ...r, text: markers.map((m) => `${m}\n`).join("") + edited[1] + (edited[4] ?? ""), review: { note: edited[2], original: edited[3] } });
       continue;
     }
-    const target = EDIT.test(leadingMarkers(r.text).rest)
-      ? [...kept].reverse().find((k) => k.isFinal === r.isFinal && !k.note && !k.review && reviewNotice(k.text) === "Shown before review.")
-      : undefined;
-    if (!target || !applyEdit(target, r.text)) kept.push(r);
+    const named = REVIEWS.exec(r.text);
+    const target = named ? replies.find((k) => k.key === `reply|${turn}|${named[1]}`) : undefined;
+    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index))) kept.push(r);
   }
   return kept;
 }

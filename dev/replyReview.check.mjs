@@ -39,7 +39,7 @@ try {
     const { thread, sent, record } = window.__reviewed;
     return record('chat_record', { id: thread, event: {
       type: 'reply', id: sent.id, at: sent.at + 2, file: 'review-check.md',
-      seq: null, is_final: true, text: `_Reviewer edit: legal hasn't approved them yet_\n\n${text}`,
+      seq: null, is_final: true, text: `_Reviewer edit: legal hasn't approved them yet_\n\n${text}\n\n<!-- yoke:reviews ${sent.id}.md -->`,
     } });
   }, edited);
   const reviewed = page.locator('.thread .msg', { hasText: edited });
