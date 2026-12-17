@@ -89,8 +89,10 @@ input, select { font: inherit; color: inherit; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
 .side-top .lockup { min-width: 0; }
 .side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
-/* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks. */
-@container side (max-width: 219px) { .side .command-launch kbd { display: none; } }
+/* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
+   The query measures the content box: about 200px fits the logo, the magnifier with its hint and the
+   fold button, so the hint shows from a 221px sidebar (232px by default) and goes below that. */
+@container side (max-width: 199px) { .side .command-launch kbd { display: none; } }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
 .proj .rail-dot { display: none; }

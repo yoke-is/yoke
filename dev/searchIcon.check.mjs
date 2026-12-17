@@ -47,9 +47,13 @@ async function checks(page, side, errors) {
   await side.locator('.side-toggle').click();
   await page.locator('nav.side:not(.collapsed)').waitFor();
   // At the narrowest sidebar the top bar still fits: the hint goes, the logo gives way, nothing spills.
+  const hint = side.locator('.command-launch kbd');
   for (const width of [232, 180, 160]) {
     await page.evaluate((w) => document.documentElement.style.setProperty('--side-w', `${w}px`), width);
     await page.waitForTimeout(200);
+    assert.equal(await side.evaluate((el) => Math.round(el.getBoundingClientRect().width)), width, `the sidebar is ${width}px`);
+    // The hint shows at the default width and gives way only when the bar is too narrow for it.
+    assert.equal(await hint.isVisible(), width === 232, `the ⌘K hint at ${width}px`);
     const fit = await side.locator('.side-top').evaluate((top) => {
       const box = top.getBoundingClientRect();
       return [...top.querySelectorAll('.lockup, .command-launch, .side-toggle')].every((el) => {
@@ -60,6 +64,7 @@ async function checks(page, side, errors) {
     assert.ok(fit, `the top bar fits a ${width}px sidebar`);
     await side.locator('.side-top').screenshot({ path: `${out}/after-5-top-${width}.png` });
   }
+  await page.evaluate(() => document.documentElement.style.removeProperty('--side-w'));
   assert.deepEqual(errors, []);
   console.log('ok search icon');
 }
