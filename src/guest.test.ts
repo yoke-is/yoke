@@ -276,7 +276,9 @@ describe("an invite link Yoke was opened with", () => {
     const { takeJoinLink } = await import("./guest");
     welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "typed";
     Object.assign(app.state, { joined: view({}), projects: [{ id: "r", name: "Rocket" }] });
-    for (const [role, link, name] of [["guest", "yoke://join/abc#k=key&i=secret", "the new project"], ["host", `yoke://join/harbor-two/owner/${"b".repeat(32)}#k=key&i=secret`, "harbor two"]]) {
+    // A link whose path doesn't read is refused as before, with nothing kept; a long name is cut short.
+    const long = "x".repeat(60);
+    for (const [role, link, name] of [["guest", "yoke://join/abc#k=key&i=secret", "another project"], ["host", `yoke://join/${long}/owner/${"b".repeat(32)}#k=key&i=secret`, `${"x".repeat(40)}…`], ["host", `yoke://join/harbor-two/owner/${"b".repeat(32)}#k=key&i=secret`, "harbor two"]]) {
       app.state.role = role;
       app.setMode.mockClear();
       document.querySelector(".toast")?.remove();
@@ -287,6 +289,7 @@ describe("an invite link Yoke was opened with", () => {
       expect(document.querySelector(".toast")?.textContent).toContain(`You're still in Rocket. Leave it to join ${name}.`);
       // A hosting Mac goes to its Add project screen, where the Leave button is.
       expect(app.setMode.mock.calls).toEqual(role === "host" ? [[{ kind: "add" }]] : []);
+      expect(document.querySelector(".toast")?.textContent).not.toContain("x".repeat(41));
     }
     expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
   });
@@ -304,7 +307,12 @@ describe("an invite link Yoke was opened with", () => {
     expect(offer.textContent).toContain("You're still in Rocket. You can be in one shared project at a time: leave it to join harbor two.");
     expect(offer.querySelector("textarea")).toBeNull();
     app.setMode.mockClear();
+    // Leaving asks first, as Leave in the project's own chat does.
     offer.querySelector<HTMLButtonElement>("button")!.click();
+    expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
+    const confirm = addOrJoin(own)[0];
+    expect(confirm.textContent).toContain("Leave for good? You'd need a new invite to come back.");
+    [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
     expect(app.state.joined).toBeNull();

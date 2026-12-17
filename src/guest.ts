@@ -98,8 +98,12 @@ export async function takeJoinLink() {
   }
   if (joined) {
     log("refused, this Yoke is already a guest");
-    // Kept for after the Leave, so the person doesn't have to find the link again.
-    otherLink = { link, name: parsed?.project || "the new project" };
+    if (!parsed) return toast(`You're still in ${joinedName()}. Leave it to join another project.`);
+    // Kept for after the Leave, so the person doesn't have to find the link again. The name is the
+    // link's own display hint, so it is kept short.
+    const hint = parsed.project ?? "";
+    otherLink = { link, name: hint ? (hint.length > 40 ? `${hint.slice(0, 40)}…` : hint) : "the new project" };
+    leavingFor = false;
     if (state.role === "host") setMode({ kind: "add" });
     return toast(`You're still in ${joinedName()}. Leave it to join ${otherLink.name}.`);
   }
@@ -307,8 +311,13 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
 export function addOrJoin(own: HTMLElement): HTMLElement[] {
   if (state.joined && otherLink) {
     const room = state.joined.room;
-    const leave = button(leavePending ? "Leaving…" : `Leave ${joinedName()}`, () => void leaveRoom(room), "btn primary");
-    leave.disabled = leavePending;
+    // The same check as Leave in the project's own chat: coming back takes a new invite.
+    const leave = leavingFor
+      ? h("p", { class: "note" }, "Leave for good? You'd need a new invite to come back. ",
+        button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary"), " ",
+        button("Stay", () => ((leavingFor = false), render()), "link"))
+      : button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary");
+    for (const b of [leave, ...leave.querySelectorAll("button")]) if (b instanceof HTMLButtonElement) b.disabled = leavePending;
     return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
   }
   if (state.joined) return [own, h("div", { class: "add-form" }, h("h2", {}, "Join with a link"), h("p", { class: "note" }, `You can be in one shared project at a time. Leave ${joinedName()} to join another.`))];
@@ -430,6 +439,8 @@ let leaving = false;
 let leavePending = false;
 /** An invite to another project, opened while this Yoke was still in one. */
 let otherLink: { link: string; name: string } | null = null;
+/** Asked "Leave for good?" on the Add project screen's offer. */
+let leavingFor = false;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
@@ -483,6 +494,7 @@ async function leaveRoom(room: string) {
     forgetGuestRoom(room);
     if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
     await loadProjects();
+    leavingFor = false;
     if (otherLink) {
       // The invite that came while this Yoke was still in the other project: its Join form, filled in.
       linkField().value = otherLink.link;

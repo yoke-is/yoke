@@ -50,7 +50,7 @@ try {
   await other.screenshot({ path: join(out, `other-invite-${tag}.png`) });
   if (tag !== 'before') {
     await other.locator('.toast').filter({ hasText: "You're still in" }).waitFor({ timeout: 3000 });
-    await other.getByRole('button', { name: /^Leave / }).waitFor({ timeout: 3000 });
+    await other.getByRole('button', { name: /^Leave .*…$/ }).waitFor({ timeout: 3000 });
   }
   console.log(`shots in ${out}`);
 } finally {

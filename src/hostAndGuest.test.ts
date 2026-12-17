@@ -270,7 +270,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
     await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
-    await vi.waitFor(() => expect(has("main", "Leave Rocket")).toBe(true));
+    await vi.waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
     // Its own invite again drops the other one: no Leave offer is left behind.
     await openLink(LINK);
     await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
