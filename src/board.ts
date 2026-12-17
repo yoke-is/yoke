@@ -1322,6 +1322,9 @@ class Board {
     const gen = this.generation;
     const got = ids.length ? await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
     this.readingComments = false;
+    // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
+    const owed = this.commentsOwed;
+    this.commentsOwed = false;
     if (this.stopped || gen !== this.generation) return;
     if (got) {
       this.lastCommentsVersion = version;
@@ -1330,9 +1333,6 @@ class Board {
       this.lastComments = next;
       if (!same) this.render();
     }
-    // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
-    const owed = this.commentsOwed;
-    this.commentsOwed = false;
     if (owed && got && this.commentsStale()) void this.readLastComments();
   }
 
@@ -1371,9 +1371,10 @@ class Board {
       unit.value = f.unit ?? "hours";
       const apply = (from: string) => {
         const n = Number(amount.value);
-        // No amount, or none above 0, isn't a time: the last one stands, and the field says it again.
-        if (!(Number.isFinite(n) && n > 0)) {
+        // Not a whole number from 1 up isn't a time: the last one stands, and the fields say it again.
+        if (!(Number.isInteger(n) && n >= 1)) {
           amount.value = String(f.amount ?? 1);
+          unit.value = f.unit ?? "hours";
           return;
         }
         set({ key: "custom", amount: n, unit: unit.value as StaleUnit }, from);

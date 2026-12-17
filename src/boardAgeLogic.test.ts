@@ -61,6 +61,7 @@ describe("the Not updated in filter", () => {
     expect(keptByStale(now - 4 * HOUR, now, { key: "custom", amount: 3, unit: "hours" })).toBe(true);
     expect(keptByStale(now - 2 * HOUR, now, { key: "custom", amount: 3, unit: "hours" })).toBe(false);
     expect(staleAfter({ key: "custom", amount: 0, unit: "hours" }), "no amount filters nothing").toBeNull();
+    expect(staleAfter({ key: "custom", amount: 1.5, unit: "hours" }), "whole numbers only, as the field says").toBeNull();
   });
 
   it("reads back what was saved, and anything else as any time", () => {

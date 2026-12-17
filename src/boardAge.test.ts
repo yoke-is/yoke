@@ -117,6 +117,13 @@ describe("In progress, not updated in", () => {
     amount.dispatchEvent(new Event("change"));
     expect(amount.value).toBe("3");
     expect(shown(el)).toEqual(["t-4h"]);
+    // A unit picked while the amount is bad doesn't stand either: the fields show what holds.
+    amount.value = "1.5";
+    const unit = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale-unit"]')!;
+    unit.value = "days";
+    unit.dispatchEvent(new Event("change"));
+    expect([amount.value, unit.value]).toEqual(["3", "hours"]);
+    expect(shown(el)).toEqual(["t-4h"]);
     expect(JSON.parse(localStorage.getItem("yoke.board.stale.p-age")!)).toEqual({ key: "custom", amount: 3, unit: "hours" });
   });
 

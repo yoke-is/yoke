@@ -56,7 +56,7 @@ export function staleAfter(f: StaleFilter): number | null {
   if (f.key === "custom") {
     const per = STALE_UNITS.find((u) => u.key === f.unit)?.ms;
     const amount = f.amount ?? NaN;
-    return per && Number.isFinite(amount) && amount > 0 ? amount * per : null;
+    return per && Number.isInteger(amount) && amount >= 1 ? amount * per : null;
   }
   const ms = STALE_CHOICES.find((c) => c.key === f.key)?.ms ?? 0;
   return ms > 0 ? ms : null;
@@ -76,6 +76,6 @@ export function readStaleFilter(raw: unknown): StaleFilter {
   if (!v || !STALE_CHOICES.some((c) => c.key === v.key)) return { key: "any" };
   if (v.key !== "custom") return { key: v.key! };
   const unitKey = STALE_UNITS.some((u) => u.key === v.unit) ? v.unit! : "hours";
-  const amount = typeof v.amount === "number" && v.amount > 0 ? v.amount : 1;
+  const amount = Number.isInteger(v.amount) && v.amount! >= 1 ? v.amount! : 1;
   return { key: "custom", amount, unit: unitKey };
 }
