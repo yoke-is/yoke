@@ -763,10 +763,16 @@ export function waitingToJoin(p: Project): Member[] {
   return r?.members.filter((m) => !m.admitted) ?? [];
 }
 
+/** Who asked to join `p` from a shared item and waits on the host's answer. */
+export function askingToJoin(p: Project): string[] {
+  if (isGuestIn(p.id)) return [];
+  return (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) => x.name);
+}
+
 /** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
  *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */
 export function waitingCards(p: Project): HTMLElement[] {
-  const asks = (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) =>
+  const asks = (isGuestIn(p.id) ? [] : (rooms.get(p.id)?.requests ?? [])).filter((x) => x.status === "open").map((x) =>
     h(
       "section",
       { class: "agent-prompt", "aria-label": `${x.name} asked to join` },

@@ -37,6 +37,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// How often the host's app reads the requests to join, while the room is connected.
 const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// The longest one read of the requests to join may hold up the room's connection.
+const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 
@@ -726,7 +728,10 @@ impl Members for Api {
         struct List {
             requests: Vec<crate::room::JoinRequest>,
         }
-        let r = agent()
+        // Read from the room's connection loop: a short wait, so pings and presence keep going.
+        let r = ureq::AgentBuilder::new()
+            .timeout(JOIN_REQUESTS_WAIT)
+            .build()
             .get(&format!("{}/join-requests", self.url))
             .set("Authorization", &bearer(&self.token)?)
             .call();
@@ -885,16 +890,14 @@ pub fn run(
     }
 }
 
-/// Read the requests to join, without the room locked as it can be slow, and tell the window when
-/// that changed what it shows. A failed read keeps the last one.
+/// Read the requests to join, without the room locked, and tell the window when that changed what
+/// it shows. A failed read keeps the last one.
 pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, changed: &dyn Fn()) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let before = lock().answers();
     match members.join_requests() {
         Ok(list) => {
-            if room
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .set_requests(list)
-            {
+            if lock().set_requests(list, before) {
                 changed();
             }
         }
@@ -1163,6 +1166,36 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn answering_a_request_to_join_says_why_the_relay_refused() {
+        use crate::room::JoinStatus;
+        let (base, rx) = reply_each(vec![
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".into(),
+            json_reply("404 Not Found", r#"{"error":"no_request"}"#),
+            json_reply("404 Not Found", "{}"),
+            json_reply("429 Too Many Requests", r#"{"error":"requests_full"}"#),
+            json_reply("404 Not Found", "{}"),
+        ]);
+        let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::with_token(&room, token);
+        api.set_join_request("user_a", JoinStatus::Dismissed)
+            .unwrap();
+        assert_eq!(
+            rx.recv().unwrap(),
+            "PATCH /api/rooms/r1/join-requests/user_a HTTP/1.1"
+        );
+        let refused = |s| api.set_join_request("user_a", s).unwrap_err();
+        assert_eq!(refused(JoinStatus::Open), crate::room::NO_REQUEST);
+        assert_eq!(refused(JoinStatus::Open), crate::room::NO_JOIN_REQUESTS);
+        assert!(refused(JoinStatus::Open).contains("50 requests"));
+        // A relay from before requests to join lists none.
+        assert_eq!(api.join_requests(), Ok(Vec::new()));
+        assert!(api
+            .set_join_request("not a user", JoinStatus::Open)
+            .is_err());
+    }
 
     #[test]
     fn the_poll_reads_requests_to_join_and_tells_the_window_only_when_they_changed() {

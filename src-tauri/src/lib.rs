@@ -5324,7 +5324,7 @@ async fn room_invite_email(
 /// Answer someone's request to join project `id` from a shared item: `admit` emails them a
 /// single-use Viewer invite (through the relay when it can, otherwise from the host's own mail
 /// app) that lets them in once they use it; `dismiss`, `reopen`, or `uninvite` to undo Admit.
-/// How an Admit's invite went out; nothing for the others.
+/// Returns how Admit's invite went out, and nothing for the other answers.
 #[tauri::command]
 async fn room_join_request(
     r: RoomsState<'_>,
