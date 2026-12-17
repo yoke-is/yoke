@@ -308,6 +308,25 @@ function ago(at: number, now: number): string {
   return hrs < 24 ? `${hrs} h ago` : `${Math.floor(hrs / 24)} d ago`;
 }
 
+/** An Inbox row's line: the message's first line without a greeting of the viewer, or, when that
+ *  line is only the greeting ("@Dan" and the question below it), the next line. */
+export function inboxLine(text: string, names: readonly string[], max = 160): string {
+  const lines = text.split("\n").map((l) => firstLine(l, max)).filter(Boolean);
+  const greeting = (l: string) => names.some((n) => {
+    const name = n.trim().replace(/^@/, "").toLowerCase();
+    return !!name && l.replace(/^\[[ARCI]\]\s*/, "").replace(/^@/, "").replace(/[\s,:—–!-]+$/, "").toLowerCase() === name;
+  });
+  const at = lines.findIndex((l) => !greeting(l));
+  if (at < 0) return firstLine(text, max);
+  return withoutOwnName(lines[at], names.map((n) => n.trim().replace(/^@/, "")));
+}
+
+/** The viewer's own handles in `project`, as its chat's rail marks them. */
+function handlesIn(project: string): string[] {
+  const p = state.projects.find((x) => x.id === project);
+  return p ? ownHandles(p) : [];
+}
+
 function section(title: string, empty: string, items: InboxItem[], now: number, answer = false): HTMLElement {
   return h(
     "section",
@@ -318,7 +337,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
           const row = button([
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
-            h("span", { class: "inbox-text" }, withoutOwnName(firstLine(i.text, 160), names(now))),
+            h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
             i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),

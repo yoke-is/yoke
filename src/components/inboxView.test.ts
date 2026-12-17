@@ -272,7 +272,7 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   const { inboxView, inboxBadge, mentionCounts } = await import("./inboxView");
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
-  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Nair@ana can you check.*\? Mentions you, not opened yet\./), "Open in Yoke's chat"]]);
+  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Naircan you check.*\? Mentions you, not opened yet\./), "Open in Yoke's chat"]]);
   expect([mentionCount("p"), inboxBadge()]).toEqual([1, 2]);
   blue()[0].click();
   expect(showInChat).toHaveBeenCalledWith("p", "m1");
@@ -298,7 +298,7 @@ it("keeps a question waiting on your answer under Needs you, not blue, beside a 
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const el = inboxView();
   expect(el.querySelectorAll("section[aria-label='Needs you'] .inbox-item.mentioned")).toHaveLength(0);
-  expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
+  expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringMatching(/Priya Nairthoughts\?/)]);
   expect(mentionCount("p")).toBe(1);
 });
 
@@ -356,6 +356,19 @@ it("doesn't open a question with your own name: the Inbox is yours", async () =>
   // The host's name is read on the first draw.
   await vi.waitFor(() => expect(inboxView().textContent).toContain("No new mentions of you."));
   const rows = sections(inboxView())["Needs you"];
-  expect(rows.some((r: string | null) => r?.includes("Merge PR #12 now?"))).toBe(true);
+  expect(rows.some((r: string | null) => r?.includes("merge PR #12 now?"))).toBe(true);
   expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
+});
+
+it("skips a row's line that is only a greeting of you, and keeps the words' own case", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio\n\nnpm test fails on main: retry?", ["DROdio"])).toBe("npm test fails on main: retry?");
+  expect(inboxLine("[A] @DROdio,\nShip it?", ["DROdio"])).toBe("Ship it?");
+  expect(inboxLine("@team, ship it?", ["DROdio", "@team"])).toBe("ship it?");
+});
+
+it("shows a row's first line as it was when nothing greets you, or there is nothing else", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("**Ship it?**\nmore", ["DROdio"])).toBe("Ship it?");
+  expect(inboxLine("@DROdio", ["DROdio"])).toBe("@DROdio");
 });

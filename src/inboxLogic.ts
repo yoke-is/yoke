@@ -77,10 +77,11 @@ export function withoutOwnName(text: string, names: readonly string[]): string {
     // "@Dan please" or "Dan, please"; a bare "Dan is right" is about them, not to them.
     const re = new RegExp(`^\\s*(?:\\[[ARCI]\\]\\s*)?(?:@${escaped}(?![\\w-])\\s*[,:—–-]?|${escaped}(?![\\w-])\\s*[,:—–-])\\s+`, "i");
     const rest = text.replace(re, "");
-    if (rest !== text && rest.trim()) return rest.charAt(0).toUpperCase() + rest.slice(1);
+    if (rest !== text && rest.trim()) return rest;
   }
   return text;
 }
+
 
 /** The key of a thread's last event. */
 export function lastKey(events: readonly ChatEvent[]): string {

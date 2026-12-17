@@ -212,7 +212,7 @@ describe("an Inbox line that opens by naming the viewer", () => {
   const names = ["DROdio"];
   it("drops the greeting, however it is written", () => {
     for (const text of ["@DROdio, should the relay keep frames?", "[A] @DROdio should the relay keep frames?", "DROdio: should the relay keep frames?", "drodio — should the relay keep frames?", "  @DROdio\nshould the relay keep frames?"])
-      expect(withoutOwnName(text, names)).toBe("Should the relay keep frames?");
+      expect(withoutOwnName(text, names)).toBe("should the relay keep frames?");
   });
   it("keeps text that is about them, names them later, names someone else, or is only their name", () => {
     for (const text of ["DROdio is right about the relay.", "Ask @DROdio before merging.", "@DROdios, all of you", "@Ana, should the relay keep frames?", "@DROdio", "Should the relay keep frames?"])
