@@ -16,6 +16,17 @@ it("finds a person by ID whatever their name is now, and a name only when it is 
   expect(resolveArci("", choices)).toBeUndefined();
 });
 
+it("a name means whoever has it now, as it does for the notifier, after another gave it up", () => {
+  const was = { id: "a", name: "Ana" };
+  const now = { id: "b", name: "Sam" };
+  const priorNames = { a: ["Sam"] };
+  expect(resolveArci("Sam", [was, now], priorNames)).toBe(now);
+  const members = [{ ...was, admitted: true }, { ...now, admitted: true }];
+  expect(memberForIdentity(members, "Sam", undefined, priorNames)?.id).toBe(now.id);
+  // An earlier name only while no one has it now and one person had it, wherever they are.
+  expect(resolveArci("Ana", [now], { b: ["Ana"], gone: ["Ana"] })).toBeUndefined();
+});
+
 it("a name the host goes by is the host's, even when a member shares it", () => {
   const host = "Sam";
   expect(resolveArci("sam", [host, other, namesake], undefined, host)).toBe(host);
