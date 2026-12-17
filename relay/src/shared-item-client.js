@@ -290,7 +290,14 @@ function freshSession(wait = 5000) {
       if (event.data?.gone === true) finish(null);
       else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
     };
-    const timer = setTimeout(() => finish(null), wait);
+    // No answer: the tab went without saying so, and later posts don't wait on it again.
+    const timer = setTimeout(() => {
+      if (refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
+      finish(null);
+    }, wait);
     channel.addEventListener('message', heard);
     channel.postMessage({ ask });
   });
@@ -361,7 +368,8 @@ async function post(key) {
     if (!lastsAnother(session, 30)) {
       // Only the account that signed in here posts: another one signed in since in that tab doesn't.
       const fresh = await freshSession();
-      if (fresh && claims(fresh)?.sub === claims(session)?.sub) session = fresh;
+      const account = claims(session)?.sub;
+      if (fresh && typeof account === 'string' && claims(fresh)?.sub === account) session = fresh;
     }
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));

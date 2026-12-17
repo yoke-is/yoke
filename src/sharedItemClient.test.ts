@@ -453,14 +453,14 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
 });
 
 /** A Clerk session token as the page sees it: only its account and expiry, `seconds` from now, are read. */
-function sessionToken(seconds: number, sub = "user_1") {
+function sessionToken(seconds: number, sub: string | null = "user_1") {
   const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return [part({ alg: "RS256" }), part({ sub, exp: Math.floor(Date.now() / 1000) + seconds, n: Math.random() }), "signature"].join(".");
 }
 
 /** Sign in as a member through a sign-in tab left open, whose session token has already run out. The
  *  tab answers each ask for a fresh one with `answer` (nothing when it returns undefined). */
-async function memberWithSignInTab(answer: () => string | null | undefined) {
+async function memberWithSignInTab(answer: () => string | null | undefined, first = sessionToken(-120)) {
   answers = [membersOnly, member];
   await open();
   await vi.waitFor(() => expect(link("Sign in to Yoke")).toBeDefined());
@@ -473,7 +473,7 @@ async function memberWithSignInTab(answer: () => string | null | undefined) {
     const fresh = answer();
     if (fresh !== undefined) tab.postMessage({ ask: event.data.ask, fresh });
   });
-  tab.postMessage({ token: sessionToken(-120) });
+  tab.postMessage({ token: first });
   await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
   return { tab, asks };
 }
@@ -541,6 +541,37 @@ it("a sign-in tab that closes while asked for a token doesn't keep the reply wai
   answers = [membersOnly];
   postButton().click();
   await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined(), { timeout: 1000 });
+  tab.close();
+});
+
+it("a sign-in tab that went without a word costs one wait, after which Post asks for a sign-in again", async () => {
+  const { tab, asks } = await memberWithSignInTab(() => undefined);
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    replyBox().value = "Silent tab";
+    answers = [membersOnly];
+    postButton().click();
+    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined());
+    answers = [membersOnly];
+    postButton().click();
+    await vi.waitFor(() => expect(requests.filter((r) => r.method === "POST")).toHaveLength(2));
+    expect(asks).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    tab.close();
+  }
+});
+
+it("with no account named in either token, a fresh one isn't taken for the one signed in here", async () => {
+  const { tab } = await memberWithSignInTab(() => sessionToken(60, null), sessionToken(-120, null));
+  replyBox().value = "Whose?";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined());
+  expect(claimsOf(fetched.at(-1)!).exp).toBeLessThan(Date.now() / 1000);
   tab.close();
 });
 
