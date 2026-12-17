@@ -7,7 +7,7 @@ import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
 import { priorityIcon } from "./chiclet";
-import { byPriority } from "../inboxPriority";
+import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
 
@@ -85,14 +85,14 @@ function goTo(project: string) {
   select(project);
 }
 
-/** The Inbox's section of what only the person can do: each checklist item with its steps and
- *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here. */
 /** The task a checklist item stands for, if any. */
 const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.source.split("/").at(-1) ?? null : null);
 
-/** The Inbox's "Only you can do": the items `keep` keeps (by project, and the task an item stands
- *  for), each with its task's priority, P0 first and handled ones last. */
-export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => number | null = () => null): HTMLElement | null {
+/** The Inbox's section of what only the person can do: each checklist item with its steps and
+ *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
+ *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
+ *  its task's priority, P0 first and handled ones last. */
+export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null): HTMLElement | null {
   if (state.role !== "host") return null;
   void refreshHands();
   const active = snapshot.items.filter(i => i.active && keep(i.project, taskOf(i)));
@@ -104,9 +104,9 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
   });
   const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keep(p.id, null) ? [h("div", { class: "hands-live" }, h("h3", {}, p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
-  // What the filter keeps: the count matches the rows shown, and an empty list says it was filtered.
+  // The count is what the filter shows, and an empty list says when the filter hid something.
   const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keep(p.id, null) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
-  const hidden = pending().length + screenCount() > n || snapshot.items.some(i => i.active && i.done && !keep(i.project, taskOf(i)));
+  const hidden = snapshot.items.some(i => i.active && !keep(i.project, taskOf(i))) || state.projects.some(p => (prompts.open.get(p.id)?.length ?? 0) > 0 && !keep(p.id, null));
   const title = "Only you can do";
   return h("section", { class: "inbox-section hands", "aria-label": title },
     h("h2", {}, title, n ? h("span", { class: "inbox-count" }, String(n)) : null),

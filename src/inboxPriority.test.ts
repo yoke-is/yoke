@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NEEDS_ANSWER_MARKER } from "./thread";
-import { NO_FILTER, byPriority, chatPriority, inView, keeps, rank, readFilter, taggedPriority, toggle, type Priority } from "./inboxPriority";
+import { NO_FILTER, byPriority, chatPriority, inView, isFiltered, keeps, rank, readFilter, taggedPriority, toggle, type Priority } from "./inboxPriority";
 
 describe("an item's priority", () => {
   it("reads a tag at the start of the message, after the needs-answer marker and an @-name", () => {
@@ -8,6 +8,14 @@ describe("an item's priority", () => {
     expect(taggedPriority("[P1] Ship it?")).toBe(1);
     expect(taggedPriority("**P3** later")).toBe(3);
     expect(taggedPriority(`${NEEDS_ANSWER_MARKER}\n@Dan, P2 - pick a name`)).toBe(2);
+    expect(taggedPriority("__P4__ someday")).toBe(4);
+  });
+
+  it("needs a whole tag: unbalanced brackets or a bare code in prose are not one", () => {
+    expect(taggedPriority("[P1 ship it")).toBeNull();
+    expect(taggedPriority("P1] ship it")).toBeNull();
+    expect(taggedPriority("**P1 ship it")).toBeNull();
+    expect(taggedPriority("P2 is blocked on review")).toBeNull();
   });
 
   it("ignores a P-number that isn't a tag at the start", () => {
@@ -23,6 +31,14 @@ describe("an item's priority", () => {
     expect(chatPriority("P2: about c", ["c", "gone"], (id) => tasks[id])).toBe(2);
     expect(chatPriority("about c", ["c"], (id) => tasks[id])).toBeNull();
   });
+
+  it("is unknown while a task it names isn't read yet, unless another task or a tag says", () => {
+    const tasks: Record<string, Priority> = { a: 3, c: null };
+    expect(chatPriority("about gone", ["gone"], (id) => tasks[id])).toBeUndefined();
+    expect(chatPriority("about c and gone", ["c", "gone"], (id) => tasks[id])).toBeUndefined();
+    expect(chatPriority("about a and gone", ["a", "gone"], (id) => tasks[id])).toBe(3);
+    expect(chatPriority("P1: about gone", ["gone"], (id) => tasks[id])).toBe(1);
+  });
 });
 
 describe("the order", () => {
@@ -37,7 +53,7 @@ describe("the order", () => {
       { id: "p1", p: 1, at: 1 },
     ];
     expect(byPriority(items, (i) => i.p, (i) => i.at).map((i) => i.id)).toEqual(["p0", "p1", "p2-new", "p2-old", "none", "p3", "p4"]);
-    expect([0, 1, 2, null, 3, 4].map(rank)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect([0, 1, 2, null, undefined, 3, 4].map(rank)).toEqual([0, 1, 2, 3, 3, 4, 5]);
   });
 });
 
@@ -52,6 +68,10 @@ describe("the filters", () => {
     const p0none = toggle(p0, "none");
     expect(keeps(p0none, "x", null)).toBe(true);
     expect(toggle(p0none, 0).priorities).toEqual(["none"]);
+    // Not known yet: never hidden by a priority, so a P0 can't vanish before its task is read.
+    expect(keeps(p0, "x", undefined)).toBe(true);
+    expect(keeps({ priorities: [0], project: "a" }, "b", undefined)).toBe(false);
+    expect([NO_FILTER, p0, { priorities: [], project: "a" }].map(isFiltered)).toEqual([false, true, true]);
   });
 
   it("by project, together with priority", () => {

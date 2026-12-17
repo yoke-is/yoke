@@ -214,8 +214,8 @@ it("a task you're Accountable or Informed for that was blocked or done waits und
   const { inboxView, inboxBadge } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el).Tasks).toEqual([
-    "P–YokeBlockedSign the Mac build. You're Accountable for it.just now",
-    "P–YokeDoneShip docs. You're on its Informed list.just now",
+    "P…YokeBlockedSign the Mac build. You're Accountable for it.just now",
+    "P…YokeDoneShip docs. You're on its Informed list.just now",
   ]);
   expect(inboxBadge()).toBe(3);
   app.state.view = "chat";
@@ -321,7 +321,7 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   expect(order.slice(0, 3)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you"]);
   const rows = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")];
   // A task whose title isn't loaded yet shows its id.
-  expect(rows.map((b) => [b.textContent, b.title])).toEqual([["P–YokeNeeds youApprove the release", "Open in Yoke's Board"], ["P–YokeNeeds yout-2", "Open in Yoke's Board"]]);
+  expect(rows.map((b) => [b.textContent, b.title])).toEqual([["P…YokeNeeds youApprove the release", "Open in Yoke's Board"], ["P…YokeNeeds yout-2", "Open in Yoke's Board"]]);
   // The question waiting on an answer, two tasks and two things only the person can do.
   expect(inboxBadge()).toBe(5);
   rows[0].click();
@@ -343,7 +343,7 @@ it("counts a task once when a Hands item already stands for it, listing it there
   hands.tasks = ["t-1"];
   const { inboxView, inboxBadge } = await import("./inboxView");
   const rows = [...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")].map((b) => b.textContent);
-  expect(rows).toEqual(["P–YokeNeeds yout-2"]);
+  expect(rows).toEqual(["P…YokeNeeds yout-2"]);
   // The question waiting on an answer, the Hands item and t-2: as many as the Board's two tasks plus the question.
   expect(inboxBadge()).toBe(3);
 });
@@ -399,4 +399,35 @@ it("each row has a priority icon, P0 first down to P4, and the Inbox filters by 
   // The pick stays picked.
   expect(el.querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("q");
   expect(JSON.parse(localStorage.getItem("yoke.inbox.filter")!)).toEqual({ priorities: [], project: "q" });
+  // A kept filter says so, Mark all read says it reaches hidden items, and Clear shows everything.
+  expect(el.querySelector(".inbox-filter-note")!.textContent).toBe("Filtered: some items may be hidden.");
+  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Mark all read, hidden ones too")).toBe(true);
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+  el = inboxView();
+  expect(el.querySelector(".inbox-filter-note")).toBeNull();
+  expect(rows(el, "Tasks that need you")).toHaveLength(5);
+});
+
+it("a task whose Board isn't read yet shows P… and stays under a priority filter; filters work when storage fails", async () => {
+  needs.ids = ["t-0", "t-x"];
+  chat.priorities.set("p/t-0", 0);
+  chat.priorities.set("p/t-3", 3);
+  needs.ids.push("t-3");
+  const { inboxView } = await import("./inboxView");
+  const set = localStorage.setItem.bind(localStorage);
+  const failing = vi.spyOn(localStorage, "setItem").mockImplementation((k, v) => {
+    if (k === "yoke.inbox.filter") throw new Error("full");
+    set(k, v);
+  });
+  try {
+    const codes = () => [...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-prio")].map((i) => i.textContent);
+    expect(codes()).toEqual(["P0", "P…", "P3"]);
+    [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P0")!.click();
+    expect(codes()).toEqual(["P0", "P…"]);
+    [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+    expect(codes()).toEqual(["P0", "P…", "P3"]);
+    expect(localStorage.getItem("yoke.inbox.filter")).toBeNull();
+  } finally {
+    failing.mockRestore();
+  }
 });
