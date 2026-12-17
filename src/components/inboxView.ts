@@ -16,6 +16,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
+import { openInboxCard } from "./inboxCard";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -225,6 +226,13 @@ function openTask(n: TaskNews) {
   setView("board");
 }
 
+/** A blocked task opens its card, which says what it needs; a done one opens on the Board. */
+function openNews(n: TaskNews) {
+  if (n.to !== "blocked") return openTask(n);
+  // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
+  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
+}
+
 function tasksSection(news: TaskNews[], now: number): HTMLElement {
   const title = "Tasks";
   return h(
@@ -239,8 +247,8 @@ function tasksSection(news: TaskNews[], now: number): HTMLElement {
             h("span", { class: "inbox-who" }, n.to === "blocked" ? "Blocked" : "Done"),
             h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
             h("span", { class: "inbox-ago muted" }, ago(n.at, now)),
-          ], () => openTask(n), "inbox-item");
-          row.setAttribute("title", `Open in ${project}'s Board`);
+          ], () => openNews(n), "inbox-item");
+          row.setAttribute("title", n.to === "blocked" ? "Open what it needs from you" : `Open in ${project}'s Board`);
           return h("li", {}, row);
         }))
       : h("p", { class: "muted" }, "No task you're Accountable for or Informed on was blocked or done."),
@@ -278,8 +286,8 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             i.mention ? h("span", { class: "visually-hidden" }, " Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-          ], () => open(i, answer), i.mention ? "inbox-item mentioned" : "inbox-item");
-          row.setAttribute("title", `Open in ${i.projectName}'s chat`);
+          ], () => (answer ? openInboxCard({ kind: "ask", item: i, discuss: () => open(i, true) }) : open(i, false)), i.mention ? "inbox-item mentioned" : "inbox-item");
+          row.setAttribute("title", answer ? "Open what it needs from you" : `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))
       : h("p", { class: "muted" }, empty),

@@ -17,7 +17,10 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
 const showInChat = vi.hoisted(() => vi.fn());
 const handles = vi.hoisted(() => ({ own: [] as string[] }));
-vi.mock("./chatView", () => ({ showInChat, ownHandles: () => handles.own }));
+const showAnswerInChat = vi.hoisted(() => vi.fn());
+vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own }));
+const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
+vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 
@@ -38,6 +41,8 @@ beforeEach(() => {
   board.landOn.mockReset();
   board.openBead.mockReset();
   showInChat.mockReset();
+  showAnswerInChat.mockReset();
+  card.openInboxCard.mockReset();
 });
 
 const sections = (el: HTMLElement) => Object.fromEntries([...el.querySelectorAll("section")].map((s) => [s.getAttribute("aria-label"), [...s.querySelectorAll(".inbox-item")].map((b) => b.textContent)]));
@@ -53,6 +58,17 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(el.textContent).toContain("Mentions show once Yoke knows your name.");
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
   expect(inboxView().textContent).toContain("No new mentions of you.");
+});
+
+it("a question opens its card, whose Discuss opens it in the chat", async () => {
+  const { inboxView } = await import("./inboxView");
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs your answer'] .inbox-item")!.click();
+  expect(app.setMode).not.toHaveBeenCalled();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { project: "p", key: "q1" } });
+  source.discuss();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ key: "q1" }));
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
@@ -169,7 +185,7 @@ it("a project whose agents were only hired or retired has no agent conversation 
   expect(hasAgentTalk("p")).toBe(false);
 });
 
-it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened on its Board", async () => {
+it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }, { change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }], Date.now());
   // Another Mac's project isn't this inbox's.
@@ -183,6 +199,13 @@ it("a task you're Accountable or Informed for that was blocked or done waits und
   expect(inboxBadge()).toBe(3);
   app.state.view = "chat";
   el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  // A blocked task opens its card first; Discuss there opens it on its Board.
+  expect(app.setMode).not.toHaveBeenCalled();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "task", news: { id: "t1", to: "blocked" } });
+  // Opening the card isn't acting on it: the task stays listed until approved or opened on the Board.
+  expect(sections(inboxView()).Tasks).toHaveLength(2);
+  source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
   expect(board.landOn).toHaveBeenCalledWith("t1", false);
@@ -266,4 +289,15 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
   expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
   expect(mentionCount("p")).toBe(1);
+});
+
+it("a blocked task leaves Tasks once its card's Approve records the approval", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView } = await import("./inboxView");
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(sections(inboxView()).Tasks).toHaveLength(1);
+  source.approved();
+  expect(sections(inboxView()).Tasks).toEqual([]);
 });

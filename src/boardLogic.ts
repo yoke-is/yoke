@@ -128,7 +128,7 @@ export interface UnblockPlan {
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
-const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
+export const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
 const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
