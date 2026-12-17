@@ -15,7 +15,20 @@ p{margin:.75rem 0}
 p:empty{display:none}
 a{display:inline-block;margin:.4rem 0;padding:.48rem .85rem;border:1px solid currentColor;border-radius:6px;color:#6b4700;text-underline-offset:.16em}
 a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
-@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main{border-color:#48443d;background:#23211d}a{color:#ffd185}}
+.reply{display:grid;gap:.5rem;margin-top:1.25rem}
+textarea{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8px;font:inherit;color:inherit;background:transparent;resize:vertical}
+button{justify-self:end;padding:.48rem 1rem;border:0;border-radius:6px;font:inherit;font-weight:600;color:#21201c;background:#ffb200;cursor:pointer}
+button:hover{background:#f0a400}
+button:focus-visible,textarea:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+dialog{max-width:26rem;padding:1.5rem;border:1px solid #e1ded6;border-radius:1rem;color:inherit;background:#fff}
+dialog::backdrop{background:rgba(20,19,17,.45)}
+dialog h2{margin:0 0 .5rem;font-size:1.25rem}
+.choices{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1rem}
+.choices a{margin:0}
+.choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
+.choices .primary:hover{background:#f0a400}
+.choices .quiet{padding:.48rem .25rem;border:0;font-weight:400;color:inherit;background:none;text-decoration:underline}
+@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}}
 `;
 
 function nonce(): string {
@@ -46,7 +59,8 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
   const token = nonce();
   const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><h1>Shared item</h1>
 <p role="status">Opening shared item…</p><article hidden></article><nav aria-label="Open in Yoke"></nav>
-<noscript>Turn on JavaScript to open this shared item.</noscript></main>`;
+<noscript>Turn on JavaScript to open this shared item.</noscript></main>
+<dialog aria-labelledby="join-title"></dialog>`;
   return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
     headers: {
       ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
