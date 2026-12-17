@@ -219,7 +219,8 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
 /**
  * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
  * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
- * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
+ * once any task is under way or done; else Backlog, with no tasks or none started, whatever the
+ * epic's own status says.
  */
 export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
   const own = columnOf(epic, byId);
@@ -228,7 +229,7 @@ export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Co
   if (needsYou(epic)) return "blocked";
   if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
   if (own === "blocked" || kids.includes("blocked")) return "blocked";
-  if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
+  if (kids.includes("in_progress") || kids.includes("done")) return "in_progress";
   return "backlog";
 }
 
@@ -351,9 +352,10 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
- * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children; with a label too, only those of them carrying the label.
+ * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
+ * The columns hold every bead, each epic in the column its tasks put it in (epicColumn), open
+ * epics at the top in rank order. With an epic filter, the columns hold only that epic's
+ * children; with a label, only beads carrying it.
  */
 export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
@@ -365,15 +367,16 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
+  const epicsFirst = (by: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) =>
+    isEpic(a) !== isEpic(b) ? Number(isEpic(b)) - Number(isEpic(a)) : isEpic(a) ? byRankThenPriority(a, b) : by(a, b);
   for (const b of all) {
-    if (isEpic(b)) continue;
-    if (filter && b.parent !== filter) continue;
+    if (filter && (isEpic(b) || b.parent !== filter)) continue;
     if (label !== null && !b.labels.includes(label)) continue;
-    columns[columnOf(b, byId)].push(b);
+    columns[statusColumn(b, all, byId)].push(b);
   }
-  columns.backlog.sort(byPriorityThenAge);
-  columns.blocked.sort(byPriorityThenAge);
-  columns.in_progress.sort(byPriorityThenAge);
+  columns.backlog.sort(epicsFirst(byPriorityThenAge));
+  columns.blocked.sort(epicsFirst(byPriorityThenAge));
+  columns.in_progress.sort(epicsFirst(byPriorityThenAge));
   columns.done.sort(byRecentlyClosed);
   return { epics, columns, filter };
 }
@@ -385,8 +388,9 @@ export const NEEDS_YOU = "needs-you";
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
+  const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
   const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

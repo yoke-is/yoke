@@ -1488,6 +1488,7 @@ class Board {
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    if (isEpic(b)) return this.laneEpicCard(b, byId);
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
@@ -1514,6 +1515,27 @@ class Board {
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
+    return el;
+  }
+
+  /** An epic in the lane its tasks put it in. Its tasks move it, so it can't be dragged. */
+  private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    const s = summarizeEpic(b, this.beads ?? [], byId);
+    const column = statusColumn(b, this.beads ?? [], byId);
+    const el = h(
+      "article",
+      {
+        class: "card epic-card",
+        "data-bead": b.id,
+        "data-bead-id": b.id,
+        "data-status": column,
+        [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
+      },
+      h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
+      h("button", { type: "button", class: "t" }, b.title || b.id),
+      h("p", { class: "line" }, s.line),
+    );
+    el.addEventListener("click", () => this.open(b.id));
     return el;
   }
 
