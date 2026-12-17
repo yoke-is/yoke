@@ -47,7 +47,8 @@ export default async function holdSlot(project) {
   // vitest sets watch to false only for `vitest run`; anything else is a watcher, or unknown.
   if (project?.config?.watch !== false) return () => {};
   const loadReport = watchLoad();
-  const note = timeoutNote(project.config.testTimeout, loadavg()[0], availableParallelism());
+  const startLoad = Number(process.env.YOKE_TEST_LOAD ?? loadavg()[0]);
+  const note = timeoutNote(project.config.testTimeout, startLoad, availableParallelism());
   if (note) console.warn(note);
   let holder;
   try {
