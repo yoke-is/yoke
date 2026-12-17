@@ -2443,7 +2443,11 @@ class Board {
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
     const text = h("textarea", { name: "discussion", rows: "3", placeholder: "Message about this epic…", "aria-label": "Message about this epic" });
     text.value = this.discussionDrafts.get(id) ?? "";
-    text.addEventListener("input", () => this.discussionDrafts.set(id, text.value));
+    text.addEventListener("input", () => {
+      this.discussionDrafts.set(id, text.value);
+      // The reason was about the words as they were; editing them takes it away.
+      if (this.discussionErrors.delete(id)) form.querySelector(".discussion-error")?.remove();
+    });
     const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
     send.disabled = this.discussing;
     const why = this.discussionErrors.get(id);
@@ -2453,13 +2457,15 @@ class Board {
       if (this.discussing || !words.trim()) return;
       this.discussing = true;
       this.render();
-      let why: string | null = "Not sent.";
+      let failure: string | null;
       try {
-        why = await discuss(id, words);
+        failure = await discuss(id, words);
+      } catch {
+        failure = "Not sent.";
       } finally {
         this.discussing = false;
       }
-      if (why) this.discussionErrors.set(id, why);
+      if (failure) this.discussionErrors.set(id, failure);
       else {
         this.discussionErrors.delete(id);
         if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);

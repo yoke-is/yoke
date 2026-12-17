@@ -58,7 +58,8 @@ function content(p: Project, presentation?: DetailPresentation) {
     mayDiscuss: () => accessIn(p.id) !== "viewer",
     discuss: async (id, words) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p));
-      // The chat says why a message didn't go; the panel says it too.
+      // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
+      chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
     },
     messageAuthor: (id) => messageAuthor(p.id, id),

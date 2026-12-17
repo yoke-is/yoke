@@ -122,3 +122,19 @@ it("keeps the keyboard on a message's pill when the panel redraws", async () => 
   expect(el.contains(document.activeElement)).toBe(true);
   el.remove();
 });
+
+it("says a post didn't go when sending throws, and drops the reason once the words change", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => { throw new Error("bridge down"); } });
+  await ready;
+  const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  box.value = "try me";
+  box.dispatchEvent(new Event("input"));
+  el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("Not sent."));
+  const send = el.querySelector<HTMLButtonElement>(".drawer .discussion-box button")!;
+  expect([send.textContent, send.disabled]).toEqual(["Send", false]);
+  const again = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  again.value = "try me again";
+  again.dispatchEvent(new Event("input"));
+  expect(el.querySelector(".drawer .discussion-error")).toBeNull();
+});
