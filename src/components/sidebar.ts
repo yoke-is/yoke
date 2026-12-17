@@ -42,7 +42,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const unread = unreadCount(p.id, "chat");
       const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
-        else select(p.id);
+        else {
+          // People follows the picked project, as Library and Memory do.
+          const people = state.mode.kind === "people";
+          select(p.id);
+          if (people) setMode({ kind: "people" });
+        }
       }), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
@@ -129,7 +134,7 @@ function peopleRow(navigate: Navigate): HTMLElement | null {
   if (state.role === "guest") return null;
   const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
-  return withContext(row, controlContext("Show who's in your projects, what they can do, and whose agents are whose"));
+  return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
 }
 
 /** A small count of what's unread, or nothing at none. */
