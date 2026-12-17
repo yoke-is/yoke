@@ -8,7 +8,7 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -350,6 +350,8 @@ async function boot() {
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
   if (m.room) becomeGuest(m.room);
+  // A project this window left on its own before reloading: say why it's gone.
+  tellShutOut();
   if (browserGuest) {
     if (state.role === "fresh") {
       state.projects = await call("list_projects");
