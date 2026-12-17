@@ -45,16 +45,18 @@ function read(call: Call, project: string, repo: string | null, number: number):
   };
   entry.value = scheduled(() => call<Partial<PrStage> | null>("pull_request_stage", { id: project, repo, number })).then((s) => {
     entry.at = Date.now();
+    entry.settled = true;
     if (!s?.state) return failed();
     entry.known = { state: s.state, live: s.live ?? null };
     entry.failures = 0;
     entry.ttl = entry.known.live || entry.known.state === "closed" ? Infinity : STAGE_MS;
   }, (e) => {
     entry.at = Date.now();
-    // Stopped or host-only: nothing was asked, so the next draw may ask again.
-    if (e?.kind === "stopped" || e?.kind === "host_only") entry.ttl = 0;
+    entry.settled = true;
+    // Stopped: nothing was asked, so the next draw may ask again.
+    if (e?.kind === "stopped") entry.ttl = 0;
     else failed();
-  }).finally(() => (entry.settled = true));
+  });
   entries.set(key, entry);
   return entry;
 }

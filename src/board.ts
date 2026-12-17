@@ -28,7 +28,7 @@ import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
 import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
 import { taskShipping } from "./shipStage";
-import type { Shipping } from "./shipStageLogic";
+import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
   beadLabel,
   COLUMNS,
@@ -166,6 +166,8 @@ class Board {
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
+  /** Each drawn stage line's read, run again as the ages tick. */
+  private readonly shipReads = new WeakMap<Element, () => void>();
   /** On a guest's Mac: the canvases the host says each card has; "asking" until it answers, null if it didn't. */
   private readonly hostCanvases = new Map<string, string[] | null | "asking">();
   private readonly previewing = new Set<string>();
@@ -1304,6 +1306,7 @@ class Board {
     if (this.stopped) return;
     const now = Date.now();
     if (this.staleKey(this.beads ?? [], now) !== this.drawnStale) return this.render();
+    for (const el of this.el.querySelectorAll<HTMLElement>(".card-ship")) this.shipReads.get(el)?.();
     for (const el of this.el.querySelectorAll<HTMLElement>(".card-age[data-moved]")) {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
@@ -1355,20 +1358,25 @@ class Board {
   }
 
   /** How far a done task has shipped, from the pull requests its close reason names: nothing for
-   *  plain Done, filled in once GitHub answers. */
+   *  plain Done. Hidden until GitHub answers, and asked again as the ages tick, since a stage moves
+   *  on (Merged to In production) without the task list changing. */
   private shipping(b: Bead): HTMLElement | null {
-    const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
-    if (!now && !next) return null;
+    if (!shippedIn(b.close_reason).length) return null;
     const el = h("p", { class: "card-ship" });
     const show = (s: Shipping | null) => {
       el.hidden = !s;
-      if (!s) return el.replaceChildren();
+      if (!s) return void el.replaceChildren();
       el.dataset.stage = s.key;
       el.title = s.title;
       el.replaceChildren(icon(s.key === "pr_open" ? GitPullRequest : s.key === "merged" ? GitMerge : Rocket, 12), s.words);
     };
-    show(now);
-    void next?.then((s) => { if (s) show(s); });
+    const read = () => {
+      const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
+      show(now);
+      void next?.then((s) => { if (s && el.isConnected) show(s); });
+    };
+    this.shipReads.set(el, read);
+    read();
     return el;
   }
 

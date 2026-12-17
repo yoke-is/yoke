@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { boardView, stopBoard } from "./board";
+import { AGE_TICK_MS, boardView, stopBoard } from "./board";
 import { beads, room } from "./boardTestFixtures";
-import { forgetShipping } from "./shipStage";
+import { STAGE_MS, forgetShipping } from "./shipStage";
 import { observeStop } from "./stopSignal";
 
 const proj = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
@@ -76,6 +76,22 @@ it("asks nothing while everything is stopped", async () => {
   const { el, call } = board();
   await vi.waitFor(() => expect(el.querySelector('[data-bead="t-live"]')).not.toBeNull());
   await new Promise((r) => setTimeout(r, 0));
-  expect(el.querySelector(".card-ship")).toBeNull();
+  expect(el.querySelector(".card-ship:not([hidden])")).toBeNull();
   expect(call).not.toHaveBeenCalledWith("pull_request_stage", expect.anything());
+});
+
+it("moves a card on to In production while the task list stays the same", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    stages[13] = { state: "merged", live: null };
+    const { el } = board(proj, [tasks[3]]);
+    await vi.waitFor(() => expect(stageOf(el, "t-live")?.textContent).toBe("Merged"));
+    stages[13] = { state: "merged", live: "release v0.1.12" };
+    vi.setSystemTime(Date.now() + STAGE_MS);
+    vi.advanceTimersByTime(AGE_TICK_MS);
+    await vi.waitFor(() => expect(stageOf(el, "t-live")?.textContent).toBe("In production"));
+  } finally {
+    stages[13] = { state: "merged", live: "release v0.1.12" };
+    vi.useRealTimers();
+  }
 });

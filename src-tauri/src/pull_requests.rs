@@ -252,6 +252,8 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
+    // Only a tag that goes into the compare path as it is; another (`release/1.0`, `v1+b`) leaves
+    // the stage at Merged, which stays true.
     let plain = !tag.is_empty()
         && !tag.starts_with(['-', '.'])
         && !tag.contains("..")
