@@ -2536,6 +2536,8 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::room::tests::{host_room, sam, FakeSous};
+    use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
 
     /// A pick by name among `people`, as a window from before ids makes it.
     fn set_by_name(
@@ -2553,8 +2555,6 @@ pub(crate) mod tests {
             .collect();
         crate::accountable::set(dir, project, bead, name, None, by, &choices, expect)
     }
-    use crate::room::tests::{host_room, sam, FakeSous};
-    use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
 
     pub(crate) const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
