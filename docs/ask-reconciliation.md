@@ -38,8 +38,9 @@ side by side, and gets one agreed reading recorded before agents build.
   task and tells the Concierge (`APPROVED`, `tellConcierge`). Agents mark a question with
   `<!-- yoke:needs-answer -->` and settle it with `<!-- yoke:resolved msg-… -->` (`src/thread.ts`).
 - **Keeping agents off a task.** The claim command agents use (`pull_next`) skips the labels in
-  `PULL_SKIPS` (`retro,needs-you,needs-access,risk:very-high`), and `beads::has_ready_work` mirrors
-  it. A label is therefore already a working hold.
+  `PULL_SKIPS` (`retro,needs-you,needs-access,risk:very-high`), so a label is already a working
+  hold. `beads::has_ready_work`, which tells whether any agent could pick up work now, checks only
+  `retro` and `needs-you`.
 
 ## The design
 
@@ -74,8 +75,8 @@ contributes can be wrong in the way a guess can. Same-files overlap was consider
 
 ### Holding agents until agreed
 
-- `one-reading` joins `PULL_SKIPS` and `has_ready_work`, so no agent claims the bead from the work
-  order, and the Concierge's "never idle" loop skips it.
+- `one-reading` joins `PULL_SKIPS` (and `has_ready_work`'s own two-label check), so no agent claims
+  the bead from the work order, and the Concierge's "never idle" loop skips it.
 - The Board's own list of labels that keep a task unclaimable (`NOT_CLAIMABLE` in
   `src/boardLogic.ts`, kept equal to `PULL_SKIPS` by a test) gains it too, so the Board never shows
   a held task as claimable.
