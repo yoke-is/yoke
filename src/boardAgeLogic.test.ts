@@ -68,6 +68,7 @@ describe("the Not updated in filter", () => {
     expect(readStaleFilter({ key: "day" })).toEqual({ key: "day" });
     expect(readStaleFilter({ key: "custom", amount: 5, unit: "days" })).toEqual({ key: "custom", amount: 5, unit: "days" });
     expect(readStaleFilter({ key: "custom", amount: -1, unit: "years" })).toEqual({ key: "custom", amount: 1, unit: "hours" });
+    for (const amount of [1.5, 0, -2]) expect(readStaleFilter({ key: "custom", amount, unit: "days" })).toEqual({ key: "custom", amount: 1, unit: "days" });
     expect(readStaleFilter({ key: "month" })).toEqual({ key: "any" });
     expect(readStaleFilter(null)).toEqual({ key: "any" });
   });
