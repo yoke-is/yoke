@@ -86,3 +86,20 @@ export function unreadDms(
 export function sameList(a: DmList | undefined, b: DmList): boolean {
   return !!a && JSON.stringify(a) === JSON.stringify(b);
 }
+
+/** The conversation a window with no Inbox opens: the newest with unread messages, else the
+ *  newest; with how many conversations have unread messages. Null when there is none. */
+export function guestDmPick(lists: ReadonlyMap<string, DmList>): { project: string; with: string; unread: number } | null {
+  let best: { project: string; c: DmConversation } | null = null;
+  let unread = 0;
+  for (const [project, list] of lists) {
+    for (const c of list.conversations) {
+      if (c.unread > 0) unread++;
+      const better = !best
+        || (c.unread > 0 && best.c.unread === 0)
+        || ((c.unread > 0) === (best.c.unread > 0) && c.last.when > best.c.last.when);
+      if (better) best = { project, c };
+    }
+  }
+  return best ? { project: best.project, with: best.c.with, unread } : null;
+}
