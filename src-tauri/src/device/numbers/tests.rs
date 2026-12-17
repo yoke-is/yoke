@@ -1,0 +1,308 @@
+use super::*;
+use crate::device::MemberView;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+const ROOM: &str = "room-1";
+const ANN: &str = "user_ann";
+
+/// A Keychain stand-in that logs its writes; `locked` fails reads, `no_write` fails writes.
+#[derive(Default)]
+struct Kc {
+    item: Mutex<Option<Vec<u8>>>,
+    locked: AtomicBool,
+    no_write: AtomicBool,
+    log: Mutex<Vec<String>>,
+}
+
+impl Vault for &Kc {
+    fn get(&self) -> Result<Option<Vec<u8>>, String> {
+        if self.locked.load(SeqCst) {
+            return Err("Keychain read failed (-25308)".into());
+        }
+        Ok(self.item.lock().unwrap().clone())
+    }
+    fn set(&self, bytes: &[u8]) -> Result<(), String> {
+        if self.no_write.load(SeqCst) {
+            return Err("Keychain write failed (-61)".into());
+        }
+        // Give another writer the chance to interleave, as a slow Keychain would.
+        std::thread::yield_now();
+        let all: BTreeMap<String, u64> = serde_json::from_slice(bytes).unwrap();
+        self.log.lock().unwrap().push(format!("keychain {all:?}"));
+        *self.item.lock().unwrap() = Some(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// The room file on disk, and every write to it.
+#[derive(Default)]
+struct Disk {
+    file: RefCell<Option<String>>,
+}
+
+impl Disk {
+    fn save<'a>(&'a self, kc: &'a Kc) -> impl FnMut(&HostChains) -> Result<(), String> + 'a {
+        move |h| {
+            kc.log.lock().unwrap().push(format!("file {}", h.number));
+            *self.file.borrow_mut() = Some(serde_json::to_string(h).unwrap());
+            Ok(())
+        }
+    }
+    fn load(&self) -> HostChains {
+        serde_json::from_str(self.file.borrow().as_ref().unwrap()).unwrap()
+    }
+}
+
+fn numbers_of(kc: &Kc) -> BTreeMap<String, u64> {
+    RoomNumbers::new(kc).read().unwrap()
+}
+
+fn admit(
+    h: &mut HostChains,
+    host: &DeviceKey,
+    n: &RoomNumbers<&Kc>,
+    disk: &Disk,
+    kc: &Kc,
+    d: &DeviceKey,
+) -> Changed<Countersign> {
+    h.change(host, n, disk.save(kc), 0, |h, host| {
+        h.admit_device(host, ANN, d.public(), "Ann's MacBook", 1)
+            .unwrap()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_trust_change_writes_the_file_then_the_keychain_and_only_then_countersigns() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    let c = admit(&mut h, &host, &n, &disk, &kc, &a);
+    let mut v = MemberView::pin(ROOM, ANN, h.chain_of(ANN).unwrap(), &host.public().sign);
+    // What the change itself returned was never signed; only the release is.
+    assert!(v.apply(&c.value).is_err());
+    assert_eq!(c.released.len(), 1);
+    v.apply(&c.released[0]).unwrap();
+    assert!(v.trusts(&a.id()));
+    // A removal: Remove has no countersignature but still counts.
+    h.change(&host, &n, disk.save(&kc), 0, |h, _| h.remove_member(ANN))
+        .unwrap();
+    assert_eq!(
+        *kc.log.lock().unwrap(),
+        [
+            "file 1",
+            r#"keychain {"room-1": 1}"#,
+            "file 1",
+            "file 2",
+            r#"keychain {"room-1": 2}"#,
+            "file 2",
+        ]
+    );
+    // A file write that fails changes nothing and countersigns nothing.
+    let before = h.clone();
+    let r = h.change(
+        &host,
+        &n,
+        |_| Err("disk full".into()),
+        0,
+        |h, host| h.admit_device(host, ANN, a.public(), "Ann's MacBook", 1),
+    );
+    assert!(matches!(r, Err(Halt::NotSaved(_))));
+    assert_eq!(h, before);
+    assert_eq!(numbers_of(&kc)[ROOM], 2);
+}
+
+#[test]
+fn a_file_older_than_the_keychain_is_out_of_step_though_no_statement_followed() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    let before_admit = h.clone();
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let before_remove = disk.load();
+    h.change(&host, &n, disk.save(&kc), 0, |h, _| h.remove_member(ANN))
+        .unwrap();
+    assert_eq!(h.number, 2);
+    // Restored to before the Remove, to before the Admit, or gone.
+    for old in [before_remove.clone(), before_admit] {
+        assert_eq!(
+            HostChains::open(ROOM, Some(old), &n, 0),
+            Err(Halt::OutOfStep)
+        );
+    }
+    assert_eq!(HostChains::open(ROOM, None, &n, 0), Err(Halt::OutOfStep));
+    // The current file opens.
+    assert!(HostChains::open(ROOM, Some(disk.load()), &n, 0)
+        .unwrap()
+        .may_act());
+    // A room that wasn't checked against the Keychain acts in nothing.
+    let mut stale = before_remove;
+    assert!(!stale.may_act());
+    let r = stale.change(&host, &n, disk.save(&kc), 0, |h, host| {
+        h.admit_device(host, ANN, a.public(), "Ann's MacBook", 1)
+    });
+    assert!(matches!(r, Err(Halt::OutOfStep)));
+    assert!(matches!(
+        stale.try_again(&host, &n, disk.save(&kc)),
+        Err(Halt::OutOfStep)
+    ));
+    // A number for a room the host no longer lists is dropped; Stop sharing drops the rest.
+    n.raise("room-gone", 4).unwrap();
+    n.keep_only(&[ROOM]).unwrap();
+    assert_eq!(numbers_of(&kc).len(), 1);
+    n.forget(ROOM).unwrap();
+    assert!(numbers_of(&kc).is_empty());
+}
+
+#[test]
+fn a_crash_between_the_writes_raises_the_keychain_at_load_and_what_waits_still_waits() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    kc.no_write.store(true, SeqCst);
+    let c = admit(&mut h, &host, &n, &disk, &kc, &a);
+    assert!(c.released.is_empty());
+    assert!(c.keychain_error.is_some());
+    // Yoke quits here; at the next launch the Keychain works again.
+    kc.no_write.store(false, SeqCst);
+    let mut h = HostChains::open(ROOM, Some(disk.load()), &n, 100).unwrap();
+    assert_eq!(numbers_of(&kc)[ROOM], 1);
+    assert_eq!(h.waiting(), [1]);
+    let out = h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(h.waiting().is_empty() && disk.load().waiting().is_empty());
+}
+
+#[test]
+fn a_failed_keychain_write_holds_what_adds_trust_and_lets_a_removal_through() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    let b = DeviceKey::random();
+    kc.no_write.store(true, SeqCst);
+    let held = admit(&mut h, &host, &n, &disk, &kc, &b);
+    assert!(held.released.is_empty());
+    assert_eq!(h.waiting(), [2]);
+    assert!(matches!(
+        h.try_again(&host, &n, disk.save(&kc)),
+        Err(Halt::Keychain(_))
+    ));
+    // The host removes Ann's first Mac: it goes ahead while the Keychain still fails.
+    let gone = h
+        .change(&host, &n, disk.save(&kc), 1000, |h, host| {
+            h.host_revoke(host, ANN, &a.id(), vec![], 5).unwrap()
+        })
+        .unwrap();
+    assert!(gone.keychain_error.is_some());
+    assert_eq!(gone.released.len(), 1);
+    assert_eq!(h.waiting(), [2]);
+    // Retried every minute; the retry countersigns nothing that waits.
+    kc.no_write.store(false, SeqCst);
+    h.retry(&n, 1059).unwrap();
+    assert_eq!(numbers_of(&kc)[ROOM], 1);
+    kc.no_write.store(true, SeqCst);
+    assert!(h.retry(&n, 1060).is_err());
+    kc.no_write.store(false, SeqCst);
+    h.retry(&n, 1119).unwrap();
+    assert_eq!(numbers_of(&kc)[ROOM], 1);
+    h.retry(&n, 1120).unwrap();
+    assert_eq!(numbers_of(&kc)[ROOM], 3);
+    assert_eq!(h.waiting(), [2]);
+    // Only Try again releases the addition.
+    let out = h.try_again(&host, &n, disk.save(&kc)).unwrap();
+    assert_eq!(out.len(), 1);
+    // And at launch: a removal whose Keychain write failed is raised there too.
+    kc.no_write.store(true, SeqCst);
+    h.change(&host, &n, disk.save(&kc), 2000, |h, _| h.remove_member(ANN))
+        .unwrap();
+    kc.no_write.store(false, SeqCst);
+    HostChains::open(ROOM, Some(disk.load()), &n, 3000).unwrap();
+    assert_eq!(numbers_of(&kc)[ROOM], 4);
+}
+
+#[test]
+fn an_item_that_cant_be_read_stops_every_hosted_room() {
+    let (kc, disk, host, a) = (
+        Kc::default(),
+        Disk::default(),
+        DeviceKey::random(),
+        DeviceKey::random(),
+    );
+    let n = RoomNumbers::new(&kc);
+    let mut h = HostChains::new(ROOM);
+    admit(&mut h, &host, &n, &disk, &kc, &a);
+    kc.locked.store(true, SeqCst);
+    for room in [ROOM, "room-2"] {
+        assert!(matches!(
+            HostChains::open(room, Some(HostChains::new(room)), &n, 0),
+            Err(Halt::Locked(_))
+        ));
+    }
+    let before = h.clone();
+    let mut saved = false;
+    let r = h.change(
+        &host,
+        &n,
+        |_| {
+            saved = true;
+            Ok(())
+        },
+        0,
+        |h, _| h.remove_member(ANN),
+    );
+    assert!(matches!(r, Err(Halt::Locked(_))));
+    assert!(!saved && h == before);
+    // Once it can be read, the room opens again.
+    kc.locked.store(false, SeqCst);
+    assert!(HostChains::open(ROOM, Some(disk.load()), &n, 0).is_ok());
+    // An item that holds something other than numbers counts as unreadable too.
+    *kc.item.lock().unwrap() = Some(b"not json".to_vec());
+    assert!(matches!(
+        HostChains::open(ROOM, Some(disk.load()), &n, 0),
+        Err(Halt::Locked(_))
+    ));
+}
+
+#[test]
+fn rooms_keep_separate_numbers_that_only_rise_under_one_lock() {
+    let kc = Kc::default();
+    let n = RoomNumbers::new(&kc);
+    // one-shot: writers racing on one Keychain item, joined before the asserts.
+    std::thread::scope(|s| {
+        for i in 0..8 {
+            let n = &n;
+            s.spawn(move || {
+                for k in 1..=20 {
+                    n.raise(&format!("room-{i}"), k).unwrap();
+                }
+            });
+        }
+    });
+    let all = numbers_of(&kc);
+    assert_eq!(all.len(), 8);
+    assert!(all.values().all(|v| *v == 20));
+    n.raise("room-0", 3).unwrap();
+    assert_eq!(numbers_of(&kc)["room-0"], 20);
+}
