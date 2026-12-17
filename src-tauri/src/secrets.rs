@@ -23,10 +23,13 @@ const PREFIXES: &[&str] = &[
 ];
 
 /// Links anyone may open by design, so their ids aren't keys; only a known
-/// prefix in the id is hidden. Only `<base><id>`, for the kinds Chief shares and
-/// with at most one trailing `/`, counts: anything else is screened like any
-/// other word.
-const PUBLIC_LINKS: &[&str] = &["https://chief.bot/shared/capture/"];
+/// prefix in the id is hidden. Only `<base><id>`, for the kinds of Chief share
+/// link confirmed so far and with at most one trailing `/`, counts: anything
+/// else is screened like any other word.
+const PUBLIC_LINKS: &[&str] = &[
+    "https://chief.bot/shared/capture/",
+    "https://chief.bot/shared/chat/",
+];
 
 fn prefixed(word: &str) -> bool {
     PREFIXES.iter().any(|prefix| {
