@@ -184,6 +184,11 @@ const handler = {
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
     if (m) {
+      // Asking to join needs no invite, so each address gets a budget of asks across every room.
+      if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
+        const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
       const url = new URL(request.url);
       url.pathname = m[2];
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
