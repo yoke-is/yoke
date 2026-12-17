@@ -151,6 +151,11 @@ export async function unforgetDm(): Promise<string | null> {
   try {
     await call("dm_unforget", { id: at.project, with: at.with });
   } catch (e) {
+    // dm.rs answers "invalid" when there is nothing left to bring back: the note goes.
+    if ((e as { kind?: string }).kind === "invalid") {
+      deleted.delete(keyOf(at));
+      render();
+    }
     return (e as { message?: string }).message ?? String(e);
   }
   deleted.delete(keyOf(at));
