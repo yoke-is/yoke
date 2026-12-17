@@ -156,7 +156,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
 /** Each column's colour: a task card's status dot and an epic's strip share it. Blocked is
  *  amber: a task waiting on another task or a hold is waiting, not something a person must do. */
 export const STATUS_COLOR: Record<Column, string> = {
-  backlog: "var(--idle, #a8a69f)",
+  backlog: "var(--idle, #807e77)",
   blocked: "var(--warn, #e07b00)",
   in_progress: "var(--ok, #2a8f52)",
   done: "var(--ink, #15140f)",

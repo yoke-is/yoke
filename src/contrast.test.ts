@@ -126,11 +126,14 @@ describe("text contrast", () => {
 
   // An agent's status mark is an icon or an 8px dot, so WCAG 1.4.11 asks 3:1 of it on every
   // surface it sits on (the agent row, its hover and selection, the app bar, a chat bubble).
-  for (const status of ["green", "red"]) {
+  // Gray counts too: an idle row shows no state word, so the mark alone tells idle from the rest.
+  // Gray has no mark-gray rule: it is the colour the plain .agent .kind and chat pill start from.
+  for (const status of ["green", "red", "gray"]) {
     it(`the ${status} agent mark is at least 3:1 on the surfaces it sits on`, () => {
-      const mark = new RegExp(`\\.agent\\.mark-${status} \\.kind[^{]*\\{\\s*color:\\s*([^;]+);`).exec(css)?.[1].trim();
-      expect(mark, `the .agent.mark-${status} .kind rule in agents.css`).toBeTruthy();
-      const pill = new RegExp(`\\.msg \\.agent-pill\\.mark-${status}\\s*\\{\\s*--agent-status:\\s*([^;]+);`).exec(
+      const sel = status === "gray" ? "" : `\\.mark-${status}`;
+      const mark = new RegExp(`\\.agent${sel} \\.kind[^{]*\\{[^}]*?(?:^|[;\\s])color:\\s*([^;]+);`).exec(css)?.[1].trim();
+      expect(mark, `the .agent${sel.replace("\\", "")} .kind rule in agents.css`).toBeTruthy();
+      const pill = new RegExp(`\\.msg \\.agent-pill${sel}\\s*\\{[^}]*?--agent-status:\\s*([^;]+);`).exec(
         readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8"),
       )?.[1].trim();
       expect(pill, `the chat pill's ${status} mark in agentReference.css`).toBe(mark);
