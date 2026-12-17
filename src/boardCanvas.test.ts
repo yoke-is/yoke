@@ -57,7 +57,7 @@ let hosting = false;
 /** On a guest's Mac: answers the guest's canvas parts as the host would. */
 let hostAnswers: ((parts: Part[]) => Promise<void>) | null = null;
 const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
-  if (cmd === "room_view") return hosting ? { online: true, hold: false, members: [], held: [] } : null;
+  if (cmd === "room_view") return hosting ? { online: true, members: [], held: [] } : null;
   if (cmd === "room_canvas_send") return null;
   if (cmd === "guest_canvas_send") return hostAnswers?.(a.parts as Part[]);
   if (cmd === "guest_canvas_ask") return null;
