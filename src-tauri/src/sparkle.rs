@@ -5,7 +5,6 @@
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -16,8 +15,6 @@ use std::time::Duration;
 const BASE: &str = "https://api.sparkle.ai/public/v1";
 const KEYCHAIN_SERVICE: &str = "is.yoke.app.sparkle";
 const KEYCHAIN_ACCOUNT: &str = "api-key";
-/// errSecItemNotFound.
-const NOT_FOUND: i32 = -25300;
 
 /// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
@@ -1295,30 +1292,19 @@ pub fn forget(dir: &Path, project: &str) {
 
 /// Whether a key is saved, without reading the secret itself.
 pub fn has_key() -> bool {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
-    match ItemSearchOptions::new()
-        .class(ItemClass::generic_password())
-        .service(KEYCHAIN_SERVICE)
-        .account(KEYCHAIN_ACCOUNT)
-        .load_attributes(true)
-        .search()
-    {
-        Ok(r) => !r.is_empty(),
-        Err(e) if e.code() == NOT_FOUND => false,
-        Err(e) => {
-            eprintln!("yoke: Sparkle key lookup failed ({})", e.code());
-            false
-        }
-    }
+    crate::keychain::exists(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap_or_else(|code| {
+        eprintln!("yoke: Sparkle key lookup failed ({code})");
+        false
+    })
 }
 
 pub fn key() -> Result<Option<String>, String> {
-    match passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-        Ok(b) => String::from_utf8(b)
+    match crate::keychain::get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(Some(b)) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| "the Keychain item isn't text".into()),
-        Err(e) if e.code() == NOT_FOUND => Ok(None),
-        Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+        Ok(None) => Ok(None),
+        Err(code) => Err(format!("Keychain read failed ({code})")),
     }
 }
 
@@ -1326,18 +1312,14 @@ pub fn key() -> Result<Option<String>, String> {
 pub fn set_key(key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
-        return match passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        };
+        return crate::keychain::delete(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+            .map_err(|code| format!("Keychain delete failed ({code})"));
     }
     if !(key.starts_with("spk_test_") || key.starts_with("spk_live_")) {
         return Err("That isn't a Sparkle API key: they start with spk_test_ or spk_live_.".into());
     }
-    passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())
-        .map_err(|e| format!("Keychain write failed ({})", e.code()))
+    crate::keychain::set(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())
+        .map_err(|code| format!("Keychain write failed ({code})"))
 }
 
 /// Sparkle over HTTPS with the caller-provided credential.
