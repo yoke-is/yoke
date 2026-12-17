@@ -23,7 +23,43 @@ try {
     await dialog.locator('.share-sent', { hasText: `Emailed to ${email}` }).waitFor();
   };
   await page.screenshot({ path: `${out}/1-dialog.png` });
-  await invite('ada@example.com', 'owner');
+  const card = dialog.locator('.share-email');
+  const send = dialog.locator('button.share-send');
+  assert.equal(await send.evaluate((b) => b.classList.contains('link')), false, 'Email invite is a button, not a link');
+  // Hold the first send so its Sending… state can be seen, then let it go and see Sent.
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const { invoke } = tauri;
+    window.__invoke = invoke;
+    tauri.invoke = async (cmd, ...rest) => {
+      if (cmd === 'room_invite_email') await new Promise((r) => (window.__letSend = r));
+      return invoke(cmd, ...rest);
+    };
+  });
+  await dialog.locator('select.room-role').selectOption('owner');
+  await dialog.locator('input.room-email').fill('ada@example.com');
+  await send.click();
+  await dialog.locator('button.share-send[aria-disabled="true"]', { hasText: 'Sending…' }).waitFor();
+  const bg = () => send.evaluate((b) => getComputedStyle(b).backgroundColor);
+  await page.mouse.move(5, 5);
+  const resting = await bg();
+  await send.hover();
+  assert.equal(await bg(), resting, 'the greyed Sending… button takes no hover colour');
+  await card.screenshot({ path: `${out}/1a-sending.png` });
+  await page.evaluate(() => window.__letSend());
+  await dialog.locator('button.share-send.sent', { hasText: 'Sent' }).waitFor();
+  await page.mouse.move(5, 5);
+  const green = await bg();
+  await send.hover();
+  assert.equal(await bg(), green, 'Sent stays green under the pointer');
+  assert.notEqual(green, resting);
+  await dialog.locator('.share-sent', { hasText: 'Emailed to ada@example.com' }).waitFor();
+  await card.screenshot({ path: `${out}/1b-sent.png` });
+  await page.evaluate(() => (window.__TAURI_INTERNALS__.invoke = window.__invoke));
+  // Typing the next address makes it Email invite again.
+  await dialog.locator('input.room-email').fill('bo@example.com');
+  assert.equal(await send.innerText(), 'Email invite');
+  await dialog.locator('input.room-email').fill('');
   await invite('bo@example.com', 'viewer');
   await invite('ada@example.com', 'viewer');
   console.log(await rows());
