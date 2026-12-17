@@ -77,6 +77,7 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+pub mod rule_check;
 pub mod said;
 pub mod seal;
 mod secrets;
@@ -229,6 +230,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "accountable_list",
     "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -2863,6 +2866,41 @@ async fn jobs_set(
             Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
             None => jobs::undo(dir, &id, &job, &host, expect)?,
         })
+    })
+    .await
+}
+
+/// Each job turned on, with whether its rules hold as the project's tasks stand.
+#[tauri::command]
+async fn jobs_status(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+    blocking(&b, move |b| {
+        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Accept an exception: `bead` stays with its assignee though `rule` of `job` doesn't allow
+/// them. With `undo`, take that back. Logged under the host's name.
+#[tauri::command]
+async fn jobs_accept(
+    b: State<'_, Bridge>,
+    id: String,
+    job: String,
+    rule: String,
+    bead: String,
+    undo: bool,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let (host, p) = (b.host_author().name, b.store().get_project(&id)?);
+        let change = if undo {
+            rule_check::unaccept
+        } else {
+            rule_check::accept
+        };
+        Ok(change(b, &p, &job, &rule, &bead, &host)?)
     })
     .await
 }
@@ -6102,6 +6140,8 @@ pub fn run() {
             jobs_list,
             jobs_set,
             jobs_start_over,
+            jobs_status,
+            jobs_accept,
             room_task_changes,
             room_accountable,
             arci_lists,
