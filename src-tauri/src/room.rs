@@ -260,7 +260,9 @@ pub struct Room {
     /// offered "Forget saved room" instead of a room that can never reconnect.
     pub org: String,
     pub key: String,
-    /// An item link can use the room's access checks without starting project sync.
+    /// An item link can use the room's access checks without starting project sync. The app
+    /// never connects to such a room (`Rooms::connect_saved` skips it), so nothing sent to it as
+    /// a room frame is read until project sharing turns this off.
     #[serde(default)]
     pub item_shares_only: bool,
     #[serde(default)]
