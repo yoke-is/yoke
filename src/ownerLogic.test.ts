@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownerLine, ownerTitle, rowOwnerLine, workerLine, workersOf } from "./ownerLogic";
+import { type AgentOwner, ownerGroups, ownerLine, ownerTitle, rowOwnerLine, workerLine, workersOf } from "./ownerLogic";
 
 describe("owner line", () => {
   it("names the signed-in owner, and marks a name taken from this Mac", () => {
@@ -42,5 +42,45 @@ describe("who works on a bead", () => {
   it("says whose agent each one is, and names an agent alone while its owner is unknown", () => {
     expect(workerLine(workers.get("y-1")!)).toBe("APP · DROdio's agent, MOCK");
     expect(workerLine(workers.get("y-2")!)).toBe("OPS · Bo's agent · this Mac");
+  });
+});
+
+describe("agents grouped by person", () => {
+  const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+  const mark = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
+  const a = (name: string, owner: AgentOwner | null, role = "eng") => ({ name, role, owner });
+  const names = (gs: ReturnType<typeof ownerGroups<ReturnType<typeof a>>>) =>
+    gs.map((g) => [g.owner?.name ?? null, g.agents.map((x) => x.name)]);
+
+  it("makes one group of agents that all belong to one person", () => {
+    expect(ownerGroups([a("sous", dro, "sous"), a("app", dro)], null)).toEqual([
+      { key: "id:user_dro", owner: dro, agents: [a("sous", dro, "sous"), a("app", dro)] },
+    ]);
+    expect(ownerGroups([], null)).toEqual([]);
+  });
+
+  it("gives each person a header, the lead's owner first, keeping each group's order", () => {
+    const list = [a("sous", dro, "sous"), a("m1", mark), a("app", dro), a("m2", mark)];
+    expect(names(ownerGroups(list, null))).toEqual([["DROdio", ["sous", "app"]], ["Mark Ku", ["m1", "m2"]]]);
+  });
+
+  it("puts the viewer's own agents first, so a guest finds theirs at the top", () => {
+    const list = [a("sous", dro, "sous"), a("app", dro), a("m1", mark)];
+    expect(names(ownerGroups(list, "user_mark"))).toEqual([["Mark Ku", ["m1"]], ["DROdio", ["sous", "app"]]]);
+  });
+
+  it("orders the rest by name, and agents whose owner is unknown last", () => {
+    const zed = { name: "Zed", this_mac: true };
+    const list = [a("x", null), a("z", zed), a("m", mark), a("d", dro)];
+    expect(names(ownerGroups(list, null))).toEqual([["DROdio", ["d"]], ["Mark Ku", ["m"]], ["Zed", ["z"]], [null, ["x"]]]);
+  });
+
+  it("keeps two people who share a name apart by their sign-in", () => {
+    const other = { name: "DROdio", user_id: "user_other", this_mac: false };
+    expect(ownerGroups([a("a", dro), a("b", other)], null)).toHaveLength(2);
+  });
+
+  it("treats a blank owner name as unknown", () => {
+    expect(names(ownerGroups([a("a", dro), a("b", { name: " ", this_mac: false })], null))).toEqual([["DROdio", ["a"]], [null, ["b"]]]);
   });
 });

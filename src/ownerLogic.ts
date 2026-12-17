@@ -67,3 +67,34 @@ export function workersOf<A extends { owner?: AgentOwner | null }>(
 export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
+
+/** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */
+export interface OwnerGroup<A> {
+  key: string;
+  owner: AgentOwner | null;
+  agents: A[];
+}
+
+/** Two people can share a name, so a signed-in owner is told apart by account id. */
+function ownerKey(o: AgentOwner | null | undefined): string {
+  const name = o?.name.trim();
+  if (!o || !name) return "";
+  return o.user_id ? `id:${o.user_id}` : `${o.this_mac ? "mac" : "name"}:${name}`;
+}
+
+/** The agents split by whose they are, keeping their order within each person. The viewer's own
+ *  come first, then the lead's owner's, then the rest by name, and agents with no known owner last.
+ *  A panel that has a single group shows no header. */
+export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null): OwnerGroup<A>[] {
+  const groups = new Map<string, OwnerGroup<A>>();
+  for (const a of agents) {
+    const key = ownerKey(a.owner);
+    const g = groups.get(key) ?? { key, owner: key ? a.owner! : null, agents: [] };
+    g.agents.push(a);
+    groups.set(key, g);
+  }
+  const lead = ownerKey(agents.find((a) => a.role === "sous")?.owner);
+  const rank = (g: OwnerGroup<A>) =>
+    !g.key ? 3 : viewer && g.owner?.user_id === viewer ? 0 : g.key === lead ? 1 : 2;
+  return [...groups.values()].sort((x, y) => rank(x) - rank(y) || (x.owner?.name.trim() ?? "").localeCompare(y.owner?.name.trim() ?? ""));
+}
