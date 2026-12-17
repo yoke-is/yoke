@@ -1595,19 +1595,14 @@ describe("sockets", () => {
   });
 
   it("keeps at most BACKLOG_MAX frames", async () => {
-    const r = await createRoom();
-    const { room, hostToken } = r;
-    const host = await authed(room, hostToken);
-    for (let i = 0; i < BACKLOG_MAX + 3; i++) host.send({ type: "event", body: String(i) });
-    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-    let span: Msg = {};
-    // The frames are stored as the socket delivers them; under load that takes well over a second.
-    for (const until = Date.now() + 10_000; Date.now() < until && span.hi !== BACKLOG_MAX + 3; ) {
-      await new Promise((r) => setTimeout(r, 20));
-      span = await runInDurableObject(stub, (_: Room, state) =>
-        state.storage.sql.exec("SELECT min(seq) lo, max(seq) hi, count(*) n FROM frames").one(),
-      );
-    }
+    const { room } = await createRoom();
+    // Through the room's own forward-and-store path, as below: over a socket, hundreds of frames
+    // can outlast a test's time on a loaded runner, and the cap is about storage.
+    const span = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (let i = 0; i < BACKLOG_MAX + 3; i++) forward({ v: 1, type: "event", body: String(i) });
+      return state.storage.sql.exec("SELECT min(seq) lo, max(seq) hi, count(*) n FROM frames").one();
+    });
     expect(span).toEqual({ lo: 4, hi: BACKLOG_MAX + 3, n: BACKLOG_MAX });
   });
 
