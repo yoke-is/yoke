@@ -25,6 +25,7 @@ pub mod claude_pointer;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
+pub mod device;
 pub mod devserver;
 pub mod dm;
 pub mod envbackup;
