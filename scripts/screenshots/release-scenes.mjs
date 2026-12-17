@@ -222,6 +222,111 @@ export const SCENES = {
       return { selector: '.deploy-product-form', pad: 30 };
     },
   },
+  'direct-messages': {
+    alt: 'A direct message conversation with one person, beside the project chat',
+    query: 'relay=up&people&dms',
+    steps: [
+      { text: 'Only the two of you see this conversation, and no agent does.', at: 'aside.dm-panel .dm-notice' },
+      { text: 'Write here. Each message says Delivered once it reaches the other Mac.', at: 'aside.dm-panel textarea' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('section[aria-label="Direct messages"] .inbox-item').first().click();
+      const panel = page.locator('aside.dm-panel');
+      await panel.locator('.dm-line').first().waitFor();
+      return { selector: 'aside.dm-panel', pad: 24 };
+    },
+  },
+  reactions: {
+    alt: 'Reactions under a reply, with the reaction picker open',
+    query: 'reactions',
+    steps: [
+      { text: 'A chip shows a reaction and who gave it. Press it to add or take back yours.', at: '[data-msg="01REACT#0"] .reaction-chip' },
+      { text: 'Choose Add reaction to pick one.', at: '[data-msg="01REACT#0"] .reaction-add > summary' },
+    ],
+    run: async ({ page }) => {
+      const reply = page.locator('[data-msg="01REACT#0"]');
+      await reply.locator('.reaction-chip').first().waitFor();
+      await reply.scrollIntoViewIfNeeded();
+      // The first polls redraw the thread; a menu opened before then closes again.
+      await page.waitForTimeout(3000);
+      await reply.hover();
+      await reply.locator('.reaction-add > summary').click();
+      await reply.getByRole('button', { name: 'React 🎉' }).waitFor();
+      return { selector: '[data-msg="01REACT#0"]', pad: 40 };
+    },
+  },
+  'mention-people': {
+    alt: 'The chat box’s @ list, offering the project’s people and groups',
+    query: 'members=3&photos&calm&relay=up',
+    steps: [
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has(img)' },
+      { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
+    ],
+    run: async ({ page }) => {
+      const text = page.locator('.vc-box textarea');
+      await text.waitFor();
+      await page.waitForTimeout(1500);
+      await text.click();
+      await text.pressSequentially('@');
+      await page.locator('.mentions li:has-text("@all-agents")').waitFor();
+      return { selector: '.mentions', pad: 24 };
+    },
+  },
+  'front-desk': {
+    alt: 'The Agents panel, with an agent chosen as the Front desk',
+    steps: [
+      { text: 'Choose the agent that gets your messages first. Project lead keeps today’s route.', at: 'aside.panel select[aria-label="Front desk"]' },
+      { text: 'The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.', at: 'aside.panel ul.agents' },
+    ],
+    run: async ({ page }) => {
+      const picker = page.locator('aside.panel select[aria-label="Front desk"]');
+      await picker.waitFor();
+      const desk = await picker.locator('option').nth(1).getAttribute('value');
+      await picker.selectOption(desk);
+      await page.waitForFunction(async (value) => Object.values(await window.__TAURI_INTERNALS__.invoke('front_desks')).includes(value), desk);
+      await page.waitForFunction(() => !document.querySelector('aside.panel select[aria-label="Front desk"]')?.disabled);
+      return { selector: 'aside.panel', pad: 0 };
+    },
+  },
+  jobs: {
+    alt: 'The Jobs dialog, with Marketing turned on, a lead, and a rule',
+    steps: [
+      { text: 'Turn on a job and choose its lead and the agents who work in it.', at: '[data-job="marketing"] select' },
+      { text: 'Write the rules they follow. A rule with a check can stop work that breaks it.', at: '[data-job="marketing"] textarea' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { state } = await import('/src/app.ts');
+        (await import('/src/components/dialogs.ts')).openJobs(state.selected);
+      });
+      const job = page.locator('.dialog .jobs-form [data-job="marketing"]');
+      await job.waitFor();
+      await job.getByLabel('Turn on Marketing').check();
+      const lead = job.getByLabel('Marketing lead');
+      const names = await lead.locator('option').evaluateAll((o) => o.map((x) => x.value).filter(Boolean));
+      await lead.selectOption(names[0]);
+      await job.getByLabel(` ${names[1]}`, { exact: true }).check();
+      await job.getByRole('button', { name: 'Add rule' }).click();
+      await job.getByLabel('Rule 1 words').fill('Only the copywriter writes marketing copy. If there isn’t one, hold the draft and ask the lead.');
+      return { selector: '.dialog .jobs-form [data-job="marketing"]', pad: 24 };
+    },
+  },
+  'settings-search': {
+    alt: 'Settings search, with results for “voice”',
+    steps: [
+      { text: 'Type a setting’s name or what it does. ⌘F jumps here while Settings is open.', at: 'input[type=search][aria-label="Search settings"]' },
+      { text: 'Choose a result to jump to that setting.', at: 'nav[aria-label="Settings search results"] a, nav[aria-label="Settings search results"] button' },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Autonomy');
+      const search = page.getByRole('searchbox', { name: 'Search settings' });
+      await search.fill('voice');
+      const results = page.getByRole('navigation', { name: 'Settings search results' });
+      await results.waitFor();
+      return { selector: await frame(search.locator('xpath=ancestor::*[.//nav[@aria-label="Settings search results"]][1]')), pad: 16 };
+    },
+  },
   'task-assignee': {
     alt: 'A task’s panel, with a picker for who it’s assigned to',
     query: 'relay=up',
