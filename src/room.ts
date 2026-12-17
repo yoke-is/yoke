@@ -544,13 +544,14 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
           sending.delete(key);
           void loadInvites(p);
         }
-        // Keep an address the host started typing while this one went.
-        if ((emailDrafts.get(key) ?? "").trim() === email) emailDrafts.delete(key);
+        // Keep an address the host started typing while this one went, and don't say Sent beside it.
+        const next = (emailDrafts.get(key) ?? "").trim();
+        if (next === email) emailDrafts.delete(key);
         const sent = { email, role, ...went };
         // A second invite to the same address gets its own row: the first one's link still works.
         emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);
         lastEmailed.set(p.id, sent);
-        if (went.how === "emailed") {
+        if (went.how === "emailed" && (next === email || !next)) {
           justSent.set(
             key,
             setTimeout(() => {

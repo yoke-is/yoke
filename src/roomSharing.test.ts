@@ -375,16 +375,56 @@ it("Email invite is a button that says Sending… while it goes and Sent once th
   await vi.waitFor(() => expect(document.activeElement).toBe(b()));
   // A second press while it goes sends nothing more.
   b().click();
-  // The next address, typed while this one goes, stays.
-  box().value = "bo@example.com";
-  box().dispatchEvent(new Event("input"));
   went({ how: "emailed", invite: "i1" });
   await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
   expect(b().getAttribute("aria-disabled")).toBe("false");
-  expect(box().value).toBe("bo@example.com");
   expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
-  // Sent goes back to Email invite after COPIED_MS.
-  await vi.waitFor(() => expect(b().textContent).toBe("Email invite"), { timeout: COPIED_MS + 1000 });
+});
+
+it("keeps the next address typed while an invite goes, without saying Sent beside it", async () => {
+  let went: (v: { how: string; invite: string }) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") return new Promise((r) => (went = r));
+    return null;
+  });
+  const p = project("sharing-email-next-draft");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  box().dispatchEvent(new Event("input"));
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sending…"));
+  box().value = "bo@example.com";
+  box().dispatchEvent(new Event("input"));
+  went({ how: "emailed", invite: "i1" });
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
+  expect(box().value).toBe("bo@example.com");
+  expect(sendButton().textContent).toBe("Email invite");
+});
+
+it("clears the address it sent, and Sent goes back to Email invite after a moment", async () => {
+  emails("emailed");
+  const p = project("sharing-email-sent-expires");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  box().dispatchEvent(new Event("input"));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    sendButton().click();
+    for (let i = 0; i < 20 && sendButton().textContent !== "Sent"; i++) await vi.advanceTimersByTimeAsync(0);
+    expect(sendButton().textContent).toBe("Sent");
+    expect(box().value).toBe("");
+    vi.advanceTimersByTime(COPIED_MS - 1);
+    expect(sendButton().textContent).toBe("Sent");
+    vi.advanceTimersByTime(1);
+    expect(sendButton().textContent).toBe("Email invite");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("typing the next address takes Sent away at once", async () => {
