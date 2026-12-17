@@ -39,6 +39,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+mod item_share_mentions;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
@@ -5323,6 +5324,7 @@ async fn item_share_create(
     title: String,
     text: String,
     visibility: item_shares::Visibility,
+    who: Option<Vec<item_shares::Mention>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -5331,7 +5333,7 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
-        let snapshot = match target.kind {
+        let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
                 let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
                 snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
@@ -5341,6 +5343,7 @@ async fn item_share_create(
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
             }
         };
+        snapshot.who = item_share_mentions::known(who.unwrap_or_default());
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;

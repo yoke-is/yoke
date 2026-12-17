@@ -188,8 +188,80 @@ function messagePill(id) {
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The item's words with its task, epic and message references as pills, as the app shows them. */
-function withPills(text, refs) {
+/** The @-mentions the snapshot names, and the pattern that finds them as the app reads a mention:
+ *  not inside a word, a path or an address, and not going on into more. Null when it names none. */
+function mentionsIn(mentions) {
+  const known = new Map();
+  for (const m of Array.isArray(mentions) ? mentions.slice(0, 200) : []) {
+    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{M}\p{N}_-]{1,64}$/u.test(m.name)) continue;
+    known.set(m.name.toLowerCase(), m);
+  }
+  if (!known.size) return null;
+  // Names hold only letters, digits, _ and -, which mean themselves in a pattern.
+  const names = [...known.keys()].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@(${names.join('|')})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, 'giu');
+  return { known, pattern };
+}
+
+/** The words of `text` from `from` to `to`, with each @-mention in them drawn as the app draws it: an
+ *  agent with the mark of what runs it, a person with their photo (or initials). The pattern reads the
+ *  whole text, so a mention right after a task pill is judged by what is written there. */
+function withMentions(text, from, to, mentions) {
+  if (!mentions) return [text.slice(from, to)];
+  const { known, pattern } = mentions;
+  const parts = [];
+  let at = from;
+  pattern.lastIndex = from;
+  for (let match; (match = pattern.exec(text)) && match.index + match[0].length <= to;) {
+    // The pattern matches by case folding, which can pair letters lowercasing doesn't ("ſ" and "s").
+    const m = known.get(match[1].toLowerCase()) ??
+      [...known.values()].find(k => new RegExp(`^(?:${k.name})$`, 'iu').test(match[1]));
+    if (!m) continue;
+    parts.push(text.slice(at, match.index), mentionPill(match[0], m));
+    at = match.index + match[0].length;
+  }
+  parts.push(text.slice(at, to));
+  return parts;
+}
+
+function mentionPill(written, m) {
+  const span = document.createElement('span');
+  if (typeof m.agent === 'string') {
+    span.className = 'mention agent-pill';
+    const marks = document.querySelector('#kinds')?.content.querySelectorAll('[data-kind]') ?? [];
+    const mark = m.agent && [...marks].find(k => k.dataset.kind === m.agent);
+    span.title = mark ? 'Agent on ' + mark.dataset.label : 'Agent';
+    if (mark) span.append(mark.cloneNode(true));
+  } else {
+    span.className = 'mention person-mention';
+    span.title = m.name;
+    const face = document.createElement('span');
+    face.className = 'member-avatar';
+    face.setAttribute('aria-hidden', 'true');
+    if (typeof m.photo === 'string' && m.photo.startsWith('https://img.clerk.com/')) {
+      const img = document.createElement('img');
+      img.src = m.photo;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      // A photo that doesn't load leaves their initials.
+      img.addEventListener('error', () => { face.textContent = initials(m.name); });
+      face.append(img);
+    } else {
+      face.textContent = initials(m.name);
+    }
+    span.append(face);
+  }
+  span.append(written);
+  return span;
+}
+
+function initials(name) {
+  return name.split(/[-_]+/).filter(Boolean).slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
+}
+
+/** The item's words with its task, epic and message references as pills, as the app shows them,
+ *  and its @-mentions as the app draws them. */
+function withPills(text, refs, mentions = null) {
   const spelled = new Map();
   for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
   const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
@@ -198,11 +270,11 @@ function withPills(text, refs) {
   const parts = [];
   let at = 0;
   for (const match of text.matchAll(pattern)) {
-    parts.push(text.slice(at, match.index));
+    parts.push(...withMentions(text, at, match.index, mentions));
     parts.push(match[1] ? messagePill(match[1]) : beadPill(spelled.get(match[2])));
     at = match.index + match[0].length;
   }
-  parts.push(text.slice(at));
+  parts.push(...withMentions(text, at, text.length, mentions));
   return parts.filter(part => part !== '');
 }
 
@@ -221,7 +293,7 @@ function showItem(item) {
   const refs = Array.isArray(item.refs) ? item.refs.map(pillOf).filter(Boolean).slice(0, 200) : [];
   const byId = new Map(refs.map(ref => [ref.id, ref]));
   const column = item.kind === 'message' ? null : columnOf(item.status);
-  content.replaceChildren(...withPills(item.text, refs));
+  content.replaceChildren(...withPills(item.text, refs, mentionsIn(item.mentions)));
   content.hidden = !item.text;
   if (!column) return;
   const self = { id: item.id, epic: item.kind === 'epic', status: column, needsYou: item.needs_you === true,

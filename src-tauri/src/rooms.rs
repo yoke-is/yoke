@@ -1597,7 +1597,7 @@ mod tests {
             id: "m1".into(),
             title: "A message".into(),
             text: "Only this message".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let link = Shares::new(d.path().into())
@@ -1747,7 +1747,7 @@ mod tests {
             id: task.id.clone(),
             title: "One task".into(),
             text: "First task sample.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let mut message = Snapshot {
@@ -1755,7 +1755,7 @@ mod tests {
             id: reply.id.clone(),
             title: "One reply".into(),
             text: "Members-only reply sample.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -1972,7 +1972,7 @@ mod tests {
             id: task.id.clone(),
             title: "One shared task".into(),
             text: "Anyone with this link can read this staging task.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let reply_snapshot = Snapshot {
@@ -1980,7 +1980,7 @@ mod tests {
             id: reply.id.clone(),
             title: "One members-only reply".into(),
             text: "Only admitted project members can read this staging reply.".into(),
-
+            who: Vec::new(),
             more: Default::default(),
         };
         let public = shares

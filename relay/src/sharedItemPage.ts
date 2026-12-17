@@ -1,3 +1,8 @@
+import antigravity from "../../src/assets/kinds/antigravity.svg";
+import claude from "../../src/assets/kinds/claudecode.svg";
+import codex from "../../src/assets/kinds/codex.svg";
+import gemini from "../../src/assets/kinds/gemini.svg";
+import grok from "../../src/assets/kinds/grok.svg";
 import client from "./shared-item-client.js";
 import { signInPage, type SignInEnv } from "./sign-in";
 
@@ -19,6 +24,13 @@ p{margin:.75rem 0}
 p:empty{display:none}
 a{display:inline-block;margin:.4rem 0;padding:.48rem .85rem;border:1px solid currentColor;border-radius:6px;color:#6b4700;text-underline-offset:.16em}
 a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.mention{font-weight:600;border-radius:4px;background:rgb(21 20 15/.07);box-shadow:0 0 0 2px rgb(21 20 15/.07)}
+.agent-pill{display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:6px;font:500 12px/1.6 ui-monospace,"SF Mono",monospace;background:#f1f0ec;box-shadow:inset 0 0 0 1px #e5e3dd;vertical-align:baseline}
+.agent-pill .kind{display:inline-flex;width:12px;height:12px;color:#807e77}
+.agent-pill .kind svg{width:100%;height:100%}
+.person-mention{display:inline-flex;align-items:center;gap:4px;vertical-align:bottom}
+.member-avatar{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;overflow:hidden;background:#21201c;color:#fff;font-size:8px;font-weight:600}
+.member-avatar img{width:100%;height:100%;object-fit:cover}
 .reply{display:grid;gap:.5rem;margin-top:1.25rem}
 .reply-status{margin:0;font-size:.9rem}
 .sent{display:grid;gap:.5rem;margin:1.25rem 0 0;padding:0;list-style:none}
@@ -70,8 +82,20 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .lanes h3{margin:0;font-size:.9rem}
 .lanes .count{font-weight:400}
 .lanes .more{margin:0;font-size:.85rem;color:#6b6860}
-@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}}
 `;
+
+/** Each agent kind's mark, as the app draws it in a mention (`src/components/kindIcon.ts`), with
+ *  the name of what runs it. Bundled files from this repo; the page clones them into its pills. */
+const KINDS: [string, string, string][] = [
+  ["claude", "Claude Code", claude],
+  ["codex", "Codex", codex],
+  ["gemini", "Gemini", gemini],
+  ["antigravity", "Antigravity", antigravity],
+  ["grok", "Grok", grok],
+];
+const kindMarks = KINDS.map(([key, label, svg]) =>
+  `<span class="kind" data-kind="${key}" data-label="${label}">${svg.replace(/<title>[^<]*<\/title>/, "").replace(/ style="[^"]*"/g, "")}</span>`).join("");
 
 /** A slim bar in the site's black and amber: Yoke's symbol and name, the project, and who is signed in. */
 const BANNER = `<div class="banner"><a class="brand" href="https://yoke.is" target="_blank" rel="noopener noreferrer"><svg viewBox="-72 -125 116 116" aria-hidden="true"><path d="M-63 -104.9C-45 -104.9 -22 -70.45 0 -70.45M-63 -85.9C-45 -85.9 -22 -68.68 0 -68.68M-63 -66.9H0M-63 -47.9C-45 -47.9 -22 -65.12 0 -65.12M-63 -28.9C-45 -28.9 -22 -63.35 0 -63.35" fill="none" stroke="#fff" stroke-width="6.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M.4 -66.9H32.5" stroke="#FFB200" stroke-width="13.2" stroke-linecap="round"/></svg>Yoke</a><span class="project"></span><span class="account" hidden></span></div>`;
@@ -105,10 +129,10 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
   const body = `${BANNER}<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><div class="title-row"><h1>Shared item</h1></div><nav aria-label="Open in Yoke"></nav></header>
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
-<dialog aria-labelledby="join-title"></dialog>`;
+<dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
   return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
     headers: {
-      ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
+      ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",
     },
   });
