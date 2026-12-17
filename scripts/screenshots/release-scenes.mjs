@@ -234,7 +234,9 @@ export const SCENES = {
       await page.locator('section[aria-label="Direct messages"] .inbox-item').first().click();
       const panel = page.locator('aside.dm-panel');
       await panel.locator('.dm-line').first().waitFor();
-      return { selector: 'aside.dm-panel', pad: 24 };
+      await panel.locator('textarea').fill('Looking now. I’ll send you my edits before standup.');
+      // The panel runs the window's height; its compose area holds what the steps point at.
+      return { selector: 'aside.dm-panel .dm-compose', pad: 24 };
     },
   },
   reactions: {
@@ -260,7 +262,7 @@ export const SCENES = {
     alt: 'The chat box’s @ list, offering the project’s people and groups',
     query: 'members=3&photos&calm&relay=up',
     steps: [
-      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has(img)' },
+      { text: 'Type @ to mention a person in the project, not just an agent.', at: '.mentions li:has-text("person here")' },
       { text: '@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.', at: '.mentions li:has-text("@all-people")' },
     ],
     run: async ({ page }) => {
@@ -277,7 +279,7 @@ export const SCENES = {
     alt: 'The Agents panel, with an agent chosen as the Front desk',
     steps: [
       { text: 'Choose the agent that gets your messages first. Project lead keeps today’s route.', at: 'aside.panel select[aria-label="Front desk"]' },
-      { text: 'The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.', at: 'aside.panel ul.agents' },
+      { text: 'The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.', at: 'aside.panel ul.agents > .agent' },
     ],
     run: async ({ page }) => {
       const picker = page.locator('aside.panel select[aria-label="Front desk"]');
@@ -286,7 +288,7 @@ export const SCENES = {
       await picker.selectOption(desk);
       await page.waitForFunction(async (value) => Object.values(await window.__TAURI_INTERNALS__.invoke('front_desks')).includes(value), desk);
       await page.waitForFunction(() => !document.querySelector('aside.panel select[aria-label="Front desk"]')?.disabled);
-      return { selector: 'aside.panel', pad: 0 };
+      return { selector: 'aside.panel select[aria-label="Front desk"]', pad: 110 };
     },
   },
   jobs: {
