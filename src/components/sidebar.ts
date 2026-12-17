@@ -9,7 +9,7 @@ import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
 import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
 import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
 import { handsButton } from "./hands";
-import { allocationBadge, syncAllocation } from "./allocation";
+import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
@@ -40,7 +40,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      const row = button([mono, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else select(p.id);
       }), "proj");
@@ -50,8 +50,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const badge = allocationBadge(p.id);
       if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
+      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      row.setAttribute("title", [p.name, shareLabel(p.id)].filter(Boolean).join(". "));
       if (!isGuestIn(p.id)) {
-        row.setAttribute("title", "Double-click (or F2) to rename");
+        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
