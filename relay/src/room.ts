@@ -119,6 +119,9 @@ interface Attachment {
   issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
+  /** Until when this guest already has HELD_MAX key asks, or HELD_MAX other frames, in the backlog:
+   *  another one is refused before the backlog is counted again. */
+  heldFull?: { ask?: number; other?: number };
 }
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
@@ -646,6 +649,12 @@ export class Room extends DurableObject<RoomEnv> {
         "DELETE FROM frames WHERE yjs = 0 AND json_extract(frame, '$.from') = ? AND json_extract(frame, '$.body') GLOB 'keyask.*'",
         member,
       );
+      for (const ws of this.sockets(member)) {
+        const att = ws.deserializeAttachment() as Attachment;
+        if (att.heldFull?.ask === undefined) continue;
+        delete att.heldFull.ask;
+        ws.serializeAttachment(att);
+      }
     }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
@@ -933,16 +942,27 @@ export class Room extends DurableObject<RoomEnv> {
       // Key asks and messages each have their own count: someone who wrote a lot today can still join
       // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
       // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
-      // to tell.
+      // to tell. Counting reads the whole day's backlog, so once they are at the cap the socket
+      // remembers until when, and refuses without counting.
+      const kind = keyAsk ? "ask" : "other";
+      const now = Date.now();
+      if ((att.heldFull?.[kind] ?? 0) > now) return this.reject(ws, "held_full");
       const held = this.sql
-        .exec<{ body: string }>(
-          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+        .exec<{ body: string; ts: number }>(
+          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body, ts FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
-          Date.now() - BACKLOG_MS,
+          now - BACKLOG_MS,
         )
         .toArray()
-        .filter((f) => KEY_ASK.test(f.body) === keyAsk).length;
-      if (held >= HELD_MAX) return this.reject(ws, "held_full");
+        .filter((f) => KEY_ASK.test(f.body) === keyAsk)
+        .map((f) => f.ts)
+        .sort((a, b) => a - b);
+      if (held.length >= HELD_MAX) {
+        // Under the cap again once enough of the oldest have left the backlog.
+        att.heldFull = { ...att.heldFull, [kind]: held[held.length - HELD_MAX] + BACKLOG_MS };
+        ws.serializeAttachment(att);
+        return this.reject(ws, "held_full");
+      }
     }
 
     // `from` comes from the authenticated socket, never from the frame (D14).
