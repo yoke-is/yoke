@@ -287,9 +287,10 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-/// The handles `personMentions` (src/peopleMentionLogic.ts) gives `name`, lowercased: the whole
-/// name with accents gone and hyphens between its words ("Zoë Smith" is `zoe-smith`), and the
-/// first name up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+/// The handles `personMentions` (src/peopleMentionLogic.ts) makes from `name`, lowercased: the
+/// whole name with accents gone and hyphens between its words ("Zoë Smith" is `zoe-smith`), and
+/// the first name up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+/// The first name is kept even when someone else in the room shares it, which the app would drop.
 fn handles(name: &str) -> Vec<String> {
     let bare: String = name
         .nfd()
@@ -3366,6 +3367,8 @@ mod tests {
         // A first name that leaves one letter is no handle: the whole name is.
         assert!(!mentions("@O can you look?", "O'Brien"));
         assert!(mentions("@O-Brien can you look?", "O'Brien"));
+        assert!(mentions("@Zoe can you look?", "Zoe"));
+        assert!(!mentions("@ can you look?", ""));
     }
 
     #[test]
