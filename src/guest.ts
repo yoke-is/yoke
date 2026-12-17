@@ -86,7 +86,9 @@ export async function takeJoinLink() {
   const joined = state.role === "fresh" ? undefined : state.joined?.room;
   if (joined && room === joined.toLowerCase()) {
     log("already joined, so opened the project");
-    return select(joined);
+    // Opening it alone looks like nothing happened to someone expecting a new project.
+    select(joined);
+    return toast(`You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
     log("refused, this Yoke is already a guest");

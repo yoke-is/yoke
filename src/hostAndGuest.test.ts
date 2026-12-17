@@ -266,7 +266,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await open("Harbor");
     await openLink(LINK);
     await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
-    expect(document.querySelector(".toast")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
+    document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
     await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("Leave Rocket before joining another project."));
   });

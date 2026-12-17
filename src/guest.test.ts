@@ -320,7 +320,7 @@ describe("an invite link Yoke was opened with", () => {
   it("opens the joined project from a readable deep link and logs its room prefix", async () => {
     const { takeJoinLink } = await import("./guest");
     const room = "0123456789abcdef0123456789abcdef";
-    Object.assign(app.state, { role: "guest", joined: view({ room }) });
+    Object.assign(app.state, { role: "guest", joined: view({ room }), projects: [{ id: room, name: "Studio" }] });
     document.querySelector(".toast")?.remove();
     app.select.mockClear();
     app.call.mockReset();
@@ -328,7 +328,8 @@ describe("an invite link Yoke was opened with", () => {
     app.call.mockResolvedValueOnce(`yoke://join/deadbeef-studio/viewer/${room.toUpperCase()}///#i=secret&w=token`);
     await takeJoinLink();
     expect(app.select).toHaveBeenCalledWith(room);
-    expect(document.querySelector(".toast")).toBeNull();
+    // The person expected a new project: say this link is for one already here.
+    expect(document.querySelector(".toast")?.textContent).toContain("You're already in Studio. Yoke opened it.");
     expect(app.call.mock.calls).toEqual([
       ["take_join_link"],
       ["log_ui", { line: "invite link for room 01234567: already joined, so opened the project" }],
