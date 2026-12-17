@@ -140,6 +140,7 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bead_field_changes",
     "capacity_estimate",
     "deploy_inspect",
     "deploy_merged_count",
@@ -2770,6 +2771,24 @@ async fn open_spoken_content() -> R<()> {
 async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
     blocking(&b, move |b| {
         Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Each change bd recorded to `bead`'s status, priority or assignee, oldest first, for the
+/// task's audit log.
+#[tauri::command]
+async fn bead_field_changes(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<beads::FieldChange>> {
+    blocking(&b, move |b| {
+        Ok(beads::field_changes(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+        )?)
     })
     .await
 }
@@ -6777,6 +6796,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            bead_field_changes,
             host_name,
             canvas_load,
             canvas_stamp,

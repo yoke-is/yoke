@@ -455,6 +455,12 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
+/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [];
+const logField = (bead: string, field: string, before: unknown, after: unknown) => {
+  const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
+  if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
+};
 type MockKitchen = { host: string; name: string; id?: string; before?: string; result: string; problem?: string };
 /** The kitchens a stop leaves: `?stopped=partial` has one still running and one out of reach. */
 const stoppedKitchens = (how: string | null): MockKitchen[] => [
@@ -1647,6 +1653,7 @@ mockIPC(async (cmd, args) => {
         return version === null ? list : { version, beads: list };
       }
     case "bead_set_priority":
+      logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
       priorities.set(a.bead, Number(a.priority));
       return null;
     // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
@@ -1797,6 +1804,8 @@ mockIPC(async (cmd, args) => {
       jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
       return jobsView();
     }
+    case "bead_field_changes":
+      return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
@@ -1808,11 +1817,16 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
         throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
+        logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
-      if (b && w.kind === "assignee") b.assignee = (w as { assignee?: string }).assignee?.trim() || null;
+      if (b && w.kind === "assignee") {
+        const to = (w as { assignee?: string }).assignee?.trim() || null;
+        logField(a.bead, "assignee", b.assignee, to);
+        b.assignee = to;
+      }
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
     }

@@ -630,12 +630,50 @@ export interface AccountableChange {
   renamed?: boolean;
 }
 
+/** One change bd recorded to a task's status, priority or assignee, with who made it. */
+export interface FieldChange {
+  at: string;
+  by: string;
+  field: string;
+  before: string | null;
+  after: string | null;
+  /** What the closer wrote when the change closed it. */
+  reason?: string;
+}
+
+/** A bd status as the task page names it: the Board column it moves a task to (`open` is
+ *  Backlog, `closed` is Done), or its own words for one no column sets (`deferred`). */
+function statusWords(s: string): string {
+  const column = (Object.keys(DROP_STATUS) as Column[]).find((c) => DROP_STATUS[c] === s);
+  return column ? columnTitle(column) : (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, " ");
+}
+
+/** What a field change says in the audit log, or null for a field it doesn't show. */
+export function fieldChangeText(c: FieldChange): string | null {
+  const was = (v: string | null, say: (v: string) => string) => (v === null ? "" : ` (was ${say(v)})`);
+  switch (c.field) {
+    case "status": {
+      if (c.after === null) return null;
+      const reason = c.reason?.trim().split("\n")[0] ?? "";
+      const why = reason ? `: ${reason.length > 200 ? `${reason.slice(0, 199).trimEnd()}…` : reason}` : "";
+      return `Status set to ${statusWords(c.after)}${was(c.before, statusWords)}${why}`;
+    }
+    case "priority":
+      return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
+    case "assignee":
+      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+    default:
+      return null;
+  }
+}
+
 /** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
 export interface AuditEntry {
   at: number;
   who: string;
   text: string;
-  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  /** A recorded change (who is Accountable, a status, priority or assignee): plain text that
+   *  holds people's names, not prose to render. */
   change?: true;
   /** How the epic or task was made: always the log's first line. */
   created?: true;
@@ -667,11 +705,12 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
   };
 }
 
-/** A task's audit log, oldest first after the line saying how it was made: its log notes and each
- *  change of who is Accountable, with any whose time is unknown last. When a change is between two
+/** A task's audit log, oldest first after the line saying how it was made: its log notes, each
+ *  change of who is Accountable and each change bd recorded to its status, priority or assignee
+ *  (`fields`), with any whose time is unknown last. When a change is between two
  *  people who share a name, each is told apart as the Accountable picker does: by `hint` (such as
  *  their role, from their member id), then the end of their id. */
-export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null): AuditEntry[] {
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null, fields: readonly FieldChange[] = []): AuditEntry[] {
   const accountable = (c: AccountableChange) => {
     const before = c.before === null ? null : arciPerson(c.before, c.before_id);
     const after = c.after === null ? null : arciPerson(c.after, c.after_id);
@@ -683,6 +722,10 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...fields.flatMap((c) => {
+      const text = fieldChangeText(c);
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+    }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
