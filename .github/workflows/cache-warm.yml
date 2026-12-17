@@ -76,6 +76,21 @@ jobs:
         with:
           path: src-tauri/binaries/tmux-*
           key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
+      # sherpa-onnx's build script reuses target/sherpa-onnx-prebuilt/<archive>/lib whenever
+      # that folder exists, and a restored cache can hold it without the libraries.
+      - name: Drop an incomplete cached sherpa-onnx download
+        if: matrix.rust && contains(matrix.features, 'voice')
+        working-directory: src-tauri
+        run: |
+          for lib in target/sherpa-onnx-prebuilt/*/lib; do
+            [ -d "$lib" ] || continue
+            for need in sherpa-onnx-c-api sherpa-onnx-core onnxruntime; do
+              [ -e "$lib/lib$need.a" ] && continue
+              echo "removing $(dirname "$lib"): it has no lib$need.a"
+              rm -rf "$(dirname "$lib")"
+              break
+            done
+          done
       # Everything CI's legs compile: the build, the test binaries and clippy's checks.
       - name: Rust build
         if: matrix.rust
