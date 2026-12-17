@@ -1328,7 +1328,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_view",
     "selection_capture",
     "session_disconnect",
-    "session_helper_path",
+    "session_launch",
     "session_members",
     "set_agent_alias",
     "set_ai_enabled",

@@ -514,6 +514,7 @@ let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : n
 let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
+const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
@@ -1686,8 +1687,14 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
-    case "session_helper_path":
-      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
+    case "session_launch": {
+      // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
+      const { project, name } = args as { project: string; name: string };
+      const q = (w: string) => (/^[\w\-./=:,@+%]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+      const helper = [YOKE_SESSION, "--project", project, "--name", name].map(q).join(" ");
+      const host = load().find((p) => p.id === project)?.kitchen.host ?? "local";
+      return host === "local" ? helper : `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -- ${q(host)} ${q(helper)}`;
+    }
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
