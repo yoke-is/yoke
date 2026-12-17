@@ -17,16 +17,19 @@ try {
   await picker.waitFor();
   assert.equal(await picker.inputValue(), '', 'starts on the project lead');
   const options = await picker.locator('option').evaluateAll((os) => os.map((o) => ({ value: o.value, text: o.textContent })));
-  assert.equal(options[0].text, 'Project lead');
+  assert.deepEqual(options[0], { value: '', text: 'Project lead' });
+  assert.deepEqual(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('front_desks')), {}, 'nothing chosen yet');
   assert.ok(options.length > 1, `agents offered: ${JSON.stringify(options)}`);
   await panel.screenshot({ path: `${out}/front-desk-lead.png` });
   const desk = options[1];
   await picker.selectOption(desk.value);
-  await page.waitForFunction(() => !document.querySelector('select[aria-label="Front desk"]')?.disabled);
+  // Wait for what the backend keeps, read back as a fresh start would, not for the picker.
+  const kept = await (await page.waitForFunction(async (value) => {
+    const desks = await window.__TAURI_INTERNALS__.invoke('front_desks');
+    return Object.values(desks).includes(value) && desks;
+  }, desk.value)).jsonValue();
+  assert.equal(Object.keys(kept).length, 1, `only the shown project: ${JSON.stringify(kept)}`);
   assert.equal(await picker.inputValue(), desk.value);
-  // What the backend keeps, read back as a fresh start would.
-  const kept = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('front_desks'));
-  assert.equal(kept[Object.keys(kept)[0]], desk.value, `kept ${JSON.stringify(kept)}`);
   await panel.screenshot({ path: `${out}/front-desk-chosen.png` });
   console.log(JSON.stringify({ options: options.map((o) => o.text), chosen: desk.text, kept }));
   assert.deepEqual(errors, []);
