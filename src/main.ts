@@ -31,6 +31,7 @@ import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
+import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -256,7 +257,7 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
-    allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    allocationOverlay(), handsOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   const frame = dialog?.parentElement;

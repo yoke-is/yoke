@@ -17,6 +17,8 @@ export interface InboxItem {
   agent?: true;
   /** It @-mentions the viewer and they haven't opened it: the key opening it marks opened. */
   mention?: string;
+  /** Who to @-name to answer a question: the agent or bot that asked; none for the Concierge. */
+  asker?: string;
 }
 
 export interface Inbox {
@@ -117,8 +119,12 @@ export function inboxOf(
     // Each of the viewer's own messages, by id: who answers it is the agent or bot it went to.
     const mine = new Map<string, string>();
     const sentTo = new Map<string, string>();
+    const cookOf = new Map<string, string>();
     for (const e of events) {
-      if (e.type === "sent" && e.cook) sentTo.set(e.id, e.label);
+      if (e.type === "sent" && e.cook) {
+        sentTo.set(e.id, e.label);
+        cookOf.set(e.id, e.cook);
+      }
       if (writtenBy(e, viewer)) mine.set(e.id, e.type === "sent" ? (e.cook ? e.label : p.concierge) : e.type === "bot" ? e.alias : p.concierge);
     }
     const who = (e: ChatEvent): string | null => {
@@ -139,8 +145,12 @@ export function inboxOf(
     };
     const item = (e: ChatEvent & { text: string }, by: string): InboxItem =>
       ({ project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text, ...(e.type === "agent_chat" ? { agent: true as const } : {}) });
+    const asker = (e: ChatEvent): string | undefined =>
+      e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
     for (const e of waitingAsks(events, viewer, p.reachable)) {
-      if ("text" in e) add(out.answer, item(e, who(e) ?? ""));
+      if (!("text" in e)) continue;
+      const by = asker(e);
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}) });
     }
     if (!(p.id in read)) continue;
     // Newest first, so of several answers to one message the latest is the one listed.

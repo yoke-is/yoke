@@ -1,0 +1,79 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { BeadDetail } from "../boardLogic";
+
+const app = vi.hoisted(() => ({
+  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" } },
+  call: vi.fn(),
+  render: vi.fn(),
+}));
+vi.mock("../app", () => app);
+const chat = vi.hoisted(() => ({ sendMessage: vi.fn(async (..._a: unknown[]) => true), tellConcierge: vi.fn(async (..._a: unknown[]) => true) }));
+vi.mock("../chat", () => chat);
+
+const detail: BeadDetail = {
+  bead: { id: "yoke-9", title: "Merge the release", status: "open", priority: 1, issue_type: "task", labels: ["needs-you"], assignee: "vale", dependencies: [] } as unknown as BeadDetail["bead"],
+  comments: [{ author: "vale", text: "Unblock: approve merging the release PR.\n", created_at: "2026-12-17T10:00:00Z" }] as BeadDetail["comments"],
+};
+
+beforeEach(() => {
+  app.call.mockReset();
+  app.render.mockReset();
+  chat.sendMessage.mockClear();
+  chat.tellConcierge.mockClear();
+});
+
+const shown = async () => {
+  const { inboxCardOverlay } = await import("./inboxCard");
+  return inboxCardOverlay()!;
+};
+const buttonNamed = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
+
+it("Approve on a blocked task posts the approval on the task and tells the Concierge", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const discuss = vi.fn();
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss });
+  expect(inboxCardOverlay()!.textContent).toContain("Reading the task");
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  const el = await shown();
+  expect(el.textContent).toContain("approve merging the release PR.");
+  buttonNamed(el, "Approve")!.click();
+  await vi.waitFor(() => expect(chat.tellConcierge).toHaveBeenCalled());
+  expect(app.call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "yoke-9", write: { kind: "comment", text: "Approved. Go ahead." } });
+  expect(chat.tellConcierge.mock.calls[0][1]).toContain("Approved. Go ahead.");
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("Approved. Posted on the task."));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  closeInboxCard();
+});
+
+it("Approve on a question sends the approval to the agent that asked; Discuss opens the chat", async () => {
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  const discuss = vi.fn();
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." }, discuss });
+  let el = await shown();
+  document.body.append(el);
+  expect(el.textContent).toContain("Shall I merge now?");
+  expect(el.textContent).toContain("merge it.");
+  buttonNamed(el, "Approve")!.focus();
+  buttonNamed(el, "Approve")!.click();
+  await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+  expect(chat.sendMessage.mock.calls[0][1]).toBe("@vale Approved. Go ahead.");
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("Approved. Sent to vale."));
+  el = await shown();
+  // The redraw replaced the focused button; focus stays in the card, so Escape still reaches it.
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Discuss"));
+  // Escape closes the card and is marked handled, so the window's Escape doesn't also leave the Inbox.
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.activeElement!.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(true);
+  expect((await import("./inboxCard")).inboxCardOverlay()).toBeNull();
+  el.remove();
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." }, discuss });
+  el = await shown();
+  buttonNamed(el, "Discuss")!.click();
+  expect(discuss).toHaveBeenCalled();
+  const { inboxCardOverlay } = await import("./inboxCard");
+  expect(inboxCardOverlay()).toBeNull();
+  closeInboxCard();
+});
