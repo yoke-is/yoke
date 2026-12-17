@@ -1,5 +1,5 @@
 import "../deploy.css";
-import { call, lastBuildView, render, setView } from "../app";
+import { call, render, setView } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
 import { button, h } from "../dom";
@@ -260,8 +260,6 @@ export function deployView(p: Project): HTMLElement {
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
-  const projectLink = button(p.name, () => setView(lastBuildView()));
-  projectLink.title = p.name;
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
@@ -285,12 +283,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("header", { class: "deploy-title" },
       h("div", { class: "deploy-title-row" },
-        h("nav", { class: "deploy-breadcrumb", "aria-label": "Breadcrumb" },
-          projectLink,
-          h("span", { "aria-hidden": "true" }, "›"),
-          h("span", { "aria-current": "page" }, "Deploy")),
+        h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
-      h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
       showAsk ? ask : null,
       value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,

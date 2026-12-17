@@ -1,7 +1,10 @@
 // python3 scripts/check-ui.py -- node dev/breadcrumbs.check.mjs OUT_DIR
 // Opens every top-level screen, as the host and as an invited Owner, and checks its app bar:
-// a project's own screens carry the project bar with their tab pressed, every other screen the
-// "Yoke › Page" breadcrumb. Search (⌘K), Hands and Agent conversations open over a screen rather
+// Chat and Board carry the project bar with the project's name and Build pressed; Deploy and
+// Shipped the project bar with a "Project › Deploy" (or "› Shipped") breadcrumb and their tab
+// pressed; a project's People, Library and Memory a "Project › Page" breadcrumb; every other screen
+// "Yoke › Page". Every crumb is a button. The host's checks open Site, so the project's name and
+// Yoke's own can't be confused. Search (⌘K), Hands and Agent conversations open over a screen rather
 // than replace it, and an invited person's sidebar has no Inbox or People.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -12,30 +15,31 @@ const output = process.argv[2];
 assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
 await mkdir(output, { recursive: true });
 
-// What each bar reads as: a breadcrumb's page, or the project bar's pressed tab.
-const project = (tab) => `project bar, ${tab} pressed`;
+// What each bar reads as: its breadcrumb or the project's name (P stands for the project open),
+// then the project bar's pressed tab.
+const built = 'P, Build pressed';
 const screens = {
   host: [
-    ['chat', project('Build'), { view: 'chat' }],
-    ['board', project('Build'), { view: 'board' }],
-    ['deploy', project('Deploy'), { view: 'deploy' }],
-    ['shipped', project('Shipped'), { view: 'shipped' }],
-    ['library', 'Library', { view: 'library' }],
-    ['memory', 'Memory', { view: 'memory' }],
-    ['inbox', 'Inbox', { mode: 'inbox' }],
-    ['people', 'People', { mode: 'people' }],
-    ['settings', 'Settings', { mode: 'settings' }],
-    ['add-project', 'Add project', { mode: 'add' }],
+    ['chat', built, { view: 'chat' }],
+    ['board', built, { view: 'board' }],
+    ['deploy', 'P › Deploy, Deploy pressed', { view: 'deploy' }],
+    ['shipped', 'P › Shipped, Shipped pressed', { view: 'shipped' }],
+    ['library', 'P › Library', { view: 'library' }],
+    ['memory', 'P › Memory', { view: 'memory' }],
+    ['inbox', 'Yoke › Inbox', { mode: 'inbox' }],
+    ['people', 'P › People', { mode: 'people' }],
+    ['settings', 'Yoke › Settings', { mode: 'settings' }],
+    ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
   guest: [
-    ['chat', project('Build'), { view: 'chat' }],
-    ['deploy', project('Deploy'), { view: 'deploy' }],
-    ['shipped', project('Shipped'), { view: 'shipped' }],
-    ['library', 'Library', { view: 'library' }],
+    ['chat', built, { view: 'chat' }],
+    ['deploy', 'P › Deploy, Deploy pressed', { view: 'deploy' }],
+    ['shipped', 'P › Shipped, Shipped pressed', { view: 'shipped' }],
+    ['library', 'P › Library', { view: 'library' }],
     // Memory is the host's: an invited person who lands on it gets the project's chat.
-    ['memory', project('Build'), { view: 'memory' }],
-    ['settings', 'Settings', { mode: 'settings' }],
-    ['add-project', 'Add project', { mode: 'add' }],
+    ['memory', built, { view: 'memory' }],
+    ['settings', 'Yoke › Settings', { mode: 'settings' }],
+    ['add-project', 'Yoke › Add project', { mode: 'add' }],
   ],
 };
 
@@ -43,10 +47,15 @@ function readBar() {
   const bar = document.querySelector('header.app-bar');
   if (!bar) return 'no app bar';
   const crumb = bar.querySelector('.page-breadcrumb');
-  if (crumb) return crumb.querySelector('[aria-current="page"]')?.textContent ?? 'breadcrumb without a page';
+  if (crumb) {
+    const parts = [...crumb.children].filter((c) => c.getAttribute('aria-hidden') !== 'true');
+    if (parts.some((c) => !(c.matches('button') || c.querySelector(':scope > button')))) return `a crumb that isn't a button: ${crumb.textContent}`;
+    if (crumb.querySelector('[aria-current="page"]') !== [...crumb.querySelectorAll('button')].at(-1)) return 'the last crumb is not the current page';
+  }
+  const named = crumb?.textContent ?? bar.querySelector('h1')?.textContent;
+  if (!named) return `no breadcrumb or name: ${bar.textContent.trim().slice(0, 40)}`;
   const pressed = bar.querySelector('.view-toggle button[aria-pressed="true"]');
-  if (!bar.querySelector('h1')?.textContent || !pressed) return `no breadcrumb: ${bar.textContent.trim().slice(0, 40)}`;
-  return `project bar, ${pressed.getAttribute('aria-label')} pressed`;
+  return pressed ? `${named}, ${pressed.getAttribute('aria-label')} pressed` : named;
 }
 
 const browser = await chromium.launch({ headless: true });
@@ -64,7 +73,14 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const actual = await page.evaluate(async () => (await import('/src/app.ts')).state.role);
     assert.equal(actual, role, `The mock opened as ${actual}, not ${role}`);
-    for (const [name, expected, go] of list) {
+    const projectName = await page.evaluate(async (host) => {
+      const app = await import('/src/app.ts');
+      if (host) app.select('01SEEDREMOTEREPO');
+      return app.selectedProject().name;
+    }, role === 'host');
+    if (role === 'host') assert.equal(projectName, 'Site');
+    for (const [name, pattern, go] of list) {
+      const expected = pattern.replace(/^P\b/, projectName);
       await page.evaluate(async (go) => {
         const app = await import('/src/app.ts');
         app.setMode({ kind: 'view' });

@@ -171,11 +171,13 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped; a "Yoke › Page" (or "Yoke › Project › Page") breadcrumb on every other page */
+/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
-.app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.app-bar .breadcrumb-back { cursor: pointer; }
-.app-bar .breadcrumb-project { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
+.app-bar .page-breadcrumb > *, .app-bar .page-breadcrumb .breadcrumb-back { min-width: 0; }
+/* The page you are on keeps its word; the crumbs before it shorten first. */
+.app-bar .page-breadcrumb > [role="heading"] { flex: none; }
+.app-bar .breadcrumb-back { cursor: pointer; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
 .app-bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
