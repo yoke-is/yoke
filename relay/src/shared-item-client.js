@@ -290,7 +290,8 @@ function freshSession(wait = 5000) {
       if (event.data?.gone === true) finish(null);
       else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
     };
-    // No answer: the tab went without saying so, and later posts don't wait on it again.
+    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
+    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
     const timer = setTimeout(() => {
       if (refresher === channel) {
         refresher = null;

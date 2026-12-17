@@ -559,6 +559,9 @@ it("a sign-in tab that went without a word costs one wait, after which Post asks
     postButton().click();
     await vi.waitFor(() => expect(requests.filter((r) => r.method === "POST")).toHaveLength(2));
     expect(asks).toHaveLength(1);
+    // Sent with the page's own token, which the relay refuses, so the member signs in again.
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.every((c) => claimsOf(c.token!).exp < Date.now() / 1000)).toBe(true);
   } finally {
     vi.useRealTimers();
     tab.close();
