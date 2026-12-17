@@ -2296,7 +2296,7 @@ mockIPC(async (cmd, args) => {
       return rows;
     }
     case "instruction_scan_status":
-      return { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." };
+      return { state: "missing-key", message: "The weekly scan needs an Exa API key." };
     case "instruction_updates":
       return instructionUpdates.list();
     case "instruction_update_accept":
