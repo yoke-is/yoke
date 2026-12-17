@@ -13,6 +13,7 @@ use crate::store::{read_json, write_json, Project};
 
 pub(super) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
 pub(super) const RECEIPT: &str = "<!-- yoke:front-desk-receipt -->";
+const AWAY: &str = "front-desk-away-";
 
 #[derive(Serialize, Deserialize)]
 struct Route {
@@ -105,10 +106,16 @@ pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
 /// The note saying `desk` has left the swarm and the lead takes its messages, or None when the
 /// thread already says so and `desk` hasn't taken a message since.
 pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Event> {
-    let prefix = format!("front-desk-away-{desk}-");
+    // The file is `front-desk-away-<desk>-<id>.md`; an id has no '-', so the last one ends the name.
+    let names = |file: &str| {
+        file.strip_prefix(AWAY)
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .and_then(|rest| rest.rsplit_once('-'))
+            .is_some_and(|(name, _)| name == desk)
+    };
     let told = events.iter().rev().find_map(|e| match e {
         Event::Sent { cook: Some(c), .. } if c == desk => Some(false),
-        Event::Posted { file, .. } if file.starts_with(&prefix) => Some(true),
+        Event::Posted { file, .. } if names(file) => Some(true),
         _ => None,
     });
     if told == Some(true) {
@@ -116,7 +123,7 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
     }
     let id = crate::store::new_id();
     Some(Event::Posted {
-        file: format!("{prefix}{id}.md"),
+        file: format!("{AWAY}{desk}-{id}.md"),
         id,
         at: now_ms(),
         text: format!(
@@ -887,6 +894,16 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_note_about_one_desk_doesn_t_stand_for_a_desk_whose_name_it_begins() {
+        let told = away_note(&[], "sage-2", "sage-2").unwrap();
+        assert!(away_note(std::slice::from_ref(&told), "sage", "sage").is_some());
+        assert!(away_note(&[told], "sage-2", "sage-2").is_none());
+        let told = away_note(&[], "sage", "sage").unwrap();
+        assert!(away_note(std::slice::from_ref(&told), "sage-2", "sage-2").is_some());
+        assert!(away_note(&[told], "sage", "sage").is_none());
     }
 
     #[test]

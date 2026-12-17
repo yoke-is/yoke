@@ -1239,9 +1239,16 @@ impl Threads {
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
                     .unwrap_or_else(|_| desk.to_string());
+                // The message went out: failing to record the note mustn't invite sending it twice.
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(note) = front_desk::away_note(&self.load(thread)?, desk, &shown) {
-                    self.append(thread, &[note])?;
+                let noted = self.load(thread).and_then(|events| {
+                    match front_desk::away_note(&events, desk, &shown) {
+                        Some(note) => self.append(thread, &[note]),
+                        None => Ok(()),
+                    }
+                });
+                if let Err(err) = noted {
+                    eprintln!("yoke: couldn't note that the front desk left: {err}");
                 }
                 return Ok(sent);
             }
