@@ -708,6 +708,25 @@ describe("messages that wait on the person's answer", () => {
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
   });
+
+  it("drops a question once the agent that asked it says something without asking", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    // The Concierge asked, then posted an update that asks nothing: it has moved on.
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, "Merged it; nothing needed.")], HOST, new Set())).toBe(0);
+    // An answer to another message counts too, but a quiet line or a progress note doesn't.
+    expect(waitingOnYou([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, "Ignored.")], HOST, new Set())).toBe(0);
+    const quiet = post("o2", 2, "<!-- yoke:quiet -->\nReply check for msg-o1.");
+    expect(waitingOnYou([post("o1", 1, ask), quiet], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), reply("m", 3, "Still on it", false)], HOST, new Set())).toBe(1);
+    // Another agent speaking doesn't answer for the one that asked.
+    const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    expect(waitingOnYou([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, "Done.")], HOST, new Set())).toBe(1);
+    const agent = (id: string, from: string, at: number, text: string): ChatEvent => ({ type: "agent_chat", id, at, from: { name: from, project: "p" }, to: { name: "you", project: "p" }, text });
+    expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AD", 2, "Fixed it myself.")], HOST, new Set(["AD"]))).toBe(0);
+    expect(waitingOnYou([agent("a1", "AD", 1, ask), agent("a2", "AP", 2, "Fixed it myself.")], HOST, new Set(["AD", "AP"]))).toBe(1);
+    // A newer question doesn't hide an older one: each still waits.
+    expect(waitingOnYou([post("o1", 1, ask), post("o2", 2, ask)], HOST, new Set())).toBe(2);
+  });
 });
 
 describe("takePolled", () => {
