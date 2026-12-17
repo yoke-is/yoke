@@ -564,8 +564,11 @@ let ownerGuests = [
  *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
 let joined = params.has("joined");
 const INVITED = "a".repeat(32);
-/** Whether this Mac is a guest in project `id`. */
-const guestIn = (id: unknown) => params.get("mode") === "guest" || (joined && id === INVITED);
+/** Whether this Mac is a guest in project `id`. A `?mode=guest` Mac that chose to host owns the
+ *  projects it adds from then on. */
+const guestIn = (id: unknown) => (params.get("mode") === "guest" && !added(id)) || (joined && id === INVITED);
+/** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
+let hostsToo = false;
 const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
@@ -1270,7 +1273,8 @@ mockIPC(async (cmd, args) => {
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
       const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
-      if (params.get("mode") === "guest" || (joined && firstRun)) return [shared(p[0].id)];
+      if (params.get("mode") === "guest") return [shared(p[0].id), ...(hostsToo ? p.filter((q) => added(q.id)) : [])];
+      if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
     case "add_project": {
@@ -2234,6 +2238,7 @@ mockIPC(async (cmd, args) => {
       setupDone.add(a.step);
       return null;
     case "choose_host":
+      hostsToo = params.get("mode") === "guest";
       return null;
     case "setup_status":
       return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
