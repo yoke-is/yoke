@@ -1,5 +1,5 @@
 // Headless check of the sidebar's projects list at the default and the smallest window: counts stay
-// inside the sidebar, names stay whole, the list ends above Inbox, and agent conversations are not in
+// inside the sidebar, names stay whole, the list ends above People, and agent conversations are not in
 // it (they open from the agents panel).
 //   python3 scripts/check-ui.py -- node dev/sidebarSections.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';

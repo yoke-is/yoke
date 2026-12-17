@@ -735,6 +735,10 @@ describe("remote agents", () => {
     const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
     const head = agentsPanel(p as never).querySelector(".panel-head")!;
     expect([logs("Agents in Yoke"), head.querySelector(".agent-log-button .unread-badge")?.textContent]).toEqual([["Agent-to-agent chat log, 3 new"], "3"]);
+    unread.mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
+    expect(agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")?.textContent).toBe("99+");
+    unread.mockReturnValue(0);
+    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
     unread.mockRestore();
     saved.mockReturnValue([{ ...line, activity: "hired" }]);
     expect(logs("Remote")).toEqual([]);

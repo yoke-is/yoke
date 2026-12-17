@@ -53,6 +53,19 @@ try {
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Relay' }) }).click();
   await page.locator('aside.panel > .panel-head', { hasText: 'Agents in Relay' }).getByRole('button', { name: /^Agent-to-agent chat log/ }).click();
   await log.getByText('Line 5').waitFor();
+
+  // From the Board, where there is no agents panel, the command palette opens it.
+  await page.keyboard.press('Escape');
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await page.locator('aside.panel > .panel-head').waitFor({ state: 'detached' });
+  await page.keyboard.press('Meta+k');
+  await page.getByRole('combobox', { name: 'Search commands' }).fill('agent conversations');
+  const found = page.getByRole('group', { name: 'Agent conversations' });
+  await found.getByText('Yoke').waitFor();
+  await page.screenshot({ path: `${out}/${tag}-4-palette.png` });
+  await page.keyboard.press('Enter');
+  await log.getByText('Line 5').waitFor();
+  await page.screenshot({ path: `${out}/${tag}-5-board-log.png` });
   assert.deepEqual(errors, []);
   console.log(`${tag}: agent conversations open from the agents panel, with their count`);
 } finally {

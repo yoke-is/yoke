@@ -54,8 +54,9 @@ function closeAgentChatLog(): void {
   openFor = null;
   render();
   const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${key}:${project}"]`);
-  // The panel's X is gone with it: the button that opens the log takes the focus.
-  at("agent-log")?.focus({ preventScroll: true });
+  // The panel's X is gone with it: the button that opens the log takes the focus, or, in a view
+  // without the agents panel (the log opened from the command palette), the project's sidebar row.
+  (at("agent-log") ?? document.querySelector<HTMLElement>("nav.side .proj[aria-current]"))?.focus({ preventScroll: true });
 }
 
 /** Rows drawn at first, and added by each "Show earlier" press. A long project's log holds
