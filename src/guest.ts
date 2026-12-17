@@ -88,7 +88,11 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
-    return toast(`You're already in ${joinedName()}. Yoke opened it.`);
+    // A removed guest's reusable link is refused, so they need to leave and get a new invite.
+    const shut = state.joined?.removed || state.joined?.deleted || state.joined?.left_org;
+    return toast(shut
+      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then open a new invite.`
+      : `You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
     log("refused, this Yoke is already a guest");

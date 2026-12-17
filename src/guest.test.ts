@@ -336,6 +336,24 @@ describe("an invite link Yoke was opened with", () => {
     ]);
   });
 
+  it("says how to get back in when the joined project the link opens no longer lets this guest in", async () => {
+    const { takeJoinLink } = await import("./guest");
+    const room = "0123456789abcdef0123456789abcdef";
+    for (const over of [{ removed: true }, { deleted: true }, { left_org: true }]) {
+      Object.assign(app.state, { role: "host", joined: view({ room, ...over }), projects: [{ id: room, name: "Studio" }] });
+      document.querySelector(".toast")?.remove();
+      app.select.mockClear();
+      app.call.mockReset();
+      app.call.mockResolvedValue(undefined);
+      app.call.mockResolvedValueOnce(`yoke://join/studio/owner/${room}#k=key&i=secret`);
+      await takeJoinLink();
+      expect(app.select).toHaveBeenCalledWith(room);
+      const said = document.querySelector(".toast")?.textContent ?? "";
+      expect(said).toContain("Studio no longer lets you in. Leave it from the top of its chat, then open a new invite.");
+      expect(said).not.toContain("Yoke opened it");
+    }
+  });
+
   it("does nothing when Yoke wasn't opened with one", async () => {
     const { takeJoinLink } = await import("./guest");
     app.state.role = "fresh";
