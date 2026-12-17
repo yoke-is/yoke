@@ -240,10 +240,20 @@ it("a reply too long for the relay isn't sent, and says so", async () => {
   postButton().click();
   await vi.waitFor(() => expect(replyStatus()).toBe("This reply is too long to send. Shorten it and post again."));
   expect(requests.length).toBe(before);
+  // The largest reply the page sends still fits the relay's 12 KiB of base64.
+  // 2,996 three-byte characters: 8,999 bytes as JSON, the most under the page's 9,000.
+  replyBox().value = "界".repeat(2996);
+  answers = [accepted];
+  postButton().click();
+  await vi.waitFor(() => expect(sent()).toHaveLength(1));
+  expect(JSON.parse(requests.at(-1)!.body!).sealed.length).toBeLessThanOrEqual(12 * 1024);
   replyBox().value = "fits";
+  document.querySelector(".reply-status")!.textContent = "";
   answers = [() => new Response(JSON.stringify({ error: "bad_reply" }), { status: 400 })];
   postButton().click();
   await vi.waitFor(() => expect(replyStatus()).toBe("This reply is too long to send. Shorten it and post again."));
+  expect(requests.at(-1)!.method).toBe("POST");
+  expect(postButton().disabled).toBe(false);
 });
 
 it("a reply edited while signing in again waits for Post instead of going by itself", async () => {

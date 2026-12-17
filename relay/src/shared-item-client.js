@@ -76,7 +76,7 @@ async function readItem(key, token) {
   offerApp(target);
   // Only the reply that asked for the sign-in, unchanged since, posts without another press.
   const draft = document.querySelector('.reply textarea')?.value.trim();
-  if (postAfterSignIn && session && draft === posting?.text) void post(key);
+  if (postAfterSignIn && session && posting && draft === posting.text) void post(key);
   postAfterSignIn = false;
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
@@ -106,7 +106,8 @@ let postAfterSignIn = false;
 /** The reply being posted and its id, kept while it is retried so the host takes it once. */
 let posting = null;
 const REPLY_MAX = 4000;
-/** The most reply the relay takes, as UTF-8 JSON before sealing: its 12 KiB of base64 less the nonce and tag. */
+/** The most reply the relay takes (SHARE_REPLY_MAX in room.ts, 12 KiB of base64), as UTF-8 JSON before
+ *  sealing, less the nonce and tag, with room to spare. */
 const REPLY_BYTES_MAX = 9000;
 const TOO_LONG = 'This reply is too long to send. Shorten it and post again.';
 
