@@ -16,7 +16,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
-import { handsCount, handsSection } from "./hands";
+import { handsCount, handsSection, handsTaskIds } from "./hands";
 import { needsYouTasks } from "./needsYouTasks";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
@@ -122,9 +122,13 @@ export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length + handsCount() + tasksNeedingYou().length;
 }
 
-/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts. */
+/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
+ *  A task an unhandled Hands item stands for is listed there, with its steps, and not again here. */
 function tasksNeedingYou(): { project: string; id: string }[] {
-  return ownProjects().flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })));
+  return ownProjects().flatMap((p) => {
+    const inHands = handsTaskIds(p.id);
+    return needsYouTasks(p.id).filter((id) => !inHands.has(id)).map((id) => ({ project: p.id, id }));
+  });
 }
 
 function needsYouSection(tasks: { project: string; id: string }[]): HTMLElement {

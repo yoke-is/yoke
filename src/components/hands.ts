@@ -19,9 +19,13 @@ const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(
 
 /** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
 export function handsCount(): number {
-  if (state.role !== "host") return 0;
-  void refreshHands();
-  return pending().length + screenCount();
+  return state.role === "host" ? pending().length + screenCount() : 0;
+}
+
+/** The tasks in `project` that an unhandled checklist item already stands for, so the Inbox lists
+ *  and counts each of them once, with its steps. */
+export function handsTaskIds(project: string): Set<string> {
+  return new Set(pending().filter(i => i.project === project && i.source.startsWith("task/")).map(i => i.source.split("/").at(-1)!));
 }
 
 export async function refreshHands(force = false) {
@@ -102,4 +106,4 @@ export function handsSection(): HTMLElement | null {
 }
 
 /** Cached items are read separately from the bounded source sweep. */
-export function startHandsPolling() { setInterval(() => void refreshHands(), 30_000); }
+export function startHandsPolling() { void refreshHands(); setInterval(() => void refreshHands(), 30_000); }

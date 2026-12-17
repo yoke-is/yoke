@@ -15,8 +15,8 @@ const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>(), beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined) }));
-const hands = vi.hoisted(() => ({ count: 0 }));
-vi.mock("./hands", () => ({ handsCount: () => hands.count, handsSection: () => {
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[] }));
+vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
   return s;
@@ -39,6 +39,7 @@ beforeEach(() => {
   localStorage.clear();
   handles.own = [];
   hands.count = 0;
+  hands.tasks = [];
   needs.ids = [];
   chat.threads = new Map([["p", events]]);
   app.state.mode = { kind: "inbox" };
@@ -289,4 +290,16 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
 it("says so when no task waits on you", async () => {
   const { inboxView } = await import("./inboxView");
   expect(inboxView().querySelector("section[aria-label='Tasks that need you']")!.textContent).toBe("Tasks that need youNo task is waiting on you.");
+});
+
+it("counts a task once when a Hands item already stands for it, listing it there with its steps", async () => {
+  needs.ids = ["t-1", "t-2"];
+  // One unhandled Hands item, made from task t-1.
+  hands.count = 1;
+  hands.tasks = ["t-1"];
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")].map((b) => b.textContent);
+  expect(rows).toEqual(["YokeNeeds yout-2"]);
+  // The question waiting on an answer, the Hands item and t-2: as many as the Board's two tasks plus the question.
+  expect(inboxBadge()).toBe(3);
 });
