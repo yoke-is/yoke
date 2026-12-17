@@ -119,6 +119,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
+      thread: () => p.id,
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.

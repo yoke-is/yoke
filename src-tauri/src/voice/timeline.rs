@@ -1,7 +1,8 @@
 //! The voice timeline log: one JSON line per voice event (speech start/end, countdown arm,
 //! cancel and fire), so a hands-free session that "heard me but did nothing" can be read back.
-//! Lines carry an event name from a fixed list and numeric fields from a fixed list, so no
-//! caller can put transcript text in the log.
+//! Lines carry an event name from a fixed list, numeric fields from a fixed list and, on a send,
+//! the id of the thread it went to (letters, digits, '-' and '_' only), so no caller can put
+//! transcript text in the log.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -25,10 +26,21 @@ struct Names {
 static NAMES: LazyLock<Names> =
     LazyLock::new(|| serde_json::from_str(NAMES_JSON).expect("src/voice/voiceLog.json"));
 
+/// The longest thread id the log takes; project ids are 26-character ULIDs.
+const MAX_THREAD: usize = 64;
+
+fn is_thread_id(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= MAX_THREAD
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub fn append(
     dir: &Path,
     kind: &str,
     data: &BTreeMap<String, f64>,
+    thread: Option<&str>,
     unix_ms: u128,
 ) -> Result<(), String> {
     if !NAMES.events.iter().any(|e| e == kind) {
@@ -36,6 +48,9 @@ pub fn append(
     }
     if let Some(k) = data.keys().find(|k| !NAMES.fields.contains(k)) {
         return Err(format!("unknown field {k:?}"));
+    }
+    if thread.is_some_and(|t| !is_thread_id(t)) {
+        return Err("a thread is named by its id".into());
     }
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(FILE);
@@ -48,6 +63,9 @@ pub fn append(
     let mut line = serde_json::json!({ "t": unix_ms as u64, "event": kind });
     for (k, v) in data {
         line[k] = serde_json::json!(v);
+    }
+    if let Some(t) = thread {
+        line["thread"] = serde_json::json!(t);
     }
     let mut f = OpenOptions::new()
         .create(true)
@@ -78,10 +96,18 @@ mod tests {
             &d,
             "speech-end",
             &BTreeMap::from([("words".to_string(), 4.0)]),
+            None,
             7,
         )
         .unwrap();
-        append(&d, "countdown-fire", &BTreeMap::new(), 9).unwrap();
+        append(
+            &d,
+            "countdown-fire",
+            &BTreeMap::new(),
+            Some("01M9HVYV5NYG2WAZ2W2D2HCSFV"),
+            9,
+        )
+        .unwrap();
         let text = fs::read_to_string(d.join(FILE)).unwrap();
         let lines: Vec<serde_json::Value> = text
             .lines()
@@ -93,7 +119,7 @@ mod tests {
         );
         assert_eq!(
             lines[1],
-            serde_json::json!({"t": 9, "event": "countdown-fire"})
+            serde_json::json!({"t": 9, "event": "countdown-fire", "thread": "01M9HVYV5NYG2WAZ2W2D2HCSFV"})
         );
     }
 
@@ -110,11 +136,12 @@ mod tests {
     #[test]
     fn refuses_names_that_could_carry_text() {
         let d = dir();
-        assert!(append(&d, "ship-the-memo", &BTreeMap::new(), 1).is_err());
+        assert!(append(&d, "ship-the-memo", &BTreeMap::new(), None, 1).is_err());
         assert!(append(
             &d,
             "partial",
             &BTreeMap::from([("hello".to_string(), 1.0)]),
+            None,
             1
         )
         .is_err());
@@ -122,9 +149,16 @@ mod tests {
             &d,
             "partial",
             &BTreeMap::from([("event".to_string(), 1.0)]),
+            None,
             1
         )
         .is_err());
+        for words in ["ship the memo", "", "memo.", &"x".repeat(MAX_THREAD + 1)] {
+            assert!(
+                append(&d, "countdown-fire", &BTreeMap::new(), Some(words), 1).is_err(),
+                "{words:?}"
+            );
+        }
         assert!(!d.join(FILE).exists());
     }
 
@@ -133,7 +167,7 @@ mod tests {
         let d = dir();
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join(FILE), vec![b'x'; MAX_BYTES as usize]).unwrap();
-        append(&d, "speaking-on", &BTreeMap::new(), 1).unwrap();
+        append(&d, "speaking-on", &BTreeMap::new(), None, 1).unwrap();
         assert_eq!(
             fs::metadata(d.join(format!("{FILE}.1"))).unwrap().len(),
             MAX_BYTES

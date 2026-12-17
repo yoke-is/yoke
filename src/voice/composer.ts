@@ -31,6 +31,8 @@ export const voiceBlocksRestart = () => [...activeControllers].some(controller =
 
 export interface VoiceComposerOptions {
   send: (text: string) => void | Promise<void>;
+  /** The id of the thread `send` writes to now, for the voice log. */
+  thread?: () => string | undefined;
   backend?: VoiceBackend;
   placeholder?: string;
   prefs?: Prefs;
@@ -212,6 +214,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
+    thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
