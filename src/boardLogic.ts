@@ -1,5 +1,6 @@
 // Pure board logic: beads → epics column + four status columns. No DOM, no Tauri.
 
+import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
 
 export interface Dep {
@@ -572,6 +573,9 @@ export interface AccountableChange {
   by: string;
   before: string | null;
   after: string | null;
+  /** The member id of `before` and of `after`, for a person kept by id. */
+  before_id?: string;
+  after_id?: string;
   /** The same person, who goes by another name now. */
   renamed?: boolean;
 }
@@ -600,11 +604,18 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
   };
 }
 
-/** A task's audit log, newest first: its log notes and each change of who is Accountable. */
-export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
-  const accountable = (c: AccountableChange) =>
-    c.renamed ? `Changed their name from ${c.before}`
-    : c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+/** A task's audit log, newest first: its log notes and each change of who is Accountable. When a
+ *  change is between two people who share a name, each is told apart as the Accountable picker
+ *  does: by `hint` (such as their role, from their member id), then the end of their id. */
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined): AuditEntry[] {
+  const accountable = (c: AccountableChange) => {
+    const before = c.before === null ? null : arciPerson(c.before, c.before_id);
+    const after = c.after === null ? null : arciPerson(c.after, c.after_id);
+    const label = arciLabeller([before, after].filter((e) => e !== null), (e) => typeof e === "string" ? undefined : hint(e.id));
+    const was = before === null ? "" : ` (was ${label(before)})`;
+    return c.renamed ? `Changed their name from ${c.before}`
+      : after ? `Made ${label(after)} Accountable${was}` : `Put Accountable back to the default${was}`;
+  };
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
