@@ -325,9 +325,8 @@ fn discover(
     instructions: Result<String, String>,
 ) -> Discovery {
     let mut out = Discovery::default();
-    match instructions {
-        Ok(s) if !s.trim().is_empty() && s.len() <= 32768 => out.instructions = Some(s),
-        Ok(s) if s.len() > 32768 => out
+    match &instructions {
+        Ok(s) if s.len() > NOTE_MAX => out
             .warnings
             .push("The deployment note exceeds 32 KB.".into()),
         Err(_) => out
@@ -335,6 +334,7 @@ fn discover(
             .push("The deployment note could not be read.".into()),
         _ => {}
     }
+    out.instructions = usable(instructions);
     let remote = read(&["git", "remote", "get-url", "origin"]);
     out.repository = remote.as_deref().ok().and_then(github_repo);
     if let Some(repo) = out.repository.clone() {
@@ -438,10 +438,23 @@ pub fn merged_count(
 }
 
 pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
+    discover(
+        &|args| project_read(bridge, project, args),
+        read_note(bridge, project),
+    )
+}
+
+/// The project's `.yoke/deploy.md` as `inspect` shows it, read alone: none when it is missing,
+/// blank, over `NOTE_MAX` or can't be read. Nothing else is asked, of the folder or of GitHub.
+pub fn note(bridge: &KitchenBridge, project: &Project) -> Option<String> {
+    usable(read_note(bridge, project))
+}
+
+fn read_note(bridge: &KitchenBridge, project: &Project) -> Result<String, String> {
     let cwd = sh_quote(&project.folder);
     // Never execute the note; keep it bounded and don't follow either symlink out of the project.
     let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c 32769 .yoke/deploy.md; fi");
-    let note = bridge
+    bridge
         .run_script(&project.kitchen.host, &script)
         .and_then(|o| {
             if o.success() {
@@ -450,8 +463,13 @@ pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
                 Err(BridgeError::Failed("deployment note unavailable".into()))
             }
         })
-        .map_err(|e| e.to_string());
-    discover(&|args| project_read(bridge, project, args), note)
+        .map_err(|e| e.to_string())
+}
+
+/// A note read, if it is one to show.
+fn usable(note: Result<String, String>) -> Option<String> {
+    note.ok()
+        .filter(|s| !s.trim().is_empty() && s.len() <= NOTE_MAX)
 }
 
 /// The longest deployment note the person can write here: `inspect` reads no more than this.
@@ -965,6 +983,20 @@ mod tests {
             }
         };
         assert!(discover(&detached, Ok(String::new())).head_checks.is_none());
+    }
+    #[test]
+    fn a_note_read_alone_shows_only_when_inspect_would() {
+        assert_eq!(
+            usable(Ok("Ships by hand.".into())).as_deref(),
+            Some("Ships by hand.")
+        );
+        assert_eq!(usable(Ok(" \n".into())), None);
+        assert_eq!(
+            usable(Ok("x".repeat(NOTE_MAX))).map(|s| s.len()),
+            Some(NOTE_MAX)
+        );
+        assert_eq!(usable(Ok("x".repeat(NOTE_MAX + 1))), None);
+        assert_eq!(usable(Err("unavailable".into())), None);
     }
     #[test]
     fn plain_folders_use_the_note_without_api_calls() {
