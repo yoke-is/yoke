@@ -18,6 +18,11 @@ describe("an item's priority", () => {
     expect(taggedPriority("P2 is blocked on review")).toBeNull();
   });
 
+  it("accepts only these bare forms: 'P1:', 'P1 - ', 'P1 – ', 'P1 — '", () => {
+    for (const ok of ["P1: x", "P1 - x", "P1 – x", "P1 — x", "P1:x"]) expect(taggedPriority(ok), ok).toBe(1);
+    for (const no of ["P1. x", "P1, x", "P1 —x", "P1-x", "P1 x", "P1"]) expect(taggedPriority(no), no).toBeNull();
+  });
+
   it("ignores a P-number that isn't a tag at the start", () => {
     expect(taggedPriority("Is the P0 fixed?")).toBeNull();
     expect(taggedPriority("P5: nope")).toBeNull();
@@ -36,7 +41,9 @@ describe("an item's priority", () => {
     const tasks: Record<string, Priority> = { a: 3, c: null };
     expect(chatPriority("about gone", ["gone"], (id) => tasks[id])).toBeUndefined();
     expect(chatPriority("about c and gone", ["c", "gone"], (id) => tasks[id])).toBeUndefined();
-    expect(chatPriority("about a and gone", ["a", "gone"], (id) => tasks[id])).toBe(3);
+    // The unread one could be more urgent than a P3, so it stays unknown; next to a P0 it can't be.
+    expect(chatPriority("about a and gone", ["a", "gone"], (id) => tasks[id])).toBeUndefined();
+    expect(chatPriority("about z and gone", ["z", "gone"], (id) => ({ ...tasks, z: 0 })[id])).toBe(0);
     expect(chatPriority("P1: about gone", ["gone"], (id) => tasks[id])).toBe(1);
   });
 });

@@ -18,13 +18,15 @@ export function taggedPriority(text: string): number | null {
 }
 
 /** A chat item's priority: the most urgent of the tasks it names that have one, else a tag at its
- *  start; unknown while a task it names isn't read yet, else none. `taskPriority` gives a named
- *  task's priority (null for none, undefined when not read). */
+ *  start, else none. While a task it names isn't read yet, it is unknown unless a known one is
+ *  already P0: the unread task could be more urgent. `taskPriority` gives a named task's priority
+ *  (null for none, undefined when not read). */
 export function chatPriority(text: string, named: readonly string[], taskPriority: (id: string) => Priority): Priority {
   const of = named.map(taskPriority);
   const known = of.filter(valid);
-  if (known.length) return Math.min(...known);
-  return taggedPriority(text) ?? (of.some((p) => p === undefined) ? undefined : null);
+  const unread = of.some((p) => p === undefined);
+  if (known.length) return unread && Math.min(...known) > 0 ? undefined : Math.min(...known);
+  return taggedPriority(text) ?? (unread ? undefined : null);
 }
 
 /** Where a priority sorts: P0 first, then P1 and P2; an item with none (or none known yet) comes
