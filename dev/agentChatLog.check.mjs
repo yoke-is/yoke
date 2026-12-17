@@ -94,6 +94,10 @@ async function pills(page, panel) {
   const pr = line.locator('> summary .pr-pill');
   await pr.click();
   assert.deepEqual(await page.evaluate(() => window.__opened), ['https://github.com/yoke-is/yoke/pull/952']);
+  // A bare number an agent wrote becomes a pill once GitHub has that pull request.
+  const bare = panel.locator(`[data-msg="${id(26)}"] > summary .pr-pill`); // Second look at #955
+  await bare.waitFor();
+  assert.equal(await bare.getAttribute('data-href'), 'https://github.com/yoke-is/yoke/pull/955');
   // A task opens over the log, which comes back where it was.
   await panel.locator('.agent-chat-log').evaluate((list) => { list.scrollTop = 100; });
   await page.waitForTimeout(100);
