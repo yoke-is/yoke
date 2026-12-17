@@ -13,7 +13,7 @@ import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson } from "./directoryOpen";
 import { shippingSection } from "./shippingStats";
-import { isGuestIn } from "../role";
+import { featuresIn, isGuestIn } from "../role";
 import type { Project } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -29,27 +29,35 @@ async function readPeople() {
   const shown = shownProject();
   readFor = shown?.id ?? null;
   try {
-    const [host, room] = await Promise.all([
-      call<string>("host_name").catch(() => ""),
-      shown ? call<{ members?: DirMember[] } | null>("room_view", { id: shown.id }).catch(() => null) : null,
-    ]);
-    hostName = typeof host === "string" ? host : "";
-    if (shown) members.set(shown.id, Array.isArray(room?.members) ? room.members : []);
+    if (shown && isGuestIn(shown.id)) {
+      // An Owner's Yoke asks the host's app for the room's people, as Share does.
+      hostName = state.joined?.host?.name.trim() ?? "";
+      const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" }).catch(() => null);
+      members.set(shown.id, Array.isArray(list) ? list : []);
+    } else {
+      const [host, room] = await Promise.all([
+        call<string>("host_name").catch(() => ""),
+        shown ? call<{ members?: DirMember[] } | null>("room_view", { id: shown.id }).catch(() => null) : null,
+      ]);
+      hostName = typeof host === "string" ? host : "";
+      if (shown) members.set(shown.id, Array.isArray(room?.members) ? room.members : []);
+    }
   } finally {
     reading = false;
   }
   render();
 }
 
-/** The project People lists: the selected one, unless this Mac only joined it. */
+/** The project People lists: the selected one, when the viewer's role there includes People. */
 function shownProject(): Project | null {
   const p = selectedProject();
-  return p && !isGuestIn(p.id) ? p : null;
+  return p && featuresIn(p.id).people ? p : null;
 }
 
 /** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
   const shown = shownProject();
+  const v = shown && isGuestIn(shown.id) ? state.joined : null;
   return directory(
     hostName ?? "",
     signedInPerson()?.user_id ?? null,
@@ -65,6 +73,7 @@ export function currentDirectory(): Person[] {
       const local = p.kitchen.host === "local";
       return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local, remote: isRemoteAgent(p), mac: local ? "this Mac" : p.kitchen.host };
     }),
+    v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
 }
 
@@ -133,7 +142,7 @@ export function directoryView(): HTMLElement {
   if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
   const p = selectedProject();
   if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
-  if (isGuestIn(p.id))
+  if (!shownProject())
     return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
   const people = currentDirectory();
   const key = state.mode.kind === "people" ? state.mode.person : undefined;

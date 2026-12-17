@@ -15,7 +15,7 @@ import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
-import { admittedOwner, guestHere } from "../role";
+import { admittedOwner, featuresIn, guestHere } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
@@ -42,10 +42,9 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
-  if (!guest || owner) {
-    toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
-    toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
-  }
+  const can = featuresIn(p.id);
+  if (can.deploy) toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
+  if (can.shipped) toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
 
   const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
     const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
