@@ -48,6 +48,7 @@
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
 //   invite              the Join form starts with an invite link
+//   itemsapart          secret links go to a room apart from the members (first shared on the test server)
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
@@ -1085,6 +1086,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;

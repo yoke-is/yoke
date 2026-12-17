@@ -1385,6 +1385,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_delete_replaced",
     "env_undo_restore",
     "item_share_get",
+    "item_share_members_apart",
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",

@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SecretShareActions, SecretShareItem, SecretShareLink, SecretShareOpening } from "./components/secretShare";
 import { itemSharePublisher } from "./itemSharePublisher";
 
-const { state, auth, call, showDialog, clipboard, signInAgain, signedIn } = vi.hoisted(() => ({
+const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn } = vi.hoisted(() => ({
   signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
   signedIn: vi.fn((_title: string, then: () => void) => then()),
   state: {
@@ -13,9 +13,15 @@ const { state, auth, call, showDialog, clipboard, signInAgain, signedIn } = vi.h
   auth: { current: { user_id: "user_first" } as { user_id: string } | null },
   clipboard: vi.fn(async (_text: string) => {}),
   call: vi.fn(),
+  apart: vi.fn(async (_args: { id: string }) => false),
   showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions, _opening?: SecretShareOpening) => void>(),
 }));
-vi.mock("./app", () => ({ state, call, showNotice: vi.fn() }));
+// Whether the project's links are apart is asked beside every read; `call` sees only the link's own requests.
+vi.mock("./app", () => ({
+  state,
+  call: (cmd: string, args: { id: string }) => cmd === "item_share_members_apart" ? apart(args) : call(cmd, args),
+  showNotice: vi.fn(),
+}));
 vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
@@ -40,6 +46,7 @@ beforeEach(() => {
   signInAgain.mockReset().mockReturnValue(false);
   signedIn.mockReset().mockImplementation((_title, then) => then());
   call.mockReset().mockResolvedValue(link);
+  apart.mockReset().mockResolvedValue(false);
   auth.current = { user_id: "user_first" };
   Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
   state.role = "host";
@@ -54,8 +61,9 @@ it("loads the selected item before opening and dispatches narrow native requests
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
   expect(item).toEqual({
-    title: selected.title, textBlock: selected.text, headers: "# Heading", link,
+    title: selected.title, textBlock: selected.text, headers: "# Heading", link, membersApart: false,
   });
+  expect(apart).toHaveBeenCalledExactlyOnceWith({ id: "project" });
   expect(actions.emailLink).toBeUndefined();
 
   const { signal } = new AbortController();
@@ -69,10 +77,17 @@ it("loads the selected item before opening and dispatches narrow native requests
   ]);
 });
 
+it("tells the dialog when the project's links live in a room only its owner is in", async () => {
+  apart.mockResolvedValue(true);
+  itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][0].membersApart).toBe(true);
+});
+
 it.each(["task", "epic"] as const)("offers the %s kind only its link, without text or header copies", async (kind) => {
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link });
+  expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {

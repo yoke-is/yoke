@@ -267,6 +267,7 @@ const HOST_ONLY: &[&str] = &[
     "instruction_updates",
     "item_share_create",
     "item_share_get",
+    "item_share_members_apart",
     "item_share_revoke",
     "item_share_visibility",
     "jobs_accept",
@@ -5170,6 +5171,12 @@ async fn item_share_get(
     .await
 }
 
+/// Whether the project's links go to a room apart from its own, one only its owner is in.
+#[tauri::command]
+async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
+    on_rooms(r, move |r| r.item_links_apart(&id)).await
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn item_share_create(
@@ -6652,6 +6659,7 @@ pub fn run() {
             room_canvas_cursor,
             room_create,
             item_share_get,
+            item_share_members_apart,
             item_share_create,
             item_share_visibility,
             item_share_revoke,

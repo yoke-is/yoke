@@ -455,6 +455,27 @@ impl Rooms {
         Some((room, api))
     }
 
+    /// Whether the project's links go to a room apart from its own (see `item_share_room`). Only
+    /// the owner can sign in to that room, so a members-only link there admits no one else.
+    pub(crate) fn item_links_apart(&self, project: &str) -> Result<bool, String> {
+        if load_item_room(&self.dir, project)?.is_some() {
+            return Ok(true);
+        }
+        let relay = match self.live(project) {
+            Some((room, _, _)) => Some(
+                room.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .room
+                    .relay
+                    .clone(),
+            ),
+            None => HostRoom::load(&self.dir, project)
+                .map_err(|_| UNREADABLE.to_string())?
+                .map(|h| h.room.relay),
+        };
+        Ok(relay.is_some_and(|relay| !same_relay(&relay, &self.relay)))
+    }
+
     /// The signed-in person's project rooms on the relay (phone links aren't listed: they don't
     /// count against the limit), each with the project here it serves.
     pub fn owned(&self) -> Result<OwnedRoomsView, String> {
@@ -1171,6 +1192,10 @@ mod tests {
             r.item_share_room("p", false, &|| true).unwrap().is_none(),
             "looking for a link makes no room"
         );
+        assert!(
+            r.item_links_apart("p").unwrap(),
+            "a staging project's links will go to a room only its owner is in"
+        );
         let (earlier, _) = r.earlier_item_share_room("p").unwrap();
         assert_eq!(
             earlier.room, ROOM,
@@ -1233,6 +1258,15 @@ mod tests {
         assert!(
             r.earlier_item_share_room("q").is_none(),
             "a room on this app's relay has no earlier links elsewhere"
+        );
+        assert!(r.item_links_apart("p").unwrap(), "and once it exists");
+        assert!(
+            !r.item_links_apart("q").unwrap(),
+            "a project shared on this app's relay keeps its links with its members"
+        );
+        assert!(
+            !r.item_links_apart("never-shared").unwrap(),
+            "an unshared project's links go to its own new room"
         );
 
         r.forget(ITEM_ROOM);
