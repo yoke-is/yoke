@@ -70,8 +70,8 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const { inboxView } = await import("./inboxView");
   const el = inboxView();
   const found = sections(el);
-  expect(found["Needs your answer"]).toHaveLength(1);
-  expect(found["Needs your answer"][0]).toContain("Deploy now?");
+  expect(found["Needs you"]).toHaveLength(1);
+  expect(found["Needs you"][0]).toContain("Deploy now?");
   expect([found.Mentions, found["New in your threads"]]).toEqual([[], []]);
   // Until the host's name is read, mentions of them can't be found, and the section says so.
   expect(el.textContent).toContain("Mentions show once Yoke knows your name.");
@@ -81,7 +81,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
 
 it("a question opens its card, whose Discuss opens it in the chat", async () => {
   const { inboxView } = await import("./inboxView");
-  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs your answer'] .inbox-item")!.click();
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "ask", item: { project: "p", key: "q1" } });
@@ -258,7 +258,7 @@ it("an agent's message waiting on you carries its review pill, and one without a
     { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
   ]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
 });
@@ -266,7 +266,7 @@ it("an agent's message waiting on you carries its review pill, and one without a
 it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
   chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
   const { inboxView } = await import("./inboxView");
-  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")];
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
 });
@@ -280,7 +280,7 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   const { inboxView, inboxBadge, mentionCounts } = await import("./inboxView");
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
-  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Nair@ana can you check.*\? Mentions you, not opened yet\./), "Open in Yoke's chat"]]);
+  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Naircan you check.*\? Mentions you, not opened yet\./), "Open in Yoke's chat"]]);
   expect([mentionCount("p"), inboxBadge()]).toEqual([1, 2]);
   blue()[0].click();
   expect(showInChat).toHaveBeenCalledWith("p", "m1");
@@ -297,7 +297,7 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   expect(blue()).toHaveLength(0);
 });
 
-it("keeps a question waiting on your answer under Needs your answer, not blue, beside a blue mention", async () => {
+it("keeps a question waiting on your answer under Needs you, not blue, beside a blue mention", async () => {
   const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
   const asked: ChatEvent[] = [{ type: "posted", id: "q2", at: Date.now() - 60_000, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@ana ship it?` }, { type: "sent", id: "m2", at: Date.now() - 30_000, text: "@ana thoughts?", to: "p", label: "AD", author: priya }];
   chat.threads = new Map([["p", asked]]);
@@ -305,8 +305,8 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   const { inboxView, mentionCounts } = await import("./inboxView");
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const el = inboxView();
-  expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
-  expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
+  expect(el.querySelectorAll("section[aria-label='Needs you'] .inbox-item.mentioned")).toHaveLength(0);
+  expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringMatching(/Priya Nairthoughts\?/)]);
   expect(mentionCount("p")).toBe(1);
 });
 
@@ -316,7 +316,7 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   const { inboxView, inboxBadge } = await import("./inboxView");
   const el = inboxView();
   const order = [...el.querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
-  expect(order.slice(0, 3)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you"]);
+  expect(order.slice(0, 3)).toEqual(["Needs you", "Only you can do", "Tasks that need you"]);
   const rows = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")];
   // A task whose title isn't loaded yet shows its id.
   expect(rows.map((b) => [b.textContent, b.title])).toEqual([["YokeNeeds youApprove the release", "Open in Yoke's Board"], ["YokeNeeds yout-2", "Open in Yoke's Board"]]);
@@ -357,6 +357,30 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toEqual([]);
 });
 
+it("doesn't open a question with your own name: the Inbox is yours", async () => {
+  chat.threads = new Map([["p", [...events, { type: "posted", id: "q2", at: 40, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@DROdio, merge PR #12 now?` } as ChatEvent]]]);
+  const { inboxView } = await import("./inboxView");
+  inboxView();
+  // The host's name is read on the first draw.
+  await vi.waitFor(() => expect(inboxView().textContent).toContain("No new mentions of you."));
+  const rows = sections(inboxView())["Needs you"];
+  expect(rows.some((r: string | null) => r?.includes("merge PR #12 now?"))).toBe(true);
+  expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
+});
+
+it("skips a row's line that is only a greeting of you, and keeps the words' own case", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("<!-- yoke:needs-answer -->\n@DROdio\n\nnpm test fails on main: retry?", ["DROdio"])).toBe("npm test fails on main: retry?");
+  expect(inboxLine("[A] @DROdio,\nShip it?", ["DROdio"])).toBe("[A] Ship it?");
+  expect(inboxLine("@team, ship it?", ["DROdio", "@team"])).toBe("ship it?");
+});
+
+it("shows a row's first line as it was when nothing greets you, or there is nothing else", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine("**Ship it?**\nmore", ["DROdio"])).toBe("Ship it?");
+  expect(inboxLine("@DROdio", ["DROdio"])).toBe("@DROdio");
+});
+
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const before = [inboxBadge(), inboxUnreadCount()];
@@ -390,7 +414,7 @@ it("counts and lists a held request beside what only you can do and the tasks th
   hands.count = 2;
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
-  expect(order.slice(0, 5)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you", "Requests to your agents", "Direct messages"]);
+  expect(order.slice(0, 5)).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents", "Direct messages"]);
   // The question waiting on an answer, two Hands items, one task and one held request.
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
