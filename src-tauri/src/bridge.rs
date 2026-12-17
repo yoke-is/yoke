@@ -2387,13 +2387,16 @@ done
 "#;
 
 /// `$1`: the message id to note beside each moved reply (`<file>.msg`), or empty for none.
+/// A file already in `shown/` was moved by another poll and only gets its note; one in neither
+/// place is an error, so a lost reply isn't reported as moved.
 const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; id=$1; shift
 mkdir -p "$d/shown" || exit 1
 for n; do
   if [ -e "$d/$n" ]; then
     mv -f "$d/$n" "$d/shown/$n" || exit 1
   elif [ ! -e "$d/shown/$n" ]; then
-    continue
+    printf 'no reply file %s\n' "$n" >&2
+    exit 1
   fi
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
@@ -3078,6 +3081,9 @@ pub(crate) mod tests {
             fs::read_to_string(d.join(format!("shown/{ID}.1.md.msg"))).unwrap(),
             format!("msg-{ID}\n")
         );
+        // Already moved by another poll: only the note is written. Lost: an error, not a move.
+        assert!(run(ID, format!("{ID}.1.md")).success());
+        assert!(!run(ID, format!("{ID}.2.md")).success());
     }
 
     #[test]
