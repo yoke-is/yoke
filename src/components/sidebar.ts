@@ -11,7 +11,7 @@ import { handsButton } from "./hands";
 import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
-import { trashButton } from "./trash";
+import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 import { isGuestIn } from "../role";
@@ -63,7 +63,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays and its Library is deleted.${preview}`, "Forget", () => removeProject(p)));
+        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted.${preview}`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);
