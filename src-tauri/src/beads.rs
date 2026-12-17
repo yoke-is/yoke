@@ -365,19 +365,6 @@ struct CommentTimes {
     tasks: std::collections::BTreeMap<String, (u64, Option<String>)>,
 }
 
-impl CommentTimes {
-    /// Take in times just read, keeping for each task the one read at the higher comment count:
-    /// a call that listed the tasks earlier can finish after one that listed them later.
-    fn merge(&mut self, read: Vec<(String, (u64, Option<String>))>) {
-        for (id, (count, at)) in read {
-            let held = self.tasks.get(&id).map(|(seen, _)| *seen);
-            if held.is_none_or(|seen| seen < count) {
-                self.tasks.insert(id, (count, at));
-            }
-        }
-    }
-}
-
 /// Each project's comment times since launch, by project id.
 static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, CommentTimes>>> =
     std::sync::Mutex::new(None);
@@ -478,7 +465,10 @@ pub fn last_comments(
     let map = known.get_or_insert_default();
     let mut times = map.remove(&project.id).filter(here).unwrap_or(held);
     let changed = forget(&mut times) | !read.is_empty();
-    times.merge(read);
+    // The newest read of each task wins, its count higher or lower (a comment can be deleted).
+    // A call that listed earlier and finishes later can put back an older read; the answer
+    // still checks counts, so that costs one more read, never a wrong time.
+    times.tasks.extend(read);
     if changed {
         if let Some(path) = &file {
             // Written under the lock, so one project's saves land in the order they were made;
@@ -1178,27 +1168,39 @@ mod tests {
     }
 
     #[test]
-    fn comment_times_keep_the_read_at_the_higher_count() {
-        let at = |t: &str| Some(format!("2026-12-17T{t}:00Z"));
-        let mut times = CommentTimes::default();
-        times.merge(vec![
-            ("a".into(), (3, at("12:00"))),
-            ("b".into(), (1, at("09:00"))),
-        ]);
-        // A call that listed earlier finishes later: its older read of `a` doesn't win.
-        times.merge(vec![
-            ("a".into(), (2, at("10:00"))),
-            ("c".into(), (1, at("08:00"))),
-        ]);
-        assert_eq!(times.tasks["a"], (3, at("12:00")));
-        assert_eq!(
-            times.tasks["b"],
-            (1, at("09:00")),
-            "each call's tasks are kept"
-        );
-        assert_eq!(times.tasks["c"], (1, at("08:00")));
-        times.merge(vec![("b".into(), (2, at("11:00")))]);
-        assert_eq!(times.tasks["b"], (2, at("11:00")));
+    fn last_comments_follows_a_task_whose_comments_were_deleted() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("fewer");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids = ["t-x".to_string()];
+        let set = |count: u64, at: &str| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(r#"[{{"id":"t-x","status":"in_progress","issue_type":"task","comment_count":{count}}}]"#),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("comments-t-x.json"),
+                format!(r#"[{{"author":"a","text":"x","created_at":"{at}"}}]"#),
+            )
+            .unwrap();
+        };
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        set(3, "2026-12-17T12:00:00Z");
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        set(2, "2026-12-17T09:00:00Z");
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(got["t-x"], "2026-12-17T09:00:00Z");
+        assert_eq!(reads(), 2);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 2, "the lower count, once read, stands");
     }
 
     #[test]
