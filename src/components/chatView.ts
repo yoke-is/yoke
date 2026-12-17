@@ -642,7 +642,7 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     id,
     title: `Message from ${author}`,
     text: stripMarkers(read()),
-  }), "secret-link-button message-secret-link");
+  }), "secret-link-button message-secret-link", "styled");
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
