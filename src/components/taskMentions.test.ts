@@ -65,6 +65,13 @@ describe("task mentions in the composer", () => {
     expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
   });
 
+  it("names suggested tasks and epics by their display ids, without the raw yoke- id", async () => {
+    const { type } = await load();
+    type("@msd7");
+    const rows = [...document.querySelectorAll('.mentions [role="option"]')].map((li) => li.textContent);
+    expect(rows).toEqual(["@epic-msd7 Epic", "@task-msd7.1 Task"]);
+  });
+
   it("looks up a task by its display alias and sends the canonical id", async () => {
     const { box, type } = await load();
     type("@task-msd7.1");
