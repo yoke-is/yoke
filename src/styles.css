@@ -1213,3 +1213,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .msg .reaction-picker { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; display: flex; gap: 2px; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
 .msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
 .msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }
+/* The Audit log: one entry per row, newest first. */
+.dialog .audit-log { max-height: min(70vh, 640px); overflow-y: auto; }
+.dialog .audit-rows { list-style: none; margin: 0; padding: 0; }
+.dialog .audit-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dialog .audit-head { display: flex; gap: 10px; align-items: baseline; }
+.dialog .audit-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dialog .audit-action { font-weight: 600; }
+.dialog .audit-who, .dialog .audit-terms { font-size: 12.5px; color: var(--muted); }

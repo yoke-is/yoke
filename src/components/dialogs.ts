@@ -26,11 +26,13 @@ import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
+import { auditForm } from "./auditDialog";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
   | { kind: "jobs"; project: string }
+  | { kind: "audit"; project: string }
   | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
@@ -38,6 +40,7 @@ let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
+let auditEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
@@ -80,6 +83,16 @@ export function openJobs(project: string) {
   render();
 }
 
+/** The project's audit log, for its host. */
+export function openAudit(project: string) {
+  if (isGuestIn(project)) return;
+  noteOpener();
+  open = { kind: "audit", project };
+  auditEl = null;
+  invite = null;
+  render();
+}
+
 export function openSessionSetup(project: string, name: string) {
   noteOpener();
   open = { kind: "session", project, name };
@@ -90,7 +103,7 @@ export function openSessionSetup(project: string, name: string) {
 
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = jobsEl = null;
+  open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -146,6 +159,7 @@ export function dialogOverlay(): HTMLElement | null {
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
+  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
   return (botsEl ??= modal("Add agents", addAgentForm(p)));
 }

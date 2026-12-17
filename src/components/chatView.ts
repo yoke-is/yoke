@@ -63,7 +63,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openDialog, openJobs } from "./dialogs";
+import { openAudit, openDialog, openJobs } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -1113,6 +1113,10 @@ function facts(p: Project): HTMLElement {
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
+      ...(isGuestIn(p.id) ? [] : [
+        h("dt", {}, "Audit log"),
+        h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
+      ]),
     ),
     factsContext(p, label),
   );

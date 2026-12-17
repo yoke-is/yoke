@@ -18,6 +18,7 @@
 //   asks                a Concierge question needing an answer (DROdio's project with shared)
 //   attach              the next message has a file and a screenshot attached
 //   attach=fail-once    the first drawing's attach fails, to show the retry
+//   audit=broken        the Audit log says its chain breaks at entry 4
 //   autonomy-unreadable Settings can't read the saved autonomy instructions
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
@@ -1766,6 +1767,23 @@ mockIPC(async (cmd, args) => {
       jobs.set(job, { ...next, rules, version: (before?.version ?? 0) + (same ? 0 : 1) });
       jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
       return jobsView();
+    }
+    case "audit_log": {
+      // A project's log as the backend reads it, for ?audit: a message, a gated request, its
+      // approval, a denial and an automatic YOLO approval; ?audit=broken also breaks its chain.
+      const now = Date.now();
+      const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
+      const dragon = { agent: "dragon", agent_owner: { name: "DROdio" }, requester: "Megan", credential: "subscription", link: "message:01MOCKM2" };
+      return {
+        broken_at: params.get("audit") === "broken" ? 3 : null,
+        entries: [
+          { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: "message:01MOCKM1" },
+          { ...base, ...dragon, id: "a2", at: now - 40 * 60_000, kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person", id: "m-megan" }, approval: { mode: "pending" } },
+          { ...base, ...dragon, id: "a3", at: now - 35 * 60_000, kind: "approval", action: "DROdio approved dragon working on this for Megan", actor: { name: "DROdio", kind: "person" }, approval: { mode: "approved_by", name: "DROdio" } },
+          { ...base, ...dragon, id: "a4", at: now - 20 * 60_000, kind: "denial", action: "DROdio denied dragon deploying for Megan", actor: { name: "DROdio", kind: "person" }, approval: { mode: "denied_by", name: "DROdio" } },
+          { ...base, ...dragon, id: "a5", at: now - 5 * 60_000, kind: "approval", action: "Approved automatically: dragon is on YOLO", actor: { name: "dragon", kind: "agent" }, approval: { mode: "yolo", by: "DROdio" } },
+        ],
+      };
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);

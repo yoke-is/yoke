@@ -10,6 +10,7 @@ pub mod applog;
 pub mod arci_lists;
 pub mod asks;
 pub mod attention;
+pub mod audit;
 pub mod auth;
 mod autoscale;
 pub mod beads;
@@ -242,6 +243,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bd_init",
     "bead_activity",
     "bead_set_priority",
@@ -2858,6 +2860,12 @@ async fn accountable_history(
         Ok(accountable::history(b.store().dir(), &id, &bead)?)
     })
     .await
+}
+
+/// Project `id`'s audit log, oldest first, and where its chain first breaks.
+#[tauri::command]
+async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
+    blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -6612,6 +6620,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_log,
             host_name,
             canvas_load,
             canvas_stamp,
