@@ -144,19 +144,23 @@ export async function forgetDm(): Promise<string | null> {
   return null;
 }
 
+export const NOTHING_TO_UNDO = "That conversation was deleted more than a day ago, so it can't be brought back";
+
 /** Undo: bring back the open conversation's deleted copy. */
 export async function unforgetDm(): Promise<string | null> {
   if (!open) return null;
   const at = { ...open };
+  let back: boolean;
   try {
-    await call("dm_unforget", { id: at.project, with: at.with });
+    back = await call<boolean>("dm_unforget", { id: at.project, with: at.with });
   } catch (e) {
-    // dm.rs answers "invalid" when there is nothing left to bring back: the note goes.
-    if ((e as { kind?: string }).kind === "invalid") {
-      deleted.delete(keyOf(at));
-      render();
-    }
     return (e as { message?: string }).message ?? String(e);
+  }
+  if (!back) {
+    // Past its day: nothing to bring back, so the note and its Undo go.
+    deleted.delete(keyOf(at));
+    render();
+    return NOTHING_TO_UNDO;
   }
   deleted.delete(keyOf(at));
   await Promise.all([readThread(), readList(at.project)]);

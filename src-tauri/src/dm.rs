@@ -26,8 +26,6 @@ pub const NO_RELAY: &str =
 pub const NOT_IN: &str = "Wait for the host to let you in first.";
 pub const NO_SUCH: &str = "That message isn't one you sent here";
 pub const NOTHING_TO_DELETE: &str = "There's no conversation with them here to delete";
-pub const NOTHING_TO_UNDO: &str =
-    "That conversation was deleted more than a day ago, so it can't be brought back";
 
 /// How long a deleted conversation can still be brought back.
 pub const KEEP_DELETED_MS: u64 = 24 * 60 * 60 * 1000;
@@ -468,24 +466,19 @@ impl Store {
             .iter()
             .any(|l| matches!(l, Line::Message(m) if m.from != other));
         std::fs::create_dir_all(self.deleted_dir())?;
-        let kept = self.kept(other, now);
-        std::fs::rename(&file, &kept)?;
         let mut marks = self.read_marks();
         let read = marks.remove(other);
-        let change = Change {
+        // Logged before the copy moves: a delete that stops between the two leaves a line whose
+        // copy is still in place, which Undo answers with nothing to bring back.
+        self.note(&Change {
             at: now,
             what: "delete".into(),
             with: other.into(),
             read,
             undid: None,
             wrote,
-        };
-        if let Err(e) = self.note(&change) {
-            // Unlogged, it isn't done: put the copy back beside anything that arrived meanwhile.
-            self.merge_back(other, &kept)?;
-            std::fs::remove_file(&kept)?;
-            return Err(e);
-        }
+        })?;
+        std::fs::rename(&file, self.kept(other, now))?;
         // A stale read mark only miscounts unread; the delete itself is done and logged.
         if read.is_some() {
             if let Err(e) = self.write_marks(&marks) {
@@ -547,7 +540,9 @@ impl Store {
             let mut marks = self.read_marks();
             let mark = marks.entry(other.to_string()).or_default();
             *mark = (*mark).max(read);
-            self.write_marks(&marks)?;
+            if let Err(e) = self.write_marks(&marks) {
+                eprintln!("yoke: couldn't save direct-message read marks: {e}");
+            }
         }
         self.note(&Change {
             at: now,
