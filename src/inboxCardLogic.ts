@@ -22,11 +22,12 @@ const ASKS_APPROVAL = /\b(?:approve|approval|go ahead|ok to|okay to|shall i|shou
  *  than one thing. A mark is followed by a space, so "10:30" and "2.0" are no items. */
 const LIST_ITEM = /^(?:[-*>]\s*)*(?:❓|(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):](?=\s|\*\*|__|$)|option\s+[A-Za-z0-9]\b|q\d{1,2}(?=\s*[-:.)–—*]|$)))/iu;
 /** An option written "A, …" or "**B, …**": a capital letter alone, so "I, for one" and "a, b" are no options. */
-const LETTER_OPTION = /^(?:[-*>]\s*)*(?:\*\*)?[A-HJ-Z],\s/;
+const LETTER_OPTION = /^(?:[-*>]\s*)*(?:\*\*|__)?[A-HJ-Z],\s/;
 /** A sentence that asks: its last mark is a question mark, perhaps inside quotes or brackets. */
 const QUESTION = /[?？][)"'”’»\]]*$/;
 /** A recommendation that names nothing to do: "This is my recommendation.", "I recommend yes." */
-const EMPTY_RECOMMEND = /^(?:(?:this|that|here)(?:\s+is|'s|’s)\s+(?:my|our)\s+recommendation|(?:(?:i|we)\s+recommend|my\s+recommendation(?:\s+is)?)(?:\s+(?:yes|no|it|this|that|so|ok|okay|approving|doing\s+so|going\s+ahead|proceeding))?)[\s.!:]*$/i;
+const EMPTY_RECOMMEND =
+  /^(?:(?:this|that|here)(?:\s+is|'s|’s)\s+(?:my|our)\s+recommendation|(?:(?:i|we)\s+recommend(?:\s+we)?|my\s+recommendation(?:\s+is)?)?\s*(?:yes(?:\s+please)?|no|it|this|that|so|ok|okay|approv(?:e|al|ing)(?:\s+it)?|doing\s+so|go(?:ing)?\s+ahead|proceed(?:ing)?)?)[\s.!:]*$/i;
 const IMAGE = /!\[[^\]]*\]\([^)]*\)|<img\b/i;
 
 /** Sentences of a line of prose: a stop, perhaps inside quotes or brackets, ends one only before a space,
@@ -52,7 +53,7 @@ export function askCard(text: string): InboxCard {
     if (label && WHY.test(label[1].trim())) { why ||= plain(label[2]); continue; }
     if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); recommends++; continue; }
     // Without paired bold marks, so a bold question still ends in "?" and "src/**/*.ts" stays whole.
-    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")));
+    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/(^|[\s(])\*\*(?=\S)(.+?)(?<=\S)\*\*(?=$|[\s.,;:!?)])/g, "$1$2")));
   }
   const recommending = prose.filter((s) => /\brecommend/i.test(s));
   recommends += recommending.length;
@@ -75,7 +76,7 @@ export function askCard(text: string): InboxCard {
   }
   const needs = rest.find((s) => QUESTION.test(s)) ?? rest[0] ?? "";
   if (!why) why = rest.find((s) => s !== needs && !QUESTION.test(s)) ?? "";
-  const empty = EMPTY_RECOMMEND.test(plain(recommend));
+  const empty = !!recommend && EMPTY_RECOMMEND.test(plain(recommend));
   // Say why Approve is missing: what the card leaves out is in the message.
   const pictured = IMAGE.test(text) ? " It has a picture the card can't show. Discuss it to see it." : "";
   return {
