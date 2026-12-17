@@ -4768,18 +4768,32 @@ struct DmThread {
     messages: Vec<dm::Shown>,
 }
 
-/// Every direct-message conversation this person has in project `id`, newest first.
+/// Every direct-message conversation this person has in project `id`, newest first. A project
+/// with no one to write to here is refused as `invalid`; a read of this Mac's files that failed
+/// is `failed`, so the window keeps what it last read.
 #[tauri::command]
 async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<DmList> {
     on_dms(g, r, move |g, r| {
         let (store, me) = dm_store(g, r, &id)?;
-        let conversations = match &me {
-            Some(me) => store.conversations(me).map_err(|e| e.to_string())?,
-            None => Vec::new(),
-        };
-        Ok(DmList { me, conversations })
+        Ok(match me {
+            Some(me) => store
+                .conversations(&me)
+                .map(|conversations| DmList {
+                    me: Some(me),
+                    conversations,
+                })
+                .map_err(|e| e.to_string()),
+            None => Ok(DmList {
+                me: None,
+                conversations: Vec::new(),
+            }),
+        })
     })
-    .await
+    .await?
+    .map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// This person's direct messages with `with` in project `id`, oldest first.

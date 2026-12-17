@@ -23,6 +23,8 @@ interface Drawn {
   read: number;
   /** A mark that is on its way. */
   reading: boolean;
+  /** After a mark that wasn't saved: no new try before this time. */
+  retryAt: number;
   sending: boolean;
   /** How many messages were drawn: more scrolls to the newest. */
   count: number;
@@ -33,6 +35,7 @@ interface Drawn {
 }
 
 let drawn: Drawn | null = null;
+const RETRY_MS = 5000;
 
 function time(at: number): string {
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -71,7 +74,7 @@ function make(p: Project, other: string, name: string): Drawn {
   const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, sending: false, count: -1, name, readError: false };
+  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, retryAt: 0, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -129,16 +132,19 @@ export function dmPanel(p: Project): HTMLElement | null {
   }
   // On screen and in front is read; a window in the background leaves it unread.
   const visible = typeof document === "undefined" || (document.visibilityState === "visible" && document.hasFocus());
-  const upTo = visible && !d.reading ? readUpTo(messages, me, d.read) : null;
+  const upTo = visible && !d.reading && Date.now() >= d.retryAt ? readUpTo(messages, me, d.read) : null;
   if (upTo !== null) {
     d.reading = true;
-    let ok = false;
-    void markDmRead(upTo).then((saved) => { ok = saved; }).finally(() => {
+    void markDmRead(upTo).catch(() => false).then((ok) => {
       d.reading = false;
-      if (ok) d.read = Math.max(d.read, upTo);
-      // A mark that wasn't saved is tried again on a later draw: ask for one, not at once, so a
-      // mark that keeps failing doesn't spin.
-      else setTimeout(render, 5000);
+      if (ok) {
+        d.read = Math.max(d.read, upTo);
+        return;
+      }
+      // Tried again once, after a wait, so a mark that keeps failing doesn't spin; not for a
+      // panel that has closed since.
+      d.retryAt = Date.now() + RETRY_MS;
+      setTimeout(() => { if (drawn === d) render(); }, RETRY_MS);
     });
   }
   return d.panel;
