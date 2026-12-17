@@ -59,6 +59,10 @@ describe("guest banner", () => {
     app.state.joined = view({ removed: true, left_org: true });
     expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
   });
+  it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
+    app.state.joined = view({ other_account: true, connected: false });
+    expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another.");
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });

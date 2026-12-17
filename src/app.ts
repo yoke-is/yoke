@@ -50,6 +50,8 @@ export interface GuestView {
   deleted?: boolean;
   /** The guest is no longer in the host's organization. */
   left_org?: boolean;
+  /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
+  other_account?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
