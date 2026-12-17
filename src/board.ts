@@ -15,7 +15,7 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, sentDefaults, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -188,11 +188,12 @@ class Board {
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
   private people: { host: string; hostId?: string; members: Member[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
-  /** Bead id → the person the host chose as Accountable; the rest use the default. */
-  private accountable: Record<string, string> = {};
+  /** Bead id → the person the host chose as Accountable (a member by id with their name, the
+   *  host by name); the rest use the default. */
+  private accountable: Record<string, ArciEntry> = {};
   /** A guest's room: the host's name and who may be Accountable, as the host sent them with
    *  the tasks, and whether this guest may change it; null until the host has. */
-  private roomAccountable: { host: string; people: string[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
+  private roomAccountable: { host: string; people: string[]; choices: ArciEntry[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -459,7 +460,7 @@ class Board {
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
-      this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
+      this.room ? null : this.call<Record<string, ArciEntry> | null>("accountable_list", { id: this.project.id }).catch(() => null),
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
       this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
     ]);
@@ -474,18 +475,16 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; chosen?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
-      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
-      const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
-      if (gen === this.accountableGen && !this.accounting.size) {
-        this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
-      }
+      const choices = sentChoices(sent.choices, people);
+      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
+      if (gen === this.accountableGen && !this.accounting.size) this.accountable = sentPicks(sent.chosen, sent.chosen_ids);
     }
     return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }
@@ -560,21 +559,29 @@ class Board {
     const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
     const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
-    const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());
+    // One option per person: two who share a name are told apart by their role, then their id.
+    const choices = sent && this.room ? sent.choices : accountableChoices(host, p!.members);
+    const roles = new Map((this.room ? [] : p!.members).map((m) => [m.id, m.role ?? "collaborator"]));
+    const label = arciLabeller(choices, (entry) => {
+      if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
+      const role = roles.get(entry.id);
+      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+    });
+    const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
     const readOnly = !!this.room && !sent?.canChange;
     const key = `accountable-pick:${b.id}`;
-    const label = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
+    const heading = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
     const pick = taskPeoplePicker({
       key, label: "Accountable", inputClass: "accountable-pick",
-      names: [selected ?? defaultOption],
-      choices: people.map((name) => ({ name, pick: () => void this.makeAccountable(b, name) })),
+      names: [selected === undefined ? defaultOption : label(selected)],
+      choices: choices.map((entry) => ({ name: label(entry), pick: () => void this.makeAccountable(b, entry) })),
       // Removing a manual choice restores the inherited default.
       remove: selected ? () => void this.makeAccountable(b, "") : undefined,
       busy: this.accounting.has(b.id), readOnly,
       title: readOnly ? "Accountable: always a person. Only Owners and Collaborators can change it."
         : "Accountable: always a person. Agents can't change it.",
     });
-    return h("div", { class: "assignee-label accountable-label" }, label, pick);
+    return h("div", { class: "assignee-label accountable-label" }, heading, pick);
   }
 
   /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
@@ -596,23 +603,28 @@ class Board {
   /** The change goes through only if the task's choice is still what this window showed, so
    *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes, and `version`, the
    *  task's change count after it) takes away a change someone made since. */
-  private async makeAccountable(b: Bead, to: string, undoOf?: string, version?: number) {
+  private async makeAccountable(b: Bead, to: ArciEntry, undoOf?: ArciEntry, version?: number) {
     const before = this.accountable[b.id] ?? "";
-    if (to === before || this.accounting.has(b.id)) return;
-    const set = (who: string) => {
+    const same = (x: ArciEntry, y: ArciEntry) => (arciName(x).trim() ? arciKey(x) : "") === (arciName(y).trim() ? arciKey(y) : "");
+    if (same(to, before) || this.accounting.has(b.id)) return;
+    const set = (who: ArciEntry) => {
       const next = { ...this.accountable };
-      if (who) next[b.id] = who;
+      if (arciName(who).trim()) next[b.id] = who;
       else delete next[b.id];
       this.accountable = next;
     };
+    const shown = undoOf ?? before;
+    const idOf = (e: ArciEntry) => (typeof e === "string" ? undefined : e.id);
+    const ids = { ...(idOf(to) ? { member: idOf(to) } : {}), ...(idOf(shown) ? { expect_member: idOf(shown) } : {}) };
     this.accounting.add(b.id);
     this.accountableGen++;
     set(to);
     this.render();
     let ok = true;
-    let done: { changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null = null;
+    type Done = { changed?: unknown; before?: unknown; before_id?: unknown; undo?: unknown; version?: unknown };
+    let done: Done | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(version === undefined ? {} : { version }) });
+      done = await this.call<Done | null>("accountable_set", { id: this.project.id, bead: b.id, name: arciName(to), expect: arciName(shown), ...ids, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -629,12 +641,14 @@ class Board {
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
-    if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
-    const message = to ? `${to} is Accountable now.` : "Accountable is back to the default.";
+    const name = arciName(to);
+    if (done?.changed === false) return this.toast(name ? `${name} was already Accountable.` : "Accountable was already the default.");
+    const message = name ? `${name} is Accountable now.` : "Accountable is back to the default.";
     // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
     if (done?.undo === false) return this.toast(message);
     // Undo puts back what the host had, which may not be what this window last showed.
-    const was = typeof done?.before === "string" ? done.before : before;
+    const was: ArciEntry = typeof done?.before !== "string" ? before
+      : typeof done.before_id === "string" && done.before_id ? { id: done.before_id, name: done.before } : done.before;
     const changes = typeof done?.version === "number" ? done.version : undefined;
     this.toast(message, () => void this.makeAccountable(b, was, to, changes));
   }
@@ -642,7 +656,7 @@ class Board {
   /** The host's own picks, read again; a pick being saved here keeps what this window shows. */
   private async reloadAccountable() {
     const gen = this.accountableGen;
-    const chosen = await this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null);
+    const chosen = await this.call<Record<string, ArciEntry> | null>("accountable_list", { id: this.project.id }).catch(() => null);
     if (!chosen || typeof chosen !== "object" || gen !== this.accountableGen || this.accounting.size) return;
     if (JSON.stringify(chosen) === JSON.stringify(this.accountable)) return;
     this.accountable = { ...chosen };

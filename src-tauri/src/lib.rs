@@ -2792,12 +2792,13 @@ async fn bead_write(
     .await
 }
 
-/// Bead id → the person chosen as Accountable for it; tasks not listed use the default.
+/// Bead id → the person chosen as Accountable for it, a member as `{id, name}` and the host by
+/// name; tasks not listed use the default.
 #[tauri::command]
 async fn accountable_list(
     b: State<'_, Bridge>,
     id: String,
-) -> R<std::collections::BTreeMap<String, String>> {
+) -> R<std::collections::BTreeMap<String, arci_lists::Entry>> {
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
 }
 
@@ -2834,8 +2835,10 @@ async fn accountable_history(
     .await
 }
 
-/// Make `name` Accountable for `bead` as the host (empty: back to the default);
-/// refused unless it names the host or an admitted Owner or Collaborator.
+/// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
+/// the host (no member and an empty name: back to the default); refused unless it names the
+/// host or an admitted Owner or Collaborator. `expect_member` is the member id of who the
+/// window showed, with `expect`.
 /// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
 /// the change under their name.
 #[tauri::command]
@@ -2847,21 +2850,30 @@ async fn accountable_set(
     id: String,
     bead: String,
     name: String,
+    member: Option<String>,
     expect: Option<String>,
+    expect_member: Option<String>,
     version: Option<usize>,
 ) -> R<serde_json::Value> {
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&id, &bead, &name, expect.as_deref(), version)).map(
-                |done| {
-                    // A host from before the check: changed, but it can't check an Undo first.
-                    done.map_or_else(
-                        || serde_json::json!({ "changed": true, "undo": false }),
-                        accountable_answer,
-                    )
-                },
-            )
+            from_room(g.set_accountable(
+                &id,
+                &bead,
+                &name,
+                member.as_deref(),
+                expect.as_deref(),
+                expect_member.as_deref(),
+                version,
+            ))
+            .map(|done| {
+                // A host from before the check: changed, but it can't check an Undo first.
+                done.map_or_else(
+                    || serde_json::json!({ "changed": true, "undo": false }),
+                    accountable_answer,
+                )
+            })
         })
         .await;
     }
@@ -2869,16 +2881,18 @@ async fn accountable_set(
     blocking(&b, move |b| {
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
-        let people = accountable::people(&host, &members);
+        let choices = accountable::choices(&host, &members);
         Ok(accountable_answer(accountable::set(
             b.store().dir(),
             &id,
             &bead,
             &name,
+            member.as_deref(),
             &host,
-            &people,
+            &choices,
             accountable::Expect {
                 shown: expect.as_deref(),
+                shown_id: expect_member.as_deref(),
                 version,
             },
         )?))
@@ -2887,14 +2901,19 @@ async fn accountable_set(
 }
 
 /// What a window is told of a change of who is Accountable: whether it changed, who it was
-/// before and the task's change count, so Undo is offered only for a real change, puts back
-/// what was there, and only if nothing changed after.
+/// before (`before_id`, their member id, for one picked by id) and the task's change count, so
+/// Undo is offered only for a real change, puts back what was there, and only if nothing
+/// changed after.
 fn accountable_answer(c: accountable::Changed) -> serde_json::Value {
-    serde_json::json!({
+    let mut answer = serde_json::json!({
         "changed": c.before != c.after,
-        "before": c.before.unwrap_or_default(),
+        "before": c.before.as_ref().map_or("", |e| e.name()),
         "version": c.version,
-    })
+    });
+    if let Some(id) = c.before.as_ref().and_then(|e| e.id()) {
+        answer["before_id"] = id.into();
+    }
+    answer
 }
 
 /// The project's jobs and each one's change count (`jobs::View`). A guest reads them from what
@@ -7337,8 +7356,8 @@ mod tests {
     #[test]
     fn a_window_is_told_whether_its_accountable_pick_changed_and_who_it_was() {
         let c = |before: Option<&str>, after: Option<&str>, version| crate::accountable::Changed {
-            before: before.map(str::to_string),
-            after: after.map(str::to_string),
+            before: before.map(crate::arci_lists::Entry::from),
+            after: after.map(crate::arci_lists::Entry::from),
             version,
         };
         assert_eq!(
@@ -7352,6 +7371,20 @@ mod tests {
         assert_eq!(
             super::accountable_answer(c(None, Some("Ana"), 1)),
             serde_json::json!({ "changed": true, "before": "", "version": 1 })
+        );
+        // Two who share a name: Undo puts back the one it was, by id.
+        let sam = |id: &str| crate::arci_lists::Entry::Person {
+            id: id.into(),
+            name: "Sam".into(),
+        };
+        let changed = crate::accountable::Changed {
+            before: Some(sam("s1")),
+            after: Some(sam("s2")),
+            version: 4,
+        };
+        assert_eq!(
+            super::accountable_answer(changed),
+            serde_json::json!({ "changed": true, "before": "Sam", "before_id": "s1", "version": 4 })
         );
     }
 
