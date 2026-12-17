@@ -1793,7 +1793,15 @@ class Board {
   /** The audit log of `id`: its log notes and Accountable changes, closed until opened. */
   private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
     const changes = this.accountableChanges.get(id);
-    const entries = auditLog(notes, Array.isArray(changes) ? changes : []);
+    // Two people who share a name are told apart as the pickers do: by role, or as having left.
+    const p = this.people;
+    const roles = new Map((p?.members ?? []).map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const role = (id: string) => {
+      if (id === p?.hostId) return "project owner";
+      const r = roles.get(id);
+      return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
+    };
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role);
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
