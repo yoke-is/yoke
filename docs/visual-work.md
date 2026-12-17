@@ -52,19 +52,11 @@ PUBLICATION_FIXTURE="$fixture_dir/post.json" PREVIEW_FIXTURE="$fixture_dir/wrapp
 
 The check needs two browsers and a Rust toolchain. After `npm ci`, install the Chromium and WebKit builds that the repo's pinned `playwright-core` expects with `npx playwright-core install chromium webkit`. Leave `CHROME_PATH` unset to use that Chromium, or set it to another Chrome. Rust stable records the wrapper fixture.
 
-`scripts/check-ui.py` starts its own Vite server on a free port and stops it afterwards, so the check never depends on a server that is already running. Inside that run, the Rust test `protocol_response_is_scoped_single_use_and_refused_while_stopped` records the preview protocol's responses for the same origin, and the browser check replays them. Build the Rust tests first, so the build doesn't count against the check's deadline:
+`scripts/check-ui.py` starts its own Vite server on a free port and stops it afterwards, so the check never depends on a server that is already running. Inside that run, `dev/previewChecks.sh` has the Rust test `protocol_response_is_scoped_single_use_and_refused_while_stopped` record the preview protocol's responses for the same origin, then runs both browser checks that replay them: `dev/previewWrapper.check.mjs` and `dev/visualWork.check.mjs`. Build the Rust tests first, so the build doesn't count against the check's deadline:
 
 ```sh
 (cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib --no-run)
-python3 scripts/check-ui.py --timeout 600 -- sh -c '
-set -e
-origin=${YOKE_MOCK_URL%/dev/mock.html}
-out=$(mktemp -d)
-(cd src-tauri && YOKE_PREVIEW_TEST_URL="$origin/dev/visualWorkPage.html" YOKE_PREVIEW_FIXTURE="$out/fixture.json" \
-  ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib page_preview::tests::protocol_response)
-PREVIEW_ORIGIN="$origin" PREVIEW_FIXTURE="$out/fixture.json" SCREENSHOT_DIR="$out" \
-  scripts/slot.sh -- node dev/visualWork.check.mjs
-echo "Screenshots: $out"'
+python3 scripts/check-ui.py --timeout 600 -- sh dev/previewChecks.sh "$(mktemp -d)"
 ```
 
 The check opens the opt-in `/dev/mock.html?visual-work=1` fixture under the production CSP in headless Chromium and WebKit. It never opens a desktop app window.

@@ -13,6 +13,8 @@ export interface InboxItem {
   at: number;
   who: string;
   text: string;
+  /** An agent wrote it to another agent, so no reviewer read it. */
+  agent?: true;
 }
 
 export interface Inbox {
@@ -133,9 +135,10 @@ export function inboxOf(
           return null;
       }
     };
-    const item = (key: string, at: number, by: string, text: string): InboxItem => ({ project: p.id, projectName: p.name, key, at, who: by, text });
+    const item = (e: ChatEvent & { text: string }, by: string): InboxItem =>
+      ({ project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text, ...(e.type === "agent_chat" ? { agent: true as const } : {}) });
     for (const e of waitingAsks(events, viewer, p.reachable)) {
-      if ("text" in e) add(out.answer, item(e.id, e.at, who(e) ?? "", e.text));
+      if ("text" in e) add(out.answer, item(e, who(e) ?? ""));
     }
     if (!(p.id in read)) continue;
     // Newest first, so of several answers to one message the latest is the one listed.
@@ -145,9 +148,9 @@ export function inboxOf(
       if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer)) continue;
       const by = who(e);
       if (!by) continue;
-      if (mentions(e.text, names)) add(out.mentions, item(e.id, e.at, by, e.text));
+      if (mentions(e.text, names)) add(out.mentions, item(e, by));
       const answers = (e.type === "reply" && e.is_final) || (e.type === "bot" && e.role === "bot");
-      if (answers && mine.has(e.id)) add(out.replies, item(e.id, e.at, e.type === "bot" ? by : mine.get(e.id)!, e.text));
+      if (answers && mine.has(e.id)) add(out.replies, item(e, e.type === "bot" ? by : mine.get(e.id)!));
     }
   }
   for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);

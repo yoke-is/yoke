@@ -391,6 +391,17 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
 /// work order. It needs jq, as the work order itself does.
+/// A claim is atomic only in this Mac's tracker, and other Macs see it at the next sync, so it
+/// pulls the tracker just before choosing and pushes right after claiming (and after releasing
+/// a claim it couldn't queue): two Macs then race over seconds, not the sync's minutes. Each
+/// sync gets 20 seconds (`YOKE_SYNC_S`), so a claim reaches its ticket well inside an agent
+/// tool's limit, from a watchdog in the shell itself: stock macOS has no `timeout`, and a tool
+/// that execs `bd` would skip a shell function standing in for it. The watchdog polls, so no
+/// sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
+/// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
+/// and KILL two seconds later if still alive. The pull's
+/// words go to a file, not a pipe, which a child could hold open. A failed pull or push claims
+/// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro",
@@ -400,6 +411,16 @@ pub fn pull_next() -> String {
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 {ROOM_OK} || {{ echo 'No task was claimed: the room check did not pass.'; exit 0; }}; \
+t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
+tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
+( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
+kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
+wait $s; }}; \
+f=$(mktemp 2>/dev/null) || f=''; \
+tracker_sync pull >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
+if [ $r -ne 0 ]; then why=$(tail -n 1 \"${{f:-/dev/null}}\"); case $r in 137|143) why=\"no answer in ${{t}}s\";; esac; \
+printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"${{why:-exit $r}}\" >&2; fi; \
+[ -z \"$f\" ] || rm -f \"$f\"; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -407,10 +428,12 @@ j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who ha
 who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
 [ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
+tracker_sync push >/dev/null 2>&1 || echo 'Could not send the claim on yet; the next tracker sync will.' >&2; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
 then echo \"Couldn't queue $id, so it is released.\" >&2; \
+tracker_sync push >/dev/null 2>&1 || echo 'Could not send the release on yet; the next tracker sync will.' >&2; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
@@ -1577,7 +1600,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ {ticket}; }}",
@@ -1588,6 +1611,7 @@ kitchen() {{ {ticket}; }}",
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
             .env("KITCHEN_AGENT", "nova")
+            .env("YOKE_SYNC_S", "1")
             .env("BD_LOG", log.path())
             .output()
             .unwrap();
@@ -1616,6 +1640,93 @@ kitchen() {{ {ticket}; }}",
             out.contains("--exclude-label retro,needs-you,risk:very-high"),
             "{out}"
         );
+    }
+
+    /// Another Mac's claim reaches this one only by sync, so a pull takes the tracker's latest
+    /// rows just before choosing, and sends its claim on at once, not at the next sync.
+    #[test]
+    fn a_pull_syncs_the_tracker_right_around_its_claim() {
+        let (code, out) = pull(READY, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\n"
+            ),
+            "{out}"
+        );
+        // A lost claim sends nothing; a busy Mac doesn't sync at all.
+        let (_, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
+        assert!(!out.contains("dolt push"), "{out}");
+        let (_, out) = pull(READY, "", "", false, true);
+        assert!(!out.contains("dolt pull"), "{out}");
+    }
+
+    /// A claim it couldn't queue is released and the release sent on too, so no other Mac
+    /// keeps seeing the task as taken.
+    #[test]
+    fn a_released_claim_is_sent_on_like_the_claim() {
+        let (code, out) = pull(READY, "", "", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains(
+                "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\n\
+bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+        let start = std::time::Instant::now();
+        let (code, out) = pull(READY, "", "slow", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(out.contains("(no answer in 1s)"), "{out}");
+        // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let left = std::process::Command::new("pgrep")
+            .args(["-f", "^sleep 37$"])
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
+
+    #[test]
+    fn a_release_that_could_not_be_sent_says_so() {
+        let (code, out) = pull(READY, "", "dolt push", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("Could not send the release on yet"), "{out}");
+    }
+
+    #[test]
+    fn a_failed_push_alone_still_claims_and_says_so() {
+        let (code, out) = pull(READY, "", "dolt push", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+    }
+
+    /// A tracker with no remote, or one another Mac's change blocks, still claims from this
+    /// Mac's own copy, as before; the sync then settles it.
+    #[test]
+    fn a_failed_tracker_sync_does_not_stop_a_pull() {
+        let (code, out) = pull(READY, "", "dolt", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
     #[test]

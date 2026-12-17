@@ -83,6 +83,20 @@ describe('hosted email sign-in', () => {
       expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
     }
   });
+  it("resumes the Mac app's own client, which returns only to the Mac's loopback listener", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    const mac = at('mac', 'http://127.0.0.1:50999/callback');
+    expect(resumeUrl(mac, issuer, 'desktop', 'mac')).toBe(mac);
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'mac')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
+    for (const url of [at('mac', 'is.yoke.ios://oauth/callback'), at('mac', 'https://app.yoke.is/oauth/callback'), mac.replace('client_id=mac', 'client_id=mac&client_id=desktop')])
+      expect(() => resumeUrl(url, issuer, 'desktop', 'mac'), url).toThrow('invalid_resume');
+    // Until the page is told the Mac client, its authorizations are refused like any other client's.
+    expect(() => resumeUrl(mac, issuer, 'desktop')).toThrow('invalid_resume');
+    expect(() => resumeUrl(mac, issuer, 'desktop', '')).toThrow('invalid_resume');
+    // A Mac client set to the shared client's id doesn't narrow the shared client's redirects.
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'desktop')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
+  });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
     const consent = 'https://accepted-rattler-8017.accounts.dev/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
