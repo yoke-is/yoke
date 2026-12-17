@@ -65,7 +65,7 @@ describe("task mentions in the composer", () => {
     expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
   });
 
-  it("names each suggested task by its display id only, never the raw yoke- id", async () => {
+  it("names suggested tasks and epics by their display ids, without the raw yoke- id", async () => {
     const { type } = await load();
     type("@msd7");
     const rows = [...document.querySelectorAll('.mentions [role="option"]')].map((li) => li.textContent);
