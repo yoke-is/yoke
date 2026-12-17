@@ -6,7 +6,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { cardLines, cardMovedAt, cardTurns, encodeCardChat, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
+import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
@@ -164,7 +164,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   t.sending = true;
   t.problem = "";
   render();
-  const ok = await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }));
+  const ok = await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) })).catch(() => false);
   t.sending = false;
   if (ok) {
     if (t.box.value.trim() === text.trim()) t.box.value = "";
@@ -189,7 +189,9 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   t.problem = "";
   moving.add(key);
   render();
-  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: true })).finally(() => moving.delete(key));
+  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }))
+    .catch(() => false)
+    .finally(() => moving.delete(key));
   t.sending = false;
   if (!ok) {
     t.problem = chat.sendError.get(p.id) ?? "It wasn't posted to the main chat. Try again.";
@@ -235,7 +237,7 @@ function drawTalk(source: CardSource) {
   const turns = p ? threadTurns(p.id) : [];
   const key = cardKey(source);
   const lines = cardLines(cardTurns(turns, key));
-  const moved = cardMovedAt(turns, key) !== null;
+  const moved = movedKeys(turns, key) !== null;
   const unmoved = unmovedLines(turns, key).length > 0;
   const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
   const lead = p ? chiefLabel(p) : "the project lead";
@@ -254,9 +256,9 @@ function drawTalk(source: CardSource) {
   list.scrollTop = list.scrollHeight;
   const foot = talk.el.querySelector(".card-chat-foot")!;
   const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), {
-    // While the lead is still answering, a move would leave the answer behind.
-    disabled: !unmoved || waiting || talk.sending || inFlight,
-    title: waiting ? `Waiting for ${lead} to answer first` : moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
+    // An answer still to come goes with the next move.
+    disabled: !unmoved || talk.sending || inFlight,
+    title: moved && !unmoved ? "Everything said here is in the main chat already" : "Posts what was said here to the project's chat, where everyone in it can read it",
   });
   foot.replaceChildren(
     ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),

@@ -77,11 +77,13 @@ export function currentInbox(now = Date.now()): Inbox {
   ]);
   if (memo?.from === from) return memo.inbox;
   const listed = inboxOf(projects, threads, chat.viewer, who, read);
-  const inbox = withMentionMarks(listed, own.map((p, i) => {
+  const marked = withMentionMarks(listed, own.map((p, i) => {
     const turns = turnsOf([...(threads.get(p.id) ?? [])]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
     return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now) };
   }));
+  // What was said inside a card is read there: only a question from it is listed, so it isn't missed.
+  const inbox = { ...marked, mentions: marked.mentions.filter((i) => !cardOf(i)), replies: marked.replies.filter((i) => !cardOf(i)) };
   memo = { from, inbox };
   return inbox;
 }

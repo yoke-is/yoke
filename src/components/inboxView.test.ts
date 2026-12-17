@@ -372,3 +372,21 @@ it("a question the lead asks inside an Inbox card stays listed and opens that ca
   expect(showAnswerInChat).not.toHaveBeenCalled();
   expect(showInChat).not.toHaveBeenCalled();
 });
+
+it("the lead's other words inside a card stay there, not listed as new in your threads", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  // Read up to now first, so only what comes after counts as new.
+  inboxView();
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: Date.now() + 1000, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: Date.now() + 2000, file: "h", seq: 1, is_final: true, text: "Nothing that isn't behind a flag." },
+    { type: "sent", id: "m1", at: Date.now() + 3000, text: "Ship the docs too", to: "p", label: "AD" },
+    { type: "reply", id: "m1", at: Date.now() + 4000, file: "i", seq: 1, is_final: true, text: "Docs shipped." },
+  ]]]);
+  const replies: (string | null)[] = sections(inboxView())["New in your threads"];
+  expect(replies.some((r) => r?.includes("Docs shipped."))).toBe(true);
+  expect(replies.some((r) => r?.includes("behind a flag"))).toBe(false);
+});

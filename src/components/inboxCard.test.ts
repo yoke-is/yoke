@@ -227,7 +227,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   const [, moved, movedContext] = chat.sendToLead.mock.calls[1] as [unknown, string, string];
   expect(moved).toContain("**Dana:** Why now and not after the release?");
   expect(moved).toContain("**AD:** The release waits on this merge.");
-  expect(decodeCardChat(movedContext)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?", moved: true });
+  expect(decodeCardChat(movedContext)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?", moved: ["c1", "c1#0"] });
   await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
   expect(app.select).toHaveBeenCalledWith("p");
   expect(inboxCardOverlay()).toBeNull();
@@ -270,7 +270,7 @@ it("a question asked inside a card's conversation opens that conversation, answe
   closeInboxCard();
 });
 
-it("Take it to the main chat waits while the lead is still answering", async () => {
+it("a message still unanswered can be moved, and a move on its way can't be posted twice by reopening the card", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
   chat.threadTurns.mockReturnValue([
@@ -278,9 +278,22 @@ it("Take it to the main chat waits while the lead is still answering", async () 
   ]);
   openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q9", at: 1, who: "vale", text: "Merge?" }, discuss: vi.fn() });
   buttonNamed(await shown(), "Discuss")!.click();
+  // A lead that never answers doesn't keep the conversation from the main chat.
   const move = buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!;
-  expect(move.disabled).toBe(true);
-  expect(move.title).toBe("Waiting for AD to answer first");
+  expect(move.disabled).toBe(false);
+  let finish = (_: boolean) => {};
+  chat.sendToLead.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
+  move.click();
+  expect(chat.sendToLead).toHaveBeenCalledTimes(1);
+  closeInboxCard();
+  openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q9", at: 1, who: "vale", text: "Merge?" }, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  const again = buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!;
+  expect(again.disabled).toBe(true);
+  again.click();
+  expect(chat.sendToLead).toHaveBeenCalledTimes(1);
+  finish(true);
+  await new Promise((r) => setTimeout(r, 0));
   closeInboxCard();
 });
 

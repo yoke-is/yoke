@@ -133,7 +133,7 @@ it("still gives the prompt rail and read-aloud every kept turn on each draw", as
 it("leaves out what was said inside an Inbox card, and shows the message that took it to the main chat", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const card = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?" });
-  const moved = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?", moved: true });
+  const moved = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?", moved: ["c", "c#0"] });
   const { chat, chatView, msg } = await setup([
     asked("a", 1, "Ship it"), answer("a", 2, "Shipped"),
     { ...asked("c", 3, "Why now?"), context: card }, answer("c", 4, "The release waits on it."),

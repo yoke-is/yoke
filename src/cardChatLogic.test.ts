@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardLines, cardMovedAt, cardTurns, decodeCardChat, encodeCardChat, inCardOnly, movedMessage, unmovedLines } from "./cardChatLogic";
+import { cardLines, movedKeys, cardTurns, decodeCardChat, encodeCardChat, inCardOnly, movedMessage, unmovedLines } from "./cardChatLogic";
 import type { Turn } from "./thread";
 
 const host = { role: "host" as const, name: "Dana" };
@@ -11,7 +11,7 @@ describe("card chat context", () => {
   it("round-trips the card and what it is about", () => {
     const ctx = encodeCardChat({ card: "ask:p1:m1", about: "Otter asks: ship it?" });
     expect(decodeCardChat(ctx)).toEqual({ card: "ask:p1:m1", about: "Otter asks: ship it?" });
-    expect(decodeCardChat(encodeCardChat({ card: "c", about: "a", moved: true }))).toEqual({ card: "c", about: "a", moved: true });
+    expect(decodeCardChat(encodeCardChat({ card: "c", about: "a", moved: ["k1", "k1#0"] }))).toEqual({ card: "c", about: "a", moved: ["k1", "k1#0"] });
   });
 
   it("reads other contexts, and malformed ones, as no card", () => {
@@ -36,22 +36,23 @@ describe("card conversation", () => {
 
   it("keeps a card's messages out of the main chat until moved", () => {
     expect(turns.filter((t) => !inCardOnly(t)).map((t) => t.id)).toEqual(["main"]);
-    const moved = turn("mv", "Taking our discussion…", encodeCardChat({ card: "ask:p1:m1", about: "Otter asks", moved: true }));
+    const moved = turn("mv", "Taking our discussion…", encodeCardChat({ card: "ask:p1:m1", about: "Otter asks", moved: ["c1"] }));
     expect(inCardOnly(moved)).toBe(false);
-    expect(cardMovedAt(turns, "ask:p1:m1")).toBeNull();
-    expect(cardMovedAt([...turns, { ...moved, at: 5 }], "ask:p1:m1")).toBe(5);
-    expect(cardMovedAt([...turns, moved], "task:p1:t2")).toBeNull();
+    expect(movedKeys(turns, "ask:p1:m1")).toBeNull();
+    expect(movedKeys([...turns, moved], "ask:p1:m1")).toEqual(new Set(["c1"]));
+    expect(movedKeys([...turns, moved], "task:p1:t2")).toBeNull();
   });
 
-  it("moves only what was said since the last move, a late answer to an earlier message included", () => {
-    const moved = { ...turn("mv", "Taking…", encodeCardChat({ card: "ask:p1:m1", about: "Otter asks", moved: true })), at: 5 };
+  it("moves only lines no earlier move carried, a late answer to an earlier message included, whatever the clocks say", () => {
+    // Stamped before the lines it carried, as a Mac whose clock runs behind could: lines decide, not times.
+    const moved = { ...turn("mv", "Taking…", encodeCardChat({ card: "ask:p1:m1", about: "Otter asks", moved: ["c1", "c1#1"] })), at: 0 };
     const keys = (t: Turn[]) => unmovedLines(t, "ask:p1:m1").map((l) => l.key);
     expect(keys(turns)).toEqual(["c1", "c1#1"]);
     expect(keys([...turns, moved])).toEqual([]);
     const later = { ...turn("c2", "one more thing", ctx), at: 6 };
     expect(keys([...turns, moved, later])).toEqual(["c2"]);
     // The lead answered c1 again after the move: that answer goes with the next one.
-    const answeredLate = { ...turns[1], replies: [...turns[1].replies, reply("c1#2", "Also, QA signed off.", { at: 7 })] };
+    const answeredLate = { ...turns[1], replies: [...turns[1].replies, reply("c1#2", "Also, QA signed off.", { at: 1 })] };
     expect(keys([turns[0], answeredLate, moved])).toEqual(["c1#2"]);
     // The card still lists all of it.
     expect(cardTurns([...turns, moved, later], "ask:p1:m1").map((t) => t.id)).toEqual(["c1", "c2"]);
