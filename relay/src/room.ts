@@ -77,6 +77,8 @@ export const MEMBER_TTL_MS = 5 * 60 * 1000;
 export const RETRY_MS = 30 * 1000;
 /** Stored `send` frames a member may have waiting before the host admits them, and key asks at any time. */
 export const HELD_MAX = 20;
+/** Requests to join that a room holds open at once: more wait until the host answers some. */
+export const JOIN_REQUESTS_MAX = 50;
 /** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
  *  exact shape, so a Viewer, who may send nothing else this way, has nowhere to put words. */
 const KEY_ASK = /^keyask\.k1\.[\w-]{43}\.[\w-]{43}$/;
@@ -166,6 +168,13 @@ type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
 const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT)";
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
 
+/** A signed-in visitor's ask to join, from a shared item. `invited`: the host sent them an invite
+ *  for it; `dismissed`: the host said no, and asking again changes nothing. Neither admits anyone. */
+const JOIN_STATUSES = ["open", "dismissed", "invited"] as const;
+type JoinStatus = (typeof JOIN_STATUSES)[number];
+const JOIN_REQUESTS_TABLE =
+  "CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, photo TEXT, share TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL)";
+
 /** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
 function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
@@ -205,6 +214,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
+    this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
@@ -271,6 +281,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
       ${ITEM_SHARES_TABLE};
+      ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
     `);
@@ -441,11 +452,54 @@ export class Room extends DurableObject<RoomEnv> {
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }
 
+  /** A signed-in visitor holding a live share's link asks the host to let them in (POST), or reads
+   *  where they stand (GET). It records who asked and nothing else: no member row, no socket, no
+   *  item. The host answers by inviting them, so the link itself never lets anyone in. */
+  private async askToJoin(request: Request, id: string): Promise<Response> {
+    const method = request.method;
+    if (method !== "GET" && method !== "POST") return error("method_not_allowed", 405);
+    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    let caller: { user: string; person: Person } | Response;
+    if (this.meta("guest_scope") === "project") {
+      const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+      if (!token) return error("unauthorized", 401);
+      try {
+        const person = await profile(this.env, token.user, token.issuer);
+        caller = person ? { user: token.user, person } : error("not_member", 403);
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+        throw e;
+      }
+    } else caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
+    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    const { user, person } = caller;
+    if (user === this.meta("owner")) return error("is_host", 409);
+    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
+    if (member) return method === "GET" ? json({ status: member.admitted === 1 ? "member" : "waiting" }) : error("already_member", 409);
+    const asked = this.sql.exec("SELECT 1 FROM join_requests WHERE id = ?", user).toArray().length > 0;
+    // A dismissed request reads as still asked, so the visitor isn't told the host said no.
+    if (method === "GET") return json({ status: asked ? "requested" : "none" });
+    if (!asked) {
+      const open = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM join_requests WHERE status = 'open'").one().n;
+      if (open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
+    }
+    // Asking again keeps the request's status and age, so it can't climb back up a dismissed list.
+    this.sql.exec(
+      `INSERT INTO join_requests (id, name, email, photo, share, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (id) DO UPDATE SET name = ?2, email = ?3, photo = ?4, share = ?5`,
+      user, person.name, person.email, person.photo ?? null, id, Date.now(),
+    );
+    if (!asked) await this.schedule();
+    return json({ status: "requested" }, asked ? 200 : 201);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
-      const id = /^\/shares\/([0-9a-f]{32})$/.exec(pathname)?.[1];
-      const response = id ? await this.sharedItem(request, id) : error("not_found", 404);
+      const [, id, join] = /^\/shares\/([0-9a-f]{32})(\/join)?$/.exec(pathname) ?? [];
+      const response = !id ? error("not_found", 404) : join ? await this.askToJoin(request, id) : await this.sharedItem(request, id);
       response.headers.set("cache-control", "no-store");
       return response;
     }
@@ -546,6 +600,24 @@ export class Room extends DurableObject<RoomEnv> {
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
     if (m && method === "POST") return this.admit(m[1]);
+    if (pathname === "/join-requests" && method === "GET") {
+      const requests = this.sql
+        .exec<{ member: string; name: string; email: string; photo: string | null; share: string; status: JoinStatus; created: number }>(
+          "SELECT id AS member, name, email, photo, share, status, created FROM join_requests ORDER BY created, rowid",
+        )
+        .toArray()
+        .map((r) => ({ ...r, returning: this.isRemoved(r.member) }));
+      return json({ requests });
+    }
+    m = pathname.match(/^\/join-requests\/(user_\w+)$/);
+    if (m && method === "PATCH") {
+      const readBody = await jsonWithin<{ status?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const status = readBody.body?.status;
+      if (!JOIN_STATUSES.includes(status as JoinStatus)) return error("bad_status", 400);
+      const n = this.sql.exec("UPDATE join_requests SET status = ? WHERE id = ?", status as string, m[1]).rowsWritten;
+      return n ? new Response(null, { status: 204 }) : error("no_request", 404);
+    }
     m = pathname.match(/^\/members\/(user_\w+)$/);
     if (m && method === "DELETE") {
       // Removed until the host admits them again: a reusable link they still hold is refused, and a
@@ -727,6 +799,7 @@ export class Room extends DurableObject<RoomEnv> {
       );
     }
     const changed = this.remember(member, caller.person);
+    this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
@@ -859,17 +932,22 @@ export class Room extends DurableObject<RoomEnv> {
   private prune(now: number) {
     this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
     this.sql.exec("DELETE FROM invites WHERE reusable = 0 AND expires < ?", now - INVITE_KEEP_MS);
+    this.sql.exec("DELETE FROM join_requests WHERE created < ?", now - INVITE_KEEP_MS);
   }
 
   /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
   private cleanupDue(): number {
     const row = this.sql
       // Frames are stored in time order, so the lowest seq is the oldest; invites are found through their index.
-      .exec<{ f: number | null; i: number | null }>(
-        "SELECT (SELECT ts FROM frames ORDER BY seq LIMIT 1) f, (SELECT expires FROM invites WHERE reusable = 0 ORDER BY expires LIMIT 1) i",
+      .exec<{ f: number | null; i: number | null; j: number | null }>(
+        "SELECT (SELECT ts FROM frames ORDER BY seq LIMIT 1) f, (SELECT expires FROM invites WHERE reusable = 0 ORDER BY expires LIMIT 1) i, (SELECT min(created) FROM join_requests) j",
       )
       .one();
-    const due = Math.min(row.f === null ? Infinity : row.f + BACKLOG_MS, row.i === null ? Infinity : row.i + INVITE_KEEP_MS);
+    const due = Math.min(
+      row.f === null ? Infinity : row.f + BACKLOG_MS,
+      row.i === null ? Infinity : row.i + INVITE_KEEP_MS,
+      row.j === null ? Infinity : row.j + INVITE_KEEP_MS,
+    );
     return due + CLEANUP_SLACK_MS;
   }
 
