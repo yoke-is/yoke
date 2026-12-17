@@ -196,3 +196,22 @@ it("Mark all read clears task news too", async () => {
   expect(sections(inboxView()).Tasks).toEqual([]);
   expect(inboxBadge()).toBe(1);
 });
+
+it("an agent's message waiting on you carries its review pill, and one without a notice has none", async () => {
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "posted", id: "q2", at: 40, file: "h", text: `_Shown before review._\n\n${NEEDS_ANSWER_MARKER}\nMerge it?` },
+  ]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
+    .toEqual({ "Deploy now?": null, "Merge it?": "Shown before review" });
+});
+
+it("an agent's question to you, which no reviewer reads, says Unreviewed as its chat line does", async () => {
+  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "a9", at: 50, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich port?` }]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = [...inboxView().querySelectorAll("section[aria-label='Needs your answer'] .inbox-item")];
+  expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
+    .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
+});

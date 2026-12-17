@@ -60,10 +60,13 @@ Room routes use a Clerk OAuth access token, except for the public pages and shar
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
-(at least one present, and each one present must match; `aud`, if the token has
-one, must include it or the issuer, which Clerk may fill in when the app names
-no resource) and the header `typ: at+jwt`,
-and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
+or, when set, `CLERK_MAC_AUDIENCE` (the Mac app's own OAuth client, which skips
+Clerk's consent screen; the iPhone and web keep the shared one). At least one
+must be present, each one present must name the same app, and `aud`, if the
+token has one, must include it or the issuer, which Clerk may fill in when the
+app names no resource. The header must be `typ: at+jwt`. The relay uses only
+`sub` (a `user_…` id), and its hosted sign-in page resumes a
+`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email, photo address) for 5 minutes, for that Clerk instance only. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -223,7 +226,9 @@ and is delivered as ordinary `presence` without the routing field.
 A `dm` is one person's sealed message to one other: its `to` must name the host
 or an admitted member other than the sender, or the relay answers `bad_dm`. It
 is stored, so a recipient who is offline gets it on replay within the backlog
-window, and is forwarded without `to`. Who may start one is the apps' rule; the
+window, and is forwarded without `to`. Direct messages keep a backlog budget of
+their own (`DM_BACKLOG_MAX`), as `yjs` updates do, so many of them can't push
+the host's frames out of the replay. Who may start one is the apps' rule; the
 relay sees only who sent it to whom, when, and how big it is. Removing a member
 deletes the direct messages to and from them. Every `hello` but the phone's
 says `dm: true`, so a client can tell this relay carries them.

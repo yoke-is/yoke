@@ -15,6 +15,9 @@ vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat }));
+const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
+vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread }));
+vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
 import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
 installCommandPalette();
@@ -27,6 +30,7 @@ beforeEach(() => {
   vi.clearAllMocks(); document.body.replaceChildren();
   app.state.role = "host"; app.state.setup = false; app.state.projects = [local, remote]; app.state.selected = "local"; app.state.view = "chat";
   chat.threads = new Map();
+  talk.projects = new Set(); talk.unread = 0;
   app.state.status = new Map([["remote", { agents: [{ name: "sous", role: "sous", state: "busy" }] }]]);
   app.selectedProject.mockImplementation(() => app.state.projects.find(p => p.id === app.state.selected));
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
@@ -143,4 +147,14 @@ it("searches a guest's own rooms only", () => {
   chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "room note", to: "local", label: "AD" }]], ["remote", [{ type: "sent", id: "m2", at: 2, text: "host note", to: "remote", label: "AP" }]]]);
   openCommandPalette(); search("note");
   expect([...document.querySelectorAll('[aria-label="Messages"] .command-snippet')].map((r) => r.textContent)).toEqual(["room note"]);
+});
+
+it("opens a project's agent-to-agent log from any view, with what's new between its agents", () => {
+  talk.projects = new Set(["local"]); talk.unread = 7; app.state.view = "board"; app.state.selected = "remote";
+  openCommandPalette(); search("agent conversations");
+  const group = document.querySelector('[role="group"][aria-label="Agent conversations"]')!;
+  expect(group.textContent).toContain("Yoke"); expect(group.textContent).toContain("Agent-to-agent chat log · 7 new");
+  expect(group.textContent).not.toContain("Pool House iMac");
+  key("Enter");
+  expect(app.select).toHaveBeenCalledWith("local"); expect(talk.open).toHaveBeenCalledWith("local"); expect(app.setView).not.toHaveBeenCalled();
 });

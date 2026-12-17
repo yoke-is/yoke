@@ -821,4 +821,48 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn a_front_desk_clocked_out_of_the_swarm_hands_the_message_to_the_lead() {
+        let r = rig();
+        let p = r.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let fails = r.dir.path().join("ticket-fails");
+        fs::write(
+            r.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' > '{0}'; else rm -f '{0}'; fi\n",
+                fails.display()
+            ),
+        )
+        .unwrap();
+
+        let sent = t
+            .send(&r.bridge, &p.id, &p, "What is the release status?")
+            .unwrap();
+        let Event::Sent {
+            id, cook, ticket, ..
+        } = &sent
+        else {
+            panic!("expected a recorded human ask, got {sent:?}")
+        };
+        assert_eq!(cook.as_deref(), None);
+        assert_eq!(ticket.as_deref(), Some("t1"));
+        assert!(!record_path(&r.bridge, id, "route").unwrap().exists());
+        let calls = r.calls();
+        let tickets: Vec<_> = calls.iter().filter(|args| args[0] == "ticket").collect();
+        assert_eq!(
+            tickets.iter().map(|a| a[4].as_str()).collect::<Vec<_>>(),
+            ["desk", "sous"]
+        );
+        assert_eq!(
+            t.load(&p.id)
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, Event::Sent { .. }))
+                .count(),
+            1
+        );
+    }
 }

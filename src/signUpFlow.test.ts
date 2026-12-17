@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
@@ -82,6 +82,20 @@ describe('hosted email sign-in', () => {
       const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
       expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
     }
+  });
+  it("resumes the Mac app's own client, which returns only to the Mac's loopback listener", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    const mac = at('mac', 'http://127.0.0.1:50999/callback');
+    expect(resumeUrl(mac, issuer, 'desktop', 'mac')).toBe(mac);
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'mac')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
+    for (const url of [at('mac', 'is.yoke.ios://oauth/callback'), at('mac', 'https://app.yoke.is/oauth/callback'), mac.replace('client_id=mac', 'client_id=mac&client_id=desktop')])
+      expect(() => resumeUrl(url, issuer, 'desktop', 'mac'), url).toThrow('invalid_resume');
+    // Until the page is told the Mac client, its authorizations are refused like any other client's.
+    expect(() => resumeUrl(mac, issuer, 'desktop')).toThrow('invalid_resume');
+    expect(() => resumeUrl(mac, issuer, 'desktop', '')).toThrow('invalid_resume');
+    // A Mac client set to the shared client's id doesn't narrow the shared client's redirects.
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'desktop')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
   });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
@@ -439,3 +453,114 @@ describe('continuing a sign-in made on this page', () => {
     expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
 });
+
+describe("signing the Mac in with its own client, which has no consent screen to pick a team on", () => {
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', mac: 'mac', home: 'https://yoke.is/' };
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="new@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const authorize = (client: string) => `https://clerk.example.test/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent('http://127.0.0.1:50999/callback')}`;
+  const two = [{ organization: { id: 'org_a', name: 'Acme' } }, { organization: { id: 'org_b', name: '<b>Globex</b>' } }];
+  const signedIn = (orgs: unknown[] = two, active: string | null = null) => {
+    const clerk: any = {
+      session: { id: 'sess_1' },
+      user: { firstName: 'Sam', fullName: null, primaryEmailAddress: null, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
+      organization: active ? { id: active } : null,
+      setActive: vi.fn(async ({ organization }: { organization?: string }) => { if (organization) clerk.organization = { id: organization }; }),
+      createOrganization: vi.fn(),
+      redirectWithAuth: vi.fn(),
+    };
+    return clerk;
+  };
+  const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  const choices = () => [...document.querySelectorAll<HTMLInputElement>('input[name="team"]')];
+  const resume = (client: string) => history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(authorize(client)));
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; resume('mac'); });
+  afterEach(() => history.replaceState(null, '', '/'));
+
+  it('asks a person in several teams which one, names each as text, and signs into the one picked', async () => {
+    const clerk = signedIn();
+    mountExistingSession(clerk, config);
+    submit();
+    await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(document.querySelector('h1')!.textContent).toBe('Which team should Yoke use?');
+    expect(document.querySelectorAll('label')[1].textContent).toBe('<b>Globex</b>');
+    expect(document.querySelector('b')).toBeNull();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    choices()[1].checked = true;
+    submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith(authorize('mac')));
+    expect(clerk.setActive).toHaveBeenLastCalledWith({ organization: 'org_b' });
+  });
+
+  it('starts on the team already active, and asks the same way right after an email code', async () => {
+    const clerk = signedIn(two, 'org_b');
+    mountExistingSession(clerk, config);
+    submit();
+    await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((c) => c.checked)).toEqual([false, true]);
+
+    document.body.innerHTML = page;
+    const fresh = signedIn();
+    fresh.client = { signIn: { create: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_1' }) }) } };
+    mountEmailPage(fresh, config);
+    submit(); await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    (document.querySelector('input[name="code"]') as HTMLInputElement).value = '424242';
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((c) => c.checked)).toEqual([true, false]);
+    expect(fresh.redirectWithAuth).not.toHaveBeenCalled();
+    submit(); await vi.waitFor(() => expect(fresh.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(fresh.setActive).toHaveBeenLastCalledWith({ organization: 'org_a' });
+
+    // Clerk's bounce straight back after the pick goes on without asking again.
+    document.body.innerHTML = page;
+    mountExistingSession(fresh, config);
+    await vi.waitFor(() => expect(fresh.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(choices()).toHaveLength(0);
+  });
+
+  it('does not ask with one team, nor for the shared client, whose consent screen asks', async () => {
+    const one = signedIn([two[0]]);
+    mountExistingSession(one, config);
+    submit(); await vi.waitFor(() => expect(one.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(choices()).toHaveLength(0);
+
+    resume('desktop'); document.body.innerHTML = page;
+    const shared = signedIn();
+    mountExistingSession(shared, config);
+    submit(); await vi.waitFor(() => expect(shared.redirectWithAuth).toHaveBeenCalledWith(authorize('desktop')));
+    expect(choices()).toHaveLength(0);
+    expect(shared.setActive).not.toHaveBeenCalled();
+  });
+
+  it('says so and stays put when the teams cannot be read or the pick cannot be saved', async () => {
+    const unread = signedIn();
+    unread.user.getOrganizationMemberships = vi.fn().mockResolvedValueOnce({ data: two }).mockRejectedValue(new Error('network'));
+    mountExistingSession(unread, config);
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not prepare project access/));
+    expect(unread.redirectWithAuth).not.toHaveBeenCalled();
+
+    document.body.innerHTML = page;
+    const unsaved = signedIn();
+    unsaved.setActive = vi.fn().mockRejectedValue(new Error('network'));
+    mountExistingSession(unsaved, config);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
+    expect(unsaved.redirectWithAuth).not.toHaveBeenCalled();
+    expect(choices()).toHaveLength(2);
+
+    // A pick that saved but couldn't go on is tried again from the same list.
+    document.body.innerHTML = page;
+    const stalled = signedIn();
+    stalled.redirectWithAuth = vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValue(undefined);
+    mountExistingSession(stalled, config);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(document.querySelector('.switch')!.textContent).toBe('Use a different account');
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
+    submit();
+    await vi.waitFor(() => expect(stalled.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe('');
+  });
+});
+

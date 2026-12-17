@@ -395,6 +395,17 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
 /// work order. It needs jq, as the work order itself does.
+/// A claim is atomic only in this Mac's tracker, and other Macs see it at the next sync, so it
+/// pulls the tracker just before choosing and pushes right after claiming (and after releasing
+/// a claim it couldn't queue): two Macs then race over seconds, not the sync's minutes. Each
+/// sync gets 20 seconds (`YOKE_SYNC_S`), so a claim reaches its ticket well inside an agent
+/// tool's limit, from a watchdog in the shell itself: stock macOS has no `timeout`, and a tool
+/// that execs `bd` would skip a shell function standing in for it. The watchdog polls, so no
+/// sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
+/// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
+/// and KILL two seconds later if still alive. The pull's
+/// words go to a file, not a pipe, which a child could hold open. A failed pull or push claims
+/// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro",
@@ -403,7 +414,17 @@ pub fn pull_next() -> String {
     );
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
-{ROOM_OK} || {{ echo 'This Mac has no room for another task now.'; exit 0; }}; \
+{ROOM_OK} || {{ echo 'No task was claimed: the room check did not pass.'; exit 0; }}; \
+t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
+tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
+( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
+kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
+wait $s; }}; \
+f=$(mktemp 2>/dev/null) || f=''; \
+tracker_sync pull >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
+if [ $r -ne 0 ]; then why=$(tail -n 1 \"${{f:-/dev/null}}\"); case $r in 137|143) why=\"no answer in ${{t}}s\";; esac; \
+printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"${{why:-exit $r}}\" >&2; fi; \
+[ -z \"$f\" ] || rm -f \"$f\"; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -411,10 +432,12 @@ j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who ha
 who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
 [ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
+tracker_sync push >/dev/null 2>&1 || echo 'Could not send the claim on yet; the next tracker sync will.' >&2; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
 then echo \"Couldn't queue $id, so it is released.\" >&2; \
+tracker_sync push >/dev/null 2>&1 || echo 'Could not send the release on yet; the next tracker sync will.' >&2; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
@@ -422,14 +445,27 @@ done; echo 'Nothing in the work order to take.' )"
 
 /// Reads `sysctl -n kern.memorystatus_level` (the share of memory macOS could still hand
 /// out, 0-100), then `top -l 3 -s 2 -n 0`, whose first CPU line counts since boot and whose
-/// next two are 2-second samples. Anything short of all of that is no room.
+/// next two are 2-second samples. Anything short of all of that is no room. When it refuses,
+/// it prints why: the reading over its limit, or the reading it couldn't get (a sandbox can
+/// refuse sysctl and top), which is not a busy Mac. The program sits in single quotes, so an
+/// apostrophe in its words is awk's `\047`.
 macro_rules! awk {
     () => {
-        "NR == 1 && /^[0-9]+$/ { mem = $1 } \
-/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); idle += $7 } } \
-END { exit !(mem >= 25 && n == 3 && 100 - idle / 2 < 85) }"
+        "NR == 1 && /^[0-9]+$/ { mem = $1; got = 1 } \
+/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); if ($7 ~ /^[0-9]+(\\.[0-9]+)?$/) { k++; idle += $7 } } } \
+END { busy = 100 - idle / 2; \
+if (!got) lost = \"free memory (sysctl kern.memorystatus_level gave no number)\"; \
+else if (mem < 25) why = \"memory \" mem \"% free, needs 25%\"; \
+if (n != 3) cpu = \"the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
+else if (k != 2) cpu = \"the CPU (top\\047s idle share was not a number)\"; \
+else if (busy >= 85) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
+if (cpu != \"\") lost = lost (lost == \"\" ? \"\" : \" and \") cpu; \
+if (why != \"\") { print \"No room: \" why (lost == \"\" ? \"\" : \"; couldn\\047t read \" lost) \".\"; exit 1 } \
+if (lost != \"\") { print \"Couldn\\047t tell whether this Mac has room: couldn\\047t read \" lost \". \
+A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
     };
 }
+
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
@@ -1037,6 +1073,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unblock_ask_is_posted_once_and_replaced_when_settled() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // The Board shows only the latest Unblock: a repeat adds nothing, a stale one misleads.
+        assert!(t.contains("read its latest Unblock first"));
+        assert!(t.contains("post a new one only when the ask has changed"));
+        assert!(t.contains("post the replacement at once"));
+    }
+
+    #[test]
+    fn a_batched_ask_letters_each_approval_so_one_reply_settles_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        assert!(t.contains("list each one as a lettered item"));
+        assert!(t.contains(r#"such as "A B C""#));
+        // Agent runtimes' safety checks refuse a blanket yes for these, which costs a second round.
+        assert!(t.contains("pushing to a repository outside this project"));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
@@ -1211,6 +1265,104 @@ mod tests {
         assert_eq!(room_ok(&readings("", &["80", "60", "60"])), Some(1));
         assert_eq!(room_ok(&readings("69", &["80", "60"])), Some(1));
         assert_eq!(room_ok("69\n"), Some(1));
+    }
+
+    /// What the room check prints, fed what `sysctl` and `top` print.
+    fn room_says(out: &str) -> String {
+        use std::io::Write;
+        let mut child = std::process::Command::new("awk")
+            .arg(ROOM_AWK)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{out}").unwrap();
+        let o = child.wait_with_output().unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_room_check_says_which_reading_stopped_it() {
+        assert_eq!(room_says(&readings("69", &["80", "60", "60"])), "");
+        assert_eq!(
+            room_says(&readings("24", &["80", "60", "60"])),
+            "No room: memory 24% free, needs 25%.\n"
+        );
+        // Ticket a3c8b357's sample: 47% memory free, 85.53% CPU busy.
+        assert_eq!(
+            room_says(&readings("47", &["80", "14.47", "14.47"])),
+            "No room: CPU 85.5% busy over 4 s, needs under 85%.\n"
+        );
+        assert_eq!(
+            room_says(&readings("20", &["80", "10", "10"])),
+            "No room: memory 20% free, needs 25%; CPU 90.0% busy over 4 s, needs under 85%.\n"
+        );
+    }
+
+    #[test]
+    fn the_room_check_tells_an_unreadable_sensor_from_a_busy_mac() {
+        // A sandbox refuses sysctl and top: nothing reaches awk.
+        assert_eq!(
+            room_says(""),
+            "Couldn't tell whether this Mac has room: couldn't read free memory \
+(sysctl kern.memorystatus_level gave no number) and the CPU (top gave 0 of its 3 samples). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+        assert_eq!(
+            room_says(&readings("69", &["80", "60"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top gave 2 of its 3 samples). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    #[test]
+    fn a_reading_over_its_limit_is_no_room_even_when_another_is_missing() {
+        assert_eq!(
+            room_says(&readings("24", &["80", "60"])),
+            "No room: memory 24% free, needs 25%; couldn't read the CPU (top gave 2 of its 3 samples).\n"
+        );
+        // One sample unreadable is the CPU unread, not a CPU at half its real use.
+        assert_eq!(
+            room_says(&readings("69", &["80", "1.2.3", "60"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top's idle share was not a number). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+        // A changed top whose idle share isn't a number is unread, not a CPU at 100%.
+        assert_eq!(
+            room_says(&readings("69", &["80", "n/a", "n/a"])),
+            "Couldn't tell whether this Mac has room: couldn't read the CPU (top's idle share was not a number). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+    }
+
+    /// The check as an agent runs it: through `sh -c`, inside its single quotes.
+    #[test]
+    fn the_room_check_speaks_and_exits_through_the_shell() {
+        let run = |sysctl: &str, idle: &str| {
+            let o = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "sysctl() {{ {sysctl}; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; {ROOM_OK}"
+                ))
+                .output()
+                .unwrap();
+            (o.status.code(), String::from_utf8(o.stdout).unwrap())
+        };
+        assert_eq!(run("echo 80", "90.0%"), (Some(0), String::new()));
+        assert_eq!(
+            run("echo 80", "5.0%"),
+            (
+                Some(1),
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\n".into()
+            )
+        );
+        let (code, out) = run("return 1", "90.0%");
+        assert_eq!(code, Some(1));
+        assert!(
+            out.starts_with("Couldn't tell whether this Mac has room: couldn't read free memory"),
+            "{out}"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1485,7 +1637,7 @@ mod tests {
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ {ticket}; }}",
@@ -1496,6 +1648,7 @@ kitchen() {{ {ticket}; }}",
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
             .env("KITCHEN_AGENT", "nova")
+            .env("YOKE_SYNC_S", "1")
             .env("BD_LOG", log.path())
             .output()
             .unwrap();
@@ -1526,6 +1679,93 @@ kitchen() {{ {ticket}; }}",
         );
     }
 
+    /// Another Mac's claim reaches this one only by sync, so a pull takes the tracker's latest
+    /// rows just before choosing, and sends its claim on at once, not at the next sync.
+    #[test]
+    fn a_pull_syncs_the_tracker_right_around_its_claim() {
+        let (code, out) = pull(READY, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\n"
+            ),
+            "{out}"
+        );
+        // A lost claim sends nothing; a busy Mac doesn't sync at all.
+        let (_, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
+        assert!(!out.contains("dolt push"), "{out}");
+        let (_, out) = pull(READY, "", "", false, true);
+        assert!(!out.contains("dolt pull"), "{out}");
+    }
+
+    /// A claim it couldn't queue is released and the release sent on too, so no other Mac
+    /// keeps seeing the task as taken.
+    #[test]
+    fn a_released_claim_is_sent_on_like_the_claim() {
+        let (code, out) = pull(READY, "", "", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains(
+                "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\n\
+bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+        let start = std::time::Instant::now();
+        let (code, out) = pull(READY, "", "slow", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(out.contains("(no answer in 1s)"), "{out}");
+        // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let left = std::process::Command::new("pgrep")
+            .args(["-f", "^sleep 37$"])
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
+
+    #[test]
+    fn a_release_that_could_not_be_sent_says_so() {
+        let (code, out) = pull(READY, "", "dolt push", true, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("Could not send the release on yet"), "{out}");
+    }
+
+    #[test]
+    fn a_failed_push_alone_still_claims_and_says_so() {
+        let (code, out) = pull(READY, "", "dolt push", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+    }
+
+    /// A tracker with no remote, or one another Mac's change blocks, still claims from this
+    /// Mac's own copy, as before; the sync then settles it.
+    #[test]
+    fn a_failed_tracker_sync_does_not_stop_a_pull() {
+        let (code, out) = pull(READY, "", "dolt", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+    }
+
     #[test]
     fn a_task_another_agent_claimed_first_is_skipped() {
         let (code, out) = pull(READY, "x-1", "", false, false);
@@ -1547,7 +1787,12 @@ kitchen() {{ {ticket}; }}",
     fn a_pull_claims_nothing_on_a_busy_mac_or_an_empty_order() {
         let (code, out) = pull(READY, "", "", false, true);
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("no room"), "{out}");
+        assert!(
+            out.contains(
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: the room check did not pass."
+            ),
+            "{out}"
+        );
         assert!(!out.contains("--claim"), "{out}");
         let (code, out) = pull("[]", "", "", false, false);
         assert_eq!(code, 0, "{out}");

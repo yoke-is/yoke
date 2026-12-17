@@ -17,3 +17,9 @@ export function reviewBadge(text: string, review?: Review): HTMLElement | null {
   }
   return h("span", { class: "review-badge", title: notice }, "Unreviewed");
 }
+
+/** An agent's message to another agent never goes to the reply reviewer, so one without a notice
+ *  says it is unreviewed. */
+export function agentReviewBadge(text: string): HTMLElement {
+  return reviewBadge(text) ?? h("span", { class: "review-badge", title: "Messages between agents aren't reviewed." }, "Unreviewed");
+}
