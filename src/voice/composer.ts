@@ -10,7 +10,7 @@ import "./voice.css";
 import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -137,7 +137,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
-    b.addEventListener("click", () => (m === "speak" && b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
+    b.addEventListener("click", () => {
+      if (m === "speak" && b.dataset.mic === "error") return void controller.retry();
+      controller.setMode(m);
+      if (m === "speak" && controller.view().mode === "speak") speakPicked();
+    });
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
