@@ -11,7 +11,7 @@ import { h } from "../dom";
 import { codeRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -81,10 +81,10 @@ function choicesFor(query: string, leading: boolean): Choice[] {
 /** The project's other people whose handle starts with `query`, each once, by the handle the
  *  chat shows as theirs. */
 function personChoices(p: Project, query: string): Choice[] {
-  const q = query.toLowerCase();
+  const q = mentionKey(query);
   const seen = new Set<string>();
   return knownMentions(p).filter(isPersonMention).flatMap((m) => {
-    if (m.person.self || !m.handle.toLowerCase().startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+    if (m.person.self || !mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
     return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
   });
