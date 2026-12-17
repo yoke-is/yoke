@@ -324,8 +324,9 @@ describe("handoffLines", () => {
     expect(lines.join(" ")).not.toMatch(/\b(eng|qa|web|ada-cook)\b/);
   });
 
-  it("shows an older record that names no agent as the detail alone", () => {
-    expect(handoffLines([{ at: NOW, detail }], names)).toEqual([detail]);
+  it("keeps a name the person gave exactly as they wrote it", () => {
+    const lower = { ...names, given: (p: { cook: string }) => (p.cook === "ada-cook" ? "iPad-bot" : null) };
+    expect(handoffLines([{ at: NOW, detail, project: "p", cook: "ada-cook" }], lower)).toEqual([`iPad-bot: ${detail}`]);
   });
 });
 
