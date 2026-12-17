@@ -64,6 +64,9 @@ export const itemSharePublisher = {
     }
 
     async function show(retry: boolean): Promise<boolean> {
+      // `retry` is true on the click's own attempt, which may still sign in again. The attempt after that
+      // sign-in comes too late for the click's clipboard write, which has ended by then.
+      const fromClick = retry;
       const account = signedInPerson()?.user_id;
       if (!account || !openingIsCurrent()) return false;
       const sameAccount = () => signedInPerson()?.user_id === account;
@@ -81,8 +84,7 @@ export const itemSharePublisher = {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-        // A retry after signing in again comes too late for the click's clipboard write, which has ended.
-        }, { create: true, ...(retry && clip ? { made: clip.give, copied: clip.copied } : {}) });
+        }, { create: true, ...(fromClick && clip ? { made: clip.give, copied: clip.copied } : {}) });
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;
