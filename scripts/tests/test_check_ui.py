@@ -106,6 +106,17 @@ server.serve_forever()
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
 
+    def test_failed_check_shows_the_dev_servers_output(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
+        self.assertIn("Dev server output:", error.getvalue())
+        self.assertIn(f"Local: http://127.0.0.1:{self.port}/", error.getvalue())
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check("pass"), 0)
+        self.assertNotIn("Dev server output", error.getvalue())
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()

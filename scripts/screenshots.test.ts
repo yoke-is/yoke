@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 it("publishes generated assets in isolation, preserves newer captures and refuses unsafe inputs", () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -182,4 +182,110 @@ it("points every scene at classes the app still draws", async () => {
     for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) if (!drawn(cls)) missing.add(`.${cls} (${at})`);
   }
   expect([...missing]).toEqual([]);
+});
+
+/**
+ * Pages for captureScene. Each entry of `reloads` says what that page does while its scene runs:
+ * nothing, reload and break the scene's next call (as Playwright does), or reload quietly.
+ */
+function scenePages(reloads: ("no" | "breaks" | "quiet")[], { lateListener = false } = {}) {
+  const opened: string[] = [], closed: number[] = [];
+  const open = async (query: string) => {
+    const n = opened.push(query) - 1;
+    const heard: ((f: unknown) => void)[] = [];
+    const main = { url: () => `http://127.0.0.1/dev/mock.html?${query}` };
+    return {
+      n,
+      on: (_: string, fn: (f: unknown) => void) => heard.push(fn),
+      mainFrame: () => main,
+      url: () => main.url(),
+      sceneStep: () => {
+        if (reloads[n] === "no") return;
+        // A reload that began before the listener was on goes unheard.
+        if (!lateListener) heard.forEach((fn) => fn(main));
+        if (reloads[n] === "breaks") throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
+      },
+      evaluate: async () => false,
+      locator: () => ({ count: async () => 1, first: () => ({ waitFor: async () => {} }) }),
+      context: () => ({ close: async () => { closed.push(n); } }),
+    };
+  };
+  type Page = Awaited<ReturnType<typeof open>>;
+  const scene = { query: "members=2", steps: [], run: async ({ page }: { page: Page }) => { page.sceneStep(); return { selector: ".window" }; } };
+  const shoot = async (page: Page, id: string) => ({ id, page: page.n });
+  return { open, scene, shoot, opened, closed };
+}
+
+describe("captureScene", () => {
+  let said: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { said = vi.spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { said.mockRestore(); });
+
+  it("takes a scene again from a fresh page when the page navigated while it ran", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened, closed } = scenePages(["breaks", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+    expect(opened).toEqual(["members=2", "members=2"]);
+    expect(closed.sort()).toEqual([0, 1]);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/waiting-to-join: the page navigated .*trying once more/);
+  });
+
+  it("counts a navigation the listener missed, from the error it caused", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["breaks", "no"], { lateListener: true });
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("keeps no picture taken after a quiet reload: the reloaded page lost what the scene did", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("names the navigation when the second try has one too", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["breaks", "breaks"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: .*Execution context was destroyed.*\(the page navigated to http:\/\/127\.0\.0\.1\/dev\/mock\.html\?members=2 while the scene ran\)/);
+    expect(opened).toHaveLength(2);
+  });
+
+  it("still takes a scene again when a redraw dropped what frame() marked", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open: plain, shoot, opened } = scenePages(["no", "no"]);
+    // The first page marked something and lost the mark; the second keeps it.
+    const open = async (query: string) => {
+      const page = await plain(query);
+      const lost = page.n === 0;
+      return { ...page, evaluate: async () => true, locator: () => ({ count: async () => (lost ? 0 : 1), first: () => ({ waitFor: async () => {} }) }) };
+    };
+    const redraws = { query: "", steps: [], run: async ({ page }: { page: { n: number } }) => {
+      if (page.n === 0) throw Error("Timeout waiting for [data-release-frame]");
+      return { selector: "[data-release-frame]" };
+    } };
+    await expect(captureScene("redraw", redraws, open, shoot)).resolves.toEqual({ id: "redraw", page: 1 });
+    expect(opened).toHaveLength(2);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
+  });
+
+  it("says once that the page navigated when a quiet reload spoils both tries", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: the page navigated to \S+members=2 while the scene ran$/);
+  });
+
+  it("fails without trying again when the page never opened", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    let opens = 0;
+    const open = async () => { opens++; throw Error("page.goto: net::ERR_ABORTED; maybe frame was detached because of a navigation"); };
+    await expect(captureScene("gone", { query: "", steps: [], run: async () => ({ selector: ".window" }) }, open, async () => ({}))).rejects.toThrow(/^Scene gone: page\.goto/);
+    expect(opens).toBe(1);
+  });
+
+  it("fails a scene whose control is really missing without trying again", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, shoot, opened } = scenePages(["no", "no"]);
+    const missing = { query: "", steps: [], run: async () => { throw Error("Timeout waiting for .gone"); } };
+    await expect(captureScene("gone", missing, open, shoot)).rejects.toThrow(/^Scene gone: Timeout waiting for \.gone$/);
+    expect(opened).toHaveLength(1);
+  });
 });
