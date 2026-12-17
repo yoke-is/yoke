@@ -22,6 +22,7 @@
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
 //   capacity-unavailable  no Mac's agent capacity could be read
+//   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
@@ -31,6 +32,9 @@
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   deploy=1            mounts the deploy-tab mock instead of the app
+//   dms                 with people: Priya wrote in the chat and sent you two direct messages you
+//                       haven't read; a message you send with OFFLINE in it stays not delivered.
+//                       With mode=guest, the host wrote Sam one instead
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
@@ -192,6 +196,21 @@ if (params.has("members")) {
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
+/** Direct messages: project → the other member → the messages, oldest first; and what was read. */
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
+const mockDms = new Map<string, Map<string, MockDm[]>>();
+const mockDmRead = new Map<string, number>();
+if (params.has("dms") && params.get("mode") === "guest") {
+  // An invited person's window: the host wrote to Sam.
+  const t = Date.now() - 20 * 60_000;
+  mockDms.set("01SEEDLOCAL", new Map([["host-me", [{ id: "dm-h1", from: "host-me", to: "user_sam", text: "Thanks for joining. Ping me here if anything's unclear.", at: t, delivered: true, when: t }]]]));
+} else if (params.has("dms")) {
+  const t = Date.now() - 20 * 60_000;
+  mockDms.set("01SEEDLOCAL", new Map([["m0", [
+    { id: "dm-1", from: "m0", to: "host-me", text: "Quick one before standup: can you look at the onboarding copy?", at: t, delivered: true, when: t },
+    { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
+  ]]]));
+}
 if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
@@ -575,7 +594,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -662,6 +681,9 @@ const record = (id: string, e: ChatEvent) => {
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
+// ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
+if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
@@ -1784,6 +1806,45 @@ mockIPC(async (cmd, args) => {
     }
     case "room_view":
       return rooms.get(a.id) ?? null;
+    // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
+    case "dm_conversations":
+    case "dm_conversation":
+    case "dm_read":
+    case "dm_send":
+    case "dm_resend": {
+      const me = guestIn(a.id) ? "user_sam" : "host-me";
+      const of = mockDms.get(a.id) ?? new Map<string, MockDm[]>();
+      mockDms.set(a.id, of);
+      const shown = (m: MockDm) => ({ ...m });
+      if (cmd === "dm_conversations") {
+        const conversations = [...of].filter(([, ms]) => ms.length).map(([w, ms]) => ({
+          with: w, last: shown(ms[ms.length - 1]),
+          unread: ms.filter((m) => m.from !== me && m.when > (mockDmRead.get(`${a.id}|${w}`) ?? 0)).length,
+        })).sort((x, y) => y.last.when - x.last.when);
+        return { me, conversations };
+      }
+      if (cmd === "dm_conversation") return { me, messages: (of.get(a.with) ?? []).map(shown) };
+      if (cmd === "dm_read") {
+        mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
+        return null;
+      }
+      const list = of.get(a.to) ?? [];
+      if (cmd === "dm_resend") {
+        const m = list.find((x) => x.id === a.message && x.from === me);
+        if (!m) throw { kind: "invalid", message: "That message isn't one you sent here" };
+        setTimeout(() => { m.delivered = true; }, 1200);
+        return null;
+      }
+      const text = String(a.text ?? "").trim();
+      if (!text) throw { kind: "invalid", message: "Type a message first" };
+      if (guestIn(a.id) && params.get("access") === "viewer" && !list.some((m) => m.from === a.to))
+        throw { kind: "invalid", message: "A Viewer can answer a direct message but can't start one" };
+      const now = Date.now();
+      const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, at: now, delivered: false, when: now };
+      of.set(a.to, [...list, m]);
+      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
+      return null;
+    }
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
@@ -2354,6 +2415,23 @@ mockIPC(async (cmd, args) => {
       return mockThumb();
     case "share_image":
       return null;
+    // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
+    case "blog_list":
+      return mockBlogs();
+    case "blog_connect": {
+      if (!/^https:\/\//.test(String(a.url))) throw { kind: "invalid", message: "Use the blog’s MCP address, starting with https://." };
+      const blog = { id: `blog-${mockBlogs().length + 1}`, name: String(a.name).trim() || "My blog", url: String(a.url), can_undo: true };
+      mockBlogs().push(blog);
+      return blog;
+    }
+    case "blog_disconnect":
+      mockBlogs().splice(mockBlogs().findIndex((b) => b.id === a.id), 1);
+      return null;
+    case "blog_draft":
+      if (!String(a.title).trim()) throw { kind: "invalid", message: "Give the post a title." };
+      return { content: "draft-1", preview: "https://example.com/p/draft-1?preview=1", undo: "delete the draft" };
+    case "blog_undo":
+      return { content: a.content };
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2676,4 +2754,10 @@ function hands(): { items: { id: string; project: string; source: string; need: 
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
   ] : [] };
+}
+
+let blogs: { id: string; name: string; url: string; can_undo: boolean }[] | null = null;
+function mockBlogs() {
+  blogs ??= params.has("blogs") ? [{ id: "blog-1", name: "Team blog", url: "https://example.com/api/mcp/", can_undo: true }] : [];
+  return blogs;
 }

@@ -13,6 +13,7 @@ pub mod attention;
 pub mod auth;
 mod autoscale;
 pub mod beads;
+mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod canvas;
@@ -372,6 +373,12 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A person's own blogs and their keys are on this Mac, whatever their role in a project.
+    "blog_list",
+    "blog_connect",
+    "blog_disconnect",
+    "blog_draft",
+    "blog_undo",
     // Direct messages: each Mac's own copy, and a send its Rust side checks.
     "dm_conversations",
     "dm_conversation",
@@ -4787,18 +4794,32 @@ struct DmThread {
     messages: Vec<dm::Shown>,
 }
 
-/// Every direct-message conversation this person has in project `id`, newest first.
+/// Every direct-message conversation this person has in project `id`, newest first. A project
+/// with no one to write to here is refused as `invalid`; a read of this Mac's files that failed
+/// is `failed`, so the window keeps what it last read.
 #[tauri::command]
 async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<DmList> {
     on_dms(g, r, move |g, r| {
         let (store, me) = dm_store(g, r, &id)?;
-        let conversations = match &me {
-            Some(me) => store.conversations(me).map_err(|e| e.to_string())?,
-            None => Vec::new(),
-        };
-        Ok(DmList { me, conversations })
+        Ok(match me {
+            Some(me) => store
+                .conversations(&me)
+                .map(|conversations| DmList {
+                    me: Some(me),
+                    conversations,
+                })
+                .map_err(|e| e.to_string()),
+            None => Ok(DmList {
+                me: None,
+                conversations: Vec::new(),
+            }),
+        })
     })
-    .await
+    .await?
+    .map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// This person's direct messages with `with` in project `id`, oldest first.
@@ -5726,6 +5747,85 @@ async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::
     Ok(selection_image::capture(window, rect).await?)
 }
 
+/// The blogs connected on this Mac, without their keys.
+#[tauri::command]
+async fn blog_list(b: State<'_, Bridge>) -> R<Vec<blog_share::Blog>> {
+    blocking(&b, move |b| Ok(blog_share::list(b.store()))).await
+}
+
+/// Connect a blog through its MCP server; its key goes to the Keychain.
+#[tauri::command]
+async fn blog_connect(
+    b: State<'_, Bridge>,
+    name: String,
+    url: String,
+    key: String,
+) -> R<blog_share::Blog> {
+    blocking(&b, move |b| {
+        Ok(blog_share::connect(
+            b.store(),
+            &blog_share::Keychain,
+            &name,
+            &url,
+            &key,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Forget a blog and its key.
+#[tauri::command]
+async fn blog_disconnect(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(blog_share::disconnect(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Save a draft with the shown picture on a connected blog. Never publishes.
+#[tauri::command]
+async fn blog_draft(
+    b: State<'_, Bridge>,
+    id: String,
+    title: String,
+    html: String,
+    picture: String,
+) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::draft(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &title,
+            &html,
+            &picture,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Undo a draft Yoke saved: delete it on the blog.
+#[tauri::command]
+async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::undo(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &content,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
 /// Present the Mac's share sheet with the image shown in this window.
 #[tauri::command]
 async fn share_image(
@@ -6537,6 +6637,11 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            blog_list,
+            blog_connect,
+            blog_disconnect,
+            blog_draft,
+            blog_undo,
             drawing_save,
             sketch_draft,
             page_preview_open,

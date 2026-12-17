@@ -375,6 +375,20 @@ input, select { font: inherit; color: inherit; }
 .person-card .member-avatar, .msg .who .person-card .member-avatar { width: 40px; height: 40px; font-size: 15px; }
 .person-card > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .person-card .muted, .msg .who .person-card .muted { font-size: 12px; white-space: nowrap; }
+.person-card .person-message { align-self: flex-start; margin-top: 6px; padding: 3px 10px; font-size: 12px; }
+/* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
+.dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
+.dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.dm-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
+.dm-line.mine { align-self: flex-end; text-align: right; }
+.dm-who, .dm-status { font-size: 12px; }
+.dm-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; text-align: left; }
+.dm-line.mine .dm-text { background: rgba(21, 20, 15, .04); }
+.dm-compose { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 14px; background: var(--white); }
+.dm-notice { margin: 0; }
+.dm-box { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.dm-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.dm-error { margin: 0 auto 0 0; color: var(--danger); font-size: 12px; }
 .review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -838,6 +852,23 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-options button:disabled:hover { background: transparent; }
 .viewer-share-caption { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
 .viewer-share-caption textarea { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; resize: vertical; }
+.viewer-share-blogs { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
+.viewer-share-blogs .help { margin: 0; color: var(--muted); }
+.viewer-share-blogs[hidden], .viewer-share-blogs [hidden] { display: none; }
+.blog-picks { display: grid; gap: 2px; }
+.blog-picks label { display: flex; align-items: center; gap: 6px; }
+.blog-compose { display: grid; gap: 4px; }
+.blog-title { display: grid; gap: 4px; }
+.blog-title input, .blog-editor { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; }
+.blog-editor { min-height: 4.5em; max-height: 30vh; overflow: auto; }
+.blog-editor p, .blog-editor ul { margin: 0 0 6px; }
+.blog-format-bar { display: flex; gap: 2px; }
+.viewer-share-options .blog-format-bar button { padding: 3px 7px; }
+.blog-result p { margin: 0; }
+.blog-connect { display: flex; flex-wrap: wrap; gap: 6px; }
+.blog-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.blog-list li { display: flex; align-items: center; gap: 8px; }
+.blog-list .muted { color: var(--muted); }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
 .image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
