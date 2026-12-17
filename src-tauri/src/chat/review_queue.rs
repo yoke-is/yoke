@@ -47,13 +47,19 @@ impl Anchor {
     fn follow_up(&self, hash: &str, text: String) -> Event {
         let file = format!("review-{hash}.md");
         match self {
-            Self::Reply { id, is_final, .. } => Event::Reply {
+            // Names the reply it checked, so the chat can show an edit in place of exactly that
+            // one; a message can have several replies waiting on their checks at once.
+            Self::Reply {
+                id,
+                file: reviewed,
+                is_final,
+            } => Event::Reply {
                 id: id.clone(),
                 at: now_ms(),
                 file,
                 seq: None,
                 is_final: *is_final,
-                text,
+                text: format!("{text}\n\n<!-- yoke:reviews {reviewed} -->"),
             },
             Self::Post { id, .. } => Event::Posted {
                 id: format!("review{}", &hash[..20]),

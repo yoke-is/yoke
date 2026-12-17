@@ -68,7 +68,7 @@ describe("copy on hover", () => {
     chat.threads.set("p", [
       { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },
       { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "_Shown before review._\n\nMerged." },
-      { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge." },
+      { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge.\n\n<!-- yoke:reviews m1.md -->" },
     ]);
     const el = chatView(p as never);
     const replies = el.querySelectorAll(".msg:not(.me) .reply-body");
