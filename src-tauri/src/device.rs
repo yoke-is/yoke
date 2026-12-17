@@ -297,6 +297,13 @@ pub struct Countersign {
     sig: String,
 }
 
+fn sign_countersign(host: &DeviceKey, body: CounterBody) -> Countersign {
+    Countersign {
+        sig: host.sign(COUNTERSIGN, &Countersign::bytes(&body)),
+        body,
+    }
+}
+
 impl Countersign {
     fn bytes(b: &CounterBody) -> Vec<u8> {
         serde_json::to_vec(b).expect("a countersignature serializes")
@@ -445,6 +452,14 @@ pub struct HostChains {
     pub generation: u64,
     next: u64,
     pub members: BTreeMap<String, MemberChain>,
+    /// Raised by one with each trust change, in the same write (K2a; see [`numbers`]).
+    #[serde(default)]
+    pub number: u64,
+    /// Changes that add trust, written but not yet countersigned: they wait for the Keychain.
+    #[serde(default)]
+    waiting: Vec<numbers::Waiting>,
+    #[serde(skip)]
+    gate: numbers::Gate,
 }
 
 impl HostChains {
@@ -454,6 +469,9 @@ impl HostChains {
             generation: 0,
             next: 0,
             members: BTreeMap::new(),
+            number: 0,
+            waiting: Vec::new(),
+            gate: numbers::Gate::ready(),
         }
     }
 
@@ -485,10 +503,14 @@ impl HostChains {
             counted,
             host: host.public().sign,
         };
-        Countersign {
-            sig: host.sign(COUNTERSIGN, &Countersign::bytes(&body)),
-            body,
+        if self.gate.staging {
+            self.gate.staged.push(body.clone());
+            return Countersign {
+                body,
+                sig: String::new(),
+            };
         }
+        sign_countersign(host, body)
     }
 
     /// The member's chain id, made when their first device is admitted.
@@ -1019,6 +1041,8 @@ impl MemberView {
         self.trusts(id) && !self.refused.values().any(|t| t == id)
     }
 }
+
+pub mod numbers;
 
 #[cfg(test)]
 mod tests;
