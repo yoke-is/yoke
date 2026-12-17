@@ -85,3 +85,17 @@ it("reads the tasks, the host and who is Accountable, then draws them", async ()
   const view = shippingSection(p)!;
   expect(view.querySelector('li[data-person="Sam"] .ship-person span')?.textContent).toBe("1 shipped in the last year");
 });
+
+it("draws one person's year for their page, listed even when they shipped nothing", () => {
+  const beads = [bead({ id: "a", close_reason: "Merged in #1" }), bead({ id: "b", close_reason: "Merged in #2" })];
+  const value = { beads, host: "Me", members: [{ name: "Sam", admitted: true }, { name: "Vi", admitted: true, role: "viewer" }], chosen: {} };
+  const mine = shippingView("p", value, false, now, "me");
+  expect(mine.getAttribute("aria-label")).toBe("Shipped by me");
+  expect([...mine.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Me"]);
+  expect(mine.querySelector(".ship-person span")?.textContent).toBe("2 shipped in the last year");
+  // A Viewer is never Accountable, so their page says they shipped nothing rather than showing no graph.
+  const vi = shippingView("p", value, false, now, "Vi");
+  expect([...vi.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Vi"]);
+  expect(vi.textContent).toContain("Nothing shipped in the last year yet.");
+  expect(vi.querySelectorAll(".ship-days > .ship-day")).toHaveLength(WEEKS * 7);
+});

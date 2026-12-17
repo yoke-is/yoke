@@ -337,6 +337,23 @@ describe("toolbar", () => {
     } finally { stop.state = null; app.state.view = "chat"; }
   });
 
+  it("names the person on their page after People, which goes back to everyone", async () => {
+    app.state.mode = { kind: "people", person: "you" } as never;
+    try {
+      const { currentDirectory } = await import("./directoryView");
+      const me = currentDirectory()[0].name;
+      const crumb = (await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb.textContent).toBe(`Yoke › Yoke › People › ${me}`);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"][aria-current="page"]')?.textContent).toBe(me);
+      const people = [...crumb.querySelectorAll("button")].find((b) => b.textContent === "People")!;
+      people.click();
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+      // A key no one has: the page says so, and the bar names People only.
+      app.state.mode = { kind: "people", person: "id:nobody" } as never;
+      expect((await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!.textContent).toBe("Yoke › Yoke › People");
+    } finally { app.state.mode = { kind: "view" }; }
+  });
+
   it("keeps the project's bar on Chat, so its Build tabs stay", async () => {
     const bar = (await import("./toolbar")).toolbar();
     expect(bar.querySelector('nav[aria-label="Breadcrumb"]')).toBeNull();
