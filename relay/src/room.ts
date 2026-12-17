@@ -841,7 +841,7 @@ export class Room extends DurableObject<RoomEnv> {
     const raised = !reusable && !!was && power(role) > power(was.role);
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, raised || removed ? 1 : 0,
+      member, Date.now(), role, invite.id, raised || (removed && !reusable) ? 1 : 0,
     );
     const admitted = reusable || (!removed && was?.admitted === 1 && !raised);
     const { name, email, photo } = caller.person;

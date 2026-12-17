@@ -767,12 +767,18 @@ describe("invites", () => {
     const told = [await host.next(), await host.next()];
     expect(told[0]).toMatchObject({ type: "member", member: ada, admitted: true });
     expect(told[0]).not.toHaveProperty("returning");
-    expect(told[1]).toMatchObject({ type: "member", member: ada, admitted: true, returning: true });
+    expect(told[1]).toMatchObject({ type: "member", member: ada, admitted: true, returning: true, invite: link.id });
     // Marked until the host's app takes her in, so a host that missed the frame still hears.
     expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: true });
     const c = await authed(r.room, tok);
     expect(c.hello).toMatchObject({ admitted: true });
     c.ws.close();
+    // Opening the link again before the host's app takes her in (another Mac, a retry) keeps her in.
+    expect(await (await redeem(r.room, link.secret, tok)).json()).toMatchObject({ admitted: true });
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: true });
+    const again2 = await authed(r.room, tok);
+    expect(again2.hello).toMatchObject({ admitted: true });
+    again2.ws.close();
     expect((await call(`/api/rooms/${r.room}/members/${ada}/admit`, { method: "POST", token: r.hostToken })).status).toBe(204);
     expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
   });

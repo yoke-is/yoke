@@ -153,7 +153,7 @@ describe("an Owner guest's people", () => {
     app.call.mockClear();
     click(ownerPeople(yoke, "m1"), "Remove…");
     let el = ownerPeople(yoke, "m1");
-    expect(el.textContent).toContain("Remove Kim? A secret link to this project would let them back in.");
+    expect(el.textContent).toContain("Remove Kim? A live secret link to this project would let them back in.");
     expect(app.call).not.toHaveBeenCalled();
     click(el, "Keep");
     el = ownerPeople(yoke, "m1");
