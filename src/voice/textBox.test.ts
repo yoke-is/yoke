@@ -221,6 +221,39 @@ it("keeps an input method's words when code inserts mid-composition, at the care
   expect(box.value).toBe("abにほ");
 });
 
+it("leaves Undo, Redo, copy and cut to wait while an input method composes", () => {
+  const box = mount();
+  box.value = "ab";
+  box.setRangeText("c", 2, 2, "end");
+  box.focus();
+  compose(box, "abcにほ");
+  const kept = box.firstChild;
+  for (const type of ["historyUndo", "historyRedo"]) {
+    box.dispatchEvent(new InputEvent("beforeinput", { inputType: type, bubbles: true, cancelable: true }));
+  }
+  expect(box.firstChild).toBe(kept);
+  expect(box.value).toBe("abcにほ");
+  expect(clip(box, "copy").e.defaultPrevented).toBe(false);
+  box.dispatchEvent(new CompositionEvent("compositionend"));
+  // Once it commits, Undo takes the composed words back first, then the typed letter.
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  expect(box.value).toBe("abc");
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true }));
+  expect(box.value).toBe("ab");
+});
+
+it("ends a composition when code moves the caret, keeping its words", () => {
+  const box = mount();
+  box.value = "ab";
+  box.focus();
+  compose(box, "abにほ");
+  box.setSelectionRange(1, 1);
+  expect(box.value).toBe("abにほ");
+  expect([box.selectionStart, box.selectionEnd]).toEqual([1, 1]);
+  box.setRangeText("x");
+  expect(box.value).toBe("axbにほ");
+});
+
 it("reads the caret of a composition that commits after focus left", () => {
   const box = mount();
   box.value = "cd";

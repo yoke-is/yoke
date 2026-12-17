@@ -219,11 +219,13 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   /** End an input method's composition, keeping the words and caret it has put in so far, before
    *  code edits the box: its offsets are worked out from them. */
   const takeComposition = () => {
-    if (!composing) return;
+    if (!composing) return false;
     composing = false;
     words = wordsOf(box);
     syncSelection(true);
+    sel = { start: clamp(sel.start, words.length), end: clamp(sel.end, words.length) };
     remember(false);
+    return true;
   };
   /** Put `insert` in place of characters `start` to `end`, as an edit Undo can take back. */
   const edit = (insert: string, start: number, end: number, inputType: string, caret: "start" | "end" | "select" | "preserve" = "end") => {
@@ -249,14 +251,14 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     changed(inputType);
     reveal();
   };
+  // Undo and Redo wait for an input method to commit, as its own keys do.
   const undoStep = () => {
-    takeComposition();
-    if (undo.length < 2) return;
+    if (composing || undo.length < 2) return;
     redo.push(undo.pop()!);
     restore(undo[undo.length - 1], "historyUndo");
   };
   const redoStep = () => {
-    takeComposition();
+    if (composing) return;
     const step = redo.pop();
     if (!step) return;
     undo.push(step);
@@ -412,6 +414,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     },
   });
   box.setSelectionRange = (start: number, end: number) => {
+    // Moving the caret from code ends a composition, drawn as the words it put in.
+    if (takeComposition()) draw();
     const a = clamp(start, words.length);
     sel = { start: a, end: Math.max(a, clamp(end, words.length)) };
     showSelection();
