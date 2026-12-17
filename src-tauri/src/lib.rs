@@ -243,6 +243,7 @@ const HOST_ONLY: &[&str] = &[
     "arci_list_set",
     "arci_lists",
     "bd_init",
+    "bead_activity",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -2771,6 +2772,24 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
             &b.store().get_project(&id)?,
             &bead,
             priority,
+        )?)
+    })
+    .await
+}
+
+/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
+/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+#[tauri::command]
+async fn bead_activity(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<std::collections::BTreeMap<String, String>> {
+    blocking(&b, move |b| {
+        Ok(beads::last_comments(
+            b,
+            &b.store().get_project(&id)?,
+            &beads,
         )?)
     })
     .await
@@ -6578,6 +6597,7 @@ pub fn run() {
             chat_agent_action,
             beads_list,
             bead_show,
+            bead_activity,
             bead_set_priority,
             bead_write,
             accountable_list,

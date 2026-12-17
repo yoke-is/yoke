@@ -1629,6 +1629,12 @@ mockIPC(async (cmd, args) => {
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
+    // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
+    case "bead_activity": {
+      const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
+      const ids = (args as { beads?: string[] }).beads ?? [];
+      return Object.fromEntries(ids.map((id, i) => [id, new Date(Date.now() - ages[i % ages.length]).toISOString()]));
+    }
     case "canvas_load":
       return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     // Edit the stored scene in devtools while a room is open to see it taken in.

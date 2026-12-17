@@ -1247,6 +1247,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "bead_activity",
     "bead_set_priority",
     "bead_show",
     "bead_write",
