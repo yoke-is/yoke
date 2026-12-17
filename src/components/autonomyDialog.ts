@@ -66,6 +66,15 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
       showNotice(`${shown}: ${done}`);
     } catch (e) {
       out.textContent = message(e);
+      // Changed since it was read: show what is saved now, so the next Save or Undo starts from
+      // it. Any other refusal keeps the pick, so the owner can fix it (tick for YOLO, say).
+      if ((e as UiError)?.kind === "refused") {
+        try {
+          return show(await call<AutonomyView>("agent_autonomy", { id: p.id, cook }));
+        } catch {
+          // The message above stands; the form stays as it was.
+        }
+      }
       draw();
     }
   };

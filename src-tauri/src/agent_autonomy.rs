@@ -33,6 +33,8 @@ const MAX_NAME: usize = 120;
 
 /// Why YOLO is refused without the owner's word that they stay responsible.
 pub const YOLO_NOTE: &str = "At YOLO this agent runs other people's requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
+/// Why Undo won't put an agent back at YOLO.
+pub const UNDO_NO_YOLO: &str = "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again.";
 /// Why a change is refused when the agent's setting changed since the window read it.
 pub const CHANGED_SINCE: &str =
     "This agent's autonomy changed since you opened it. Its current setting is shown now.";
@@ -228,7 +230,7 @@ pub fn undo(
     let back = last.before.clone();
     let now_yolo = last.after.as_ref().and_then(|s| s.level) == Some(Autonomy::Yolo);
     if !now_yolo && back.as_ref().and_then(|s| s.level) == Some(Autonomy::Yolo) {
-        return Err(BridgeError::Invalid(YOLO_NOTE.into()));
+        return Err(BridgeError::Invalid(UNDO_NO_YOLO.into()));
     }
     record(dir, project, cook, back, by, true, false)?;
     view(dir, defs, project, cook)
@@ -288,7 +290,6 @@ fn record(
     if agents.is_empty() {
         saved.remove(project);
     }
-    write_json(&dir.join(FILE), &saved)?;
     let line = Logged {
         at: crate::chat::now_ms(),
         project: project.to_string(),
@@ -308,6 +309,9 @@ fn record(
         "{}",
         serde_json::to_string(&line).map_err(std::io::Error::other)?
     )?;
+    // Logged first: a change that can't be logged isn't made. One logged but not saved leaves
+    // an Undo that puts back what is already there.
+    write_json(&dir.join(FILE), &saved)?;
     Ok(())
 }
 
@@ -460,7 +464,8 @@ mod tests {
         .unwrap();
         assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
         // Undo can't turn YOLO back on behind the owner's back.
-        assert!(undo(d.path(), &host, "P", "dragon", "Dan", 2).is_err());
+        let back = undo(d.path(), &host, "P", "dragon", "Dan", 2);
+        assert!(matches!(back, Err(BridgeError::Invalid(w)) if w == UNDO_NO_YOLO));
         assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
         let log = std::fs::read_to_string(d.path().join(LOG)).unwrap();
         assert_eq!(log.lines().count(), 2, "{log}");

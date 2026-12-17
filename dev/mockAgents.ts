@@ -203,6 +203,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       if (cmd === "agent_autonomy_undo") {
         const last = log[log.length - 1];
         if (!last) throw { kind: "refused", message: "There's no change to undo" };
+        if (last.before.level === "yolo" && last.after.level !== "yolo") throw { kind: "invalid", message: "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again." };
         log.push({ before: now(), after: last.before });
       }
       const s = now();

@@ -5612,6 +5612,10 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
+        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
+            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
+        }
         Ok(())
     })
     .await
