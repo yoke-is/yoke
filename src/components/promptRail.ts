@@ -212,7 +212,17 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     drag = { y0: e.clientY, moved: false, tick };
     el.classList.add("scrub");
     // A tick takes the pointer only once it drags, so a press that stays put is still its click.
-    if (tick) return;
+    // Until then a release off the rail never reaches it, so the window ends the press.
+    if (tick) {
+      const end = () => {
+        window.removeEventListener("pointerup", end, true);
+        window.removeEventListener("pointercancel", end, true);
+        if (drag?.tick) cancel();
+      };
+      window.addEventListener("pointerup", end, true);
+      window.addEventListener("pointercancel", end, true);
+      return;
+    }
     el.setPointerCapture?.(e.pointerId);
     e.preventDefault();
   });
@@ -273,12 +283,16 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     answers = nextAnswers;
     // The same question keeps its button through redraws: a click needs one element under both its
     // press and its release, so a button replaced in between would lose it.
-    const kept = new Map(answerEls.map((tick) => [tick.dataset.key, tick]));
-    answerEls = answers.map((a, i) => {
-      const key = a.el.dataset.msg ?? `#${i}`;
-      const tick = kept.get(key) ?? focusKeyed(button(null, () => opens.get(tick)?.(), "rail-answer"), `rail-answer:${key}`);
-      kept.delete(key);
-      tick.dataset.key = key;
+    // Only a question with an id keeps its button: one known by its place could be another question.
+    const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
+    answerEls = answers.map((a) => {
+      const key = a.el.dataset.msg;
+      const reused = key ? kept.get(key) : undefined;
+      const tick = reused ?? focusKeyed(button(null, () => opens.get(tick)?.(), "rail-answer"), `rail-answer:${key}`);
+      if (key) {
+        kept.delete(key);
+        tick.dataset.key = key;
+      }
       opens.set(tick, a.open);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
