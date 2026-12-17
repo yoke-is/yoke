@@ -17,7 +17,7 @@ try {
   await page.locator('.msg', { hasText: 'the launch date moved' }).first().waitFor();
   const mention = await page.evaluate(() => {
     const probe = document.createElement('i');
-    probe.style.color = 'var(--mention)';
+    probe.style.color = 'var(--mention-text)';
     document.body.append(probe);
     const c = getComputedStyle(probe).color;
     probe.remove();
@@ -37,7 +37,7 @@ try {
   let blue = await inboxBlue();
   console.log('inbox', blue);
   assert.equal(blue.length, 2, 'each mention has a blue Inbox entry');
-  assert.ok(blue.every((b) => b.who === mention), 'the entries use --mention');
+  assert.ok(blue.every((b) => b.who === mention), 'the entries use --mention-text');
   await page.locator('nav.side').screenshot({ path: `${out}/mention-rows${tag}-sidebar.png` });
   await page.locator('main.inbox').screenshot({ path: `${out}/mention-rows${tag}-inbox.png` });
 
