@@ -41,7 +41,10 @@ try {
     await page.screenshot({ path: `${out}/3-paused-closed${tag}.png`, ...top });
     const bar = await page.locator('.limit-bar').textContent();
     assert.ok(!bar.includes('hit its limit'), bar);
-    if (await page.locator('.limit-move').count()) assert.ok(bar.includes('Agents paused on a limit.'), bar);
+    // The closed warning keeps its Move paused agents button, which is offered nowhere else.
+    assert.equal(await page.locator('.limit-bar .limit-move').count(), 1, `the closed warning keeps Move paused agents: ${bar}`);
+    assert.equal((await page.locator('.limit-bar .limit-move').textContent()).trim(), 'Move paused agents');
+    assert.ok(bar.includes('Agents paused on a limit.'), bar);
     await page.reload();
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.waitForTimeout(3000);
