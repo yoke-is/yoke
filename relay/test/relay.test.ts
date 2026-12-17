@@ -1370,6 +1370,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     gc.send({ type: "send", body: keyAsk.body });
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    gc.send({ type: "send", body: "still here" });
+    expect((await host.next()).body).toBe("still here");
   });
 
   it("a waiting guest's message that only starts like a key ask counts as a message", async () => {
@@ -1401,6 +1403,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    gc.send(ask);
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
     const again = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: {} })).json()) as Msg;
     expect((await redeem(r.room, again.secret, g.token)).status).toBe(201);
     // Through another invite: the host hears which, for its invite history; nothing else moved.
