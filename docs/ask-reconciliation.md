@@ -76,9 +76,13 @@ contributes can be wrong in the way a guess can. Same-files overlap was consider
 
 - `one-reading` joins `PULL_SKIPS` and `has_ready_work`, so no agent claims the bead from the work
   order, and the Concierge's "never idle" loop skips it.
+- The Board's own list of labels that keep a task unclaimable (`NOT_CLAIMABLE` in
+  `src/boardLogic.ts`, kept equal to `PULL_SKIPS` by a test) gains it too, so the Board never shows
+  a held task as claimable.
 - Any claim script outside the app that lists its own skipped labels (a kitchen's work-order claim
   excludes `retro,needs-you,needs-access,risk:very-high`) adds `one-reading` too; otherwise a cook
-  can claim a held bead.
+  can claim a held bead. That script isn't in this repo, so it is its own piece of work with its
+  owner, done when a held bead is skipped by it.
 - The preamble tells every agent: do not start or continue work on a bead labelled `one-reading`;
   if you are mid-way, stop at the next safe point, open no PR and merge nothing for it, and say so
   in your report.
@@ -101,11 +105,42 @@ everywhere `needsYou` does in `src/boardLogic.ts`). The card shows:
   `4` Ask both, `5` Keep both (not the same thing). Keep both exists so a wrong flag never holds
   work for good.
 
-Who may answer: the host, and the bead's Accountable person. "Ask both" sends a `[C]` question to
-the two askers (each gets the same card); the reading is agreed when both pick the same answer, or
-when the Accountable person or host settles it after seeing their answers. Viewers see the card but
-can't answer. An invited person's answer is about scope, not permission: it authorizes nothing the
-`GUEST` lines already forbid.
+Who may answer: the host, and the bead's Accountable person, unless that person is one of the two
+askers (the default Accountable person is often the bead's creator or the author of the `msg-` it
+cites). Then only the host settles, or both askers agree through Ask both: no one picks their own
+ask over someone else's alone. "Ask both" sends a `[C]` question to the two askers (each gets the
+same card); the reading is agreed when both pick the same answer, or when the host (or an
+Accountable person who isn't an asker) settles it after seeing their answers. Viewers see the card
+but can't answer. An invited person's answer is about scope, not permission: it authorizes nothing
+the `GUEST` lines already forbid.
+
+### The marker
+
+The Concierge's reply carries one machine-readable line that the card is parsed from:
+
+```
+<!-- yoke:one-reading bead=task-x a=msg-<id> b=msg-<id> -->
+```
+
+followed by its proposed reading and recommendation as ordinary text. `bead`, `a` and `b` are all
+required. A marker missing one, or naming a bead that doesn't exist, draws no card; the reply shows
+as plain text and the label (if any) still holds the work, so a person sees the bead red on the
+Board with "the agent's question couldn't be read". A label with no marker shows the same. A
+marker whose bead has no label shows the card with "Agents aren't held from this task" in place of
+the hold line. The card is closed by a `<!-- yoke:resolved msg-… -->` line, as questions are today.
+
+### What each answer does
+
+| Answer | Bead comment | Label | Concierge | Log (`readings.jsonl`) | Undo |
+|---|---|---|---|---|---|
+| Agree | `Reading:` the proposed reading | removed | tickets the work, tells both askers `[I]` | choice, who, bead, both msg ids | label back, `Reading withdrawn` comment, Concierge told to hold |
+| Pick A / Pick B | `Reading:` that ask, as written | removed | as Agree; the other asker is told their ask wasn't taken | as Agree | as Agree |
+| Keep both | `Readings kept apart: msg-a and msg-b are different work.` | removed | tickets both asks as separate work | as Agree | label back, `Kept apart withdrawn` comment |
+| Ask both | none yet | stays | not told | `asked` line with both askers | withdraws the question |
+
+The answer to Ask both is then one of the other four, logged with both askers' names. Undo is open
+to the host for any answer, and to the person who gave the answer for their own; an invited
+person's answer that the host undoes says so on the card.
 
 ### How agreement is recorded
 
@@ -126,8 +161,10 @@ can't answer. An invited person's answer is about scope, not permission: it auth
 ### Stop
 
 Under global Stop, nothing is ticketed and no notice goes to the Concierge. An answer given while
-stopped is recorded (the comment and the log line are local writes), and the card says "Agents are
-told after Resume"; the notice goes then. The Concierge's own detection runs only inside tickets,
+stopped is recorded (the comment and a log line marked `notice: pending` are local writes), the
+label stays on, and the card says "Agents are told after Resume". At Resume, and at the next start
+if Yoke quit meanwhile, the pending notice goes first and the label comes off after it, so no
+agent can claim the bead before the Concierge knows the reading. The Concierge's own detection runs only inside tickets,
 so it stops with everything else.
 
 ## What leaves the Mac
@@ -175,34 +212,41 @@ the host ticked.
 ## Build pieces, in order
 
 1. **Concierge rule and hold label.** Preamble text for detection, the combine-or-flag choice,
-   the `one-reading` marker and label, and "latest Reading: comment wins"; `one-reading` added to
-   `PULL_SKIPS` and `has_ready_work`. Files: `src-tauri/preamble/v2.md`, `src-tauri/src/preamble.rs`,
-   `src-tauri/src/beads.rs`. Done when preamble tests assert the rule and the claim command and
-   ready-work check skip the label.
+   the marker above and the label, and "latest Reading: comment wins"; `one-reading` added to
+   `PULL_SKIPS`, `has_ready_work` and the Board's `NOT_CLAIMABLE`; the backlog sweep leaves it
+   alone. Files: `src-tauri/preamble/v2.md`, `src-tauri/src/preamble.rs`, `src-tauri/src/beads.rs`,
+   `src/boardLogic.ts`, `src-tauri/src/unblocker.rs`. Done when preamble tests assert the rule, the
+   claim command, ready-work check and Board skip the label, and a sweep test leaves a labelled
+   task alone. The kitchen claim script's list is a separate change outside this repo.
 2. **The side-by-side card, read only.** Parse the marker, read both asks from the thread by id,
    show the bead and proposed reading, and count `one-reading` as needing a person on the Board and
-   Inbox. Files: `src/thread.ts`, `src/components/readingCard.ts` (new), `src/components/chatView.ts`,
+   Inbox. Parser tests cover a malformed marker, a marker without the label and the label without
+   a marker. Files: `src/thread.ts`, `src/components/readingCard.ts` (new), `src/components/chatView.ts`,
    `src/boardLogic.ts`, `src/inboxLogic.ts`, `dev/mock.ts`. Done when the mock shows the card with
    both asks, a missing-message side, and a red Board mark.
 3. **Answering on the host's Mac.** Agree, Pick A, Pick B and Keep both write the `Reading:`
    comment, drop the label, log to `readings.jsonl`, tell the Concierge (waiting under Stop) and
-   offer Undo. Files: `src-tauri/src/readings.rs` (new), `src-tauri/src/lib.rs`,
+   offer Undo, with the pending notice under Stop surviving a quit. Files: `src-tauri/src/readings.rs` (new), `src-tauri/src/lib.rs`,
    `src-tauri/src/control.rs`, `src/components/readingCard.ts`. Done when tests cover each choice,
-   Undo and Stop.
+   Undo, and Stop then Resume (the label comes off only after the notice).
 4. **Accountable fact line.** Add "asked for by X in msg-…; X is Accountable" to a ticket that
    names a bead another person asked for. Files: `src-tauri/src/preamble.rs`,
    `src-tauri/src/chat.rs`, `src-tauri/src/accountable.rs`. Done when a unit test renders the line
    for a guest's and the host's message, and not for the same person.
-5. **Ask both, and answers from invited people.** A sealed answer frame that the host's app checks
-   (only an asker or the Accountable person), logs under that person's name and applies through
-   piece 3. Files: `src-tauri/src/room.rs`, `src-tauri/src/guest.rs`, `src/guest.ts`,
-   `src-tauri/src/readings.rs`, AGENTS.md if the frame changes. Done when a room test shows two
-   members agreeing and a Viewer refused. May need two days; split the frame from the UI if so.
+5. **The answer frame for invited people.** A sealed answer frame that the host's app checks
+   (only an asker, or an Accountable person who isn't one, may answer; never a Viewer), logs under
+   that person's name and applies through piece 3. Files: `src-tauri/src/room.rs`,
+   `src-tauri/src/guest.rs`, `src-tauri/src/readings.rs`, AGENTS.md if the frame changes. Done when
+   a room test shows two askers agreeing, an asker refused when settling alone, and a Viewer
+   refused.
+6. **Ask both, in the window.** The Ask both button and the invited person's card answering
+   through piece 5. Files: `src/components/readingCard.ts`, `src/guest.ts`, `dev/mock.ts`. Done
+   when the mock shows the question to both askers and the card settling when both answer.
 
 ## Open questions for the host
 
-1. Who settles a conflicting reading? Recommended: the Accountable person or the host; Ask both
-   when either wants the askers to agree between themselves.
+1. Who settles a conflicting reading? Recommended: the host, or an Accountable person who isn't
+   one of the askers; Ask both when either wants the askers to agree between themselves.
 2. Should the Concierge combine asks that fit together without a card, telling the earlier asker?
    Recommended: yes.
 3. When a conflict is flagged mid-build, should the agent pause, or only new work be held?
