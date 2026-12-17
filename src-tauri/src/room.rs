@@ -2466,9 +2466,9 @@ impl HostRoom {
 
     /// The notices that send `people` on to this room: each a `dm` frame on the old room, sealed
     /// there, routed to that person alone and holding only their own role's reusable link, made
-    /// here when there is none yet. Someone whose role has no link (it couldn't be made) is left
-    /// for the next pass.
-    /// The caller sends them, then notes who was told (`told`).
+    /// here when there is none yet. A link that can't be made fails the whole pass, so every
+    /// notice made is for everyone in `people`: the caller sends them all, then notes them told
+    /// (`told`).
     pub fn moved_notices(
         &mut self,
         people: &[(String, RoomRole)],
@@ -2480,9 +2480,12 @@ impl HostRoom {
         let mut out = Vec::new();
         for (id, role) in people {
             self.link(*role, links)?;
-            let Some(l) = self.room.links.iter().find(|l| l.role == *role) else {
-                continue;
-            };
+            let l = self
+                .room
+                .links
+                .iter()
+                .find(|l| l.role == *role)
+                .ok_or("the new room's link wasn't kept")?;
             let notice = crate::dm::Sealed::Moved {
                 from: from.host.clone(),
                 to: id.clone(),

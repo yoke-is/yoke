@@ -608,8 +608,14 @@ function moveRoom(p: Project) {
   });
 }
 
-/** Projects whose Move to the live server waits for a second press. */
-const confirmingMove = new Set<string>();
+/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Stop waiting for the second press. */
+function unconfirm(id: string) {
+  clearTimeout(confirmingMove.get(id));
+  confirmingMove.delete(id);
+}
 
 /** For a room on Yoke's test server: what moving it does, and the button that does it, which
  *  asks once more since a move can't be undone. */
@@ -617,11 +623,11 @@ function moveCard(p: Project): HTMLElement {
   const busy = moving.has(p.id);
   // The second press stays offered only briefly, so a later visit never finds it armed.
   const ask = () => {
-    confirmingMove.add(p.id);
-    setTimeout(() => confirmingMove.delete(p.id) && render(), 10_000);
+    unconfirm(p.id);
+    confirmingMove.set(p.id, setTimeout(() => (confirmingMove.delete(p.id), render()), 10_000));
     render();
   };
-  const go = () => (confirmingMove.delete(p.id), moveRoom(p));
+  const go = () => (unconfirm(p.id), moveRoom(p));
   const controls = confirmingMove.has(p.id) && !busy
     ? h(
         "span",
@@ -629,7 +635,7 @@ function moveCard(p: Project): HTMLElement {
         "It can't be moved back. ",
         withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
         " · ",
-        button("Cancel", () => (confirmingMove.delete(p.id), render()), "link"),
+        button("Cancel", () => (unconfirm(p.id), render()), "link"),
       )
     : button(busy ? "Moving…" : "Move to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
