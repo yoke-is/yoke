@@ -624,8 +624,12 @@ pub(crate) fn allows(
                 if retry.next_attempt > now {
                     return Err(retry_notice(retry, now));
                 }
-                // An unreachable host may have queued the ticket before the connection dropped.
-                (review.id, Some(retry), Some(review.reviewer))
+                // An unreachable host may have queued the ticket before the connection dropped,
+                // so the same agent is tried first. Once the held-reply notice is due, another
+                // agent may take it: a late verdict still counts, since the review ID is reused.
+                let sent_to =
+                    (now.saturating_sub(retry.failed_since) < WAIT_MS).then_some(review.reviewer);
+                (review.id, Some(retry), sent_to)
             }
             None => (store::new_id(), None, None),
         };
@@ -1443,32 +1447,18 @@ mod failure_tests {
 
     #[test]
     fn a_retried_orphan_check_is_resent_to_the_agent_that_may_already_have_it() {
+        const FILE: &str = "Write the JSON to the reply file";
+        const TEXT: &str = "Return text only.";
+        // How long ago a failed send failed; none for an unconfirmed send.
+        let (recent, stale) = (Some(0), Some(WAIT_MS));
         for (first, failed, resent, delivery) in [
-            (
-                Some("busy"),
-                false,
-                "busy",
-                "Write the JSON to the reply file",
-            ),
-            (
-                Some("busy"),
-                true,
-                "busy",
-                "Write the JSON to the reply file",
-            ),
-            (None, false, "sous", "Return text only."),
-            (
-                Some("gone"),
-                false,
-                "free",
-                "Write the JSON to the reply file",
-            ),
-            (
-                Some("gone"),
-                true,
-                "free",
-                "Write the JSON to the reply file",
-            ),
+            (Some("busy"), None, "busy", FILE),
+            (Some("busy"), recent, "busy", FILE),
+            (Some("busy"), stale, "free", FILE),
+            (None, None, "sous", TEXT),
+            (None, recent, "sous", TEXT),
+            (Some("gone"), None, "free", FILE),
+            (Some("gone"), recent, "free", FILE),
         ] {
             let rig = Rig::with_status(
                 r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","queued":0},{"name":"busy","role":"reviewer","state":"busy","queued":1},{"name":"free","role":"reviewer","state":"idle","queued":0}]}"#,
@@ -1490,9 +1480,9 @@ mod failure_tests {
                 project: project.id.clone(),
                 swept: false,
                 // A failed send is retried once due; an unconfirmed one after its grace period.
-                submitting: !failed,
-                retry: failed.then_some(DispatchRetry {
-                    failed_since: crate::chat::now_ms(),
+                submitting: failed.is_none(),
+                retry: failed.map(|ago| DispatchRetry {
+                    failed_since: crate::chat::now_ms().saturating_sub(ago),
                     next_attempt: 0,
                     reported: false,
                 }),
@@ -1506,9 +1496,12 @@ mod failure_tests {
                 .into_iter()
                 .filter(|call| call[0] == "ticket")
                 .collect();
-            assert_eq!(tickets.len(), 1, "{first:?} failed={failed}");
-            assert_eq!(tickets[0][4], resent, "{first:?} failed={failed}");
-            assert!(tickets[0].join(" ").contains(delivery), "{first:?}");
+            assert_eq!(tickets.len(), 1, "{first:?} failed={failed:?}");
+            assert_eq!(tickets[0][4], resent, "{first:?} failed={failed:?}");
+            assert!(
+                tickets[0].join(" ").contains(delivery),
+                "{first:?} failed={failed:?}"
+            );
             let (_, review, _) = record(&rig, &project, source, text);
             assert_eq!(review.id, first_id);
             assert_eq!(
