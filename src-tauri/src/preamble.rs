@@ -389,7 +389,8 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK), never a needs-you, needs-access or very-high task, and skips a task another agent claimed first.
+/// (ROOM_OK), never a needs-you, needs-access or very-high task, and skips a task another
+/// agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
