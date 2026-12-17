@@ -46,6 +46,16 @@ once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can dep
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
 
+Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
+and in the folder the deploy will run from. It reads production's deployment list and fails when a
+deploy from there couldn't reach the production Worker: not signed in to Cloudflare, no
+`CLOUDFLARE_API_TOKEN`, or a login that sees more than one account with no `CLOUDFLARE_ACCOUNT_ID`.
+It proves read access only: a token scoped to read Workers passes, so a deploy token still needs edit rights.
+Wrangler remembers an account picked earlier in that folder's `node_modules/.cache`, so another checkout
+can differ. `wrangler whoami` is not enough: it exits 0 when signed out.
+If the check fails, put the sign-in step in the same approval request, so the approval isn't spent on a
+deploy that can't start.
+
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
