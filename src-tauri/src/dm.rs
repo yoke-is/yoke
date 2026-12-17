@@ -255,11 +255,17 @@ impl Store {
     }
 
     /// Whether this person has written to `other`: what lets a Viewer's first message in.
+    /// A conversation deleted from this Mac counts: one with a Viewer exists only if this person
+    /// wrote first.
     pub fn wrote_to(&self, me: &str, other: &str) -> io::Result<bool> {
         Ok(self
             .lines(other)?
             .iter()
-            .any(|l| matches!(l, Line::Message(m) if m.from == me)))
+            .any(|l| matches!(l, Line::Message(m) if m.from == me))
+            || self
+                .changes()
+                .iter()
+                .any(|c| c.what == "delete" && c.with == other))
     }
 
     /// Notes that `other`'s app has this person's message `of`.
@@ -716,6 +722,18 @@ mod tests {
                 .unwrap()
                 .contains(r#""what":"undo""#)
         );
+    }
+
+    #[test]
+    fn a_deleted_conversation_still_counts_as_one_this_person_wrote_in() {
+        let d = tmp();
+        let host = Store::new(d.path(), "p1");
+        host.keep("host", &compose("host", "vi", "welcome", 10).unwrap(), 10)
+            .unwrap();
+        assert!(host.forget("vi", 20).unwrap());
+        // What lets a Viewer's answer in: the host wrote first, then deleted their copy.
+        assert!(host.wrote_to("host", "vi").unwrap());
+        assert!(!host.wrote_to("host", "cy").unwrap());
     }
 
     #[test]
