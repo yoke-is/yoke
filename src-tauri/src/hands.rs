@@ -6,6 +6,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The most a checklist item may hold: a reviewer's need past these is refused whole, and the
+/// reply or task it came from keeps showing every step instead.
+const MAX_TITLE: usize = 200;
+const MAX_STEPS: usize = 20;
+const MAX_STEP: usize = 1_000;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
@@ -84,6 +90,15 @@ pub(crate) fn collect(
         return Err(BridgeError::Invalid(
             "A checklist item needs a title and exact steps.".into(),
         ));
+    }
+    let chars = |s: &str| s.chars().count();
+    if chars(&need.title) > MAX_TITLE
+        || need.steps.len() > MAX_STEPS
+        || need.steps.iter().any(|s| chars(s) > MAX_STEP)
+    {
+        return Err(BridgeError::Invalid(format!(
+            "That checklist item is too long: at most a {MAX_TITLE}-character title and {MAX_STEPS} steps of {MAX_STEP} characters."
+        )));
     }
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
@@ -246,6 +261,37 @@ mod tests {
         assert!(set_done(&rig.bridge, "missing", true).is_err());
         assert!(read(&rig.bridge).unwrap().items.is_empty());
     }
+
+    #[test]
+    fn an_item_too_long_to_read_as_a_checklist_is_refused_whole() {
+        let rig = crate::bridge::tests::Rig::new();
+        let long = |n: usize| "x".repeat(n);
+        let too_big = [
+            Need {
+                title: long(MAX_TITLE + 1),
+                steps: vec!["Open Accounts.".into()],
+            },
+            Need {
+                title: "Sign in".into(),
+                steps: vec!["Open Accounts.".into(); MAX_STEPS + 1],
+            },
+            Need {
+                title: "Sign in".into(),
+                steps: vec![long(MAX_STEP + 1)],
+            },
+        ];
+        for need in too_big {
+            let error = collect(&rig.bridge, "x", "p", "s", need).unwrap_err();
+            assert!(error.to_string().contains("too long"), "{error}");
+        }
+        assert!(read(&rig.bridge).unwrap().items.is_empty());
+        let fits = Need {
+            title: long(MAX_TITLE),
+            steps: vec![long(MAX_STEP); MAX_STEPS],
+        };
+        collect(&rig.bridge, "ok", "p", "s", fits).unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
+    }
 }
 
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
@@ -296,6 +342,9 @@ fn sync_tasks_at(
     let threads = crate::chat::Threads::new(bridge.store().dir());
     let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
+    // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
+    // not saved): its steps are on the task instead.
+    let mut unkept = false;
     let mut warnings = Vec::new();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
         if stopped() {
@@ -345,7 +394,14 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
-            if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
+            let not_kept = reviewed.as_ref().is_ok_and(|text| {
+                text.as_deref()
+                    .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
+            });
+            if not_kept {
+                unkept = true;
+                unknown.insert(source);
+            } else if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
                 incomplete = true;
                 unknown.insert(source);
             } else {
@@ -382,12 +438,35 @@ fn sync_tasks_at(
         return read(bridge);
     }
     let mut saved = load(bridge)?;
+    // A project removed from Yoke leaves nothing here to act on. Read now, under the lock: the
+    // sweep can take long enough for a project to come or go.
+    let present: BTreeSet<String> = (bridge.store().load_projects()?.unwrap_or_default())
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    for item in saved.items.values_mut() {
+        if !present.contains(&item.project) {
+            item.active = false;
+        }
+    }
     let warnings = warnings
         .into_iter()
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
-    saved.problem =
-        incomplete.then(|| "Some tasks are still being reviewed or couldn't be checked.".into());
+    let said: Vec<&str> = [
+        (
+            incomplete,
+            "Some tasks are still being reviewed or couldn't be checked.",
+        ),
+        (
+            unkept,
+            "Some tasks' steps couldn't be added here; they're on the task.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(yes, line)| yes.then_some(line))
+    .collect();
+    saved.problem = (!said.is_empty()).then(|| said.join(" "));
     store::write_json(&path(bridge), &saved)?;
     Ok(Snapshot {
         warnings,
@@ -403,6 +482,13 @@ mod task_intake_tests {
         sync::{Mutex, MutexGuard},
         time::{Duration, Instant},
     };
+
+    fn need(step: &str) -> Need {
+        Need {
+            title: "Sign in".into(),
+            steps: vec![step.into()],
+        }
+    }
 
     fn lock_task_sweeps() -> MutexGuard<'static, ()> {
         // Each fixture must run its sweep rather than lose the production try-lock to a peer test.
@@ -543,6 +629,48 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn a_task_whose_item_couldnt_be_kept_says_where_its_steps_are() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"x".repeat(MAX_TITLE + 1),"steps":["Open Accounts."]}}),
+        );
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        let snapshot = read(&rig.bridge).unwrap();
+        assert!(snapshot.items.is_empty());
+        assert_eq!(
+            snapshot.problem.as_deref(),
+            Some("Some tasks' steps couldn't be added here; they're on the task."),
+            "a reviewed request with no item on the list says where its steps are"
+        );
+    }
+
+    #[test]
+    fn a_removed_projects_items_leave_the_list() {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        for (id, from) in [("kept", project.id.as_str()), ("gone", "removed-project")] {
+            collect(
+                &rig.bridge,
+                id,
+                from,
+                &format!("reply/{from}"),
+                need("Open Accounts."),
+            )
+            .unwrap();
+        }
+        sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+        let active: Vec<_> = (read(&rig.bridge).unwrap().items.into_iter())
+            .filter(|i| i.active)
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(active, ["kept"]);
     }
 
     #[test]
