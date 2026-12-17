@@ -328,8 +328,8 @@ export function authoredMentions(text: string): string[] {
   return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
 }
 
-/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
-/** `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
+/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
+ *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
  *  one a person answers to is theirs. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
