@@ -42,7 +42,7 @@ function destinations(): PaletteEntry[] {
     if (roleIn(p.id) === "host") action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
-      action("add-agent", "Add agent…", p.name);
+      action("add-agent", "Add agents…", p.name);
       if (state.relayUp) action("invite", "Invite people…", p.name);
     }
   }

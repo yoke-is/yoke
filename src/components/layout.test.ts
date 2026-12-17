@@ -345,7 +345,7 @@ describe("toolbar", () => {
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
     const names = [...bar.querySelectorAll(".bar-act")].map((b) => [b.getAttribute("aria-label"), b.querySelector(".bar-word")?.textContent]);
-    expect(names).toContainEqual(["Add agent", "Add agent"]);
+    expect(names).toContainEqual(["Add agents", "Add agents"]);
     expect(names).toContainEqual(["Stop", "Stop"]);
     stop.state = null;
   });
@@ -604,10 +604,10 @@ describe("toolbar", () => {
     expect(dialogOverlay()).toBeNull();
   });
 
-  /** Add agent, with Advanced's chat picker open unless `chats` is false. */
+  /** Add agents, with Advanced's chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const bar = (await import("./toolbar")).toolbar();
-    withText(bar, "Add agent")!.click();
+    withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
@@ -891,7 +891,7 @@ describe("toolbar", () => {
     expect(["model" in last, "effort" in last]).toEqual([false, false]);
   });
 
-  it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
+  it("starts a Claude account sign-in directly from Add agents without hiring", async () => {
     const { d } = await openAddAgent(false);
     document.body.append(d);
     withText(d, "Claude accountSign in")!.click();
@@ -1269,7 +1269,7 @@ describe("toolbar", () => {
 
   it("keeps a manual chat ID behind a link that says where to find it; Escape or a click outside closes", async () => {
     const { bar, d, dialogOverlay } = await openAddAgent();
-    expect(await drawn(withText(bar, "Add agent")!, "BotPlus")).toBe(true);
+    expect(await drawn(withText(bar, "Add agents")!, "BotPlus")).toBe(true);
     expect(dialogOverlay()).toBe(d);
     withText(d, "Enter a chat ID manually")!.click();
     expect(d.querySelector(".manual .code-block code")!.textContent).toBe("PLOW_HOME=/Users/me/.plow plow chat list --pretty");
@@ -1281,7 +1281,7 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("set_bot_alias", { alias: "grok", chat: "cht_1" });
     esc();
     expect(dialogOverlay()).toBeNull();
-    withText(bar, "Add agent")!.click();
+    withText(bar, "Add agents")!.click();
     const again = dialogOverlay()!;
     again.dispatchEvent(new MouseEvent("click"));
     expect(dialogOverlay()).toBeNull();
@@ -1290,15 +1290,15 @@ describe("toolbar", () => {
   it("offers Invite people only once the room relay answers", async () => {
     app.state.relayUp = false;
     const { toolbar } = await import("./toolbar");
-    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agent") !== undefined]).toEqual([undefined, true]);
+    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agents") !== undefined]).toEqual([undefined, true]);
     app.state.relayUp = true;
     expect(withText(toolbar(), "Invite people")).toBeDefined();
   });
 
-  it("gives a guest neither Invite people nor Add agent (D9)", async () => {
+  it("gives a guest neither Invite people nor Add agents (D9)", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
-    expect([withText(bar, "Invite people"), withText(bar, "Add agent")]).toEqual([undefined, undefined]);
+    expect([withText(bar, "Invite people"), withText(bar, "Add agents")]).toEqual([undefined, undefined]);
   });
 
   it.each([
@@ -1310,7 +1310,7 @@ describe("toolbar", () => {
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
-    for (const label of ["Deploy", "Shipped", "Invite people", "Add agent", "Here", "Away"]) {
+    for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     const add = byLabel(sidebar(), "Add project");
@@ -1318,7 +1318,7 @@ describe("toolbar", () => {
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     if (!owner) return;
-    expect((byLabel(bar, "Add agent") as HTMLButtonElement).disabled).toBe(true);
+    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(true);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
