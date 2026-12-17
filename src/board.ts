@@ -1831,7 +1831,9 @@ class Board {
     if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
+      // A long label is cut short on one line; the tooltip carries all of it.
+      const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
+      const open = h("button", { type: "button", title: label }, label);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
@@ -1853,7 +1855,7 @@ class Board {
         h("h3", {}, "Needs you"),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
-        h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
+        h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
           h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
       );
     }
