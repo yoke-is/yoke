@@ -218,7 +218,8 @@ impl Rooms {
         };
         let (start, close) = saved(&self.dir, projects, &self.relay);
         let entries = std::fs::read_dir(self.dir.join("item-rooms"));
-        for e in entries.into_iter().flatten().flatten() {
+        let halted = self.halted.load(Ordering::SeqCst);
+        for e in entries.into_iter().flatten().flatten().filter(|_| !halted) {
             let name = e.file_name().to_string_lossy().to_string();
             let Some(project) = name.strip_suffix(".json").map(str::to_string) else {
                 continue;
@@ -436,16 +437,15 @@ impl Rooms {
         })
     }
 
-    /// The project's links still on its own room's relay, when its new links go elsewhere:
-    /// revoking an item there too keeps an older link from outliving the one shown now.
+    /// The project's own room when it is on another relay, so its new links go elsewhere.
+    /// Links made there earlier still work: they are refreshed and revoked there too.
     pub(crate) fn earlier_item_share_room(&self, project: &str) -> Option<(room::Room, Api)> {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
-        load_item_room(&self.dir, project).ok()??;
         let room = match self.live(project) {
             Some((room, _, _)) => room.lock().unwrap_or_else(|e| e.into_inner()).room.clone(),
             None => HostRoom::load(&self.dir, project).ok()??.room,
         };
-        if !relay::trusted(&room.relay, &self.relay) {
+        if same_relay(&room.relay, &self.relay) || !relay::trusted(&room.relay, &self.relay) {
             return None;
         }
         let api = Api::with_token(&room, self.token.clone());
@@ -1168,6 +1168,11 @@ mod tests {
             r.item_share_room("p", false, &|| true).unwrap().is_none(),
             "looking for a link makes no room"
         );
+        let (earlier, _) = r.earlier_item_share_room("p").unwrap();
+        assert_eq!(
+            earlier.room, ROOM,
+            "links made on staging before stay revocable and refreshed"
+        );
         let (room, api) = r
             .item_share_room_with("p", true, &|| true, || Ok(Some("org_1".into())))
             .unwrap()
@@ -1221,6 +1226,11 @@ mod tests {
         let (earlier, _) = r.earlier_item_share_room("p").unwrap();
         assert_eq!(earlier.room, ROOM);
         assert_eq!(r.project_for_shared_item(ITEM_ROOM).as_deref(), Some("p"));
+        HostRoom::new(d.path(), room::new_room("q", &base, ROOM, "org_1", 0)).unwrap();
+        assert!(
+            r.earlier_item_share_room("q").is_none(),
+            "a room on this app's relay has no earlier links elsewhere"
+        );
 
         r.forget(ITEM_ROOM);
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
