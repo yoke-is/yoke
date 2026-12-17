@@ -381,7 +381,7 @@ it("a question the lead asks inside an Inbox card stays listed and opens that ca
   expect(showInChat).not.toHaveBeenCalled();
 });
 
-it("the lead's other words inside a card stay there, not listed as new in your threads", async () => {
+it("the lead's answer inside a card is listed as new in your threads, and opens that card", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { inboxView } = await import("./inboxView");
   const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
@@ -394,9 +394,17 @@ it("the lead's other words inside a card stay there, not listed as new in your t
     { type: "sent", id: "m1", at: Date.now() + 3000, text: "Ship the docs too", to: "p", label: "AD" },
     { type: "reply", id: "m1", at: Date.now() + 4000, file: "i", seq: 1, is_final: true, text: "Docs shipped." },
   ]]]);
-  const replies: (string | null)[] = sections(inboxView())["New in your threads"];
+  const el = inboxView();
+  const replies: (string | null)[] = sections(el)["New in your threads"];
   expect(replies.some((r) => r?.includes("Docs shipped."))).toBe(true);
-  expect(replies.some((r) => r?.includes("behind a flag"))).toBe(false);
+  // The person's card message took the question off Needs your answer, so this row is the way back to it.
+  expect(sections(el)["Needs your answer"]).toEqual([]);
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")].find((b) => b.textContent?.includes("behind a flag"));
+  expect(row).toBeDefined();
+  row!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  expect(showInChat).not.toHaveBeenCalled();
 });
 
 it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {

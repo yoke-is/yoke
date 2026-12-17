@@ -83,8 +83,10 @@ export function currentInbox(now = Date.now()): Inbox {
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
     return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now) };
   }));
-  // What was said inside a card is read there: only a question from it is listed, so it isn't missed.
-  const inbox = { ...marked, mentions: marked.mentions.filter((i) => !cardOf(i)), replies: marked.replies.filter((i) => !cardOf(i)) };
+  // A mention inside a card is read there. The lead's answers there stay listed: the main chat hides
+  // them, and the person's card message already took the question off Needs your answer, so this row
+  // is the only way back to that card.
+  const inbox = { ...marked, mentions: marked.mentions.filter((i) => !cardOf(i)) };
   memo = { from, inbox };
   return inbox;
 }
