@@ -184,7 +184,7 @@ it("a signed-in member's reply goes to the project's chat, sealed with the link'
   expect(reply.text).toBe("Ship it on Friday");
   expect(reply.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
   expect(replyBox().value).toBe("");
-  expect(replyStatus()).toBe("Sent. It shows in the project's chat once the host's Yoke is online.");
+  expect(replyStatus()).toBe("Sent to the project. The host's Yoke posts it in the chat when it's online.");
   expect(document.querySelector("dialog")!.open).toBe(false);
   // The app is still there to open it in.
   expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + target);
@@ -230,4 +230,36 @@ it("a reader who isn't a member posts nothing: Post asks them to join", async ()
   postButton().click();
   expect(document.querySelector("dialog")!.open).toBe(true);
   expect(requests.every((r) => r.method === "GET")).toBe(true);
+});
+
+it("a reply too long for the relay isn't sent, and says so", async () => {
+  await signedInMember();
+  const before = requests.length;
+  // Under 4,000 characters, but over the relay's size once each takes 3 bytes.
+  replyBox().value = "界".repeat(3500);
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("This reply is too long to send. Shorten it and post again."));
+  expect(requests.length).toBe(before);
+  replyBox().value = "fits";
+  answers = [() => new Response(JSON.stringify({ error: "bad_reply" }), { status: 400 })];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("This reply is too long to send. Shorten it and post again."));
+});
+
+it("a reply edited while signing in again waits for Post instead of going by itself", async () => {
+  await signedInMember();
+  replyBox().value = "First draft";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined());
+  replyBox().value = "Second thoughts";
+  const before = requests.length;
+  answers = [member];
+  signIn(link("Sign in to post")!);
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeUndefined());
+  await new Promise((r) => setTimeout(r, 50));
+  // Only the re-read: nothing posted.
+  expect(requests.slice(before).map((r) => r.method)).toEqual(["GET"]);
+  expect(sent()).toEqual([]);
+  expect(replyBox().value).toBe("Second thoughts");
 });

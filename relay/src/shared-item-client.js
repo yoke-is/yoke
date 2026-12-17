@@ -74,10 +74,10 @@ async function readItem(key, token) {
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
   // whoever is signed in on this page, or no one, it goes straight there.
   offerApp(target);
-  if (session && postAfterSignIn) {
-    postAfterSignIn = false;
-    void post(key);
-  }
+  // Only the reply that asked for the sign-in, unchanged since, posts without another press.
+  const draft = document.querySelector('.reply textarea')?.value.trim();
+  if (postAfterSignIn && session && draft === posting?.text) void post(key);
+  postAfterSignIn = false;
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
@@ -106,6 +106,9 @@ let postAfterSignIn = false;
 /** The reply being posted and its id, kept while it is retried so the host takes it once. */
 let posting = null;
 const REPLY_MAX = 4000;
+/** The most reply the relay takes, as UTF-8 JSON before sealing: its 12 KiB of base64 less the nonce and tag. */
+const REPLY_BYTES_MAX = 9000;
+const TOO_LONG = 'This reply is too long to send. Shorten it and post again.';
 
 /** Where to sign in so the session comes back to this tab. Every sign-in link shares one channel,
  *  and the first session it brings reads the item again with it. */
@@ -192,14 +195,14 @@ async function post(key) {
   if (!box || !button || button.disabled) return;
   const text = box.value.trim();
   if (!text) return box.focus();
-  if (text.length > REPLY_MAX) return replyNote('A reply can be up to 4,000 characters.');
+  const plain = new TextEncoder().encode(JSON.stringify({ text }));
+  if (text.length > REPLY_MAX || plain.length > REPLY_BYTES_MAX) return replyNote(TOO_LONG);
   if (posting?.text !== text) posting = { text, id: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))) };
   const { id } = posting;
   button.disabled = true;
   replyNote('Sending…');
   try {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = new TextEncoder().encode(JSON.stringify({ text }));
     const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
     const response = await fetch(main.dataset.item + '/reply', {
       method: 'POST',
@@ -214,7 +217,7 @@ async function post(key) {
       posting = null;
       if (box.value.trim() === text) box.value = '';
       showSent(text);
-      replyNote('Sent. It shows in the project\'s chat once the host\'s Yoke is online.');
+      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
       return;
     }
     if (response.status === 401) {
@@ -228,6 +231,7 @@ async function post(key) {
     }
     const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
+    if (error === 'bad_reply') return replyNote(TOO_LONG);
     if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
     if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
     replyNote('Your reply didn\'t send. Try again.');
