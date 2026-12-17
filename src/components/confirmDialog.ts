@@ -45,6 +45,9 @@ export function confirmDialog(o: { title: string; detail: string; yes: string; f
   dialog.addEventListener("pointerdown", (event) => {
     pressedOutside = event.target === dialog;
   });
+  dialog.addEventListener("pointerup", (event) => {
+    pressedOutside &&= event.target === dialog;
+  });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog && pressedOutside) finish(false);
     pressedOutside = false;
