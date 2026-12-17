@@ -161,6 +161,8 @@ window.addEventListener('load', async () => {
       }
       const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
       status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
+      // This tab keeps a member who can reply there signed in.
+      if (done.reply === true) status.textContent += ' Keep this tab open while you reply.';
     });
     channel.postMessage({ token });
     status.textContent = 'Signed in. Opening the shared item…';

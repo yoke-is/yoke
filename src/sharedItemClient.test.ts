@@ -473,8 +473,13 @@ async function memberWithSignInTab(answer: () => string | null | undefined, firs
     const fresh = answer();
     if (fresh !== undefined) tab.postMessage({ ask: event.data.ask, fresh });
   });
+  const handoff: { reply?: unknown }[] = [];
+  tab.addEventListener("message", (event) => event.data?.done && handoff.push(event.data.done));
   tab.postMessage({ token: first });
   await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+  await vi.waitFor(() => expect(handoff).toHaveLength(1));
+  // A member, who can reply here: the sign-in tab asks them to keep it open.
+  expect(handoff[0].reply).toBe(true);
   return { tab, asks };
 }
 
@@ -579,9 +584,12 @@ it("with no account named in either token, a fresh one isn't taken for the one s
 });
 
 it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh token from its Clerk session", async () => {
-  const { sharedItemSignIn } = await vi.importActual<typeof import("../relay/src/sharedItemPage")>("../relay/src/sharedItemPage");
+  // Typed here: the page module is Worker code, which the app's own type check doesn't read.
+  const { sharedItemSignIn } = await vi.importActual<{
+    sharedItemSignIn: (env: Record<string, string>, channel: string, complete: boolean) => Response;
+  }>("../relay/src/sharedItemPage");
   const page = await sharedItemSignIn(
-    { DEPLOY_LOGIN_ORIGIN: "https://relay.yoke.test", CLERK_ISSUER: "https://clerk.yoke.test", CLERK_PUBLISHABLE_KEY: "pk_test" } as never,
+    { DEPLOY_LOGIN_ORIGIN: "https://relay.yoke.test", CLERK_ISSUER: "https://clerk.yoke.test", CLERK_PUBLISHABLE_KEY: "pk_test" },
     SHARE, true,
   ).text();
   document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(page)![1];
@@ -599,8 +607,10 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
   item.postMessage({ ask: "early" });
   await new Promise((r) => setTimeout(r, 20));
   expect(heard).toHaveLength(1);
-  item.postMessage({ done: { links: [], note: "" } });
+  item.postMessage({ done: { links: [], note: "", reply: true } });
   await vi.waitFor(() => expect(document.querySelector("h1")!.textContent).toBe("Signed in"));
+  // The member who can reply there is told this tab keeps them signed in.
+  expect(document.querySelector('[role="status"]')!.textContent).toBe("Return to the shared item tab. Keep this tab open while you reply.");
   item.postMessage({ ask: "one" });
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "one", fresh: "second" }));
   item.postMessage({ ask: "two" });

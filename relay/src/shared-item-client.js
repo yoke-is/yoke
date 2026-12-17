@@ -244,7 +244,7 @@ function signInHref(key) {
       // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
-      channel.postMessage({ done: { links, note: status.textContent } });
+      channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
       refresher?.close();
       refresher = channel;
     });
