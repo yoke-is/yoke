@@ -224,9 +224,10 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   chat.threads = new Map([["p", mentioned]]);
   handles.own = ["ana"];
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "posted|q1", n: 3 } } }));
-  const { inboxView, inboxBadge, mentionCount } = await import("./inboxView");
+  const { inboxView, inboxBadge, mentionCounts } = await import("./inboxView");
+  const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
-  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringContaining("Priya Nair@ana can you check"), "Mentions you, not opened yet. Open in Yoke's chat"]]);
+  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Nair@ana can you check.*Mentions you, not opened yet\./), "Mentions you, not opened yet. Open in Yoke's chat"]]);
   expect([mentionCount("p"), inboxBadge()]).toEqual([1, 2]);
   blue()[0].click();
   expect(showInChat).toHaveBeenCalledWith("p", "m1");
@@ -248,10 +249,10 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   const asked: ChatEvent[] = [{ type: "posted", id: "q2", at: Date.now() - 60_000, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@ana ship it?` }, { type: "sent", id: "m2", at: Date.now() - 30_000, text: "@ana thoughts?", to: "p", label: "AD", author: priya }];
   chat.threads = new Map([["p", asked]]);
   handles.own = ["ana"];
-  const { inboxView, mentionCount } = await import("./inboxView");
+  const { inboxView, mentionCounts } = await import("./inboxView");
+  const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const el = inboxView();
   expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
   expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
   expect(mentionCount("p")).toBe(1);
 });
-

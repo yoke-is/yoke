@@ -109,4 +109,3 @@ describe("withMentionMarks", () => {
     expect(withMentionMarks(inbox, [{ project: "p", projectName: "Site", turns: [a], unread: [] }])).toBe(inbox);
   });
 });
-

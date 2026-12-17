@@ -80,11 +80,13 @@ export function currentInbox(now = Date.now()): Inbox {
   return inbox;
 }
 
-/** How many messages in `project` @-mention the viewer and aren't opened yet: its sidebar row's
- *  blue mark. The Inbox lists each of them, so the two agree. */
-export function mentionCount(project: string): number {
-  if (state.role === "guest") return 0;
-  return new Set(currentInbox().mentions.filter((i) => i.project === project && i.mention).map((i) => i.mention)).size;
+/** How many messages in each project @-mention the viewer and aren't opened yet: its sidebar row's
+ *  blue mark. The Inbox lists each of them, so the two agree. A project with none is left out. */
+export function mentionCounts(): Map<string, number> {
+  const keys = new Map<string, Set<string>>();
+  if (state.role === "guest") return new Map();
+  for (const i of currentInbox().mentions) if (i.mention) keys.set(i.project, (keys.get(i.project) ?? new Set()).add(i.mention));
+  return new Map([...keys].map(([project, set]) => [project, set.size]));
 }
 
 /** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
@@ -234,6 +236,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
+            i.mention ? h("span", { class: "visually-hidden" }, "Mentions you, not opened yet.") : null,
             i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
           ], () => open(i, answer), i.mention ? "inbox-item mentioned" : "inbox-item");
