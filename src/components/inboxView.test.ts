@@ -16,7 +16,8 @@ vi.mock("../board", () => board);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
 const showInChat = vi.hoisted(() => vi.fn());
-vi.mock("./chatView", () => ({ showInChat }));
+const handles = vi.hoisted(() => ({ own: [] as string[] }));
+vi.mock("./chatView", () => ({ showInChat, ownHandles: () => handles.own }));
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 
@@ -28,6 +29,7 @@ const events: ChatEvent[] = [
 
 beforeEach(() => {
   localStorage.clear();
+  handles.own = [];
   chat.threads = new Map([["p", events]]);
   app.state.mode = { kind: "inbox" };
   app.select.mockReset();
@@ -215,3 +217,41 @@ it("an agent's question to you, which no reviewer reads, says Unreviewed as its 
   expect(Object.fromEntries(rows.map((row) => [row.querySelector(".inbox-text")?.textContent, row.querySelector(".review-badge")?.textContent ?? null])))
     .toEqual({ "Which port?": "Unreviewed", "Deploy now?": null });
 });
+
+it("lists a mention of you blue until it is opened there or from the rail, even one from before the cursor", async () => {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  const mentioned: ChatEvent[] = [{ type: "sent", id: "m1", at: Date.now() - 60_000, text: "@ana can you check the pricing copy?", to: "p", label: "AD", author: priya }, ...events];
+  chat.threads = new Map([["p", mentioned]]);
+  handles.own = ["ana"];
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "posted|q1", n: 3 } } }));
+  const { inboxView, inboxBadge, mentionCount } = await import("./inboxView");
+  const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
+  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringContaining("Priya Nair@ana can you check"), "Mentions you, not opened yet. Open in Yoke's chat"]]);
+  expect([mentionCount("p"), inboxBadge()]).toEqual([1, 2]);
+  blue()[0].click();
+  expect(showInChat).toHaveBeenCalledWith("p", "m1");
+  expect([blue(), mentionCount("p"), inboxBadge()]).toEqual([[], 0, 1]);
+
+  // Opened from the chat's rail instead, it clears here too; Mark all read opens what is left.
+  localStorage.removeItem("yoke.mentionsOpened");
+  const { markOpened, browserStore } = await import("../mentionMarksLogic");
+  expect(blue()).toHaveLength(1);
+  markOpened(browserStore(), "p", "m1");
+  expect(blue()).toHaveLength(0);
+  localStorage.removeItem("yoke.mentionsOpened");
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(blue()).toHaveLength(0);
+});
+
+it("keeps a question waiting on your answer under Needs your answer, not blue, beside a blue mention", async () => {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  const asked: ChatEvent[] = [{ type: "posted", id: "q2", at: Date.now() - 60_000, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@ana ship it?` }, { type: "sent", id: "m2", at: Date.now() - 30_000, text: "@ana thoughts?", to: "p", label: "AD", author: priya }];
+  chat.threads = new Map([["p", asked]]);
+  handles.own = ["ana"];
+  const { inboxView, mentionCount } = await import("./inboxView");
+  const el = inboxView();
+  expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
+  expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
+  expect(mentionCount("p")).toBe(1);
+});
+
