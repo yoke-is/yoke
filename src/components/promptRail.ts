@@ -18,6 +18,8 @@ export interface RailAnswer {
   el: HTMLElement;
   label: string;
   open: () => void;
+  /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
+  mention?: boolean;
 }
 
 /** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
@@ -312,6 +314,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
         tick.dataset.key = key;
       }
       opens.set(tick, a.open);
+      tick.classList.toggle("mention", !!a.mention);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
       return tick;

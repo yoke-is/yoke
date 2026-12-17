@@ -1,4 +1,5 @@
 import { call, render, select, setMode, setView, state } from "../app";
+import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -212,6 +213,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
             h("span", { class: "inbox-project" }, i.projectName),
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
+            i.agent ? agentReviewBadge(i.text) : reviewBadge(i.text),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
           ], () => open(i, answer), "inbox-item");
           row.setAttribute("title", `Open in ${i.projectName}'s chat`);

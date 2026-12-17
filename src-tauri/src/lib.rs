@@ -13,6 +13,7 @@ pub mod attention;
 pub mod auth;
 mod autoscale;
 pub mod beads;
+mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod canvas;
@@ -25,6 +26,7 @@ pub mod control;
 pub mod deploy;
 pub mod desktop;
 pub mod devserver;
+pub mod dm;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
@@ -77,6 +79,8 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+#[cfg(any(test, feature = "dev-tools"))]
+pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
 pub mod seal;
@@ -369,6 +373,18 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A person's own blogs and their keys are on this Mac, whatever their role in a project.
+    "blog_list",
+    "blog_connect",
+    "blog_disconnect",
+    "blog_draft",
+    "blog_undo",
+    // Direct messages: each Mac's own copy, and a send its Rust side checks.
+    "dm_conversations",
+    "dm_conversation",
+    "dm_read",
+    "dm_send",
+    "dm_resend",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
@@ -4731,6 +4747,137 @@ async fn on_rooms<T: Send + 'static>(
         })
 }
 
+/// This Mac's copy of project `id`'s direct messages, and the signed-in person's member id there
+/// once the relay has named it: the host's own room, or the project this Mac joined.
+fn dm_store(
+    g: &guest::Guest,
+    r: &rooms::Rooms,
+    id: &str,
+) -> Result<(dm::Store, Option<String>), String> {
+    if g.hosts(id) {
+        r.dms(id)
+            .ok_or_else(|| "This project isn't shared with anyone.".into())
+    } else {
+        g.dms(id).map(|(s, me)| (s, Some(me)))
+    }
+}
+
+async fn on_dms<T: Send + 'static>(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    f: impl FnOnce(&guest::Guest, &rooms::Rooms) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let (g, r) = (Arc::clone(g.inner()), Arc::clone(r.inner()));
+    // one-shot: one direct-message call for the window
+    tauri::async_runtime::spawn_blocking(move || f(&g, &r))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(|message| UiError {
+            kind: "invalid".into(),
+            message,
+        })
+}
+
+#[derive(Serialize)]
+struct DmList {
+    /// Who this person is in the project; None until the relay has said, for the host.
+    me: Option<String>,
+    conversations: Vec<dm::Conversation>,
+}
+
+#[derive(Serialize)]
+struct DmThread {
+    me: Option<String>,
+    messages: Vec<dm::Shown>,
+}
+
+/// Every direct-message conversation this person has in project `id`, newest first.
+#[tauri::command]
+async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R<DmList> {
+    on_dms(g, r, move |g, r| {
+        let (store, me) = dm_store(g, r, &id)?;
+        let conversations = match &me {
+            Some(me) => store.conversations(me).map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        Ok(DmList { me, conversations })
+    })
+    .await
+}
+
+/// This person's direct messages with `with` in project `id`, oldest first.
+#[tauri::command]
+async fn dm_conversation(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    with: String,
+) -> R<DmThread> {
+    on_dms(g, r, move |g, r| {
+        let (store, me) = dm_store(g, r, &id)?;
+        let messages = match &me {
+            Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+            None => Vec::new(),
+        };
+        Ok(DmThread { me, messages })
+    })
+    .await
+}
+
+/// This person has read their conversation with `with` up to `at`: the `when` of the newest
+/// message they saw, by this Mac's clock.
+#[tauri::command]
+async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String, at: u64) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        let (store, _) = dm_store(g, r, &id)?;
+        store.mark_read(&with, at).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// project's relay to that person's Mac alone; a sent one can't be recalled.
+#[tauri::command]
+async fn dm_send(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    to: String,
+    text: String,
+) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.dm_send(&id, &to, &text)
+        } else {
+            g.dm_send(&id, &to, &text)
+        }
+    })
+    .await
+}
+
+/// Send this person's message `message` to `to` in project `id` again, for one the other Mac
+/// hasn't said it has. It keeps it once either way.
+#[tauri::command]
+async fn dm_resend(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    to: String,
+    message: String,
+) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.dm_again(&id, &to, &message)
+        } else {
+            g.dm_again(&id, &to, &message)
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| Ok(r.view(&id))).await
@@ -5586,6 +5733,85 @@ async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::
     Ok(selection_image::capture(window, rect).await?)
 }
 
+/// The blogs connected on this Mac, without their keys.
+#[tauri::command]
+async fn blog_list(b: State<'_, Bridge>) -> R<Vec<blog_share::Blog>> {
+    blocking(&b, move |b| Ok(blog_share::list(b.store()))).await
+}
+
+/// Connect a blog through its MCP server; its key goes to the Keychain.
+#[tauri::command]
+async fn blog_connect(
+    b: State<'_, Bridge>,
+    name: String,
+    url: String,
+    key: String,
+) -> R<blog_share::Blog> {
+    blocking(&b, move |b| {
+        Ok(blog_share::connect(
+            b.store(),
+            &blog_share::Keychain,
+            &name,
+            &url,
+            &key,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Forget a blog and its key.
+#[tauri::command]
+async fn blog_disconnect(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(blog_share::disconnect(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Save a draft with the shown picture on a connected blog. Never publishes.
+#[tauri::command]
+async fn blog_draft(
+    b: State<'_, Bridge>,
+    id: String,
+    title: String,
+    html: String,
+    picture: String,
+) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::draft(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &title,
+            &html,
+            &picture,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Undo a draft Yoke saved: delete it on the blog.
+#[tauri::command]
+async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::undo(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &content,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
 /// Present the Mac's share sheet with the image shown in this window.
 #[tauri::command]
 async fn share_image(
@@ -6107,6 +6333,11 @@ pub fn run() {
     // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            dm_conversations,
+            dm_conversation,
+            dm_read,
+            dm_send,
+            dm_resend,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
@@ -6392,6 +6623,11 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            blog_list,
+            blog_connect,
+            blog_disconnect,
+            blog_draft,
+            blog_undo,
             drawing_save,
             sketch_draft,
             page_preview_open,

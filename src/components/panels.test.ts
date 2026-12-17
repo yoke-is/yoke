@@ -720,7 +720,7 @@ describe("remote agents", () => {
     Object.assign(app.state, { joined: null });
   });
 
-  it("puts a monitor icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
+  it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
     const chat = await import("../chat");
     const saved = vi.spyOn(chat, "savedThread");
     const { agentsPanel } = await import("./agentsPanel");
@@ -730,6 +730,16 @@ describe("remote agents", () => {
     };
     const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
     expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
+    const inbox = await import("./inboxView");
+    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
+    const head = agentsPanel(p as never).querySelector(".panel-head")!;
+    expect([logs("Agents in Yoke"), head.querySelector(".agent-log-button .unread-badge")?.textContent]).toEqual([["Agent-to-agent chat log, 3 new"], "3"]);
+    unread.mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
+    expect(agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")?.textContent).toBe("99+");
+    unread.mockReturnValue(0);
+    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
+    unread.mockRestore();
     saved.mockReturnValue([{ ...line, activity: "hired" }]);
     expect(logs("Remote")).toEqual([]);
     saved.mockReturnValue([line]);
@@ -874,23 +884,27 @@ describe("sidebar", () => {
     expect(panel.querySelectorAll(".trash, .retire, .peek, .preview, button.name")).toHaveLength(0);
   });
 
-  it("removes a project from the trash can only after a confirmation", async () => {
-    click((await side()).querySelector(".trash"));
-    expect(app.removeProject).not.toHaveBeenCalled();
+  it("removes a project from the trash can only after a confirmation in a centered dialog", async () => {
     const el = await side();
-    const ask = el.querySelector(".ask-del")!;
+    const row = el.querySelector(".trash")!.parentElement!.innerHTML;
+    click(el.querySelector(".trash"));
+    expect(app.removeProject).not.toHaveBeenCalled();
+    expect(el.querySelector(".ask-del")).toBeNull();
+    expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
+    const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).toContain("Forget Yoke?");
     expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
     expect(ask.textContent).toContain("retries on launch or sign-in");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     expect(app.removeProject).toHaveBeenCalledWith(p);
+    expect(document.querySelector("dialog.confirm-dialog")).toBeNull();
   });
 
   it("doesn't show the preview warning for a project on another Mac", async () => {
     const project = { ...p, kitchen: { ...p.kitchen, host: "other-mac" } };
     app.state.projects = [project];
     click((await side()).querySelector(".trash"));
-    const ask = (await side()).querySelector(".ask-del")!;
+    const ask = document.querySelector("dialog.confirm-dialog")!;
     expect(ask.textContent).not.toContain("takes down");
     expect(app.removeProject).not.toHaveBeenCalled();
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);

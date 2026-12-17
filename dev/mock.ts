@@ -22,6 +22,7 @@
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
 //   capacity-unavailable  no Mac's agent capacity could be read
+//   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
@@ -82,6 +83,7 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
@@ -922,6 +924,16 @@ if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01ARCI", at, text: "Who has the voice composer?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
+}
+
+// `?mentioned` (with `?people&relay=up&signedin`): Priya, admitted to the first room, @-mentions the
+// signed-in host, Ana, twice; the rail shows a blue mark for each until Ana opens it.
+if (params.has("mentioned") && !thread(seed[0].id).some((e) => e.id === "01MENTION1")) {
+  const at = Date.now() - 5 * 60_000;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record(seed[0].id, { type: "sent", id: "01MENTION1", at, text: "@Ana can you check the pricing copy before Friday?", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION0", at: at + 30_000, text: "The onboarding screens look good to me.", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "sent", id: "01MENTION2", at: at + 60_000, text: "@Ana the launch date moved, see the new plan.", to: seed[0].id, label: "AD", author: priya });
 }
 
 // `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
@@ -2343,6 +2355,23 @@ mockIPC(async (cmd, args) => {
       return mockThumb();
     case "share_image":
       return null;
+    // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
+    case "blog_list":
+      return mockBlogs();
+    case "blog_connect": {
+      if (!/^https:\/\//.test(String(a.url))) throw { kind: "invalid", message: "Use the blog’s MCP address, starting with https://." };
+      const blog = { id: `blog-${mockBlogs().length + 1}`, name: String(a.name).trim() || "My blog", url: String(a.url), can_undo: true };
+      mockBlogs().push(blog);
+      return blog;
+    }
+    case "blog_disconnect":
+      mockBlogs().splice(mockBlogs().findIndex((b) => b.id === a.id), 1);
+      return null;
+    case "blog_draft":
+      if (!String(a.title).trim()) throw { kind: "invalid", message: "Give the post a title." };
+      return { content: "draft-1", preview: "https://example.com/p/draft-1?preview=1", undo: "delete the draft" };
+    case "blog_undo":
+      return { content: a.content };
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2665,4 +2694,10 @@ function hands(): { items: { id: string; project: string; source: string; need: 
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
   ] : [] };
+}
+
+let blogs: { id: string; name: string; url: string; can_undo: boolean }[] | null = null;
+function mockBlogs() {
+  blogs ??= params.has("blogs") ? [{ id: "blog-1", name: "Team blog", url: "https://example.com/api/mcp/", can_undo: true }] : [];
+  return blogs;
 }
