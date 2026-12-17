@@ -46,9 +46,7 @@ function dmProjects(): Project[] {
   return state.projects;
 }
 
-/** What dm_conversations says for a project with no one to write to (lib.rs, dm.rs): its list goes.
- *  Any other failure may pass, so the last list stays. */
-const NOBODY = ["This project isn't shared with anyone.", "Wait for the host to let you in first."];
+
 
 async function readList(id: string): Promise<void> {
   try {
@@ -57,7 +55,9 @@ async function readList(id: string): Promise<void> {
     dmLists.set(id, list);
     render();
   } catch (e) {
-    if (NOBODY.includes((e as { message?: string }).message ?? "") && dmLists.delete(id)) render();
+    // "invalid" is lib.rs's answer for a project with no one to write to here: never shared,
+    // not let in yet, or left or removed. Its list goes; any other failure may pass, so it stays.
+    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render();
   }
 }
 

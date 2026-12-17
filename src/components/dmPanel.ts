@@ -1,6 +1,7 @@
 // A two-person conversation in a project, beside its view: the messages, whether each of yours
 // arrived, and a box to write the next. Only the two people see it; no agent ever does.
 import { MessageCircle } from "lucide";
+import { render } from "../app";
 import { button, h } from "../dom";
 import { closeDm, dmName, dmOpen, markDmRead, openThread, resendDm, sendDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
@@ -12,6 +13,7 @@ export const NO_RECALL = "Only you two see this conversation, and no agent does.
 interface Drawn {
   key: string;
   panel: HTMLElement;
+  title: HTMLElement;
   list: HTMLElement;
   box: HTMLTextAreaElement;
   send: HTMLButtonElement;
@@ -57,7 +59,7 @@ function showError(d: Drawn, e: string | null, fromRead = false) {
 function nameIt(d: Drawn, name: string) {
   if (d.name === name) return;
   d.name = name;
-  d.panel.querySelector(".side-panel-head h3")!.textContent = name;
+  d.title.textContent = name;
   d.panel.setAttribute("aria-label", `Conversation with ${name}`);
   d.box.placeholder = `Message ${name}`;
   d.box.setAttribute("aria-label", `Message to ${name}`);
@@ -69,7 +71,7 @@ function make(p: Project, other: string, name: string): Drawn {
   const notice = h("p", { class: "note dm-notice" }, NO_RECALL);
   const error = h("p", { class: "dm-error", role: "alert" });
   error.hidden = true;
-  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, sending: false, count: -1, name, readError: false };
+  const d: Drawn = { key: `${p.id}|${other}`, panel: null as unknown as HTMLElement, title: null as unknown as HTMLElement, list, box, send: null as unknown as HTMLButtonElement, notice, error, read: 0, reading: false, sending: false, count: -1, name, readError: false };
   const go = () => {
     const text = box.value.trim();
     if (!text || d.sending) return;
@@ -92,6 +94,7 @@ function make(p: Project, other: string, name: string): Drawn {
   const form = h("div", { class: "dm-compose" }, notice, box, h("div", { class: "dm-actions" }, error, d.send));
   d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: MessageCircle, title: name, onClose: closeDm }, list, form);
   d.panel.classList.add("dm-panel");
+  d.title = d.panel.querySelector<HTMLElement>(".side-panel-head h3") ?? h("h3");
   return d;
 }
 
@@ -129,9 +132,13 @@ export function dmPanel(p: Project): HTMLElement | null {
   const upTo = visible && !d.reading ? readUpTo(messages, me, d.read) : null;
   if (upTo !== null) {
     d.reading = true;
-    void markDmRead(upTo).then((ok) => {
+    let ok = false;
+    void markDmRead(upTo).then((saved) => { ok = saved; }).finally(() => {
       d.reading = false;
       if (ok) d.read = Math.max(d.read, upTo);
+      // A mark that wasn't saved is tried again on a later draw: ask for one, not at once, so a
+      // mark that keeps failing doesn't spin.
+      else setTimeout(render, 5000);
     });
   }
   return d.panel;
