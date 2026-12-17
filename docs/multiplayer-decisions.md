@@ -9,6 +9,20 @@ these with the word "multiplayer".
 How the pieces work end to end, and what leaves the Mac, is in AGENTS.md under "What leaves the
 Mac, and how".
 
+## D2. A Mac that only joins runs no tools
+
+A joined project is drawn from the host's frames, and its messages go out as sealed `send` frames
+for the host to act on. A Mac that only joins never runs or looks for kitchen, `bd` or other tools
+(the top of `src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that
+hosts projects of its own goes on hosting them.
+
+## D3. The host's app is the sole authority
+
+For a shared project, only the host's app talks to the swarm, reads the agents' replies and keeps
+the thread. It turns each `send` frame into a ticket for the project's Concierge or one of its
+agents, after checking who sent it, and broadcasts the thread, tasks and agents back
+(`src-tauri/src/room.rs`).
+
 ## D7. End-to-end encryption
 
 Frame bodies are sealed with the room key, and the relay carries ciphertext only
@@ -35,9 +49,11 @@ Now:
   with the host's own sign-in, and logs it under that person's name in `room-owner-actions.jsonl`
   (`src-tauri/src/room.rs`). Nothing an invited person does runs on their own Mac's tools.
 
-## D10. Voice doesn't send on a pause for an invited person
+## D10. Voice sends on a pause for an invited person only once they turn it on
 
-Speak mode doesn't send on a pause for an invited person (`becomeGuest` in `src/guest.ts`).
+Auto-send starts off for an invited person, and they can turn it on (`becomeGuest` in
+`src/guest.ts`). On a Mac that hosts, each project it joined keeps its own Auto-send, off until it
+is turned on there (`src/voicePrefs.ts`).
 
 ## D13. The host admits each person
 
