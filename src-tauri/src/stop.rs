@@ -1038,6 +1038,8 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("dm_send", "send a direct message"),
+    ("dm_resend", "send a direct message again"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
@@ -1135,6 +1137,10 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Direct messages already on this Mac.
+    "dm_conversations",
+    "dm_conversation",
+    "dm_read",
     "hands_list",
     "hands_set_done",
     "hands_seen",

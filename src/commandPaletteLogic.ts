@@ -7,11 +7,13 @@ export type PaletteTarget =
   | { kind: "project"; project: string }
   | { kind: "task"; project: string; task: string }
   | { kind: "agent"; project: string; agent: string }
+  | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
   | { kind: "action"; action: string }
   | { kind: "message"; project: string; key: string };
 export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
 
+const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "agent", "agent-log", "setting", "action"];
 const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 /** All query words must match; exact names precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {
@@ -21,7 +23,7 @@ export function paletteMatches(entries: PaletteEntry[], query: string): PaletteE
     const label = normalized(entry.label);
     const text = normalized(`${entry.label} ${entry.detail} ${entry.keywords ?? ""} ${entry.target.kind}`);
     return { entry, index, matches: words.every((word) => text.includes(word)), rank: !q ? 3 : label === q ? 0 : label.startsWith(q) ? 1 : label.includes(q) ? 2 : 3 };
-  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || ["project", "task", "agent", "setting", "action"].indexOf(a.entry.target.kind) - ["project", "task", "agent", "setting", "action"].indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
+  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || KIND_ORDER.indexOf(a.entry.target.kind) - KIND_ORDER.indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
 }
 
 export const PALETTE_SETTINGS = [

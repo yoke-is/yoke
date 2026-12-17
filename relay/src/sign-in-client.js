@@ -120,8 +120,9 @@ function accountPortal(issuer) {
 
 /** A hosted login may resume only this client's authorization, back to an approved native or web
  *  callback, at one of the places Clerk sends it from: the issuer's
- *  authorize endpoints, or the consent page on the issuer's account portal. */
-export function resumeUrl(value, issuer, client) {
+ *  authorize endpoints, or the consent page on the issuer's account portal. `mac` is the Mac app's
+ *  own client, whose authorizations may return only to the Mac's loopback listener. */
+export function resumeUrl(value, issuer, client, mac) {
   if (!value) return null;
   let url;
   try { url = new URL(value); } catch { throw new Error('invalid_resume'); }
@@ -133,9 +134,11 @@ export function resumeUrl(value, issuer, client) {
   const returnsToWeb = ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'].includes(one('redirect_uri'));
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
-  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
+  const returnsToApp = returnsToMac || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  const forMac = !!mac && mac !== client && one('client_id') === mac;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      !client || one('client_id') !== client || one('response_type') !== 'code' ||
+      !(forMac ? returnsToMac : client && one('client_id') === client) || one('response_type') !== 'code' ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
       (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')) ||
       !(returnsToApp || returnsToWeb))
@@ -168,7 +171,7 @@ function takeContinue(clerk) {
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -205,7 +208,7 @@ export function mountEmailPage(clerk, config, root = document) {
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
   let flow = null, result = null, busy = false, signingUp = true, names = false;
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;
