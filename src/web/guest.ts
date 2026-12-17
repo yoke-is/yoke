@@ -66,7 +66,7 @@ export class GuestRoom {
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false;
+  private frames = Promise.resolve(); private rejoin = false; private recovered = false;
   private canvasParts: Part[] = [];
   private canvasCursors = new Map<string, Seen>();
   private canvasResync = false;
@@ -167,7 +167,8 @@ export class GuestRoom {
         this.canvasResync = true;
         this.env.canvasChanged?.(this);
       }
-      if (finishedJoin && !this.stopped) this.env.joined?.(this);
+      if (finishedJoin) this.recovered = true;
+      this.settle();
       return;
     }
     if (!this.host || f.from !== this.host) return;
@@ -202,6 +203,12 @@ export class GuestRoom {
       applied = true;
     }) || !applied) return;
     this.hearHost(); this.env.changed();
+    if (f.type === 'ack') this.settle();
+  }
+  /** Tells the bridge a join this connection finished needs it no longer: the key came and every
+   * queued message reached the relay. */
+  private settle() {
+    if (this.recovered && !this.stopped && !this.waiting() && !(this.record.outbox ?? []).some(p => !p.ack)) this.env.joined?.(this);
   }
   private hearHost() {
     const now = this.env.now();

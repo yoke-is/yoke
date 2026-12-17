@@ -325,3 +325,29 @@ for (const entry of links) it(`shared native parse vector: ${entry.link}`, () =>
   if (entry.relay) expect(parseLink(link, relay, [relay, 'https://relay-staging.yoke.is']).relay).toBe(entry.relay);
   else expect(() => parseLink(link, relay, [relay])).toThrow();
 });
+it('reports a finished join as settled only once the key has come and every queued message reached the relay', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const wire: any[] = [];
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {} } as unknown as WebSocket;
+  const joined = vi.fn();
+  const env = { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000, joined };
+  const queued = { id: 'q1', text: 'sent while joining', at: 1 };
+  const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', secret: 'invite', outbox: [queued] }, env);
+  await store.write('A', g.record); await g.connect();
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
+  expect(joined).not.toHaveBeenCalled();
+  const ack = { status: 'sent', message: 'm1' };
+  await g.onFrame({ type: 'ack', from: 'h', body: seal(key, 'host', 'ack', room, queued.id, new TextEncoder().encode(JSON.stringify({ id: queued.id, ack }))), seq: 2 });
+  expect(joined).toHaveBeenCalledWith(g);
+  g.stop();
+
+  const waiting = vi.fn();
+  const token = encode(new Uint8Array(32).fill(7));
+  const keyless = new GuestRoom(store, 'A', { room: 'b'.repeat(32), relay, key: '', name: 'A', secret: 'invite', key_token: token, key_ask: encode(new Uint8Array(32).fill(9)) }, { ...env, joined: waiting });
+  await store.write('A', keyless.record); await keyless.connect();
+  await keyless.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  // The host's app sends the key over this socket, so a join still waiting for it keeps the socket.
+  expect(waiting).not.toHaveBeenCalled();
+  keyless.stop();
+});

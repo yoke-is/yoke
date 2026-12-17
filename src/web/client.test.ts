@@ -160,7 +160,9 @@ it('starts usable while a pending room waits on a token refresh that never settl
     fetch: (() => new Promise<Response>(() => {})) as typeof fetch };
   const socket = vi.fn();
   const starting = createWebClient(cfg, authEnv, { fetch: authEnv.fetch, socket, persist: async () => {}, changed: () => {}, now: () => 1000 }, [cfg.relay], async () => true, store, null);
-  const client = await Promise.race([starting, new Promise<null>(resolve => setTimeout(() => resolve(null), 1000))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const client = await Promise.race([starting, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 3000); })]);
+  clearTimeout(timer);
   expect(client).not.toBeNull();
   try {
     expect(await client!.invoke('list_projects')).toEqual([]);

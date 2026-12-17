@@ -28,7 +28,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     canvasChanged: source => { if (room === source && sub() === person) emit('guest-canvas'); },
     stale: () => { if (sub() === person) env.stale(); },
     forgotten: (id, joinId) => { if (sub() === person) forgotten(id, joinId); },
-    // A finished background recovery has nothing left to do until the person opens that project.
+    // A background recovery that settled has nothing left to do until the person opens that project.
     joined: source => {
       if (source === room || recoveries.get(source.record.room) !== source) return;
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
