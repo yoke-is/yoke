@@ -605,15 +605,6 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
 }
 
-/** The agent message `id` went to, or CONCIERGE. */
-function sentTo(events: ChatEvent[], id: string): string {
-  for (const e of events) {
-    if (e.id === id && e.type === "sent") return e.cook ?? CONCIERGE;
-    if (e.id === id && e.type === "agent_chat") return e.to.name;
-  }
-  return CONCIERGE;
-}
-
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
  * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
@@ -647,7 +638,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
-    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
+    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const asked = "text" in e && needsAnswer(e.text);
     if (open && asked && !moot() && !(asker !== undefined && spokeSince.has(asker))) asks.push(e);
@@ -671,7 +662,7 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
   if (e.type === "posted") return `agent|${CONCIERGE}`;
   if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
   if (e.type === "agent_chat") {
-    const yokes = !e.file && (e.reply_to !== undefined || e.from.name === YOKE);
+    const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
     return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
   }
   return undefined;
@@ -680,7 +671,7 @@ function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): str
 /** The name Yoke's own notes in agent chat go by. */
 const YOKE = "Yoke";
 
-/** Stands for the project's Concierge in askersWaiting and sentTo. */
+/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
 export const CONCIERGE = "";
 
 /**
