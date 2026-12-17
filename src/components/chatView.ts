@@ -186,11 +186,15 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  const names = new Map<string, string>(roster.flatMap((a) => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]));
+  // Each name it goes by, its runtime name and the name shown for it, with the agent it is.
+  const names = roster.flatMap((a): [string, string][] => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]);
   const typed = written.slice(1);
-  const loose = [...names].filter(([n]) => n.toLowerCase() === typed.toLowerCase());
-  const name = names.has(typed) ? typed : new Set(loose.map(([, agent]) => agent)).size === 1 ? loose[0][0] : null;
-  if (!name) return null;
+  let name: string | undefined = names.find(([n]) => n === typed)?.[0];
+  if (!name) {
+    const loose = names.filter(([n]) => n.toLowerCase() === typed.toLowerCase());
+    if (new Set(loose.map(([, agent]) => agent)).size !== 1) return null;
+    name = loose[0][0];
+  }
   const said = `@${name}`;
   const [run] = agentRuns(p, [said]);
   return run instanceof HTMLElement && run.dataset.said === said ? run : null;

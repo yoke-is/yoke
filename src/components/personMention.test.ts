@@ -153,6 +153,29 @@ describe("@-mentioning the project's people", () => {
     expect(openLive).toHaveBeenLastCalledWith(p, "marble");
   });
 
+  it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Pebble" };
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s5", at: 1, text: "ask @Pebble", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
+      expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @Pebble/);
+      pills[0].click();
+      expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    } finally {
+      delete agents.aliases.p;
+    }
+  });
+
   it("doesn't guess between two agents whose names differ only in case", async () => {
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
     const { chat } = await import("../chat");
