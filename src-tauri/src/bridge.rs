@@ -233,13 +233,13 @@ pub(crate) fn with_library(
     }
 }
 
-/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
-/// that doesn't exist. The message certainly wasn't delivered.
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
+/// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
