@@ -1531,6 +1531,8 @@ mockIPC(async (cmd, args) => {
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
         if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        // An Owner's too, while the host approves each request to its agents (every room does).
+        if (guestIn(a.id)) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
