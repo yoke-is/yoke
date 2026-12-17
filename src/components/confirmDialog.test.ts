@@ -68,3 +68,27 @@ it("a second press while it is open asks only once", () => {
   row.querySelector<HTMLButtonElement>("button")!.click();
   expect(document.querySelectorAll("dialog.confirm-dialog")).toHaveLength(1);
 });
+
+it("the close button and a press outside the card answer no; a drag out of the card doesn't", () => {
+  show();
+  dialog()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+  expect(dialog()).toBeNull();
+
+  show();
+  dialog()!.querySelector("p")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog()!.click();
+  expect(dialog()?.open).toBe(true);
+
+  dialog()!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog()!.click();
+  expect(dialog()).toBeNull();
+  expect(act).not.toHaveBeenCalled();
+});
+
+it("describes the consequences to a screen reader, and asks again after its dialog was taken off the page", () => {
+  show();
+  expect(document.getElementById(dialog()!.getAttribute("aria-describedby")!)!.textContent).toBe("Its folder stays and its Library is deleted.");
+  dialog()!.remove();
+  show();
+  expect(dialog()?.open).toBe(true);
+});
