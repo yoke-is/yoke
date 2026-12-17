@@ -116,8 +116,9 @@ type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sendi
 export const NOTE_POLL_MS = 20_000;
 export const NOTE_POLL_TRIES = 30;
 
-/** After the request is sent, read the project again until its note is there, so the answer shows
- *  in the tab without a Refresh. Quiet: a failed read just waits for the next one. */
+/** After the request is sent, read the note until it is there, so the answer shows in the tab
+ *  without a Refresh. Only the note: the rest of the tab's reads (GitHub's among them) aren't
+ *  repeated for it. Quiet: a failed read just waits for the next one. */
 function watchNote(p: Project, state: Loaded) {
   clearInterval(state.watching);
   let tries = 0;
@@ -127,10 +128,12 @@ function watchNote(p: Project, state: Loaded) {
     if (stop.state?.stopped || ++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
     if (reading) return;
     reading = true;
-    void call<DeployDiscovery>("deploy_inspect", { id: p.id }).then((v) => {
-      if (!v.instructions) return;
+    void call<string | null>("deploy_note_read", { id: p.id }).then((note) => {
+      if (!note || !state.value) return;
       clearInterval(state.watching);
-      state.value = v;
+      // A note that couldn't be read, or was too long, when the tab opened is there now.
+      const warnings = state.value.warnings.filter((w) => !w.startsWith("The deployment note "));
+      state.value = { ...state.value, instructions: note, needs_instructions: false, warnings };
       state.sent = false;
       render();
     }, () => {}).finally(() => (reading = false));

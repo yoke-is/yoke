@@ -138,6 +138,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "deploy_note_read",
     "deploy_note_save",
     "deploy_merged_count",
     "site_deploy_state",
@@ -1252,7 +1253,11 @@ async fn rename_project(
 
 #[tauri::command]
 async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_chief(&id, &chief)?)).await
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename_concierge(b, &p, &chief)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1339,6 +1344,17 @@ async fn deploy_note_save(
         let p = b.store().get_project(&id)?;
         deploy::save_note(b, &p, &text, previous.as_deref())
             .map_err(|e| BridgeError::Invalid(e).into())
+    })
+    .await
+}
+
+/// Just the project's deployment note, while the Deploy tab waits for the Concierge to write it:
+/// none of `deploy_inspect`'s GitHub reads.
+#[tauri::command]
+async fn deploy_note_read(b: State<'_, Bridge>, id: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::note(b, &p))
     })
     .await
 }
@@ -4572,8 +4588,8 @@ async fn set_agent_alias(
     alias: String,
 ) -> R<agents::Aliases> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
-        Ok(agents::set_alias(b.store(), &id, &cook, &alias)?)
+        let p = b.store().get_project(&id)?;
+        Ok(agents::rename(b, &p, &cook, &alias)?)
     })
     .await
 }
@@ -6054,6 +6070,7 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            deploy_note_read,
             deploy_note_save,
             deploy_merged_count,
             site_deploy_state,

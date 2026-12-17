@@ -12,7 +12,7 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
@@ -32,6 +32,8 @@ export interface Member {
   photo?: string | null;
   admitted: boolean;
   role?: RoomRole;
+  /** Let in before and asking for the room key again, as the host's app recorded it. */
+  asked_again?: boolean;
 }
 export interface Held {
   member: string;
@@ -605,6 +607,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
+              !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
             ),
@@ -697,10 +700,10 @@ export function waitingCards(p: Project): HTMLElement[] {
   return waitingToJoin(p).map((m) =>
     h(
       "section",
-      { class: "agent-prompt", "aria-label": `${m.name} is waiting to join` },
-      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), `${m.name} is waiting to join`),
+      { class: "agent-prompt", "aria-label": waitingTitle(m) },
+      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them."}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },
@@ -709,6 +712,13 @@ export function waitingCards(p: Project): HTMLElement[] {
       ),
     ),
   );
+}
+
+/** The room's people as the host's app last read them; null while unread or with no room. */
+export function roomMembers(p: Project): Member[] | null {
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.members ?? null;
 }
 
 /** The project's members as small round avatars for its header, names on hover; nothing
