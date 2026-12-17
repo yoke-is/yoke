@@ -535,7 +535,9 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.selected = "r";
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  // Only location: the file's localStorage stand-in stays.
+  const realLocation = window.location;
+  afterEach(() => void vi.stubGlobal("location", realLocation));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
@@ -583,7 +585,8 @@ describe("a guest the host shut out leaves on their own", () => {
     await vi.waitFor(() => expect(reload).toHaveBeenCalled());
     expect(app.call).toHaveBeenCalledWith("guest_leave", {});
     expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
-    // The window that comes back says why the project is gone, once.
+    // The window that comes back is in no project, and says why the one it was in is gone, once.
+    app.state.joined = null;
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     document.querySelector(".toast")!.remove();
@@ -600,20 +603,45 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.joined).not.toBeNull();
   });
 
-  it("a leave that fails says why, keeps no note, and isn't tried at every refresh", async () => {
+  it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
     app.state.role = "host";
     app.state.joined = view({ removed: true });
+    let stopped = true;
     app.call.mockImplementation(async (cmd: string) => {
-      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
       return cmd === "guest_view" ? view({ removed: true }) : null;
     });
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
     expect(toasts()).toEqual(["Everything is stopped. Resume to leave the project."]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
-    changed();
-    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_view"));
-    await flush();
-    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(1);
+    // Resumed: the window back in front looks again, and this time it leaves.
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(toasts()).toEqual(["The host removed you from Hooli."]));
+    expect(app.state.joined).toBeNull();
   });
+
+  it("leaves again when a room it rejoined removes it again", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true });
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    // Invited back to the same room, then removed again.
+    app.state.projects = [hooli, { id: "own", name: "Mine" }];
+    app.state.joined = view({ removed: true });
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true }) : null));
+    changed();
+    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(2);
+  });
+
+  it("at the next start, doesn't tell of a leave that never went through", () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    app.state.joined = view({ removed: true });
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
 });

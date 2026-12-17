@@ -358,7 +358,7 @@ async function refreshGuest() {
     clearTimeout(telling);
     tellBy = 0;
     void leaveShutOut(v);
-    return v;
+    return;
   }
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
@@ -464,8 +464,10 @@ const shutOut = (v: GuestView) => v.removed && !v.left_org;
 /** What a guest is told once their Yoke has left a project the host shut them out of. Kept in
  *  storage until shown, since leaving reloads a guest's window. */
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
-/** The room this window already left on its own, so a failed leave isn't retried at every refresh. */
-let autoLeft: string | null = null;
+/** The room this window is leaving on its own now, so refreshes meanwhile don't start another
+ *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
+ *  change from the room), and a room joined again can be left again. */
+let autoLeaving: string | null = null;
 
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
@@ -476,20 +478,24 @@ export function shutOutNote(v: GuestView, project: string): string {
 /** Leave a project the host shut this guest out of, as Leave does, so the project goes from the
  *  sidebar and this Yoke can take a new invite. */
 async function leaveShutOut(v: GuestView) {
-  if (autoLeft === v.room) return;
-  autoLeft = v.room;
-  // At the window's start the project list may not be in yet: its name goes in the note.
-  if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
-  const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
+  if (autoLeaving === v.room || leavePending) return;
+  autoLeaving = v.room;
   try {
-    localStorage.setItem(SHUT_OUT_NOTE, note);
-  } catch {
-    /* told now instead, unless leaving reloads */
+    // At the window's start the project list may not be in yet: its name goes in the note.
+    if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
+    const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
+    try {
+      localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify({ room: v.room, note }));
+    } catch {
+      /* told now instead, unless leaving reloads */
+    }
+    const left = await leaveRoom(v.room);
+    // A reloading window shows the kept note when it starts again.
+    if (left === "left") tellShutOut(note);
+    else if (left === "failed") forgetShutOutNote();
+  } finally {
+    autoLeaving = null;
   }
-  const left = await leaveRoom(v.room);
-  // A reloading window shows the kept note when it starts again.
-  if (left === "left") tellShutOut(note);
-  else if (left === "failed") forgetShutOutNote();
 }
 
 function forgetShutOutNote() {
@@ -500,16 +506,17 @@ function forgetShutOutNote() {
   }
 }
 
-/** Show the note of a project left on its own, once; after a reload, at the window's start. */
+/** Show the note of a project left on its own, once; after a reload, at the window's start,
+ *  unless that project is still joined (the window closed before the leave went through). */
 export function tellShutOut(note?: string) {
-  let kept: string | null = null;
+  let kept: { room?: string; note?: string } | null = null;
   try {
-    kept = localStorage.getItem(SHUT_OUT_NOTE);
+    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
   } catch {
     /* only the note passed in */
   }
   forgetShutOutNote();
-  const text = note ?? kept;
+  const text = note ?? (kept?.room && kept.room !== state.joined?.room ? kept.note : undefined);
   if (text) toast(text);
 }
 
