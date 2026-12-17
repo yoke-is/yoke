@@ -1633,7 +1633,9 @@ mod tests {
         let launch = crate::account_launch::launcher_of(&s, &acc);
         crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&launch)).unwrap();
         let root = d.path().join("kroot");
-        crate::account_launch::set_kitchen_account(&root, "01dir", &launch).unwrap();
+        crate::account_launch::set_kitchen_account(&root, &acc, &launch).unwrap();
+        let registered: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(registered["accounts"]["01dir"]["config_dir"], acc.dir);
         remove_in(&s, "01dir", &root).unwrap();
         let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
         assert!(kj["accounts"].get("01dir").is_none());

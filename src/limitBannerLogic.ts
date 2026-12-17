@@ -338,7 +338,7 @@ export function movedLine(last: LastMove | null, nowSec: number, names: AgentNam
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const why = last.at_percent ? `reached ${last.at_percent}% of its limit` : "hit its limit";
   const where = names.project(last.project);
-  const who = names.given(last) ?? `an agent${where ? ` in ${where}` : ""}`;
+  const who = names.given(last) ?? (last.cook === "sous" ? "the lead agent" : `an agent${where ? ` in ${where}` : ""}`);
   const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
   return last.renamed ? `${moved} A new agent continues its work there.` : moved;
 }
