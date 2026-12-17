@@ -171,6 +171,33 @@ it("copies only the selected link, text block or headers for the chosen action",
   expect(actions.revokeLink).not.toHaveBeenCalled();
 });
 
+it("previews exactly what each copy option copies, collapsed until opened", async () => {
+  const dialog = open({ ...item, link: { url, visibility: "anyone" } }, service());
+  const previews = [...dialog.querySelectorAll<HTMLDetailsElement>("details")];
+  expect(previews.map(d => d.querySelector("summary")?.textContent?.trim())).toEqual(["Share text block", "Copy all headers"]);
+  expect(previews.map(d => d.open)).toEqual([false, false]);
+  expect(previews.map(d => d.querySelector("pre")?.textContent)).toEqual([item.textBlock, item.headers]);
+});
+
+it("says there is nothing to copy when the item has no headers", () => {
+  const dialog = open({ ...item, headers: "" }, service());
+  const headers = [...dialog.querySelectorAll("details")][1];
+  expect(headers.querySelector("pre")).toBeNull();
+  expect(headers.textContent).toContain("No headers in this item.");
+  expect(button(dialog, "Copy headers").disabled).toBe(true);
+});
+
+it("offers only the link when the item has no text block or headers", () => {
+  const dialog = open({ title: "An epic" }, service());
+  expect(dialog.querySelector("details")).toBeNull();
+  expect(dialog.textContent).not.toContain("Share text block");
+  expect(dialog.textContent).not.toContain("Copy all headers");
+  const labels = [...dialog.querySelectorAll("button")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
+  expect(labels).toContain("Create link");
+  expect(labels).not.toContain("Copy text block");
+  expect(labels).not.toContain("Copy headers");
+});
+
 it("sends the current link and revokes it only after confirmation", async () => {
   const actions = service();
   const link: Link = { url, visibility: "members" };
