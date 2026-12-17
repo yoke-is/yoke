@@ -249,12 +249,13 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
 
 /// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
 /// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
-/// Mac's account (no user id), or the user id signed in here. `me` is asked only for the last,
-/// and a sign-in it can't name counts as someone else, so the entry claims nothing.
-fn hosts_own(owner: Option<&owners::Who>, me: &dyn Fn() -> auth::LocalUser) -> bool {
+/// Mac's account (no user id: Yoke records an owner only as `owners::current`, the person on
+/// this Mac), or the user id signed in here, `me`. A sign-in Yoke can't name counts as someone
+/// else, so the entry claims nothing.
+fn hosts_own(owner: Option<&owners::Who>, me: Option<&auth::LocalUser>) -> bool {
     match owner.and_then(|o| o.user_id.as_deref()) {
         None => true,
-        Some(id) => me() == auth::LocalUser::Known(id.to_string()),
+        Some(id) => me.is_some_and(|me| *me == auth::LocalUser::Known(id.to_string())),
     }
 }
 
@@ -276,6 +277,23 @@ fn record_as(
     let file = path(app_dir, project)?;
     let accountable = host_name(app_dir);
     let owners = load_owners(app_dir);
+    let agent_owners: Vec<_> = facts
+        .iter()
+        .map(|f| {
+            f.agent
+                .as_deref()
+                .and_then(|a| owner_of(owners.as_ref(), project, a))
+        })
+        .collect();
+    // Who is signed in, asked once and only when an entry turns on it, before the lock.
+    let me = facts
+        .iter()
+        .zip(&agent_owners)
+        .any(|(f, o)| {
+            f.approval == Some(Approval::NotRequired)
+                && o.as_ref().is_some_and(|o| o.user_id.is_some())
+        })
+        .then(me);
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(file.parent().expect("audit/ has a parent"))?;
     let mut f = OpenOptions::new()
@@ -290,15 +308,11 @@ fn record_as(
         hash_line(&last)
     };
     let mut buf = String::new();
-    for fact in facts {
-        let agent_owner = fact
-            .agent
-            .as_deref()
-            .and_then(|a| owner_of(owners.as_ref(), project, a));
+    for (fact, agent_owner) in facts.iter().zip(agent_owners) {
         // The host asking an agent someone else owns needs that person's approval, which is
         // the approval gate's entry to make, not this one's.
         let approval = match &fact.approval {
-            Some(Approval::NotRequired) if !hosts_own(agent_owner.as_ref(), me) => None,
+            Some(Approval::NotRequired) if !hosts_own(agent_owner.as_ref(), me.as_ref()) => None,
             a => a.clone(),
         };
         let e = Entry {
