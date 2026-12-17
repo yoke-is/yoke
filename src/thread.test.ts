@@ -179,6 +179,13 @@ describe("mention autocomplete", () => {
       { text: " is @nobody free?", mention: false },
     ]);
   });
+  it("reads handles in any script, accents and vowel signs included", () => {
+    const people = [{ handle: "李雷", project: "Y", label: "李雷" }, { handle: "Łukasz", project: "Y", label: "Łukasz Nowak" }, { handle: "प्रिया", project: "Y", label: "प्रिया" }];
+    expect(mentionAt("hi @Łu", 6)).toEqual({ start: 3, query: "Łu" });
+    expect(mentionAt("@प्रि", 5)).toEqual({ start: 0, query: "प्रि" });
+    expect(splitMentions("@李雷 and @łukasz, ask @प्रिया.", people).filter((r) => r.mention).map((r) => r.text)).toEqual(["@李雷", "@łukasz", "@प्रिया"]);
+    expect(splitMentions("mail ł@ukasz.pl", people).some((r) => r.mention)).toBe(false);
+  });
 });
 
 describe("turns", () => {

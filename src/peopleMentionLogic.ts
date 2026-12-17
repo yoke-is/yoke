@@ -20,9 +20,17 @@ export interface PersonMention extends Mentionable {
 
 export const isPersonMention = (m: Mentionable): m is PersonMention => "person" in m;
 
-/** A handle's characters are those a mention can hold (see `MENTION` in thread.ts): accents go. */
+/** A handle's characters are those a mention can hold (see `HANDLE` in thread.ts), in any script.
+ *  Accents go from Latin letters ("Émile" is @Emile); other scripts keep their marks, which can be
+ *  vowels ("प्रिया"). */
 function fullHandle(name: string): string {
-  return name.trim().normalize("NFD").replace(/\p{M}+/gu, "").replace(/[^A-Za-z0-9_]+/g, "-").replace(/^-+|-+$/g, "");
+  return name
+    .trim()
+    .normalize("NFD")
+    .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{M}\p{N}_]+/gu, "-")
+    .replace(/^[-\p{M}]+|-+$/gu, "");
 }
 
 /** Each person's handles, the first one the one to offer: first name, then whole name. `taken`
