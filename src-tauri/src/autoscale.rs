@@ -393,7 +393,11 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                             || (make_build_room && load.can_retire(1))
                     })
                 } else {
-                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle < HIRE_IDLE_CPU)
+                    // A Mac too busy to add an agent (idle at or under HIRE_IDLE_CPU) keeps the
+                    // one it has: retiring it there only re-adds it at the next quiet reading.
+                    // No room at all (no idle CPU, or memory pressure, which room_idle reads as
+                    // zero) still retires it.
+                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle <= 0.0)
                 };
                 if excess
                     && idle_for(a, reviewer)
@@ -2598,6 +2602,62 @@ mod tests {
         h.idle = 15.0;
         assert!(pick(&mut State::default(), &[h], 100).is_none());
     }
+    #[test]
+    fn a_mac_hovering_at_the_room_line_adds_one_agent_and_keeps_it() {
+        // One ready task, readings each minute: 12% idle, and 16% once every 20 minutes.
+        // The agent added at 16% can't claim at 12%; it must not be retired and re-added.
+        let mut s = State::default();
+        let mut h = host();
+        h.pools[0].ready = 1;
+        let (mut adds, mut retires) = (0, 0);
+        // Applies what staffing picked, as the live loop does; says whether it added or retired.
+        let step = |s: &mut State, h: &mut Host, now: i64| -> Option<bool> {
+            let c = pick(s, &[h.clone_for_test()], now)?;
+            s.changed.insert(c.host.clone(), c.at);
+            let p = &mut h.pools[0];
+            if c.hire {
+                p.agents.push(agent(&c.name, &c.backend));
+                let owner = now as u64 + 1;
+                p.owned.insert(c.name.clone(), owner);
+                s.managed.push(Managed {
+                    change: c,
+                    owner_since: owner,
+                });
+                h.count += 1;
+                Some(true)
+            } else if !c.work {
+                p.agents.retain(|a| a.name != c.name);
+                p.owned.remove(&c.name);
+                s.managed.retain(|m| m.change.name != c.name);
+                h.count -= 1;
+                Some(false)
+            } else {
+                None
+            }
+        };
+        for minute in 0..240 {
+            h.idle = if minute % 20 == 0 { 16.0 } else { 12.0 };
+            match step(&mut s, &mut h, minute * 60) {
+                Some(true) => adds += 1,
+                Some(false) => retires += 1,
+                None => {}
+            }
+        }
+        assert_eq!((adds, retires), (1, 0));
+        // With no idle CPU at all, the idle agent goes.
+        for minute in 240..260 {
+            h.idle = 0.0;
+            match step(&mut s, &mut h, minute * 60) {
+                Some(true) => adds += 1,
+                Some(false) => retires += 1,
+                None => {}
+            }
+        }
+        assert_eq!((adds, retires), (1, 1));
+        // Memory pressure reads as no idle CPU, so it retires too.
+        assert_eq!(room_idle(crate::preamble::ROOM_MIN_MEMORY - 1.0, 60.0), 0.0);
+    }
+
     #[test]
     fn staffing_grows_by_the_room_rule_agents_claim_by() {
         // CPU at 85.0% busy is no room; just under it is room.
