@@ -312,12 +312,15 @@ describe("moving the lead back", () => {
     call.mockReset();
     call.mockImplementation(async (cmd: string) => (cmd === "agent_move_back" ? { state: "lead_pending" } : cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? log() : null));
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(NOW * 1000);
-    const bar = limitBar(NOW * 1000)!;
-    expect(bar.textContent).toContain("Yoke moved the lead agent");
-    [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
-    await flush();
-    vi.useRealTimers();
+    try {
+      vi.setSystemTime(NOW * 1000);
+      const bar = limitBar(NOW * 1000)!;
+      expect(bar.textContent).toContain("Yoke moved the lead agent");
+      [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
+      await flush();
+    } finally {
+      vi.useRealTimers();
+    }
   }
 
   it("says the move is under way until the core's window for it ends", async () => {
@@ -329,6 +332,15 @@ describe("moving the lead back", () => {
     // After two of the core's checks it reports a lead that hasn't resumed as a problem instead.
     expect(limitBar((NOW + 121) * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
     expect(limitBar(NOW * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+  });
+
+  it("ends on a newer move of the lead, but not on another agent's move or problem", async () => {
+    const other = { at: NOW + 5, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+    await pressMoveBack(() => ({ last: other, held: [], failures: [{ at: NOW + 5, detail: "Check the handover.", project: "p1", cook: "eng" }] }));
+    await refreshLimits();
+    expect(limitBar((NOW + 10) * 1000)!.querySelector(".limit-asked")!.textContent).toBe(said);
+    setLastMove({ ...lead, at: NOW + 20 });
+    expect(limitBar((NOW + 30) * 1000)!.querySelector(".limit-asked")).toBeNull();
   });
 
   it("gives way at once to the core's problem with the lead", async () => {
