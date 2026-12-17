@@ -5,15 +5,22 @@ It sends one fixed public-practice query to Exa's [Search API](https://exa.ai/do
 with bounded result text. Private defaults and per-agent instructions stay local.
 It never calls a model API or applies a recommendation.
 
-`python3 scripts/instructions-scan.py status` lists vault metadata through
-`~/.local/bin/yoke-op`, looking for `Exa API key (Yoke)` in the `Yoke` vault.
-A missing item returns `missing-key` and
-“The weekly scan needs an Exa API key in your Yoke vault.” A vault error is an error,
-not evidence that the item is missing. No key values are returned. On a Mac
-without `yoke-op`, Settings shows nothing about the scan: it has not been set up there.
+Where the key lives is each Mac's own setup, never this repository:
 
-`research` checks metadata first, then reads the item once and uses its credential,
-password or API key field for Exa. Missing keys cause no search or output files.
+- `EXA_API_KEY` in the environment of the scheduled run is used as is, with no vault read.
+- Otherwise `~/.yoke/instruction-scan.json` names a 1Password-compatible CLI by absolute path,
+  the vault and the item: `{"cli": "/absolute/path/to/cli", "vault": "VAULT", "item": "ITEM TITLE"}`.
+
+`python3 scripts/instructions-scan.py status` reports `key-present` when `EXA_API_KEY` is set.
+Otherwise it lists that vault's metadata through the CLI (`item list --vault VAULT --format json`),
+looking for the item by title. A missing item returns `missing-key` and
+“The weekly scan needs an Exa API key.” A vault error, or an unreadable setup file, is an
+error, not evidence that the item is missing. No key values are returned. On a Mac with
+neither the variable nor the setup file, Settings shows nothing about the scan: it has not
+been set up there.
+
+`research` uses `EXA_API_KEY` when it is set. Otherwise it checks metadata first, then reads
+the item once and uses its credential, password or API key field for Exa. Missing keys cause no search or output files.
 Failed credentials stop the run; there is no WebSearch fallback. Research JSON
 contains only source titles, URLs, publication dates and bounded text.
 
