@@ -76,10 +76,19 @@ export function sessionSetup(p: Project, name: string): HTMLElement {
     h("option", { value: "codex" }, "Codex"),
   );
   const command = h("div", {});
+  const where = h("p", { class: "help" });
+  // Claude Code's default scope is the folder it runs in; `codex mcp add` writes the account's Codex config.
+  const explain = () => {
+    const mac = h("strong", {}, local ? "this Mac" : p.kitchen.host);
+    where.replaceChildren(...(client.value === "codex"
+      ? ["Run this on ", mac, `, under the project’s macOS account. Codex saves it for that account, so every Codex session there can use it as ${name}. Then restart Codex.`]
+      : ["Run this in the session’s working folder on ", mac, ", under the project’s macOS account. Then restart the client."]));
+  };
+  client.addEventListener("change", explain);
+  explain();
   const setup = h("div", { class: "session-setup" },
     h("label", {}, h("span", {}, "Session client"), client),
-    h("p", { class: "help" }, "Run this in the session’s working folder on ", h("strong", {}, local ? "this Mac" : p.kitchen.host),
-      ", under the project’s macOS account. Then restart the client."),
+    where,
     command,
     local ? null : h("p", { class: "help" }, "If Yoke is installed elsewhere on that Mac, replace the app path before running the command."),
   );
