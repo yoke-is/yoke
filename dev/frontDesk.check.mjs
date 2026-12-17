@@ -29,7 +29,11 @@ try {
     return Object.values(desks).includes(value) && desks;
   }, desk.value)).jsonValue();
   assert.equal(Object.keys(kept).length, 1, `only the shown project: ${JSON.stringify(kept)}`);
-  await picker.elementHandle().then((el) => page.waitForFunction((select) => select.isConnected && !select.disabled, el));
+  // Re-read on every poll: a redraw can replace the picker.
+  await page.waitForFunction(() => {
+    const select = document.querySelector('aside.panel select[aria-label="Front desk"]');
+    return !!select && !select.disabled;
+  });
   assert.equal(await picker.inputValue(), desk.value);
   await panel.screenshot({ path: `${out}/front-desk-chosen.png` });
   console.log(JSON.stringify({ options: options.map((o) => o.text), chosen: desk.text, kept }));
