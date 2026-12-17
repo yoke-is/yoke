@@ -251,6 +251,18 @@ it("says Speak is paused once, not again on a rebuild, and never as a person pic
   playback.setSpeakMode(false, rebuilt);
 });
 
+it("says nothing is paused when Stop also turns Speak off", async () => {
+  const mod = await load(), playback = await import("../speech/playback"), stop = await import("../stopSignal");
+  const live = () => document.querySelector('.visually-hidden[role="status"]')?.textContent ?? "";
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  // The composer, built after Speak's own listener, sets Send on Stop.
+  stop.onStop(() => playback.setSpeakMode(false));
+  stop.stopped(); await flush();
+  expect(live()).not.toContain("Speak paused");
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+});
+
 it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");

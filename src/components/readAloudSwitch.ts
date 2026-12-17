@@ -60,7 +60,9 @@ function hold() {
   blockedByStop = true;
   heldDismissed = false;
   clearQueued();
-  showHeld(true);
+  // After the other Stop handlers: the composer turns Speak off on Stop, and then there's
+  // nothing paused to tell about.
+  queueMicrotask(() => { if (speakMode && blockedByStop) showHeld(true); });
 }
 
 /** Draws the notice; `spoken` the first time, when the hold begins. */
