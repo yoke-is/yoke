@@ -997,6 +997,7 @@ impl MemberView {
         }
         let hash = s.hash();
         let ok = !self.declined.contains(&hash)
+            && !self.revoked.contains(target)
             && s.body.room == self.room
             && s.body.member == self.member
             && s.body.chain == self.chain

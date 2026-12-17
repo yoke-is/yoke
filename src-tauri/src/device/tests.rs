@@ -694,3 +694,30 @@ fn a_device_whose_exchange_key_doesnt_decode_is_refused_at_admit_and_at_addition
     );
     assert_eq!(w.take(s), Err(Refusal::BadKey));
 }
+
+#[test]
+fn a_revocation_countersigned_ends_the_refusals_it_settles_whatever_the_order() {
+    let mut w = world();
+    let (b, add_b) = w.added_a();
+    let (c, add_c) = w.added_a();
+    let mut v = w.view();
+    v.apply(&add_b).unwrap();
+    v.apply(&add_c).unwrap();
+    let of_b = w.revoke_stmt(&w.a, &b, &[], &[]);
+    let of_c = w.revoke_stmt(&w.a, &c, &[], &[]);
+    assert!(v.note_revocation(&of_b) && v.note_revocation(&of_c));
+    needs_confirmation(w.take(of_b.clone()));
+    let cs =
+        countersigned(w.h.countersign_revocation(&w.host, &of_b, Some(Confirmation::default())));
+    v.apply(&cs).unwrap();
+    assert!(!v.trusts(&b.id()));
+    assert_eq!(v.refused.len(), 1, "only c's refusal is still waiting");
+    assert!(!v.accepts_from(&c.id()));
+
+    // The device's own copy of the revocation arriving after the host's adds nothing.
+    let mut late = w.view();
+    late.apply(&add_b).unwrap();
+    late.apply(&cs).unwrap();
+    assert!(!late.note_revocation(&of_b));
+    assert!(late.refused.is_empty());
+}
