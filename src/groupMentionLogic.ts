@@ -1,0 +1,36 @@
+// Group mentions: @all reaches everyone in a project, @all-people its people and @all-agents its
+// agents. The people are told by the same banner as a mention of their own name; the agents each
+// get the message, as when it names them one by one. A name an agent or a person already answers
+// to stays theirs, so a group's handle never takes one.
+
+import type { Mentionable } from "./thread";
+
+export type Group = "all" | "people" | "agents";
+
+export interface GroupMention extends Mentionable {
+  group: Group;
+}
+
+const GROUPS: readonly { handle: string; group: Group; label: string }[] = [
+  { handle: "all", group: "all", label: "Everyone here" },
+  { handle: "all-people", group: "people", label: "Every person here" },
+  { handle: "all-agents", group: "agents", label: "Every agent here" },
+];
+
+export const isGroupMention = (m: Mentionable): m is GroupMention => "group" in m;
+
+export const reachesPeople = (g: Group) => g !== "agents";
+export const reachesAgents = (g: Group) => g !== "people";
+
+/** The group handles in `project`, leaving out any that `taken` (handles that already mean an
+ *  agent, a Concierge or a project, in any case) holds. */
+export function groupMentions(project: string, taken: Iterable<string>): GroupMention[] {
+  const used = new Set(Array.from(taken, (t) => t.toLowerCase()));
+  return GROUPS.filter((g) => !used.has(g.handle)).map((g) => ({ ...g, project }));
+}
+
+/** The groups the @ list offers: one reaching people only while there are other people to reach,
+ *  and one reaching agents only to someone whose message can go to every agent. */
+export function offeredGroups(groups: readonly GroupMention[], { people, agents }: { people: boolean; agents: boolean }): GroupMention[] {
+  return groups.filter((g) => (!reachesPeople(g.group) || people) && (!reachesAgents(g.group) || agents));
+}
