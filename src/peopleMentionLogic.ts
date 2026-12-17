@@ -5,7 +5,7 @@
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
-import { authoredMentions, mentionKey, scriptRuns, type Mentionable } from "./thread";
+import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Mentionable } from "./thread";
 
 export interface Person {
   name: string;
@@ -26,7 +26,7 @@ export const isPersonMention = (m: Mentionable): m is PersonMention => "person" 
  *  change of script inside a word becomes "-", where a mention would end. */
 function fullHandle(name: string): string {
   const cjk = String.raw`[\p{scx=Han}\p{scx=Hangul}]`;
-  return name
+  return withoutShared(name)
     .trim()
     .replace(new RegExp(String.raw`(?<=${cjk})\s+(?=${cjk})`, "gu"), "")
     .normalize("NFD")

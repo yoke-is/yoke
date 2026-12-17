@@ -269,6 +269,10 @@ const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})([.,:;!?]*(?=\s|$)
 const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Armenian", "Georgian", "Hebrew", "Arabic", "Thaana", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Thai", "Lao", "Tibetan", "Myanmar", "Khmer", "Ethiopic", "Hangul", "Hiragana", "Katakana", "Han"]
   .map((name) => new RegExp(String.raw`\p{scx=${name}}`, "u"));
 const inScript = (script: RegExp | null, c: string) => (script ? script.test(c) : !SCRIPTS.some((r) => r.test(c)));
+/** Letters that belong to no one script, such as the Hawaiian ʻokina: a handle leaves them out
+ *  ("ʻOlina" is @Olina), and a mention reads past them. */
+const SHARED_LETTER = /(?=[\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
+const shared = (c: string) => SHARED_LETTER.test(c) && !SCRIPTS.some((r) => r.test(c));
 
 /** `word` up to where its letters change script, without a trailing "." or "-". Chinese and
  *  Japanese put no space after a name and Korean adds particles to it, so "@AP帮我看看" is AP,
@@ -288,7 +292,7 @@ function handleIn(word: string): string[] {
   let at = 0;
   let end = 0;
   for (const c of word) {
-    if (/\p{L}/u.test(c)) {
+    if (/\p{L}/u.test(c) && !shared(c)) {
       if (script === undefined) {
         script = SCRIPTS.find((r) => r.test(c)) ?? null;
         if (before !== undefined && before !== script) cuts.push(beforeEnd);
@@ -315,12 +319,18 @@ export function scriptRuns(word: string): string {
   return runs.join("-");
 }
 
-const FOLDED: Record<string, string> = { ł: "l", ø: "o", đ: "d" };
+const FOLDED: Record<string, string> = { ł: "l", ø: "o", đ: "d", ς: "σ" };
 
 /** What two handles are compared by: case and Latin accents aside, so "@Zoë" and "@zoe" are the
- *  same handle, as are "@Łukasz" and "@Lukasz". */
+ *  same handle, as are "@Łukasz" and "@Lukasz". Greek's final sigma is a sigma, so "@ΟΔΥΣ"
+ *  still completes Οδυσσευς. */
 export function mentionKey(handle: string): string {
-  return handle.normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/[łøđ]/g, (c) => FOLDED[c]);
+  return withoutShared(handle).normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/[łøđς]/g, (c) => FOLDED[c]);
+}
+
+/** `text` without letters that belong to no one script. */
+export function withoutShared(text: string): string {
+  return Array.from(text).filter((c) => !shared(c)).join("");
 }
 
 /** Each @handle written in `text`, where it starts (at its "@") and as written. */

@@ -207,6 +207,7 @@ describe("mention autocomplete", () => {
     expect(marked("@Zoë, @Zoe\u0308 and @Lukasz")).toEqual(["@Zoë", "@Zoe\u0308", "@Lukasz"]);
     expect(completions("Zoë", people).map((m) => m.label)).toEqual(["Zoë"]);
     expect(completions("lu", people).map((m) => m.label)).toEqual(["Łukasz"]);
+    expect(completions("ΟΔΥΣ", [{ handle: "Οδυσσευς", project: "Y", label: "Οδυσσευς" }]).map((m) => m.label)).toEqual(["Οδυσσευς"]);
   });
 });
 

@@ -67,6 +67,18 @@ describe("personMentions with names outside the Latin alphabet", () => {
     ]);
   });
 
+  it("leaves out letters no one script owns, as the Hawaiian ʻokina", () => {
+    expect(handles([{ name: "ʻOlina Kahale" }, { name: "Iolani ʻAukai" }])).toEqual([
+      ["Olina", "ʻOlina Kahale"],
+      ["Olina-Kahale", "ʻOlina Kahale"],
+      ["Iolani", "Iolani ʻAukai"],
+      ["Iolani-Aukai", "Iolani ʻAukai"],
+    ]);
+    expect(mentionsAny("ask @ʻOlina now", ["Olina"])).toBe(true);
+    expect(mentionsAny("ask @Olina now", ["Olina"])).toBe(true);
+    expect(mentionsAny("@Iolani-ʻAukai", ["Iolani-Aukai"])).toBe(true);
+  });
+
   it("joins a Chinese or Korean name across its space, and splits a word where its script changes", () => {
     expect(handles([{ name: "李 雷" }, { name: "김 민수" }, { name: "Annaさん" }])).toEqual([
       ["李雷", "李 雷"],
