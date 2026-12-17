@@ -22,7 +22,8 @@ describe("direct message state", () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "the bridge hiccupped" });
     await dm.refreshDms();
     expect(dm.dmLists.get("p")?.conversations[0].unread).toBe(2);
-    app.call.mockRejectedValueOnce({ kind: "invalid", message: "This project isn't shared with anyone." });
+    // Never shared, not let in, or removed: dm_store's errors all come back as "invalid".
+    app.call.mockRejectedValueOnce({ kind: "invalid", message: "You were removed from this project." });
     await dm.refreshDms();
     expect(dm.dmLists.has("p")).toBe(false);
   });
