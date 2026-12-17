@@ -373,6 +373,7 @@ const GUEST_SAFE: &[&str] = &[
     "dm_conversation",
     "dm_read",
     "dm_send",
+    "dm_resend",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
@@ -4828,6 +4829,26 @@ async fn dm_send(
     .await
 }
 
+/// Send this person's message `message` to `to` in project `id` again, for one the other Mac
+/// hasn't said it has. It keeps it once either way.
+#[tauri::command]
+async fn dm_resend(
+    g: GuestState<'_>,
+    r: RoomsState<'_>,
+    id: String,
+    to: String,
+    message: String,
+) -> R<()> {
+    on_dms(g, r, move |g, r| {
+        if g.hosts(&id) {
+            r.dm_again(&id, &to, &message)
+        } else {
+            g.dm_again(&id, &to, &message)
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| Ok(r.view(&id))).await
@@ -6208,6 +6229,7 @@ pub fn run() {
             dm_conversation,
             dm_read,
             dm_send,
+            dm_resend,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
