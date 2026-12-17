@@ -5235,6 +5235,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pick_kept_by_id_follows_its_member_through_a_name_another_has() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        h.room.members.push(Member {
+            id: "m2".into(),
+            name: "Ann".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        let choices = crate::accountable::choices("Pat", &h.room.members);
+        let set = crate::accountable::set;
+        set(
+            d.path(),
+            "P",
+            "demo-1",
+            "Sam",
+            Some("m1"),
+            "Pat",
+            &choices,
+            Default::default(),
+        )
+        .unwrap();
+        let pick =
+            |h: &HostRoom| crate::accountable::list(&h.store_dir, "P").unwrap()["demo-1"].clone();
+        let of = |id: &str, name: &str| Entry::Person {
+            id: id.into(),
+            name: name.into(),
+        };
+        // Under the name another member has, it is still theirs, and not that member's.
+        called(&mut h, "m1", "Ann", COLLABORATOR);
+        assert_eq!(pick(&h), of("m1", "Ann"));
+        called(&mut h, "m2", "Sam", COLLABORATOR);
+        assert_eq!(pick(&h), of("m1", "Ann"));
+        let last = crate::accountable::history(d.path(), "P", "demo-1").unwrap();
+        let last = last.last().unwrap();
+        assert!(last.renamed);
+        assert_eq!(last.after_id.as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn a_pick_kept_by_name_is_kept_by_id_once_its_member_is_renamed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        assert_eq!(
+            crate::accountable::list(d.path(), "P").unwrap()["demo-1"],
+            Entry::from("Sam")
+        );
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        let pick = crate::accountable::list(d.path(), "P").unwrap()["demo-1"].clone();
+        let samantha = Entry::Person {
+            id: "m1".into(),
+            name: "Samantha".into(),
+        };
+        assert_eq!(pick, samantha);
+    }
+
+    #[test]
     fn the_relays_member_frame_offers_admit_and_no_one_else_can_send_one() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();

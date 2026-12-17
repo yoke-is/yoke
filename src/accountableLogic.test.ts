@@ -139,7 +139,7 @@ describe("two people who share a name", () => {
   });
 
   it("a pick by their shared name, from before ids, shows as that name; the host's as the host", () => {
-    expect(chosenOption("sam", choices, "DROdio")).toBe("sam");
+    expect(chosenOption("sam", choices, "DROdio")).toBe("Sam");
     expect(chosenOption("drodio", choices, "DROdio")).toBe("DROdio");
     expect(chosenOption(sam("gone"), choices, "DROdio")).toBeUndefined();
     expect(chosenOption("", choices, "DROdio")).toBeUndefined();

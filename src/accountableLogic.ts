@@ -66,14 +66,16 @@ export function accountableChoices(host: string, members: readonly Member[]): Ar
 }
 
 /** The option a saved pick shows as in the picker: the member it names by id, or whoever has
- *  its name (the host first) when only one does; a name two share shows as that name. None
+ *  its name (the host first) when only one does; a name two share shows as that name, as
+ *  they write it. None
  *  when it is no one who may be Accountable now, so the picker shows the default. */
 export function chosenOption(pick: ArciEntry | undefined, choices: readonly ArciEntry[], host: string, priorNames?: MemberNames): ArciEntry | undefined {
   if (pick === undefined || !arciName(pick).trim()) return undefined;
   const owner = choices.find((c) => typeof c === "string" && nameKey(c) === nameKey(host));
   const one = resolveArci(pick, choices, priorNames, owner);
   if (one !== undefined) return one;
-  return typeof pick === "string" && choices.some((c) => nameKey(arciName(c)) === nameKey(pick)) ? pick : undefined;
+  const shared = typeof pick === "string" ? choices.find((c) => nameKey(arciName(c)) === nameKey(pick)) : undefined;
+  return shared === undefined ? undefined : arciName(shared);
 }
 
 /** Who may be Accountable as the host's Mac sent them to a guest: one option each, or, from a
