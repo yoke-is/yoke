@@ -50,6 +50,17 @@ moves the guest up to Collaborator on its open socket, and passes frames both wa
 fresh room, a reusable Collaborator link lets the guest in without Admit. It targets staging only
 and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
 
+To check a waiting browser member's Leave, sign in three test-mode accounts (host, Viewer,
+Collaborator) the same way, reading the Clerk key once for all three: one `op run` (or `yoke-op
+run`) around the three sign-ins, with `CLERK_SECRET_KEY` given as an `op://` reference by item id.
+Then run `node relay/scripts/leave-smoke.mjs <host file> <viewer file> <collaborator file> [screenshot]`
+and delete the files and browser profiles. It shares a disposable room, admits the Viewer and leaves the
+Collaborator waiting. Then, in headless Chromium on `https://app-staging.yoke.is`, the Collaborator's
+socket opens and the page sends the web client's own Leave request. The script checks the CORS
+preflight and the POST's allowed origin, the host's `member` frame with `left: true`, and a
+member list holding only the admitted, online Viewer. It deletes the room even when a check fails.
+The script's header has the full commands.
+
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
