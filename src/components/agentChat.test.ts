@@ -439,3 +439,27 @@ it("reads an open log's pull requests again after a minute, as they change witho
     await vi.waitFor(() => expect(reads()).toBe(before + 1));
   } finally { clock.mockRestore(); }
 });
+
+it("makes a bare pull request number in an agent's line a pill once it is confirmed, and leaves others as text", async () => {
+  const { chat } = await import("../chat");
+  (await import("./agentChatLogPanel")).dropAgentChatLogs(new Set());
+  const agentChatLogPanel = await logPanel();
+  app.call.mockImplementation((async (cmd: string, args?: { repo: string | null; number: number }) => {
+    if (cmd !== "pull_request") return null;
+    // The project's repository has #955; yoke-site has #957; nothing has #956.
+    const repo = args!.repo === "yoke-site" ? "team/yoke-site" : "team/app";
+    const has = (args!.repo === null && args!.number === 955) || (args!.repo === "yoke-site" && args!.number === 957);
+    return { repo, url: `https://github.com/${repo}/pull/${args!.number}`, state: has ? "open" : null };
+  }) as never);
+  try {
+    const line = { type: "agent_chat" as const, id: "bare", at: 1, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, text: "Second look at #955, then #956 and yoke-site #957" };
+    chat.threads.set("p", [line]);
+    document.body.replaceChildren(agentChatLogPanel(p as never));
+    const preview = () => document.querySelector('[data-msg="bare"] .agent-chat-preview')!;
+    await vi.waitFor(() => expect(preview().querySelectorAll(".pr-pill")).toHaveLength(2));
+    expect([...preview().querySelectorAll<HTMLElement>(".pr-pill")].map(b => b.dataset.href)).toEqual([
+      "https://github.com/team/app/pull/955", "https://github.com/team/yoke-site/pull/957",
+    ]);
+    expect(preview().textContent).toContain("then #956 and yoke-site");
+  } finally { app.call.mockImplementation(async () => null); }
+});
