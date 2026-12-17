@@ -542,6 +542,35 @@ describe("closing the limit banners", () => {
     }
   });
 
+  it("closes the problems line until a problem changes, across a reload", async () => {
+    state.role = "host";
+    state.status.clear();
+    forget();
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    let failures = [{ at: NOW - 60, detail, project: "p1", cook: "eng" }];
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [], failures });
+    const problems = () => [...(limitBar(NOW * 1000)?.querySelectorAll(".limit-problem") ?? [])].map((p) => p.textContent);
+    try {
+      await refreshLimits();
+      expect(problems()).toEqual([`An agent in Yoke: ${detail}`]);
+      limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>('[aria-label="Close these problems"]')!.click();
+      expect(problems()).toEqual([]);
+      // A reload forgets the window's memory; local storage still says the line was closed.
+      resetClosedBanners();
+      await refreshLimits();
+      expect(problems(), "still closed after a reload").toEqual([]);
+      failures = [...failures, { at: NOW - 30, detail: "The new agent is ready but Yoke couldn't confirm that the old one stopped.", project: "p1", cook: "qa" }];
+      await refreshLimits();
+      expect(problems(), "a new problem shows the line again").toHaveLength(2);
+    } finally {
+      forget();
+      call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+      await refreshLimits();
+    }
+  });
+
   it("closes the paused-agents warning down to its Move button, which is offered nowhere else", () => {
     state.role = "host";
     forget();
