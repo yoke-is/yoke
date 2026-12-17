@@ -419,6 +419,17 @@ done"#,
     Ok(())
 }
 
+/// Whose task a settled review is: the checklist's file, the project and the task.
+type SettledKey = (std::path::PathBuf, String, String);
+
+/// A task's settled review: what its list entry and the policy were, and what the review found.
+#[derive(Clone)]
+struct Settled {
+    seen: (String, u64, String),
+    hash: String,
+    urgent: bool,
+}
+
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
 pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
@@ -465,6 +476,11 @@ fn sync_tasks_at(
     }
     checked.insert(path(bridge), now);
     drop(checked);
+    // Each task's last settled review, by what its list entry showed then. A task whose entry
+    // and the review policy are unchanged keeps that outcome without reading it again (over SSH
+    // for a remote project). Comments don't change `updated_at`, so their count is part of it.
+    static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
+    let settled_tasks = SETTLED.get_or_init(Default::default);
     // A failed cleanup leaves held-reply items active; it never blocks task intake.
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
@@ -501,6 +517,30 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
+            let seen = (task.updated_at.as_ref())
+                .zip(task.comment_count)
+                .map(|(updated, comments)| (updated.clone(), comments, policy.clone()));
+            let remembered = (path(bridge), project.id.clone(), task.id.clone());
+            let kept = settled_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&remembered)
+                .filter(|s| seen.as_ref() == Some(&s.seen))
+                .cloned();
+            if let Some(kept) = kept {
+                if kept.urgent {
+                    warnings.push((
+                        kept.hash.clone(),
+                        TaskWarning {
+                            project: project.id.clone(),
+                            title: task.title.clone(),
+                            body: "Needs you soon. It's on the Board.".into(),
+                        },
+                    ));
+                }
+                wanted.insert(kept.hash);
+                continue;
+            }
             let detail = crate::beads::show_checked(bridge, &project, &task.id, || {
                 if stopped() {
                     return Err(BridgeError::NotDelivered(
@@ -538,9 +578,10 @@ fn sync_tasks_at(
                 incomplete = true;
                 unknown.insert(source);
             } else {
-                if reviewed.is_ok_and(|text| {
+                let urgent = reviewed.is_ok_and(|text| {
                     text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
-                }) {
+                });
+                if urgent {
                     // The reviewed text contains task comments. Only the task title goes to attention.
                     warnings.push((
                         hash.clone(),
@@ -550,6 +591,11 @@ fn sync_tasks_at(
                             body: "Needs you soon. It's on the Board.".into(),
                         },
                     ));
+                }
+                if let Some(seen) = seen {
+                    let hash = hash.clone();
+                    let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
+                    settled.insert(remembered, Settled { seen, hash, urgent });
                 }
                 wanted.insert(hash);
             }
@@ -822,6 +868,47 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn an_unchanged_reviewed_task_is_not_read_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let list = |updated: &str, comments: u64| {
+            let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":updated,"comment_count":comments});
+            fs::write(
+                rig.dir.path().join("list.json"),
+                serde_json::json!([task]).to_string(),
+            )
+            .unwrap();
+        };
+        let reads = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call.first().is_some_and(|arg| arg == "show"))
+                .count()
+        };
+        list("2026-12-16T00:00:00Z", 1);
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+        );
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(reads(), 2, "read until its review settled");
+
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(reads(), 2, "an unchanged task isn't read again");
+        assert!(swept.problem.is_none());
+        assert!(swept.items.len() == 1 && swept.items[0].active);
+
+        list("2026-12-16T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert_eq!(reads(), 3, "a new comment is read");
+        list("2026-12-17T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
+        assert_eq!(reads(), 4, "a changed task is read");
     }
 
     #[test]
