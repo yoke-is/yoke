@@ -1,7 +1,92 @@
 {
-  "version": "0.1.23",
-  "source": "ebaf977c156a1526049efa78919083c201b20bee",
+  "version": "0.1.24",
+  "source": "97a84592ce1cce0fefdee2d0e9b3957d97551a5b",
   "images": [
+    {
+      "id": "direct-messages",
+      "file": "direct-messages.png",
+      "alt": "A direct message conversation with one person, beside the project chat",
+      "steps": [
+        {
+          "text": "Only the two of you see this conversation, and no agent does.",
+          "x": 50.8,
+          "y": 38.4
+        },
+        {
+          "text": "Write here. Each message says Delivered once it reaches the other Mac.",
+          "x": 51.4,
+          "y": 63.6
+        }
+      ]
+    },
+    {
+      "id": "reactions",
+      "file": "reactions.png",
+      "alt": "Reactions under a reply, with the reaction picker open",
+      "steps": [
+        {
+          "text": "A chip shows a reaction and who gave it. Press it to add or take back yours.",
+          "x": 9.1,
+          "y": 57.1
+        },
+        {
+          "text": "Choose Add reaction to pick one.",
+          "x": 23.7,
+          "y": 42.7
+        }
+      ]
+    },
+    {
+      "id": "mention-people",
+      "file": "mention-people.png",
+      "alt": "The chat box’s @ list, offering the project’s people and groups",
+      "steps": [
+        {
+          "text": "Type @ to mention a person in the project, not just an agent.",
+          "x": 45.3,
+          "y": 46.3
+        },
+        {
+          "text": "@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.",
+          "x": 45.8,
+          "y": 74.9
+        }
+      ]
+    },
+    {
+      "id": "front-desk",
+      "file": "front-desk.png",
+      "alt": "The Agents panel, with an agent chosen as the Front desk",
+      "steps": [
+        {
+          "text": "Choose the agent that gets your messages first. Project lead keeps today’s route.",
+          "x": 68,
+          "y": 50
+        },
+        {
+          "text": "The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.",
+          "x": 67.9,
+          "y": 64.6
+        }
+      ]
+    },
+    {
+      "id": "jobs",
+      "file": "jobs.png",
+      "alt": "The Jobs dialog, with Marketing turned on, a lead, and a rule",
+      "steps": [
+        {
+          "text": "Turn on a job and choose its lead and the agents who work in it.",
+          "x": 50,
+          "y": 24.2
+        },
+        {
+          "text": "Write the rules they follow. A rule with a check can stop work that breaks it.",
+          "x": 50,
+          "y": 65
+        }
+      ]
+    },
     {
       "id": "invite-people",
       "file": "invite-people.png",
@@ -9,69 +94,35 @@
       "steps": [
         {
           "text": "Choose a role and enter the person’s email address.",
-          "x": 41.3,
-          "y": 62.3
+          "x": 41.4,
+          "y": 62.8
         },
         {
           "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 59.1,
-          "y": 62.2
+          "x": 59,
+          "y": 62.7
         },
         {
           "text": "When the person joins, admitting them sends the project key.",
-          "x": 74.8,
-          "y": 81.7
+          "x": 74.4,
+          "y": 82
         }
       ]
     },
     {
-      "id": "edit-profile",
-      "file": "edit-profile.png",
-      "alt": "Edit profile, with a name, photo, and Save button",
+      "id": "settings-search",
+      "file": "settings-search.png",
+      "alt": "Settings search, with results for “voice”",
       "steps": [
         {
-          "text": "Enter the name you want people in projects to see.",
+          "text": "Type a setting’s name or what it does. ⌘F jumps here while Settings is open.",
           "x": 50,
-          "y": 60.9
+          "y": 15.1
         },
         {
-          "text": "Save your name and photo.",
-          "x": 84.3,
-          "y": 84.6
-        }
-      ]
-    },
-    {
-      "id": "connected-session",
-      "file": "connected-session.png",
-      "alt": "A connected session with its client and setup command",
-      "steps": [
-        {
-          "text": "Choose the client you use for the session.",
-          "x": 35.9,
-          "y": 21.2
-        },
-        {
-          "text": "Copy the setup command and run it in the session’s working folder.",
-          "x": 92.3,
-          "y": 52.3
-        }
-      ]
-    },
-    {
-      "id": "named-products",
-      "file": "named-products.png",
-      "alt": "The Add a product form on Deploy",
-      "steps": [
-        {
-          "text": "Give the product a name.",
-          "x": 26.8,
-          "y": 39.9
-        },
-        {
-          "text": "Choose the folder containing its built site.",
-          "x": 17.8,
-          "y": 49.6
+          "text": "Choose a result to jump to that setting.",
+          "x": 50,
+          "y": 36.5
         }
       ]
     }
