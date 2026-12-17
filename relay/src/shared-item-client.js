@@ -74,7 +74,7 @@ async function readItem(key, token) {
       typeof item.text !== 'string') throw new Error();
 
   title.textContent = item.title || 'Shared ' + item.kind;
-  content.textContent = item.text;
+  showText(item.text, item.mentions);
   content.hidden = false;
   status.textContent = '';
   actions.replaceChildren();
@@ -94,6 +94,65 @@ async function readItem(key, token) {
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
   else if (!standingNote()) status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+}
+
+/** The item's words, with each @-mention the snapshot names drawn as the app draws it: an agent
+ *  with the mark of what runs it, a person with their photo (or initials). */
+function showText(text, mentions) {
+  content.replaceChildren();
+  const known = new Map();
+  for (const m of Array.isArray(mentions) ? mentions.slice(0, 200) : []) {
+    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{N}_-]{1,64}$/u.test(m.name)) continue;
+    known.set(m.name.toLowerCase(), m);
+  }
+  if (!known.size) {
+    content.textContent = text;
+    return;
+  }
+  const names = [...known.keys()].sort((a, b) => b.length - a.length);
+  // Names hold only letters, digits, _ and -, which mean themselves in a pattern.
+  // As the app reads a mention: not inside a word, a path or an address, and not going on into more.
+  const mention = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@(${names.join('|')})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, 'giu');
+  let start = 0;
+  for (const match of text.matchAll(mention)) {
+    content.append(text.slice(start, match.index), pill(match[0], known.get(match[1].toLowerCase())));
+    start = match.index + match[0].length;
+  }
+  content.append(text.slice(start));
+}
+
+function pill(written, m) {
+  const span = document.createElement('span');
+  if (typeof m.agent === 'string') {
+    span.className = 'mention agent-pill';
+    const mark = m.agent && document.querySelector('#kinds')?.content.querySelector(`[data-kind="${m.agent}"]`);
+    span.title = mark ? 'Agent on ' + mark.dataset.label : 'Agent';
+    if (mark) span.append(mark.cloneNode(true));
+  } else {
+    span.className = 'mention person-mention';
+    span.title = m.name;
+    const face = document.createElement('span');
+    face.className = 'member-avatar';
+    face.setAttribute('aria-hidden', 'true');
+    if (typeof m.photo === 'string' && m.photo.startsWith('https://img.clerk.com/')) {
+      const img = document.createElement('img');
+      img.src = m.photo;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      // A photo that doesn't load leaves their initials.
+      img.addEventListener('error', () => { face.textContent = initials(m.name); });
+      face.append(img);
+    } else {
+      face.textContent = initials(m.name);
+    }
+    span.append(face);
+  }
+  span.append(written);
+  return span;
+}
+
+function initials(name) {
+  return name.split(/[-_]+/).filter(Boolean).slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
 }
 
 const joinPath = () => main.dataset.item + '/join';

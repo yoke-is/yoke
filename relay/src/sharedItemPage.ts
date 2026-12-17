@@ -1,3 +1,8 @@
+import antigravity from "../../src/assets/kinds/antigravity.svg";
+import claude from "../../src/assets/kinds/claudecode.svg";
+import codex from "../../src/assets/kinds/codex.svg";
+import gemini from "../../src/assets/kinds/gemini.svg";
+import grok from "../../src/assets/kinds/grok.svg";
 import client from "./shared-item-client.js";
 import { signInPage, type SignInEnv } from "./sign-in";
 
@@ -19,6 +24,13 @@ p{margin:.75rem 0}
 p:empty{display:none}
 a{display:inline-block;margin:.4rem 0;padding:.48rem .85rem;border:1px solid currentColor;border-radius:6px;color:#6b4700;text-underline-offset:.16em}
 a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.mention{font-weight:600;border-radius:4px;background:rgb(21 20 15/.07);box-shadow:0 0 0 2px rgb(21 20 15/.07)}
+.agent-pill{display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:6px;font:500 12px/1.6 ui-monospace,"SF Mono",monospace;background:#f1f0ec;box-shadow:inset 0 0 0 1px #e5e3dd;vertical-align:baseline}
+.agent-pill .kind{display:inline-flex;width:12px;height:12px;color:#807e77}
+.agent-pill .kind svg{width:100%;height:100%}
+.person-mention{display:inline-flex;align-items:center;gap:4px;vertical-align:bottom}
+.member-avatar{flex:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;overflow:hidden;background:#21201c;color:#fff;font-size:8px;font-weight:600}
+.member-avatar img{width:100%;height:100%;object-fit:cover}
 .reply{display:grid;gap:.5rem;margin-top:1.25rem}
 .reply-status{margin:0;font-size:.9rem}
 .sent{display:grid;gap:.5rem;margin:1.25rem 0 0;padding:0;list-style:none}
@@ -36,8 +48,20 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
 .choices .primary:hover{background:#f0a400}
 .choices .quiet{padding:.48rem .25rem;border:0;font-weight:400;color:inherit;background:none;text-decoration:underline}
-@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
+@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}}
 `;
+
+/** Each agent kind's mark, as the app draws it in a mention (`src/components/kindIcon.ts`), with
+ *  the name of what runs it. Bundled files from this repo; the page clones them into its pills. */
+const KINDS: [string, string, string][] = [
+  ["claude", "Claude Code", claude],
+  ["codex", "Codex", codex],
+  ["gemini", "Gemini", gemini],
+  ["antigravity", "Antigravity", antigravity],
+  ["grok", "Grok", grok],
+];
+const kindMarks = KINDS.map(([key, label, svg]) =>
+  `<span class="kind" data-kind="${key}" data-label="${label}">${svg.replace(/<title>[^<]*<\/title>/, "").replace(/ style="[^"]*"/, "")}</span>`).join("");
 
 function nonce(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
@@ -68,10 +92,10 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
   const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><h1>Shared item</h1><nav aria-label="Open in Yoke"></nav></header>
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
-<dialog aria-labelledby="join-title"></dialog>`;
+<dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
   return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
     headers: {
-      ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
+      ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",
     },
   });

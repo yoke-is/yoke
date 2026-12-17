@@ -7,11 +7,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
 // Sign-in is another page, with HTML the Worker bundles; this page only links to it.
 vi.mock("../relay/src/sign-in", () => ({ signInPage: () => new Response("") }));
+// The page bundles each agent kind's mark; the Worker reads them as text, Vite here as addresses.
+vi.mock("./assets/kinds/claudecode.svg", () => ({ default: '<svg style="flex:none" data-mark="claude"><title>Claude Code</title><path d="M0 0h1"/></svg>' }));
+vi.mock("./assets/kinds/codex.svg", () => ({ default: '<svg data-mark="codex"></svg>' }));
+vi.mock("./assets/kinds/gemini.svg", () => ({ default: '<svg data-mark="gemini"></svg>' }));
+vi.mock("./assets/kinds/antigravity.svg", () => ({ default: '<svg data-mark="antigravity"></svg>' }));
+vi.mock("./assets/kinds/grok.svg", () => ({ default: '<svg data-mark="grok"></svg>' }));
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 const SHARE = "fedcba9876543210fedcba9876543210";
 const WEB = "https://app.yoke.test";
 const item = { kind: "task", id: "fixture-2.5", title: "Public fixture task", text: "One selected item." };
+/** What the link seals: the item, or one a test sets with more in it. */
+let snapshot: typeof item & { mentions?: unknown[] } = item;
 const target = new URLSearchParams({ room: ROOM, kind: item.kind, id: item.id });
 
 let answers: ((token: string | null) => Response)[] = [];
@@ -24,7 +32,7 @@ let linkKey: CryptoKey;
 
 async function sealed(key: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(item))));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(snapshot))));
   return btoa(String.fromCharCode(...iv, ...cipher)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
@@ -67,6 +75,7 @@ function signIn(through: HTMLAnchorElement) {
 
 beforeEach(() => {
   vi.resetModules();
+  snapshot = item;
   answers = [];
   fetched.length = 0;
   calls.length = 0;
@@ -448,4 +457,58 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
   expect(replyBox().value).toBe("Only for links");
   expect(sent()).toEqual([]);
   expect(link("Open in app")).toBeDefined();
+});
+
+it("draws the item's @-mentions as the app does: an agent with the mark of what runs it, a person with their photo", async () => {
+  snapshot = {
+    ...item,
+    kind: "message",
+    id: "turn-1",
+    text: "@Dragon, pair with @mary on this. @Kite too; @Sam has no photo. mark@Mary.example and @Maryland stay words.",
+    mentions: [
+      { name: "Dragon", agent: "claude" },
+      { name: "Kite", agent: "" },
+      { name: "Mary", photo: "https://img.clerk.com/mary?width=192&height=192&fit=crop" },
+      { name: "Sam-Lee" },
+      { name: "Eve", photo: "https://evil.example/eve" },
+    ],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  const article = document.querySelector("article")!;
+  expect(article.textContent).toBe(snapshot.text);
+  const pills = [...article.querySelectorAll<HTMLElement>(".mention")];
+  expect(pills.map((p) => [p.className, p.textContent])).toEqual([
+    ["mention agent-pill", "@Dragon"],
+    ["mention person-mention", "@mary"],
+    ["mention agent-pill", "@Kite"],
+  ]);
+  const [dragon, mary, kite] = pills;
+  // The mark the app draws, without its own title or style; the pill says what runs the agent.
+  expect(dragon.querySelector(".kind svg")!.getAttribute("data-mark")).toBe("claude");
+  expect(dragon.querySelector("svg title")).toBeNull();
+  expect(dragon.querySelector("svg")!.hasAttribute("style")).toBe(false);
+  expect(dragon.title).toBe("Agent on Claude Code");
+  expect(kite.querySelector(".kind")).toBeNull();
+  expect(mary.querySelector<HTMLImageElement>(".member-avatar img")!.src).toBe("https://img.clerk.com/mary?width=192&height=192&fit=crop");
+  expect(mary.title).toBe("Mary");
+});
+
+it("shows a person without a photo, or with one from anywhere but Clerk's image host, by their initials", async () => {
+  snapshot = {
+    ...item,
+    text: "Ask @Sam-Lee or @Eve.",
+    mentions: [{ name: "Sam-Lee" }, { name: "Eve", photo: "https://evil.example/eve" }],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelectorAll(".person-mention")).toHaveLength(2));
+  expect([...document.querySelectorAll(".member-avatar")].map((a) => a.textContent)).toEqual(["SL", "E"]);
+  expect(document.querySelector("article img")).toBeNull();
+});
+
+it("loads pictures only from Clerk's image host", async () => {
+  const { sharedItemPage } = await vi.importActual<{ sharedItemPage: (room: string, id: string, webApp: string) => Response }>("../relay/src/sharedItemPage");
+  const policy = sharedItemPage(ROOM, SHARE, WEB).headers.get("content-security-policy")!;
+  expect(policy).toContain("img-src https://img.clerk.com;");
+  expect(policy).toContain("default-src 'none'");
 });

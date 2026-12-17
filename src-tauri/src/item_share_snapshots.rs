@@ -41,6 +41,7 @@ pub fn message_snapshot(target: &Target, title: String, text: String) -> Result<
         id: target.id.clone(),
         title: shared_text(&title),
         text: shared_text(&text),
+        who: Vec::new(),
     })
 }
 
@@ -89,6 +90,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
         id: target.id.clone(),
         title: shared_text(&bead.title),
         text,
+        who: Vec::new(),
     })
 }
 
