@@ -22,8 +22,11 @@ export const isGroupMention = (m: Mentionable): m is GroupMention => "group" in 
 export const reachesPeople = (g: Group) => g !== "agents";
 export const reachesAgents = (g: Group) => g !== "people";
 
+/** The group handles that send a message to every agent in the project. */
+export const ALL_AGENTS: readonly string[] = GROUPS.filter((g) => reachesAgents(g.group)).map((g) => g.handle);
+
 /** The group handles in `project`, leaving out any that `taken` (handles that already mean an
- *  agent, a Concierge or a project, in any case) holds. */
+ *  agent, a Concierge, a project or a person, in any case) holds. */
 export function groupMentions(project: string, taken: Iterable<string>): GroupMention[] {
   const used = new Set(Array.from(taken, (t) => t.toLowerCase()));
   return GROUPS.filter((g) => !used.has(g.handle)).map((g) => ({ ...g, project }));

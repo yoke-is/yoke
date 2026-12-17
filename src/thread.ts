@@ -4,6 +4,7 @@ import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
@@ -326,9 +327,6 @@ function mentionSource(text: string): string {
 export function authoredMentions(text: string): string[] {
   return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
 }
-
-/** The group handles that send a message to every agent in the project (see groupMentionLogic.ts). */
-export const ALL_AGENTS: readonly string[] = ["all", "all-agents"];
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
