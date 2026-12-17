@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountableFor, accountablePeople, defaultLabel } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, sentDefaults } from "./accountableLogic";
 
 const people = accountablePeople("DROdio", [
   { name: "Ana", admitted: true, role: "owner" },
@@ -97,5 +97,19 @@ describe("accountableFor", () => {
   it("the default's label says where it comes from", () => {
     expect(defaultLabel({ name: "Ana", from: "epic" })).toBe("Ana (from the epic)");
     expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project owner)");
+  });
+});
+
+describe("sentDefaults", () => {
+  it("keeps the host's defaults it can show and leaves out the rest", () => {
+    expect(sentDefaults({
+      a: { name: "Ana", from: "message" },
+      b: { name: "Dan", from: "host" },
+      c: { name: "Ana", from: "somewhere" },
+      d: { name: " ", from: "epic" },
+      e: "Ana",
+      f: null,
+    })).toEqual({ a: { name: "Ana", from: "message" }, b: { name: "Dan", from: "host" } });
+    for (const sent of [undefined, null, [], "x"]) expect(sentDefaults(sent)).toEqual({});
   });
 });

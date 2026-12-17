@@ -15,7 +15,7 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, sentDefaults, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -191,7 +191,7 @@ class Board {
   private accountable: Record<string, string> = {};
   /** A guest's room: the host's name and who may be Accountable, as the host sent them with
    *  the tasks, and whether this guest may change it; null until the host has. */
-  private roomAccountable: { host: string; people: string[]; canChange: boolean } | null = null;
+  private roomAccountable: { host: string; people: string[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -472,14 +472,14 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; chosen?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; chosen?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
-      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator" };
+      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
       const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
       if (gen === this.accountableGen && !this.accounting.size) {
         this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
@@ -550,9 +550,12 @@ class Board {
     let cites = false;
     const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
     const identity = !this.room && p ? { members: p.members, priorNames: p.memberNames, hostId: p.hostId } : undefined;
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
-    // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
-    const unsure = this.room && cites;
+    const guessed = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it:
+    // the host's Mac sends its own answer for those, and a host that doesn't is left to.
+    const told = this.room && cites && sent && Object.hasOwn(sent.defaults, b.id) ? sent.defaults[b.id] : undefined;
+    const fallback = told ?? guessed;
+    const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
     const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
     const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());

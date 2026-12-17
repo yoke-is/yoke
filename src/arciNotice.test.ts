@@ -51,6 +51,7 @@ it("what changed and who is Accountable are as the host's app has them, which te
   const shared = JSON.parse(readFileSync(new URL("../test-fixtures/task-changes.json", import.meta.url), "utf8")) as {
     before: Partial<Bead>[]; after: Partial<Bead>[]; changes: Record<string, string>;
     host: string; people: string[]; chosen: Record<string, string>; messages: Record<string, string>; tasks: Partial<Bead>[]; accountable: Record<string, string>;
+    defaults: Record<string, { name: string; from: string }>;
   };
   const changes = changesBetween(shared.before.map(bead), shared.after.map(bead));
   expect(Object.fromEntries(changes.map((c) => [c.id, c.to]))).toEqual(shared.changes);
@@ -58,6 +59,14 @@ it("what changed and who is Accountable are as the host's app has them, which te
   const byId = new Map(tasks.map((b) => [b.id, b]));
   const author = (id: string) => (shared.messages[id] ? { name: shared.messages[id], host: shared.messages[id] === shared.host } : null);
   expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, shared.chosen, shared.people, shared.host, author).name]))).toEqual(shared.accountable);
+  // A task's default, its own pick aside, where it turned on a cited message: the host's Mac sends these to guests.
+  const defaults = tasks.flatMap((b) => {
+    let cites = false;
+    const asked = (id: string) => ((cites = true), author(id));
+    const { name, from } = accountableFor(b, byId, { ...shared.chosen, [b.id]: "" }, shared.people, shared.host, asked);
+    return cites ? [[b.id, { name, from }]] : [];
+  });
+  expect(Object.fromEntries(defaults)).toEqual(shared.defaults);
 });
 
 describe("hostHears", () => {
