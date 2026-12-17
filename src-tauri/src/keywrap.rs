@@ -16,8 +16,10 @@
 //! for Admit, and the real guest's single-use link fails. Someone who runs the relay and has read
 //! a link that isn't used up yet can do more: ask in the name of anyone in the room, and get the
 //! key at the host's next Admit of them, with nothing to show for it on either side. A relay that
-//! emails a link has read it, and one altered to do it could read any link opened on the join page
-//! it serves. So the host's app wraps the key only at an Admit pressed after the ask
+//! emails a link has read it, and one altered to do it could read any link opened on a join page it
+//! serves: a relay at another address serves its own, while yoke.is links open on the yoke.is site
+//! Worker's page, which an altered site Worker could read the same way. So the host's app wraps the
+//! key only at an Admit pressed after the ask
 //! (`HostRoom::on_key_ask`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
