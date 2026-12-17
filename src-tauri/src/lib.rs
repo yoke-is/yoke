@@ -2978,18 +2978,8 @@ async fn project_accountable_set(
             &choices,
             version,
         )?;
-        // Before, after and the count all from the change itself, under one lock, so an Undo
-        // never puts back someone over a change made in between.
-        let shown = |pick: Option<arci_lists::Entry>| {
-            let pick = pick.map(|e| (accountable::PROJECT.to_string(), e));
-            accountable::project_accountable(&pick.into_iter().collect(), &host, &choices)
-        };
-        Ok(serde_json::json!({
-            "now": shown(changed.after),
-            "choices": choices,
-            "version": changed.version,
-            "before": shown(changed.before),
-        }))
+        let answer = accountable::project_change(changed, &host, choices);
+        Ok(serde_json::to_value(answer).map_err(|e| bridge::BridgeError::Failed(e.to_string()))?)
     })
     .await
 }

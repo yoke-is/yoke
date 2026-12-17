@@ -490,7 +490,8 @@ pub struct ProjectAccountable {
 /// Who answers for `chosen`'s project: the person picked in its details while they are still
 /// among `choices` (the host, or an admitted Owner or Collaborator), under the name they have
 /// now; otherwise the host. A pick of someone who left or became a Viewer is kept, and counts
-/// again if they come back as an Owner or Collaborator, unless another pick replaced it.
+/// again if they come back as an Owner or Collaborator, until a change replaces it (an Undo of
+/// that change puts back the project owner, as the window showed it, not the dormant pick).
 pub fn project_accountable(
     chosen: &BTreeMap<String, Entry>,
     host: &str,
@@ -537,6 +538,32 @@ pub fn project_view(
         choices,
         version: project_version(dir, project)?,
     })
+}
+
+/// What a window is told after a change of a project's Accountable person: the view after it,
+/// and who it was before, all from the change itself (read under one lock), so the count an Undo
+/// sends back is the change's and an Undo never lands over a change made in between.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectChange {
+    #[serde(flatten)]
+    pub view: ProjectView,
+    pub before: ProjectAccountable,
+}
+
+pub fn project_change(changed: Changed, host: &str, choices: Vec<Entry>) -> ProjectChange {
+    let shown = |pick: Option<Entry>| {
+        let pick: BTreeMap<String, Entry> =
+            pick.map(|e| (PROJECT.to_string(), e)).into_iter().collect();
+        project_accountable(&pick, host, &choices)
+    };
+    ProjectChange {
+        before: shown(changed.before),
+        view: ProjectView {
+            now: shown(changed.after),
+            version: changed.version,
+            choices: choices.clone(),
+        },
+    }
 }
 
 /// How many changes `project`'s own Accountable person has had: a window sends back the count
@@ -1210,6 +1237,41 @@ mod tests {
         assert_eq!(after.now.id.as_deref(), Some("ana"));
         assert!(after.now.chosen);
         assert_eq!(after.version, 1);
+    }
+
+    #[test]
+    fn a_changes_answer_carries_its_own_count_so_undo_never_lands_over_a_later_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let choices = people_here();
+        let change = |name, id, v| {
+            let c = set_project(dir, "P", name, id, "DROdio", None, "DROdio", &choices, v)?;
+            Ok::<_, BridgeError>(project_change(c, "DROdio", choices.clone()))
+        };
+        let to_ana = change("Ana", Some("ana"), 0).unwrap();
+        assert_eq!(to_ana.view.version, project_version(dir, "P").unwrap());
+        assert_eq!(
+            (to_ana.view.now.name.as_str(), to_ana.before.name.as_str()),
+            ("Ana", "DROdio")
+        );
+        assert!(!to_ana.before.chosen);
+        // Picking who it already is changes nothing, the count included.
+        let same = change("Ana", Some("ana"), 1).unwrap();
+        assert_eq!(
+            (same.view.version, same.before.clone()),
+            (1, same.view.now.clone())
+        );
+        // Someone else changes it; the earlier window's Undo, with its count, is refused.
+        change("Ben", Some("ben"), 1).unwrap();
+        let undo = change("DROdio", None, to_ana.view.version).unwrap_err();
+        assert!(undo.to_string().contains(CHANGED_SINCE), "{undo}");
+        let shown = project_view(
+            dir,
+            "P",
+            "DROdio",
+            &[member("Ben", RoomRole::Collaborator, true)],
+        );
+        assert_eq!(shown.unwrap().now.name, "Ben");
     }
 
     #[test]
