@@ -9,6 +9,7 @@ it("reads labelled lines of an agent's question as its why and recommendation", 
     why: "the queue closes at 5pm and two fixes ride on it.",
     recommend: "merge now; it's reversible with a revert.",
     approve: true,
+    recommended: true,
   });
 });
 
@@ -18,6 +19,18 @@ it("finds the question, the sentence before it and a recommending sentence in pl
   expect(card.why).toBe("The deploy key expired overnight.");
   expect(card.recommend).toBe("I recommend the team account, so it outlives anyone leaving.");
   expect(card.approve).toBe(true);
+});
+
+it("keeps versions, files and addresses whole inside a sentence", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nThe build of config.json on example.com failed. Shall I deploy v1.2 today?`);
+  expect(card.needs).toBe("Shall I deploy v1.2 today?");
+  expect(card.why).toBe("The build of config.json on example.com failed.");
+});
+
+it("doesn't repeat a lone recommendation as what's needed", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nI recommend we pause the release.`);
+  expect(card.recommend).toBe("I recommend we pause the release.");
+  expect(card.needs).toBe("An answer from you.");
 });
 
 it("offers no Approve for an open question without a recommendation", () => {
@@ -30,12 +43,15 @@ it("offers no Approve for an open question without a recommendation", () => {
 it("builds a blocked task's card from its Unblock plan", () => {
   expect(taskCard(null)).toBeNull();
   expect(taskCard({ blocked: true, why: "needs you", how: "Approve merging the PR.", blockers: [], approve: true, blocker: "Merges at very high risk wait for you.", proposal: "Merge it after CI." }))
-    .toEqual({ needs: "Approve merging the PR.", why: "Merges at very high risk wait for you.", recommend: "Merge it after CI.", approve: true });
+    .toEqual({ needs: "Approve merging the PR.", why: "Merges at very high risk wait for you.", recommend: "Merge it after CI.", approve: true, recommended: true });
   expect(taskCard({ blocked: true, why: "waits on task-1", how: "Finish task-1.", blockers: ["yoke-1"], approve: false }))
-    .toEqual({ needs: "Finish task-1.", why: "waits on task-1", recommend: "Discuss it with the project lead.", approve: false });
+    .toEqual({ needs: "Finish task-1.", why: "waits on task-1", recommend: "Discuss it with the project lead.", approve: false, recommended: false });
 });
 
-it("approves to the agent that asked, or to the Concierge", () => {
-  expect(approvalMessage("vale")).toBe("@vale Approved. Go ahead.");
-  expect(approvalMessage(undefined)).toBe("Approved. Go ahead.");
+it("approves to the agent that asked, or to the Concierge, naming the recommendation approved", () => {
+  const choice = askCard(`${NEEDS_ANSWER_MARKER}\nWhich account should own the key? I recommend the team account.`);
+  expect(approvalMessage("vale", choice)).toBe("@vale Approved: the team account. Go ahead.");
+  const yesNo = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge now?`);
+  expect(yesNo.approve).toBe(true);
+  expect(approvalMessage(undefined, yesNo)).toBe("Approved. Go ahead.");
 });

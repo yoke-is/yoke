@@ -224,8 +224,8 @@ function openTask(n: TaskNews) {
 /** A blocked task opens its card, which says what it needs; a done one opens on the Board. */
 function openNews(n: TaskNews) {
   if (n.to !== "blocked") return openTask(n);
-  seenTaskNews([n]);
-  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n) });
+  // It stays listed until it is approved or opened on the Board: closing the card isn't acting on it.
+  openInboxCard({ kind: "task", news: n, discuss: () => openTask(n), approved: () => seenTaskNews([n]) });
 }
 
 function tasksSection(news: TaskNews[], now: number): HTMLElement {

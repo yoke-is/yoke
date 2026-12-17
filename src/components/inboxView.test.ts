@@ -192,6 +192,8 @@ it("a task you're Accountable or Informed for that was blocked or done waits und
   expect(app.setMode).not.toHaveBeenCalled();
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "task", news: { id: "t1", to: "blocked" } });
+  // Opening the card isn't acting on it: the task stays listed until approved or opened on the Board.
+  expect(sections(inboxView()).Tasks).toHaveLength(2);
   source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
@@ -276,4 +278,15 @@ it("keeps a question waiting on your answer under Needs your answer, not blue, b
   expect(el.querySelectorAll("section[aria-label='Needs your answer'] .inbox-item.mentioned")).toHaveLength(0);
   expect([...el.querySelectorAll("section[aria-label='Mentions'] .inbox-item.mentioned")].map((b) => b.textContent)).toEqual([expect.stringContaining("@ana thoughts?")]);
   expect(mentionCount("p")).toBe(1);
+});
+
+it("a blocked task leaves Tasks once its card's Approve records the approval", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView } = await import("./inboxView");
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(sections(inboxView()).Tasks).toHaveLength(1);
+  source.approved();
+  expect(sections(inboxView()).Tasks).toEqual([]);
 });

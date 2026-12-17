@@ -10,6 +10,8 @@ export interface InboxCard {
   recommend: string;
   /** Approve says yes to the recommendation, or to the approval asked for. */
   approve: boolean;
+  /** The agent gave a recommendation, which Approve then names. */
+  recommended: boolean;
 }
 
 const LABEL = /^[ \t>*_-]*(?:\*\*)?([A-Za-z][A-Za-z ']{1,30}?)(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(\S.*)$/;
@@ -17,9 +19,9 @@ const WHY = /^(?:why|the blocker|blocker|blocked|blocked because|because|context
 const RECOMMEND = /^(?:recommendation|recommended|my recommendation|i recommend|proposed fix|suggestion|suggested)$/i;
 const ASKS_APPROVAL = /\b(?:approve|approval|go ahead|ok to|okay to|shall i|should i|can i|may i|green light)\b/i;
 
-/** Sentences of a line of prose; markdown emphasis and links left as written. */
+/** Sentences of a line of prose: a stop ends one only before a space, so "v1.2" and "a.json" stay whole. */
 function sentences(text: string): string[] {
-  return text.match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g)?.map((s) => s.trim()).filter(Boolean) ?? [];
+  return text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
 }
 
 const plain = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -41,13 +43,14 @@ export function askCard(text: string): InboxCard {
   }
   if (!recommend) recommend = prose.find((s) => /\brecommend/i.test(s)) ?? "";
   const rest = prose.filter((s) => s !== recommend);
-  const needs = rest.find((s) => s.endsWith("?")) ?? rest[0] ?? recommend ?? "";
+  const needs = rest.find((s) => s.endsWith("?")) ?? rest[0] ?? "";
   if (!why) why = rest.find((s) => s !== needs && !s.endsWith("?")) ?? "";
   return {
     needs: plain(needs) || "An answer from you.",
     why: plain(why) || "The agent can't go on without your answer.",
     recommend: plain(recommend) || "No recommendation was given. Discuss it to decide.",
     approve: !!recommend || ASKS_APPROVAL.test(needs),
+    recommended: !!recommend,
   };
 }
 
@@ -59,10 +62,13 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
     why: plan.blocker ?? plan.why,
     recommend: plan.proposal ?? (plan.approve ? plan.how : "Discuss it with the project lead."),
     approve: plan.approve,
+    recommended: !!plan.proposal,
   };
 }
 
-/** What Approve sends in the chat: to the agent that asked, or to the Concierge when it asked. */
-export function approvalMessage(asker: string | undefined): string {
-  return asker ? `@${asker} ${APPROVED}` : APPROVED;
+/** What Approve sends in the chat, to the agent that asked (the Concierge when none is named): it
+ *  names the recommendation approved, so a choice between options isn't left to a guess. */
+export function approvalMessage(asker: string | undefined, card: Pick<InboxCard, "recommend" | "recommended">): string {
+  const text = card.recommended ? `Approved: ${card.recommend.replace(/^(?:i recommend|i'd recommend|i suggest)\s+/i, "")} Go ahead.` : APPROVED;
+  return asker ? `@${asker} ${text}` : text;
 }

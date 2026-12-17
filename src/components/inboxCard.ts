@@ -11,14 +11,16 @@ import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
 
+/** `approved` runs once Approve has recorded the approval, even if the card was closed by then. */
 export type CardSource =
-  | { kind: "ask"; item: InboxItem; discuss: () => void }
-  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void };
+  | { kind: "ask"; item: InboxItem; discuss: () => void; approved?: () => void }
+  | { kind: "task"; news: Pick<TaskNews, "project" | "id" | "title">; discuss: () => void; approved?: () => void };
 
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
 let task: { detail: BeadDetail; card: InboxCard | null } | string | null = null;
-let posting = false;
+/** The open card whose approval is being sent; one at a time, whichever card is open meanwhile. */
+let posting: number | null = null;
 let done = "";
 let problem = "";
 let shown: HTMLElement | null = null;
@@ -33,7 +35,6 @@ export function openInboxCard(source: CardSource) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open = source;
   task = null;
-  posting = false;
   done = problem = "";
   shown = null;
   drawn = "";
@@ -58,12 +59,17 @@ export function openInboxCard(source: CardSource) {
   render();
 }
 
-export function closeInboxCard() {
+/** Forget the card without drawing: it is closed, or the Inbox it sat over is gone. */
+function forget() {
   open = null;
   task = null;
   shown = null;
   drawn = "";
   opening++;
+}
+
+export function closeInboxCard() {
+  forget();
   render();
   const focus = opener;
   opener = null;
@@ -72,27 +78,34 @@ export function closeInboxCard() {
 
 /** Record the approval: in the chat for a question, as a task comment for a blocked task. */
 export async function approve(source: CardSource): Promise<boolean> {
-  if (posting) return false;
+  if (posting !== null) return false;
   const p = project(source.kind === "ask" ? source.item.project : source.news.project);
-  if (!p) return false;
-  posting = true;
+  const bead = task && typeof task !== "string" ? task.detail.bead : null;
+  if (!p || (source.kind === "task" && !bead)) return false;
+  const at = (posting = opening);
   problem = "";
   render();
   let ok = false;
+  let note = "";
   try {
     if (source.kind === "ask") {
-      ok = await sendMessage(p, approvalMessage(source.item.asker), undefined, false);
-      if (!ok) problem = "The approval wasn't sent. Try again, or Discuss it in the chat.";
-    } else if (task && typeof task !== "string") {
-      const actor = await call<string>("bead_write", { id: p.id, bead: task.detail.bead.id, write: { kind: "comment", text: APPROVED } });
+      ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
+      if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
+    } else if (bead) {
+      const actor = await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } });
       ok = true;
-      if (!(await tellConcierge(p, commentTicket(task.detail.bead, actor, APPROVED)))) problem = "Approved on the task, but the Concierge couldn't be told.";
+      if (!(await tellConcierge(p, commentTicket(bead, actor, APPROVED)))) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
   } catch {
-    problem = "The approval wasn't saved. Try again.";
+    note = "The approval wasn't saved. Try again.";
   }
-  posting = false;
-  if (ok) done = source.kind === "ask" ? `Approved. Sent to ${source.item.asker ?? source.item.who}.` : "Approved. Posted on the task.";
+  posting = null;
+  if (ok) source.approved?.();
+  // A card closed or replaced meanwhile keeps its own state.
+  if (at === opening) {
+    problem = note;
+    if (ok) done = source.kind === "ask" ? `Approved. Sent to ${source.item.asker ?? source.item.who}.` : "Approved. Posted on the task.";
+  }
   render();
   return ok;
 }
@@ -111,7 +124,8 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (!open || state.mode.kind !== "inbox") return null;
+  if (open && state.mode.kind !== "inbox") forget();
+  if (!open) return null;
   const source = open;
   if (!shown) {
     const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }));
@@ -127,11 +141,12 @@ export function inboxCardOverlay(): HTMLElement | null {
     requestAnimationFrame(() => el.isConnected && el.querySelector<HTMLButtonElement>(".inbox-card-actions button, button")?.focus({ preventScroll: true }));
   }
   const { title, where, card, note } = cardOf(source);
-  const key = JSON.stringify([title, where, card, note, posting, done, problem]);
+  const sending = posting !== null;
+  const key = JSON.stringify([title, where, card, note, sending, done, problem]);
   if (key !== drawn) {
     drawn = key;
     const approveButton = card?.approve && !done
-      ? Object.assign(button(posting ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: posting, title: `Sends "${APPROVED}"` })
+      ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
     const discuss = button("Discuss", () => { closeInboxCard(); source.discuss(); });
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.

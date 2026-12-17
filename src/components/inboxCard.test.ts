@@ -58,7 +58,7 @@ it("Approve on a question sends the approval to the agent that asked; Discuss op
   buttonNamed(el, "Approve")!.focus();
   buttonNamed(el, "Approve")!.click();
   await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
-  expect(chat.sendMessage.mock.calls[0][1]).toBe("@vale Approved. Go ahead.");
+  expect(chat.sendMessage.mock.calls[0][1]).toBe("@vale Approved: merge it. Go ahead.");
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("Approved. Sent to vale."));
   el = await shown();
   // The redraw replaced the focused button; focus stays in the card, so Escape still reaches it.
@@ -76,4 +76,37 @@ it("Approve on a question sends the approval to the agent that asked; Discuss op
   const { inboxCardOverlay } = await import("./inboxCard");
   expect(inboxCardOverlay()).toBeNull();
   closeInboxCard();
+});
+
+it("an approval that finishes after its card was closed doesn't mark the card open now", async () => {
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  let finish!: (ok: boolean) => void;
+  chat.sendMessage.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
+  const approved = vi.fn();
+  const a = { kind: "ask" as const, item: { project: "p", projectName: "Yoke", key: "a", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?" }, discuss: vi.fn(), approved };
+  openInboxCard(a);
+  const sent = approve(a);
+  closeInboxCard();
+  openInboxCard({ ...a, item: { ...a.item, key: "b", text: "Shall I deploy now?" }, approved: undefined });
+  // One approval at a time: the new card's Approve waits until the first is done.
+  expect(buttonNamed(await shown(), "Approve")!.disabled).toBe(true);
+  finish(true);
+  expect(await sent).toBe(true);
+  expect(approved).toHaveBeenCalled();
+  const el = await shown();
+  expect(el.textContent).not.toContain("Approved.");
+  expect(buttonNamed(el, "Approve")!.disabled).toBe(false);
+  closeInboxCard();
+});
+
+it("a card is forgotten once the Inbox is left, and a task that can't be read says so", async () => {
+  const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  app.call.mockRejectedValue(new Error("bd timed out"));
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  await vi.waitFor(() => expect(inboxCardOverlay()!.textContent).toContain("This task couldn't be read."));
+  expect(buttonNamed(inboxCardOverlay()!, "Approve")).toBeUndefined();
+  app.state.mode = { kind: "view" };
+  expect(inboxCardOverlay()).toBeNull();
+  app.state.mode = { kind: "inbox" };
+  expect(inboxCardOverlay()).toBeNull();
 });
