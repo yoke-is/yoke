@@ -204,6 +204,34 @@ describe("room-conversation notice", () => {
   });
 });
 
+describe("selecting Speak", () => {
+  it("counts a click on Speak as a selection, but not a composer restoring Speak", async () => {
+    const { onSpeakPicked } = await import("../speech/playback");
+    let picks = 0;
+    const off = onSpeakPicked(() => void picks++);
+    const { vc } = await mount("speak");
+    expect(picks).toBe(0);
+    vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="send"]')!.click();
+    expect(picks).toBe(0);
+    vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.click();
+    expect(picks).toBe(1);
+    off(); vc.destroy();
+  });
+
+  it("counts a click on Speak that retries a failed mic as a selection", async () => {
+    const { onSpeakPicked } = await import("../speech/playback");
+    let picks = 0;
+    const off = onSpeakPicked(() => void picks++);
+    const { vc } = await mount("speak", async () => { throw { kind: "failed", message: "The mic didn't start." }; });
+    await flush();
+    const speak = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
+    expect(speak.dataset.mic).toBe("error");
+    speak.click();
+    expect(picks).toBe(1);
+    off(); vc.destroy();
+  });
+});
+
 describe("Speak paused while Yoke is in the background", () => {
   const speak = (vc: { el: HTMLElement }) => vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
 
