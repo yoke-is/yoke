@@ -123,6 +123,18 @@ missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLI
 the first instance, so two identical answers mean "no such second instance", not a second instance
 equal to the first.
 
+## Storage reads
+
+Durable Object SQL storage is billed by rows read, and a hibernating object runs its
+constructor again on every wake. So a constructor's schema setup and any lookup each message
+repeats count as much as the handler's own query. A full room once read about 820 rows per
+wake, from a `count(*)` over its messages, `pragma_table_info` and whole `sqlite_master`
+scans, while each append had been measured at a few. To ask whether a table or column exists,
+select it with `LIMIT 0` (`has()` in `src/room.ts`), which reads no row. Bound new storage work
+with a test that sums `cursor.rowsRead` over a fresh object built on a full store, as
+`relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
+as well as over the handler's own path.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -202,7 +214,7 @@ no item. The host answers by inviting them, so a share link never works as an in
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team) | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
+| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
 | `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
@@ -213,7 +225,8 @@ route from the local Wrangler config so the loopback request keeps its own origi
 From the repo root run
 `node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
 room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
-isn't a member, and revocation in Chromium, and deletes the room.
+isn't a member, Request to join from that prompt and from a members-only item (recorded once for
+the host, then shown as already asked), and revocation in Chromium, and deletes the room.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.

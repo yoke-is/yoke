@@ -482,7 +482,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
     let caller: { user: string; person: Person | null } | Response;
     if (this.meta("guest_scope") === "project") {
-      const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+      const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+      // The shared item's own page asks with the reader's browser session, pinned to this relay's
+      // sign-in origin as on its reads; the app asks with its own sign-in.
+      const origin = this.env.DEPLOY_LOGIN_ORIGIN;
+      const session = origin && new URL(request.url).origin === origin
+        ? await verifyPreviewSession(bearer, this.env, origin)
+        : null;
+      const token = session ?? await verifyToken(bearer, this.env);
       if (!token) return error("unauthorized", 401);
       try {
         // Reading where they stand needs only who they are: Clerk is asked only to record an ask.
@@ -811,10 +818,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
-    // Removed by the host: they stay removed until the host admits them again. A reusable link
-    // can't bring them back at all; a single-use invite lets them wait for that Admit.
+    // Removed by the host: a reusable link lets them back in, as it does anyone who opens it (they
+    // hold its room key already: a removal doesn't change it); a single-use invite lets them wait
+    // for the host's Admit. Either way the mark stays until the host's app takes them in, so the
+    // host hears they're back even after missing this frame.
     const removed = this.isRemoved(member);
-    if (reusable && removed) return error("removed", 403);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
     const won = reusable
@@ -840,9 +848,9 @@ export class Room extends DurableObject<RoomEnv> {
     const raised = !reusable && !!was && power(role) > power(was.role);
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, raised || removed ? 1 : 0,
+      member, Date.now(), role, invite.id, raised || (removed && !reusable) ? 1 : 0,
     );
-    const admitted = !removed && (reusable || (was?.admitted === 1 && !raised));
+    const admitted = reusable || (!removed && was?.admitted === 1 && !raised);
     const { name, email, photo } = caller.person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
@@ -859,7 +867,7 @@ export class Room extends DurableObject<RoomEnv> {
         ws.serializeAttachment(att);
         if (told) this.hello(ws, att);
       }
-      if (admitted) this.admit(member);
+      if (admitted) this.admit(member, !removed);
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
@@ -934,11 +942,12 @@ export class Room extends DurableObject<RoomEnv> {
     return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length > 0;
   }
 
-  private admit(member: string): Response {
+  /** Lets `member` in. Only the host's Admit ends a removal: a removed person back through a
+   *  reusable link keeps the mark (`endRemoval` false) until the host's app admits them too. */
+  private admit(member: string, endRemoval = true): Response {
     const n = this.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", member).rowsWritten;
     if (!n) return error("no_member", 404);
-    // Only an Admit ends a removal.
-    this.sql.exec("DELETE FROM removed WHERE id = ?", member);
+    if (endRemoval) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
     for (const ws of this.sockets(member)) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.admitted) continue;

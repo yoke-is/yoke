@@ -426,6 +426,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
     ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
+      : v.other_account
+      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected

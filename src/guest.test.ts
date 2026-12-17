@@ -109,6 +109,15 @@ describe("guest banner", () => {
     expect([...guestBanner()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
     stored.delete("yoke.dismissed-banners");
   });
+  it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
+    app.state.joined = view({ other_account: true, connected: false });
+    expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another.");
+    // Removed, or the room gone, is what holds whatever else is set.
+    app.state.joined = view({ other_account: true, removed: true });
+    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    app.state.joined = view({ other_account: true, removed: true, deleted: true });
+    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });
