@@ -181,21 +181,19 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   return pill;
 }
 
-/** The pill of the project's agent named by `written` (its @name, in any case), or null when no
- *  agent has it. The pill keeps the name as written. */
+/** The pill of the project's agent named by `written` (its @name), or null when no agent has it.
+ *  A name in another case finds the agent when only one has it, and the pill shows its own name. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  const key = written.slice(1).toLowerCase();
-  const names = roster.flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
-  const name = names.find((n) => n.toLowerCase() === key);
+  const names = new Map<string, string>(roster.flatMap((a) => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]));
+  const typed = written.slice(1);
+  const loose = [...names].filter(([n]) => n.toLowerCase() === typed.toLowerCase());
+  const name = names.has(typed) ? typed : new Set(loose.map(([, agent]) => agent)).size === 1 ? loose[0][0] : null;
   if (!name) return null;
   const said = `@${name}`;
   const [run] = agentRuns(p, [said]);
-  if (!(run instanceof HTMLElement) || run.dataset.said !== said) return null;
-  run.lastChild!.textContent = written;
-  run.dataset.said = written;
-  return run;
+  return run instanceof HTMLElement && run.dataset.said === said ? run : null;
 }
 
 type TurnGroup = [Turn, ...Turn[]];

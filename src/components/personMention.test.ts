@@ -142,13 +142,29 @@ describe("@-mentioning the project's people", () => {
     }
     const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
     expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
-      ["BUTTON", "@Marble", true],
+      // Written in another case, the pill names the agent as it is named.
+      ["BUTTON", "@marble", true],
       // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
-      ["BUTTON", "@Mary", true],
+      ["BUTTON", "@mary", true],
     ]);
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @marble/);
     (pills[0] as HTMLElement).click();
     expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("doesn't guess between two agents whose names differ only in case", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@fern and @FERN", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
   });
 
   it("offers and draws a person typed without their name's accents, or with them", async () => {
