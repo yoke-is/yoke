@@ -370,13 +370,36 @@ pub struct FieldChange {
 }
 
 /// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
-/// `bd where`, as the project's folder may point bd at another one; the lines are read with
-/// `grep` there, on the project's own Mac. A tracker with no such file has no changes yet.
+/// `bd where`, as the project's folder may point bd at another one, asked once per host and
+/// folder; the lines are read with `grep` there, on the project's own Mac, in the C locale so
+/// its message for a missing file reads the same everywhere. A tracker with no such file has
+/// no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    static DIRS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
+    > = std::sync::OnceLock::new();
     check_bead_id(id)?;
-    let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let dirs = DIRS.get_or_init(Default::default);
+    let known = dirs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned();
+    let dir = match known {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, dir.clone());
+            dir
+        }
+    };
     let argv = [
-        "/usr/bin/grep".to_string(),
+        "/usr/bin/env".to_string(),
+        "LC_ALL=C".into(),
+        "grep".into(),
         "-F".into(),
         "-e".into(),
         format!("\"issue_id\":\"{id}\""),
