@@ -90,8 +90,9 @@ pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
 /// processes when publishing a reply, handing off, or cancelling.
 ///
 /// Lock order: `agent_enter` for the message (when the caller takes it), then this route lock,
-/// then `Threads::write`. Take them in that order everywhere, or two polls can deadlock. The lock blocks until it is free;
-/// every holder only reads and appends local files, so the wait is short.
+/// then `Threads::write`. Take them in that order everywhere, or two polls can deadlock. The
+/// lock blocks until it is free; every holder only reads and appends local files, so the wait
+/// is short.
 pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
     let Ok(path) = record_path(b, id, "route") else {
         return Ok(None);
@@ -427,6 +428,8 @@ impl Threads {
 /// Shown above a helper's answer that came without its reply line.
 const UNMARKED_ANSWER: &str =
     "_This answer came without the line Yoke expects at its top, so it's shown as written._";
+/// How a helper's reply line starts; its dispatch's reply id follows.
+const REPLY_LINE: &str = "<!-- yoke:helper-reply ";
 /// Shown when a helper's answer file holds nothing to show.
 const EMPTY_ANSWER: &str = "_The helper's answer was empty._";
 
@@ -437,10 +440,21 @@ fn helper_answer(text: &str, marker: &str) -> Option<String> {
     if let Some(body) = helper_body(text, marker) {
         return Some(body.to_string());
     }
-    let text = text.trim_start_matches('\u{feff}').trim_start();
-    let first = text.lines().next().unwrap_or_default().trim_end();
-    if first.starts_with("<!-- yoke:helper-reply ") {
-        return (first == marker).then(|| EMPTY_ANSWER.to_string());
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    if let Some(line) = text.strip_prefix(REPLY_LINE) {
+        // A reply line for another dispatch is a replay. This dispatch's line, but not on a line
+        // of its own, still carries the answer after it.
+        let id = line.split(|c: char| c.is_whitespace() || c == '-').next();
+        let ours = marker
+            .strip_prefix(REPLY_LINE)
+            .and_then(|m| m.split(' ').next());
+        if id != ours {
+            return None;
+        }
+        text = line[id.unwrap_or_default().len()..]
+            .trim_start()
+            .trim_start_matches("-->")
+            .trim_start();
     }
     if crate::reply_review::without_attention_markers(text)
         .trim()
@@ -553,6 +567,26 @@ mod tests {
         assert_eq!(
             helper_answer("Done without the line.", marker),
             Some(format!("{UNMARKED_ANSWER}\n\nDone without the line."))
+        );
+        // This dispatch's line with the answer on the same line, or spaced oddly, still answers.
+        for text in [
+            "<!-- yoke:helper-reply R1 --> Done.",
+            "<!-- yoke:helper-reply R1-->\nDone.",
+            "<!-- yoke:helper-reply R1  -->Done.",
+        ] {
+            assert_eq!(
+                helper_answer(text, marker),
+                Some(format!("{UNMARKED_ANSWER}\n\nDone.")),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R2 --> Done.", marker),
+            None
+        );
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R12 -->\nDone.", marker),
+            None
         );
     }
 
