@@ -255,8 +255,7 @@ impl Store {
     }
 
     /// Whether this person has written to `other`: what lets a Viewer's first message in.
-    /// A conversation deleted from this Mac counts: one with a Viewer exists only if this person
-    /// wrote first.
+    /// A copy deleted from this Mac counts when it held a message this person wrote.
     pub fn wrote_to(&self, me: &str, other: &str) -> io::Result<bool> {
         Ok(self
             .lines(other)?
@@ -265,7 +264,7 @@ impl Store {
             || self
                 .changes()
                 .iter()
-                .any(|c| c.what == "delete" && c.with == other))
+                .any(|c| c.what == "delete" && c.with == other && c.wrote))
     }
 
     /// Notes that `other`'s app has this person's message `of`.
@@ -390,6 +389,9 @@ struct Change {
     /// For an Undo: the `at` of the delete it undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undid: Option<u64>,
+    /// For a delete: the copy held a message this person wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wrote: bool,
 }
 
 impl Store {
@@ -461,6 +463,10 @@ impl Store {
         if !file.exists() {
             return Ok(false);
         }
+        let wrote = self
+            .lines(other)?
+            .iter()
+            .any(|l| matches!(l, Line::Message(m) if m.from != other));
         std::fs::create_dir_all(self.deleted_dir())?;
         let kept = self.kept(other, now);
         std::fs::rename(&file, &kept)?;
@@ -472,40 +478,27 @@ impl Store {
             with: other.into(),
             read,
             undid: None,
+            wrote,
         };
         if let Err(e) = self.note(&change) {
-            // Unlogged, it isn't done: put the copy back.
-            std::fs::rename(&kept, &file)?;
+            // Unlogged, it isn't done: put the copy back beside anything that arrived meanwhile.
+            self.merge_back(other, &kept)?;
+            std::fs::remove_file(&kept)?;
             return Err(e);
         }
+        // A stale read mark only miscounts unread; the delete itself is done and logged.
         if read.is_some() {
-            self.write_marks(&marks)?;
+            if let Err(e) = self.write_marks(&marks) {
+                eprintln!("yoke: couldn't save direct-message read marks: {e}");
+            }
         }
         Ok(true)
     }
 
-    /// Brings back the latest copy of the conversation with `other` deleted within the day at
-    /// `now`, beside anything that arrived since, with its read mark. False when there is none.
-    pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
-        let file = self.file(other)?;
-        let changes = self.changes();
-        let Some(del) = changes.iter().rev().find(|c| {
-            c.what == "delete"
-                && c.with == other
-                && now.saturating_sub(c.at) < KEEP_DELETED_MS
-                && !changes
-                    .iter()
-                    .any(|u| u.undid == Some(c.at) && u.with == other)
-        }) else {
-            return Ok(false);
-        };
-        let kept = self.kept(other, del.at);
-        let old = match std::fs::read_to_string(&kept) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        let mut lines: Vec<Line> = old
+    /// Writes the copy kept at `kept` back as the conversation with `other`, with anything that
+    /// arrived since after it, each message once.
+    fn merge_back(&self, other: &str, kept: &Path) -> io::Result<()> {
+        let mut lines: Vec<Line> = std::fs::read_to_string(kept)?
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
@@ -523,9 +516,33 @@ impl Store {
             text.push_str(&serde_json::to_string(l).map_err(io::Error::other)?);
             text.push('\n');
         }
+        let file = self.file(other)?;
         let tmp = file.with_extension("jsonl.tmp");
         std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &file)?;
+        std::fs::rename(&tmp, &file)
+    }
+
+    /// Brings back the latest copy of the conversation with `other` deleted within the day at
+    /// `now`, beside anything that arrived since, with its read mark. False when there is none.
+    pub fn unforget(&self, other: &str, now: u64) -> io::Result<bool> {
+        self.file(other)?;
+        self.prune(now);
+        let changes = self.changes();
+        let Some(del) = changes.iter().rev().find(|c| {
+            c.what == "delete"
+                && c.with == other
+                && now.saturating_sub(c.at) < KEEP_DELETED_MS
+                && !changes
+                    .iter()
+                    .any(|u| u.undid == Some(c.at) && u.with == other)
+        }) else {
+            return Ok(false);
+        };
+        let kept = self.kept(other, del.at);
+        if !kept.exists() {
+            return Ok(false);
+        }
+        self.merge_back(other, &kept)?;
         if let Some(read) = del.read {
             let mut marks = self.read_marks();
             let mark = marks.entry(other.to_string()).or_default();
@@ -538,6 +555,7 @@ impl Store {
             with: other.into(),
             read: None,
             undid: Some(del.at),
+            wrote: false,
         })?;
         std::fs::remove_file(&kept)?;
         Ok(true)
@@ -733,6 +751,12 @@ mod tests {
         assert!(host.forget("vi", 20).unwrap());
         // What lets a Viewer's answer in: the host wrote first, then deleted their copy.
         assert!(host.wrote_to("host", "vi").unwrap());
+        assert!(!host.wrote_to("host", "cy").unwrap());
+        // A copy that held only their messages doesn't count, as when they wrote first and were
+        // made a Viewer later.
+        host.keep("host", &compose("cy", "host", "hello", 30).unwrap(), 30)
+            .unwrap();
+        assert!(host.forget("cy", 40).unwrap());
         assert!(!host.wrote_to("host", "cy").unwrap());
     }
 
