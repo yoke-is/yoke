@@ -1069,6 +1069,8 @@ mod tests {
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
         // board.ts lays the three fields out only under Needs you; Blocked shows them as text.
         assert!(t.contains(r#"For a task labeled needs-you, when you can distinguish"#));
+        // An approved task waiting only on a sign-in drew a second Approve when its step said "approve".
+        assert!(t.contains(r#"starts with "Already approved." and names only that step"#));
         assert!(t.contains("An ordinary blocked task keeps the"));
     }
 
