@@ -7,6 +7,8 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
+// On a Mac, End scrolls; Command+Down moves the caret to the end of the words.
+const toEnd = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End';
 const out = process.env.COMPOSER_SHOTS ?? mkdtempSync(join(tmpdir(), 'composer-code-'));
 const tag = process.env.SHOT_TAG ?? 'after';
 mkdirSync(out, { recursive: true });
@@ -107,8 +109,20 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await page.evaluate(() => getSelection().toString()), typed.slice(from, to));
     await shot('selection');
 
+    // Copy and paste carry the words as typed: the pasted span is code again where it lands.
+    await page.keyboard.press('ControlOrMeta+c');
+    await page.keyboard.press(toEnd);
+    await page.keyboard.type(' ');
+    await page.keyboard.press('ControlOrMeta+v');
+    const pasted = typed + ' ' + typed.slice(from, to);
+    assert.equal(await value(), pasted, 'pasted as copied');
+    assert.deepEqual(await caret(), [pasted.length, pasted.length], 'caret after the paste');
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.press('ControlOrMeta+z');
+    assert.equal(await value(), typed, 'Undo takes the paste and the space back');
+
     // Undo takes back the last edit, and the words are the box's own again.
-    await page.keyboard.press('End');
+    await page.keyboard.press(toEnd);
     await page.keyboard.type(' now');
     await page.keyboard.press('ControlOrMeta+z');
     assert.equal(await value(), typed, 'Undo takes the typing back');
@@ -145,7 +159,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
 
     // A long draft grows the box to its cap, then scrolls; the layer for live words wraps alike.
     await box.fill('Trace:\n```\n' + Array.from({ length: 30 }, (_, i) => `frame ${i} at handleRequest (server/routes/projects/index.ts:${100 + i}:17)`).join('\n') + '\n```');
-    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.press(toEnd);
     const tall = await box.evaluate((el) => ({ height: el.getBoundingClientRect().height, top: el.scrollTop, width: el.clientWidth, ghost: el.parentElement.querySelector('.vc-ghost').clientWidth }));
     assert.ok(tall.height <= 201 && tall.height >= 199, `box capped at 200px: ${tall.height}`);
     assert.ok(tall.top > 0, 'scrolled to the caret at the end');

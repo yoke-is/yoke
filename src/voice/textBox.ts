@@ -160,14 +160,24 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     const now = readSelection();
     if (now) sel = now;
   };
+  // Kept up to date while the box is focused, so a button pressed after a caret move (which
+  // takes focus first) still finds the caret where it was.
+  const followSelection = () => {
+    const now = readSelection();
+    if (now) sel = now;
+  };
 
   const draw = () => {
+    if (composing) return;
     box.replaceChildren(...drawn(words));
     box.toggleAttribute("data-empty", words === "");
     showSelection();
   };
-  /** Draw again only when what is on screen isn't what the words draw: a redraw ends spelling marks. */
+  /** Draw again only when what is on screen isn't what the words draw: a redraw ends spelling
+   *  marks. Never mid-composition: the input method's words aren't in the draft until it commits. */
   const settle = () => {
+    if (composing) return;
+    syncSelection();
     const want = document.createElement("div");
     want.append(...drawn(words));
     box.toggleAttribute("data-empty", words === "");
@@ -303,15 +313,17 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     remember(false);
     changed("insertCompositionText");
   });
+  // A Mac's keys for Undo and Redo, or another system's; Control+Y on a Mac is yank, not Redo.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform ?? "");
   box.addEventListener("keydown", (e) => {
-    const mod = e.metaKey || e.ctrlKey;
+    const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (!mod || e.altKey || e.isComposing) return;
     const key = e.key.toLowerCase();
-    if (key === "z" || key === "y") {
-      e.preventDefault();
-      if (key === "y" || e.shiftKey) redoStep();
-      else undoStep();
-    }
+    const redo = key === "z" ? e.shiftKey : key === "y" && !mac && !e.shiftKey;
+    if (key !== "z" && !redo) return;
+    e.preventDefault();
+    if (redo) redoStep();
+    else undoStep();
   });
   // What is copied or cut is the words as typed, without the box's drawing.
   const copy = (cut: boolean) => (event: Event) => {
@@ -325,14 +337,20 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   box.addEventListener("copy", copy(false));
   box.addEventListener("cut", copy(true));
   // A textarea keeps its selection while it isn't focused; so does the box.
-  box.addEventListener("focus", showSelection);
-  box.addEventListener("keyup", syncSelection);
-  box.addEventListener("pointerup", syncSelection);
-  box.addEventListener("blur", () => syncSelection());
+  box.addEventListener("focus", () => {
+    showSelection();
+    document.addEventListener("selectionchange", followSelection);
+  });
+  box.addEventListener("blur", () => {
+    followSelection();
+    document.removeEventListener("selectionchange", followSelection);
+  });
 
   Object.defineProperties(box, {
     value: {
-      get: () => words,
+      // Read from the box, as a textarea's value already holds what a key just typed (and an input
+      // method's words while it composes) before the box's own input listener has run.
+      get: () => wordsOf(box),
       set: (v: unknown) => {
         words = String(v ?? "");
         sel = { start: words.length, end: words.length };
@@ -354,7 +372,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
       set: (d: unknown) => {
         off = !!d;
         box.setAttribute("contenteditable", off ? "false" : "plaintext-only");
-        box.toggleAttribute("aria-disabled", off);
+        if (off) box.setAttribute("aria-disabled", "true");
+        else box.removeAttribute("aria-disabled");
       },
     },
     placeholder: {
@@ -367,8 +386,9 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     sel = { start: a, end: Math.max(a, clamp(end, words.length)) };
     showSelection();
   };
-  box.setRangeText = (insert: string, start = sel.start, end = sel.end, select = "preserve") => {
-    edit(insert, start, end, "insertReplacementText", select === "preserve" ? "preserve" : select);
+  box.setRangeText = (insert: string, start?: number, end?: number, select = "preserve") => {
+    syncSelection();
+    edit(insert, start ?? sel.start, end ?? sel.end, "insertReplacementText", select === "preserve" ? "preserve" : select);
   };
   box.redraw = settle;
   draw();
