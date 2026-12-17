@@ -1228,6 +1228,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "jobs_list",
     "jobs_set",
     "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
     "room_task_changes",
     "room_accountable",
     "arci_lists",
