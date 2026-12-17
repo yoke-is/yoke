@@ -643,7 +643,11 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
     title: `Message from ${author}`,
     text: stripMarkers(read()),
   }), "secret-link-button message-secret-link");
-  return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
+  if (!share) return null;
+  // The same drawn tip as Copy and Reply beside it, in place of the browser's own.
+  share.dataset.tip = share.title;
+  share.removeAttribute("title");
+  return focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
