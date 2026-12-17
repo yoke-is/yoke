@@ -338,6 +338,8 @@ it('reports a finished join as settled only once the key has come and every queu
   expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
   expect(joined).not.toHaveBeenCalled();
   const ack = { status: 'sent', message: 'm1' };
+  // Another tab stored this ack first, so this tab's copy of the frame is a replay.
+  await store.updateRoom('A', g.record, record => { record.outbox![0].ack = ack; record.last_seq = 2; });
   await g.onFrame({ type: 'ack', from: 'h', body: seal(key, 'host', 'ack', room, queued.id, new TextEncoder().encode(JSON.stringify({ id: queued.id, ack }))), seq: 2 });
   expect(joined).toHaveBeenCalledWith(g);
   g.stop();
