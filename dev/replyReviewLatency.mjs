@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+// Reply-check latency on this Mac, from records Yoke and Kitchen already keep.
+//
+//   node dev/replyReviewLatency.mjs [--since ISO] [--until ISO] [--kitchen DIR] [--yoke DIR]
+//
+// For each reply check Yoke sent (app-data reply-reviews/<hash>.json), it finds the Kitchen
+// ticket that carried it (state.json, matched by the review id in the preamble) and splits the
+// wait into:
+//   dispatch→queued   Yoke's send until Kitchen queued the ticket
+//   queued→delivered  Kitchen queue until the cook's mailbox accepted it (<ticket>.accepted)
+//   delivered→answer  the cook's work until the answer file (~/.yoke/replies/<id>.md) was written
+// and groups them by the cook that took the ticket, so the Concierge (role sous) and pool
+// reviewers (role reviewer) are reported apart.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const at = args.indexOf(`--${name}`);
+  return at >= 0 ? args[at + 1] : fallback;
+};
+const home = os.homedir();
+const yoke = opt("yoke", path.join(home, "Library/Application Support/is.yoke.app"));
+const kitchens = path.join(home, ".kitchen/kitchens");
+const kitchen =
+  opt("kitchen") ??
+  fs
+    .readdirSync(kitchens)
+    .map((d) => path.join(kitchens, d))
+    .find((d) => fs.existsSync(path.join(d, "state.json")));
+const since = Date.parse(opt("since", "1970-01-01T00:00:00Z"));
+const until = Date.parse(opt("until", "9999-01-01T00:00:00Z"));
+
+const state = JSON.parse(fs.readFileSync(path.join(kitchen, "state.json"), "utf8"));
+const agents = Array.isArray(state.agents) ? state.agents : Object.values(state.agents);
+const role = new Map(agents.map((a) => [a.name, a.role]));
+const execution = new Map(agents.map((a) => [a.name, a.execution]));
+const ticketFor = new Map();
+for (const t of state.tickets) {
+  const m = /^\[Yoke preamble v\d+ · message (\w+)\]/.exec(t.text ?? "");
+  if (m) ticketFor.set(m[1], t);
+}
+
+const replies = path.join(home, ".yoke/replies");
+const mtime = (...candidates) => {
+  for (const p of candidates) {
+    try {
+      return fs.statSync(p).mtimeMs;
+    } catch {}
+  }
+  return null;
+};
+const birth = (p) => {
+  try {
+    return fs.statSync(p).birthtimeMs;
+  } catch {
+    return null;
+  }
+};
+
+const groups = new Map();
+let unmatched = 0;
+let unanswered = 0;
+for (const name of fs.readdirSync(path.join(yoke, "reply-reviews"))) {
+  if (!name.endsWith(".json")) continue;
+  let review;
+  try {
+    review = JSON.parse(fs.readFileSync(path.join(yoke, "reply-reviews", name), "utf8"));
+  } catch {
+    continue;
+  }
+  if (!review.id || !review.at || review.at < since || review.at > until) continue;
+  const ticket = ticketFor.get(review.id);
+  if (!ticket) {
+    unmatched++;
+    continue;
+  }
+  const answer = mtime(path.join(replies, `${review.id}.md`), path.join(replies, "shown", `${review.id}.md`));
+  if (answer === null) {
+    unanswered++;
+    continue;
+  }
+  const queued = ticket.queued_at * 1000;
+  const mailbox = path.join(kitchen, "agents", execution.get(ticket.cook) ?? "-", "mailbox");
+  const delivered = birth(path.join(mailbox, `${ticket.id}.accepted`));
+  const key = `${role.get(ticket.cook) ?? "?"} (${ticket.cook})`;
+  if (!groups.has(key)) groups.set(key, { total: [], toQueue: [], queue: [], work: [] });
+  const g = groups.get(key);
+  g.total.push(answer - review.at);
+  g.toQueue.push(queued - review.at);
+  if (delivered !== null) {
+    g.queue.push(delivered - queued);
+    g.work.push(answer - delivered);
+  }
+}
+
+const pct = (xs, p) => {
+  if (!xs.length) return "-";
+  const s = [...xs].sort((a, b) => a - b);
+  return `${Math.round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] / 1000)}s`;
+};
+const row = (label, xs) => `  ${label.padEnd(18)} n=${String(xs.length).padStart(3)}  p50 ${pct(xs, 50).padStart(6)}  p90 ${pct(xs, 90).padStart(6)}  max ${pct(xs, 100).padStart(6)}`;
+console.log(`kitchen ${kitchen}\nwindow ${new Date(Math.max(since, 0)).toISOString()} .. ${until > 2e14 ? "now" : new Date(until).toISOString()}`);
+for (const [key, g] of [...groups].sort()) {
+  console.log(key);
+  console.log(row("dispatch→answer", g.total));
+  console.log(row("dispatch→queued", g.toQueue));
+  console.log(row("queued→delivered", g.queue));
+  console.log(row("delivered→answer", g.work));
+}
+console.log(`no matching ticket: ${unmatched}; no answer file yet: ${unanswered}`);
