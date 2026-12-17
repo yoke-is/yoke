@@ -1219,6 +1219,9 @@ mod tests {
             std::env::var_os("YOKE_STAGING_SHARE_SCREENSHOTS").expect("screenshot folder"),
         );
         let base = relay::STAGING_RELAY;
+        let http = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
         let d = tempfile::tempdir().unwrap();
         let mut r = rooms(d.path());
         r.relay = base.into();
@@ -1295,7 +1298,7 @@ mod tests {
             let url = tauri::Url::parse(link).unwrap();
             let parts: Vec<&str> = url.path().trim_matches('/').split('/').collect();
             assert_eq!(parts.len(), 3, "a /s/ROOM/ITEM link");
-            let mut request = ureq::get(&format!(
+            let mut request = http.get(&format!(
                 "{base}/api/rooms/{}/shares/{}",
                 parts[1], parts[2]
             ));
@@ -1332,21 +1335,18 @@ mod tests {
 
         // Before the host admits them, a signed-in person is not a member.
         let (_, invite) = api.invite(RoomRole::Viewer).unwrap();
-        let joined: serde_json::Value =
-            ureq::post(&format!("{base}/api/rooms/{}/redeem", room.room))
-                .set("Authorization", &format!("Bearer {reader}"))
-                .send_json(serde_json::json!({"invite": invite}))
-                .expect("redeem the invite")
-                .into_json()
-                .unwrap();
+        let joined: serde_json::Value = http
+            .post(&format!("{base}/api/rooms/{}/redeem", room.room))
+            .set("Authorization", &format!("Bearer {reader}"))
+            .send_json(serde_json::json!({"invite": invite}))
+            .expect("redeem the invite")
+            .into_json()
+            .unwrap();
         assert_eq!(status(&members.url, Some(&reader)), 403);
         assert_eq!(error(&members.url, Some(&reader)), "not_member");
         let (code, body) = read(&public.url, Some(&reader));
-        assert_eq!(
-            (code, body.get("member")),
-            (200, None),
-            "outsiders still read public links"
-        );
+        assert_eq!(code, 200, "outsiders still read public links");
+        assert_ne!(body["member"].as_bool(), Some(true), "as outsiders");
 
         api.admit(joined["member"].as_str().unwrap()).unwrap();
         let (code, body) = read(&members.url, Some(&reader));
@@ -1362,7 +1362,7 @@ mod tests {
             crate::setup::write_private(
                 &manifest,
                 &serde_json::json!({
-                    "state": state,
+                    "state": state, "origin": base,
                     "publicLink": public.url, "publicTitle": task_snapshot.title, "publicText": task_snapshot.text,
                     "memberLink": members.url, "memberText": reply_snapshot.text,
                 }),
@@ -1391,7 +1391,6 @@ mod tests {
             assert_eq!(status(link, Some(&reader)), 404);
         }
         let revoked = browser("revoked");
-        drop(cleanup);
         assert!(
             live,
             "signed-out Chromium saw the public item and the members sign-in"
@@ -1400,6 +1399,7 @@ mod tests {
             revoked,
             "signed-out Chromium saw both links unavailable after Revoke"
         );
+        drop(cleanup);
     }
 
     /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked

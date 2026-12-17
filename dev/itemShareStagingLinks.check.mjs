@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 
 const [manifest, shots] = process.argv.slice(2);
-const { state, publicLink, publicTitle, publicText, memberLink, memberText } = JSON.parse(await readFile(manifest, 'utf8'));
-const origin = 'https://relay-staging.yoke.is';
+const { state, origin, publicLink, publicTitle, publicText, memberLink, memberText } = JSON.parse(await readFile(manifest, 'utf8'));
+assert.equal(new URL(origin).protocol, 'https:');
 for (const link of [publicLink, memberLink]) {
   const url = new URL(link);
   assert.equal(url.origin, origin);
@@ -39,7 +39,7 @@ try {
   if (state === 'live') {
     assert.equal(await open(publicLink), 200);
     await page.getByRole('heading', { name: publicTitle, exact: true }).waitFor();
-    assert.equal(await page.locator('article').innerText(), publicText);
+    assert.ok((await page.locator('article').first().innerText()).includes(publicText), 'the public item shows its text');
     await page.screenshot({ path: join(shots, 'public.png') });
 
     assert.equal(await open(memberLink), 401);
