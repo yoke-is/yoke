@@ -17,35 +17,47 @@ base=${1:?usage: stack-merge.sh BASE_HEAD [MAIN]}
 main=${2:-origin/main}
 git rev-parse -q --verify "$base^{commit}" >/dev/null || { echo "stack-merge: $base is not a commit here (git fetch first?)"; exit 2; }
 git rev-parse -q --verify "$main^{commit}" >/dev/null || { echo "stack-merge: $main is not a commit here"; exit 2; }
+base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}")
+# Git names conflicted files from the top of the checkout, so work from there.
+cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
+compare="diff <(git diff -U0 $main HEAD) <(git diff -U0 $base"
 
 # Review fixes pushed to the base PR after you branched come in first, as an ordinary merge.
 if ! git merge-base --is-ancestor "$base" HEAD; then
-  git merge -q --no-edit "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve and commit it, then run this again"; exit 1; }
+  git merge -q --no-edit "$base" || { echo "stack-merge: merging the base PR's last head $base failed (above); resolve and commit it, then run this again"; exit 1; }
 fi
 mine=$(git rev-parse HEAD)
 
-if git merge -q --no-edit "$main" >/dev/null 2>&1; then
+if out=$(git merge -q --no-edit "$main" 2>&1); then
   echo "stack-merge: $main merged with no conflicts"
+elif ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+  printf '%s\n' "$out"
+  echo "stack-merge: merging $main failed for a reason other than conflicts (above); it changed nothing"
+  exit 2
 else
   left=()
-  while IFS= read -r f; do
+  while IFS= read -r -d '' f; do
     ours=$(mktemp); theirs=$(mktemp); old=$(mktemp)
     if git show ":2:$f" >"$ours" 2>/dev/null && git show ":3:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
-      # Written either way: what still conflicts is only what clashes against the base PR's head.
-      if git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs"; then
+      status=0; git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs" || status=$?
+      if [ "$status" -eq 0 ]; then
         cat "$ours" >"$f"; git add -- "$f"; echo "resolved against the base PR's head: $f"
+      elif [ "$status" -le 127 ]; then
+        # Markers now show only what clashes against the base PR's head.
+        cat "$ours" >"$f"; left+=("$f (markers against the base PR's head)")
       else
-        cat "$ours" >"$f"; left+=("$f")
+        left+=("$f (left as git left it: merge-file can't merge it)")
       fi
     else
-      left+=("$f")
+      left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <(git diff --name-only --diff-filter=U)
+  done < <(git diff -z --name-only --diff-filter=U)
   if [ ${#left[@]} -gt 0 ]; then
-    echo "stack-merge: still conflicted (added, deleted or edited on both sides), resolve by hand, commit, then check with: git diff $main vs git diff $base $mine"
+    echo "stack-merge: still conflicted; resolve these by hand and commit:"
     printf '  %s\n' "${left[@]}"
+    echo "then check that this prints nothing: $compare $mine)"
     exit 1
   fi
   git commit -q --no-edit
@@ -53,10 +65,10 @@ fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
 changes() { git diff -U0 "$1" "$2" | grep -v -e '^index ' -e '^@@'; }
-if [ "$(changes "$main" HEAD)" = "$(changes "$base" "$mine")" ]; then
+if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
 else
-  echo "stack-merge: the diff against $main differs from the diff against $base; compare:"
-  echo "  diff <(git diff -U0 $main HEAD) <(git diff -U0 $base $mine)"
+  echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
+  echo "  $compare $mine)"
   exit 1
 fi

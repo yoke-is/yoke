@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
@@ -16,31 +16,33 @@ const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
 // main, then a base PR that adds a function (with a review fix pushed after the stack branched),
 // a stack that edits that function, the base squash-merged, and another PR landing on main.
-function fixture(otherPr: Record<string, string>) {
+function fixture(otherPr: Record<string, string>, reviewFix = "  a") {
   const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
   const commit = (changes: Record<string, string>) => {
-    for (const [path, data] of Object.entries(changes)) writeFileSync(join(dir, path), data);
+    for (const [path, data] of Object.entries(changes)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), data);
+    }
     git("add", "--", ...Object.keys(changes));
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   };
   const start = lines("top", "1", "2", "3", "4", "5", "6", "7", "8", "bottom");
   git("init", "-q", "-b", "main");
-  const fork = commit({ "board.ts": start, "mock.ts": "mock\n" });
+  commit({ "board.ts": start, "mock.ts": "mock\n", "src/keep.ts": "keep\n" });
   git("switch", "-qc", "base");
   const withFn = lines("top", "fn() {", "  a", "  x", "  b", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom");
   commit({ "board.ts": withFn });
   git("switch", "-qc", "stack");
   commit({ "board.ts": withFn.replace("  b\n", "  b, mine\n") });
   git("switch", "-q", "base");
-  const baseHead = commit({ "board.ts": withFn.replace("  a\n", "  a, reviewed\n") });
+  const baseHead = commit({ "board.ts": withFn.replace(`${reviewFix}\n`, `${reviewFix}, reviewed\n`) });
   git("switch", "-q", "main");
   git("merge", "-q", "--squash", "base");
   git("commit", "-qm", "base PR (squashed)");
   commit(otherPr);
   git("switch", "-q", "stack");
-  void fork;
   return { dir, git, baseHead };
 }
 
@@ -55,7 +57,8 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
     git("merge", "--abort");
     const before = git("rev-parse", "HEAD");
 
-    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    // Run from a subfolder: git names conflicted files from the top of the checkout.
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: join(dir, "src"), encoding: "utf8", env });
     expect(run.stdout).toContain("resolved against the base PR's head: board.ts");
     expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
     expect(run.status).toBe(0);
@@ -84,6 +87,33 @@ it("leaves a line both the stack and another PR changed for a person, and says s
     expect(run.stdout).toContain("  board.ts");
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toContain("<<<<<<< mine");
     expect(git("diff", "--name-only", "--diff-filter=U")).toBe("board.ts");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("stops when the base PR's later review fix clashes with the stack, before touching main", () => {
+  const { dir, git, baseHead } = fixture({ "mock.ts": "x\n" }, "  x");
+  try {
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("merging the base PR's last head");
+    expect(git("rev-parse", "MERGE_HEAD")).toBe(baseHead);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("says so when merging main fails for a reason other than conflicts", () => {
+  const { dir, baseHead } = fixture({ "new.ts": "from main\n" });
+  try {
+    writeFileSync(join(dir, "new.ts"), "mine, untracked\n");
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(2);
+    expect(run.stdout).toContain("untracked working tree files would be overwritten");
+    expect(run.stdout).toContain("failed for a reason other than conflicts");
+    expect(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: dir, env }).status).not.toBe(0);
+    expect(readFileSync(join(dir, "new.ts"), "utf8")).toBe("mine, untracked\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
