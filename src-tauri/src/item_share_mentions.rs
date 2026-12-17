@@ -24,17 +24,19 @@ pub struct Mention {
 /// A character a name can hold, as the page reads one: a letter, a mark (a vowel sign in
 /// Devanagari), a digit, `_` or `-`.
 fn name_char(c: char) -> bool {
-    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    word_char(c)
-        || c == '-'
-        || MARK
-            .get_or_init(|| regex::Regex::new(r"^\p{M}$").unwrap())
-            .is_match(c.encode_utf8(&mut [0; 4]))
+    word_char(c) || c == '-' || mark(c)
 }
 
-/// What carries a word on either side of a mention, as on the page.
+fn mark(c: char) -> bool {
+    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| regex::Regex::new(r"^\p{M}$").unwrap())
+        .is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// What carries a word on either side of a mention, as on the page: a letter, a digit or `_`,
+/// not a mark (Rust counts some marks as alphabetic; the page doesn't).
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    (c.is_alphanumeric() && !mark(c)) || c == '_'
 }
 
 /// The window's table, as the Mac keeps it: names a mention can hold, agents of a kind the page
@@ -154,6 +156,8 @@ mod tests {
         assert!(!mentions("@Mark-Smith", "Mark"));
         assert!(mentions("@Mark-Smith", "Mark-Smith"));
         assert!(mentions("नमस्ते @प्रिया!", "प्रिया"));
+        // A vowel sign right before the @ ends the word before it, as it does on the page.
+        assert!(mentions("नमस्ते@प्रिया", "प्रिया"));
     }
 
     #[test]

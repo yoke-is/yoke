@@ -516,7 +516,7 @@ it("loads pictures only from Clerk's image host", async () => {
 it("a mention that matches only by case folding still draws its pill, and an odd kind can't break the page", async () => {
   snapshot = {
     ...item,
-    // "ſ" folds to "s" and the Kelvin sign to "k", which lowercasing alone doesn't pair.
+    // "ſ" matches "s" only by case folding, which lowercasing doesn't pair; the Kelvin sign lowercases to "k".
     text: "Ask @ſam and @\u212Aite, then @Odd.",
     mentions: [{ name: "Sam" }, { name: "Kite", agent: "codex" }, { name: "Odd", agent: '"] x' }],
   };
