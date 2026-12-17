@@ -281,7 +281,11 @@ impl Auth {
         match self.token_call(&form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
-                self.forget()?;
+                // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
+                // keeps is refused the same way at the next launch.
+                let _ = self.forget();
+                self.access = None;
+                self.person = None;
                 Err(AuthError::SignedOut)
             }
             Err(e) => Err(e),
@@ -1683,6 +1687,33 @@ pub(crate) mod tests {
             _ => (200, "{}".into()),
         });
         (cfg, seen, deleted)
+    }
+
+    #[test]
+    fn a_refused_refresh_signs_out_here_even_when_the_keychain_keeps_it() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        // Clerk ended the session, so no token can come from it: the window says signed out.
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.person(), Ok(None));
     }
 
     #[test]
