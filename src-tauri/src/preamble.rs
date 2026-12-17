@@ -399,7 +399,7 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 /// that execs `bd` would skip a shell function standing in for it. The watchdog polls, so no
 /// sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
 /// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
-/// and KILL two seconds later. The pull's
+/// and KILL two seconds later if still alive. The pull's
 /// words go to a file, not a pipe, which a child could hold open. A failed pull or push claims
 /// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
@@ -414,11 +414,11 @@ pub fn pull_next() -> String {
 t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
 tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
-kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; kill -9 $s $c ) >/dev/null 2>&1 & \
+kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
 wait $s; }}; \
 f=$(mktemp 2>/dev/null) || f=''; \
 tracker_sync pull >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
-if [ $r -ne 0 ]; then why=$(tail -n 1 \"${{f:-/dev/null}}\"); [ $r -lt 128 ] || why=\"no answer in ${{t}}s\"; \
+if [ $r -ne 0 ]; then why=$(tail -n 1 \"${{f:-/dev/null}}\"); case $r in 137|143) why=\"no answer in ${{t}}s\";; esac; \
 printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"${{why:-exit $r}}\" >&2; fi; \
 [ -z \"$f\" ] || rm -f \"$f\"; \
 order=$({order}) || exit 2; \
