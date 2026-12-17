@@ -188,21 +188,24 @@ it("points every scene at classes the app still draws", async () => {
  * Pages for captureScene. Each entry of `reloads` says what that page does while its scene runs:
  * nothing, reload and break the scene's next call (as Playwright does), or reload quietly.
  */
-function scenePages(reloads: ("no" | "breaks" | "quiet")[], { lateListener = false } = {}) {
+function scenePages(reloads: ("no" | "breaks" | "quiet" | "hash")[], { lateListener = false } = {}) {
   const opened: string[] = [], closed: number[] = [];
   const open = async (query: string) => {
     const n = opened.push(query) - 1;
-    const heard: ((f: unknown) => void)[] = [];
+    const heard: Record<string, ((f: unknown) => void)[]> = {};
     const main = { url: () => `http://127.0.0.1/dev/mock.html?${query}` };
+    const emit = (event: string) => (heard[event] ?? []).forEach((fn) => fn(main));
     return {
       n,
-      on: (_: string, fn: (f: unknown) => void) => heard.push(fn),
+      on: (event: string, fn: (f: unknown) => void) => (heard[event] ??= []).push(fn),
       mainFrame: () => main,
       url: () => main.url(),
       sceneStep: () => {
         if (reloads[n] === "no") return;
+        // As Playwright reports them: a URL change within the page is a navigation with no new document.
+        if (reloads[n] === "hash") return emit("framenavigated");
         // A reload that began before the listener was on goes unheard.
-        if (!lateListener) heard.forEach((fn) => fn(main));
+        if (!lateListener) { emit("framenavigated"); emit("domcontentloaded"); }
         if (reloads[n] === "breaks") throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
       },
       evaluate: async () => false,
@@ -271,6 +274,13 @@ describe("captureScene", () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
     const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
     await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: the page navigated to \S+members=2 while the scene ran$/);
+  });
+
+  it("keeps a picture when the URL only changed within the page", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["hash"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 0 });
+    expect(opened).toHaveLength(1);
   });
 
   it("fails without trying again when the page never opened", async () => {
