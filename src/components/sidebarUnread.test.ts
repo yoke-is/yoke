@@ -46,7 +46,8 @@ it("lists no Agent conversations: they open from the agents panel", () => {
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
   const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .side-head, nav.side > .side-lists")]
     .map((el) => (el.classList.contains("side-head") ? "head" : el.classList.contains("side-lists") ? "lists" : el.textContent!.replace(/\d+$/, "")));
-  expect(order()).toEqual(["Inbox", "head", "lists", "People", "Hands"]);
+  // The Inbox lists what only the person can do: there is no Hands row of its own.
+  expect(order()).toEqual(["Inbox", "head", "lists", "People"]);
   app.state.role = "guest";
   expect(order()[0]).toBe("head");
   expect(order()).not.toContain("Inbox");

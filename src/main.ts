@@ -1,5 +1,5 @@
 import { installPressHold } from "./pressHold";
-import { handsOverlay, startHandsPolling } from "./components/hands";
+import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -256,7 +256,7 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
-    allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   const frame = dialog?.parentElement;
