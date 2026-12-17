@@ -96,6 +96,21 @@ describe("leads view", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("jobs_accept", { id: "p", job: "marketing", rule: "r1", bead: "yoke-7", undo: false }));
   });
 
+  it("asks again a minute after a read that fails, not on every redraw", async () => {
+    const failing = vi.fn(async () => { throw { kind: "failed", message: "no" }; });
+    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? failing() : null));
+    try {
+      const el = await panel();
+      const { agentsPanel } = await import("./agentsPanel");
+      for (let i = 0; i < 3; i++) agentsPanel(p as never);
+      expect(failing).toHaveBeenCalledTimes(1);
+      expect(el.querySelector(".agents-view")).toBeNull();
+      expect(names(el)).toHaveLength(5);
+    } finally {
+      call.mockImplementation(async (cmd: string) => answers[cmd] ?? null);
+    }
+  });
+
   it("gives a guest no Accept exception", async () => {
     guest.on = true;
     answers.jobs_list = jobs;

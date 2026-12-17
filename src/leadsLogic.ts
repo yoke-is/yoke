@@ -57,7 +57,8 @@ export function leads<A extends Agent>(agents: A[], v: JobsView, status: Statuse
     const job = v.jobs[key]!;
     const lead = job.lead ? agents.find((a) => a !== concierge && same(a, job.lead!)) : undefined;
     const workers = (job.workers ?? []).flatMap((w) => agents.filter((a) => a !== concierge && a !== lead && same(a, w)));
-    const members = [...(lead ? [lead] : []), ...workers].filter((a) => !placed.has(a));
+    // An agent listed twice, here or in an earlier job, shows once, where it first appears.
+    const members = [...new Set([...(lead ? [lead] : []), ...workers])].filter((a) => !placed.has(a));
     members.forEach((a) => placed.add(a));
     const s = status?.[key];
     const cards = (s?.rules ?? []).flatMap((r) => {
@@ -69,7 +70,7 @@ export function leads<A extends Agent>(agents: A[], v: JobsView, status: Statuse
       key,
       name: JOB_NAMES[key],
       lead: lead ? shown(lead) : null,
-      workers: workers.length,
+      workers: members.filter((a) => a !== lead).length,
       members,
       badge: badge(s),
       line: urgent || s?.flag || null,

@@ -27,6 +27,8 @@ describe("leads", () => {
     expect(l.others.map((a) => a.name)).toEqual(["elm"]);
     const all = [l.concierge, ...l.jobs.flatMap((j) => j.members), ...l.others].map((a) => a!.name);
     expect(all.sort()).toEqual(agents.map((a) => a.name).sort());
+    // oak, also an Engineering worker, is counted where it is listed: under Marketing.
+    expect(l.jobs.map(whoLine)).toEqual(["vale · 2 workers", "pine · 0 workers"]);
   });
 
   it("keeps a line that needs a person on the closed row, over the rule's flag", () => {

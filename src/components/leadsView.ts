@@ -18,29 +18,37 @@ import { ChevronRight } from "lucide";
 
 interface Read { jobs: JobsView; status: Statuses | null; at: number; accepted?: { job: string; rule: string; bead: string } }
 const reads = new Map<string, Read>();
-const reading = new Set<string>();
+/** When each project's jobs were last asked for, whether or not the answer came. */
+const tried = new Map<string, number>();
+/** Reads in flight, and whether another was asked for meanwhile (after an Accept, say). */
+const reading = new Map<string, boolean>();
 const READ_MS = 60_000;
 
 /** Read the project's jobs and whether their rules hold; on demand, never on a timer. */
 export async function readLeads(project: string) {
-  if (reading.has(project)) return;
-  reading.add(project);
+  if (reading.has(project)) {
+    reading.set(project, true);
+    return;
+  }
+  reading.set(project, false);
+  tried.set(project, Date.now());
   try {
     const [jobs, status] = await Promise.all([call("jobs_list", { id: project }), call<Statuses | null>("jobs_status", { id: project }).catch(() => null)]);
     reads.set(project, { ...reads.get(project), jobs: readJobs(jobs), status: status ?? null, at: Date.now() });
-  } catch {
-    // Without the jobs the panel lists the agents as it always has.
-  } finally {
-    reading.delete(project);
     render();
+  } catch {
+    // Without the jobs the panel lists the agents as it always has, and asks again in a minute.
+  } finally {
+    const again = reading.get(project);
+    reading.delete(project);
+    if (again) await readLeads(project);
   }
 }
 
-/** The project's jobs as last read, reading them again when that was a minute ago. */
+/** The project's jobs as last read, asking again when the last ask was a minute ago. */
 function jobsOf(project: string): Read | undefined {
-  const r = reads.get(project);
-  if (!r || Date.now() - r.at >= READ_MS) void readLeads(project);
-  return r;
+  if (Date.now() - (tried.get(project) ?? 0) >= READ_MS) void readLeads(project);
+  return reads.get(project);
 }
 
 const label = (project: string, id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic ?? false);

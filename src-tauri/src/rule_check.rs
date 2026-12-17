@@ -369,13 +369,14 @@ pub fn unaccept(
 
 /// `project`'s jobs as its tasks stand now.
 pub fn read(b: &KitchenBridge, project: &Project) -> Result<BTreeMap<String, JobStatus>> {
-    read_with(b, project, || roles(b, project))
+    read_with(b, project, None, || roles(b, project))
 }
 
-/// [`read`], with the roles from `roles` when a job is on.
+/// [`read`], with the roles from `roles` when a job is on, and `beads` when they were just read.
 pub fn read_with(
     b: &KitchenBridge,
     project: &Project,
+    beads: Option<Vec<crate::beads::Bead>>,
     roles: impl FnOnce() -> Roles,
 ) -> Result<BTreeMap<String, JobStatus>> {
     let dir = b.store().dir();
@@ -383,7 +384,10 @@ pub fn read_with(
     if jobs.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let beads = crate::beads::list(b, project)?;
+    let beads = match beads {
+        Some(beads) => beads,
+        None => crate::beads::list(b, project)?,
+    };
     let noted = jobs::records(dir, &project.id)?;
     Ok(statuses(
         &jobs,
@@ -596,8 +600,13 @@ mod tests {
                 threads: &threads,
                 project: p.id.clone(),
                 tickets: Default::default(),
+                read: Default::default(),
             };
+            // As the room gathers them: the tasks, then the agents, which use the tasks just read.
+            sous.beads().unwrap();
             let v = sous.agents(&Default::default()).unwrap();
+            let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
+            assert_eq!(lists, 1, "the tasks were read again: {:?}", rig.calls());
             let status = &v["job_status"]["marketing"];
             assert_eq!(status["to_review"], 1, "{v}");
             assert_eq!(status["rules"][0]["breaks"][0]["bead"], "p-1");

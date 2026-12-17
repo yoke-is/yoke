@@ -2886,6 +2886,8 @@ pub struct AppSous<'a> {
     pub project: String,
     /// The first word of each active ticket, kept while the ticket is active.
     pub tickets: std::sync::Mutex<TicketWords>,
+    /// The tasks the beads snapshot just read, for the agents snapshot that follows it.
+    pub read: std::sync::Mutex<Option<Vec<crate::beads::Bead>>>,
 }
 
 impl AppSous<'_> {
@@ -2936,7 +2938,9 @@ impl Sous for AppSous<'_> {
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
-        serde_json::to_value(list).map_err(|e| e.to_string())
+        let v = serde_json::to_value(&list).map_err(|e| e.to_string());
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
+        v
     }
     fn picks(&self) -> Option<Picks> {
         let host = self.bridge.host_author().name;
@@ -3013,7 +3017,8 @@ impl Sous for AppSous<'_> {
         // Whether each job's rules hold, worked out here so members see the host's view of them.
         let status = jobs.as_ref().and_then(|_| {
             let agents = st.agents.clone();
-            crate::rule_check::read_with(self.bridge, &p, || {
+            let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
+            crate::rule_check::read_with(self.bridge, &p, read, || {
                 crate::rule_check::roles_of(self.bridge, &p, agents)
             })
             .map_err(|e| eprintln!("yoke: room job status: {e}"))
@@ -4344,6 +4349,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let sam = Author::guest("m1", "Sam");
         let e = sous.steer("eng1", "use v2", &sam).unwrap();
@@ -4402,6 +4408,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -4450,6 +4457,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -4501,6 +4509,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let error = sous
             .send_to(
@@ -4525,6 +4534,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let error = sous
             .send("Please check the chart.", None, &Author::guest("m1", "Sam"))
@@ -4544,6 +4554,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
         };
         let error = sous
             .send_to(
