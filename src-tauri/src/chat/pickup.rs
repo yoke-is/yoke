@@ -483,6 +483,7 @@ impl Threads {
                 activity: None,
                 observed: None,
                 resend_of: None,
+                thread: None,
             }],
         )?;
         Ok(())
@@ -665,6 +666,7 @@ mod tests {
                 activity: None,
                 observed: None,
                 resend_of: None,
+                thread: None,
             };
             self.connect_dragon(true);
             if self.project.kitchen.host != "down" {
@@ -1301,6 +1303,7 @@ mod tests {
             activity: None,
             observed: None,
             resend_of: None,
+            thread: None,
         });
         crate::store::write_json(
             &s.threads.dispatch_path("r1"),

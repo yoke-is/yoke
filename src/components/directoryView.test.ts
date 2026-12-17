@@ -1,17 +1,24 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 
+const membersFail = vi.hoisted(() => ({ on: false }));
 const app = vi.hoisted(() => ({
   state: {
     role: "host",
     mode: { kind: "people" } as { kind: "people"; person?: string },
     selected: "p" as string | null,
-    joined: null as { room: string } | null,
+    joined: null as Record<string, unknown> | null,
     projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }, { id: "q", name: "Site", chief: "AS", kitchen: { host: "local", name: "q" } }],
     status: new Map<string, unknown>([["q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: "kim", this_mac: false } }] }], ["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
+    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members") return [
+      { id: "u1", name: "Sam", admitted: true, role: "owner" },
+      { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
+      { id: "pat", name: "Pat", admitted: false, role: "viewer" },
+    ];
     if (cmd === "room_view" && args?.id === "q") return { members: [{ id: "kim", name: "Kim", admitted: true, role: "collaborator" }] };
     if (cmd === "room_view") return { members: [
       { id: "ana", name: "Ana Lee", admitted: true, role: "owner", photo: "https://img.clerk.com/ana" },
@@ -105,6 +112,59 @@ it("says a joined project's people are the owner's to list, and asks to add a pr
     expect(none.querySelector("section.dir-person")).toBeNull();
     expect(none.textContent).toBe("Add a project to see who's in it.");
   } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("lists an admitted Owner's joined project from the host's member list: the host first, then the room, with the viewer as you", async () => {
+  const { directoryView } = await import("./directoryView");
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
+    const el = directoryView();
+    expect(el.getAttribute("aria-label")).toBe("People in Site");
+    expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim", "Sam"]);
+    expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
+      "Owner in Site: runs the project from their Mac and approves what ships",
+      "Collaborator in Site: messages the agents and adds to the Library",
+      "Owner in Site: invites people, steers agents and edits the Library",
+    ]);
+    expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
+    expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
+    // The Concierge, with no owner recorded, runs on the host's Mac; Kim's agent is hers.
+    expect([...el.querySelectorAll('section[aria-label="DROdio"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["AS"]);
+    expect([...el.querySelectorAll('section[aria-label="Kim"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["moss"]);
+    expect(app.call).toHaveBeenCalledWith("guest_members", { id: "q", act: "list" });
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("says when the host's app couldn't list the people, and asks again on Try again", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  membersFail.on = true;
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(directoryView().querySelector(".dir-failed")).not.toBeNull());
+    // A person's page says it too, rather than reading for ever.
+    app.state.mode = { kind: "people", person: "id:ana" };
+    expect(directoryView().querySelector(".dir-failed")).not.toBeNull();
+    expect(directoryView().textContent).not.toContain("Reading who's in this project");
+    app.state.mode = { kind: "people" };
+    const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
+    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    membersFail.on = false;
+    note.querySelector("button")!.click();
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+    expect(directoryView().querySelector(".dir-failed")).toBeNull();
+  } finally {
+    membersFail.on = false;
+    app.state.mode = { kind: "people" };
     app.state.joined = null;
     app.state.selected = "p";
   }

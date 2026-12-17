@@ -151,6 +151,10 @@ pub enum Event {
         observed: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resend_of: Option<String>,
+        /// Set on a post to the project's agent thread: the id of the post, shared by the
+        /// copy each participant it mentions was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.

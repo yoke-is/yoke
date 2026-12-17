@@ -939,7 +939,7 @@ describe("Push to talk", () => {
   it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
     const { c, fb, sent } = await setup("ptt");
     expect(fb.calls).not.toContain("start");
-    expect(barState(c.view()).caption).toBe("Hold ⌘ to talk");
+    expect(barState(c.view()).caption).toBe("Hold Fn to talk");
     c.pttDown();
     await flush();
     expect(fb.calls).toContain("start");

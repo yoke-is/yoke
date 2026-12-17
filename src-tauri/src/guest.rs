@@ -382,6 +382,8 @@ pub struct GuestView {
     pub deleted: bool,
     /// The guest is no longer in the host's organization.
     pub left_org: bool,
+    /// Signed in as another Yoke account than the one that joined: the relay won't let it in.
+    pub other_account: bool,
     /// Why frames can't be read (a wrong room key), if so.
     pub problem: Option<String>,
     /// Beads the host's snapshot left out to fit a frame.
@@ -414,6 +416,9 @@ pub struct GuestRoom {
     newer: Option<(u64, Option<u64>)>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
+    /// The relay refused this Yoke's sign-in: another account than the one that joined. Not
+    /// saved, and cleared by the next `hello`: signing in as that account lets the guest back.
+    other_account: bool,
     /// Canvas parts from the host, until the window takes them.
     canvas_in: Vec<Part>,
     /// Canvas parts from the window, until the socket sends them.
@@ -669,6 +674,7 @@ impl GuestRoom {
             problem: None,
             newer: None,
             closed: false,
+            other_account: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
             canvas_resync: false,
@@ -934,6 +940,7 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
+        self.other_account = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
             self.j.access = a;
             // What a Viewer had waiting goes nowhere: say so rather than retry it.
@@ -998,6 +1005,7 @@ impl GuestRoom {
 
     pub fn removed(&mut self) {
         self.j.removed = true;
+        self.other_account = false;
         self.persist();
     }
 
@@ -1005,6 +1013,17 @@ impl GuestRoom {
     pub fn revoked(&mut self) {
         self.j.revoked = true;
         self.removed();
+    }
+
+    /// The relay says the signed-in person isn't in the room (4001 "unauthorized"). Signed in
+    /// as another account than the one that joined (`user`, from the token it sent), the host
+    /// didn't remove this guest: say so and keep trying. Otherwise, or when the token names no
+    /// one, the host removed it.
+    pub fn unauthorized(&mut self, user: Option<&str>) {
+        match user {
+            Some(u) if u != self.j.member => self.other_account = true,
+            _ => self.removed(),
+        }
     }
 
     /// The host deleted the room on the relay: nothing more can reach it.
@@ -1658,6 +1677,7 @@ impl GuestRoom {
             revoked: self.j.revoked,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
+            other_account: self.other_account,
             problem: self.problem.clone(),
             omitted_beads: self
                 .j
@@ -1936,10 +1956,11 @@ fn session(
                         }
                     }
                     Message::Close(c) => {
-                        // 4003: the host removed us; 4001 "unauthorized": we're no longer in the
-                        // room; 4004: we left the host's organization; 4005: the host deleted the
-                        // room. (4001 "auth timeout" is a slow connection, 4002 an expired token
-                        // and 4013 Clerk unreachable: try again.)
+                        // 4003: the host removed us; 4001 "unauthorized": the signed-in account
+                        // isn't in the room (removed, or another account than joined); 4004: we
+                        // left the host's organization; 4005: the host deleted the room. (4001
+                        // "auth timeout" is a slow connection, 4002 an expired token and 4013
+                        // Clerk unreachable: try again.)
                         if c.as_ref()
                             .is_some_and(|c| u16::from(c.code) == crate::relay::CLOSE_DELETED)
                         {
@@ -1954,7 +1975,11 @@ fn session(
                         } else if c.as_ref().is_some_and(|c| {
                             u16::from(c.code) == 4001 && &*c.reason == "unauthorized"
                         }) {
-                            lock().removed();
+                            let user = unverified_token_user(&token);
+                            if user.is_none() {
+                                eprintln!("yoke: joined room: refused, and the sign-in names no account: taken as removed");
+                            }
+                            lock().unauthorized(user.as_deref());
                             changed();
                         }
                         return greeted;
@@ -2003,6 +2028,22 @@ fn session(
             }
         }
     }
+}
+
+/// Whose sign-in a Clerk session token says it is: its `sub`, the user id the relay checks.
+/// The signature is not checked, so this only tells this Mac's own accounts apart; never trust
+/// it for anything else.
+fn unverified_token_user(token: &str) -> Option<String> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    claims["sub"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// What a guest's window takes in for its canvases.
@@ -5435,6 +5476,88 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         // A sign-in to another account gets the same close: not the host's word.
         assert!(!g.j.revoked);
+    }
+
+    /// A Clerk-shaped session token for `user`: only its payload's `sub` is read.
+    fn token_for(user: &str) -> crate::relay::Token {
+        use base64::Engine;
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::json!({ "sub": user }).to_string());
+        let token = format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig");
+        Arc::new(move || Ok(token.clone()))
+    }
+
+    /// One socket that the relay closes with `code` and `reason`, for a guest signed in as `user`.
+    fn closed_by_relay(user: &str, code: u16, reason: &str) -> (tempfile::TempDir, GuestRoom) {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                stand_in(&l, |ws| close_with(ws, code, reason));
+                stop.store(true, Ordering::SeqCst);
+            });
+            run(&room, &token_for(user), &url, &stop, &|| {});
+        });
+        (d, room.into_inner().unwrap())
+    }
+
+    #[test]
+    fn unauthorized_for_another_account_says_so_and_doesnt_mark_the_guest_removed() {
+        let joined_as = {
+            let d = tempfile::tempdir().unwrap();
+            pair(d.path()).1.j.member
+        };
+        assert_ne!(joined_as, "user_live");
+        let (_d, g) = closed_by_relay("user_live", 4001, "unauthorized");
+        assert!(!g.j.removed, "no one removed this guest");
+        let v = g.view(Instant::now());
+        assert!(v.other_account && !v.removed);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&g.path).unwrap()).unwrap();
+        assert_ne!(saved["removed"], true, "nothing is saved for good");
+
+        // Signed in as the account that joined, the same close means the host removed it.
+        let (_d, g) = closed_by_relay(&joined_as, 4001, "unauthorized");
+        assert!(g.j.removed && !g.view(Instant::now()).other_account);
+    }
+
+    #[test]
+    fn revoked_still_marks_the_guest_removed_whoever_is_signed_in() {
+        let (_d, g) = closed_by_relay("user_live", 4003, "revoked");
+        assert!(g.j.removed);
+        assert!(!g.view(Instant::now()).other_account);
+    }
+
+    #[test]
+    fn the_next_hello_clears_the_other_account_note() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        g.unauthorized(Some("user_live"));
+        assert!(g.view(Instant::now()).other_account);
+        g.hello(true, None, None);
+        assert!(!g.view(Instant::now()).other_account);
+        // A real removal after it is only that.
+        g.unauthorized(Some("user_live"));
+        g.removed();
+        let v = g.view(Instant::now());
+        assert!(v.removed && !v.other_account);
+    }
+
+    #[test]
+    fn unverified_token_user_reads_a_session_tokens_sub_and_nothing_else() {
+        let t = token_for("user_2abc")().unwrap();
+        assert_eq!(unverified_token_user(&t).as_deref(), Some("user_2abc"));
+        assert_eq!(unverified_token_user("guest-1"), None);
+        assert_eq!(unverified_token_user("a.!!!.c"), None);
+        assert_eq!(
+            unverified_token_user("a.e30.c"),
+            None,
+            "an empty payload names no one"
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@ import { onePasswordSection } from "./onePassword";
 import { blogSettingsSection } from "./blogSettings";
 import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
+import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
@@ -241,6 +242,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const onePassword = onePasswordSection(call);
   const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
+  const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
@@ -586,6 +588,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       capacity,
       autoscaleSection(call),
       yourVoice,
+      pushToTalk,
       h(
         "section",
         {},

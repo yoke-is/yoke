@@ -1247,6 +1247,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "bead_activity",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -1328,7 +1329,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_view",
     "selection_capture",
     "session_disconnect",
-    "session_helper_path",
+    "session_launch",
     "session_members",
     "set_agent_alias",
     "set_ai_enabled",
@@ -1380,6 +1381,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_open_settings",
     "voice_status",
     "voice_stop",
+    "voice_talk_key",
     "voice_voiceprint",
     // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
     // people off.
