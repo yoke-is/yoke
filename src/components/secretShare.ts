@@ -19,6 +19,9 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
+  /** The project's links live in a room only its owner is in (its own room is on another relay,
+   *  such as the test server), so a members-only link opens for the owner alone. */
+  membersApart?: boolean;
 };
 
 /** Actions bound to the selected item. Observe cancellation before starting new work.
@@ -61,7 +64,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const description = h("p", { class: "secret-share-muted" });
   const select = h("select", { "aria-label": "Visibility" },
     h("option", { value: "anyone" }, "Anyone with this link can view"),
-    h("option", { value: "members" }, "Project members"));
+    h("option", { value: "members" }, item.membersApart ? "Only you" : "Project members"));
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
@@ -200,7 +203,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       : pending === "visibility"
         ? "Link visibility is unconfirmed. Choose it again or revoke the link."
         : visibility === "members"
-          ? "Only signed-in project members can open this item."
+          ? item.membersApart
+            ? "Only you can open this item. This project's members joined it on another server, so they can't sign in to its links. To let them in, share the project again."
+            : "Only signed-in project members can open this item."
           : "Viewers see only this item.";
     address.value = pending ? "" : link?.url ?? "";
     address.hidden = !link || !!pending;

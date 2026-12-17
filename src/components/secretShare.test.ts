@@ -63,6 +63,21 @@ afterEach(() => {
   else Reflect.deleteProperty(navigator, "clipboard");
 });
 
+it("says only the owner can open a members-only link when the project's links are apart from its members", () => {
+  const optionText = (dialog: HTMLDialogElement) =>
+    visibility(dialog).querySelector<HTMLOptionElement>('option[value="members"]')!.textContent;
+  const shared = open({ ...item, link: { url, visibility: "members" } }, service());
+  expect(optionText(shared)).toBe("Project members");
+  expect(shared.textContent).toContain("Only signed-in project members can open this item.");
+  shared.close();
+
+  const apart = open({ ...item, link: { url, visibility: "members" }, membersApart: true }, service());
+  expect(optionText(apart)).toBe("Only you");
+  expect(apart.textContent).not.toContain("Only signed-in project members");
+  expect(apart.textContent).toContain("Only you can open this item.");
+  expect(apart.textContent).toContain("share the project again");
+});
+
 it("remembers a draft choice without publishing and uses each existing link's own visibility", async () => {
   const actions = service();
   const draft = open(item, actions);

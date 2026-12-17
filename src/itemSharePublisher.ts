@@ -71,7 +71,11 @@ export const itemSharePublisher = {
       if (!account || !openingIsCurrent()) return false;
       const sameAccount = () => signedInPerson()?.user_id === account;
       try {
-        const link = await call<SecretShareLink | null>("item_share_get", item);
+        const [link, membersApart] = await Promise.all([
+          call<SecretShareLink | null>("item_share_get", item),
+          // Only the wording depends on it: an unanswered check leaves the usual words.
+          call<boolean>("item_share_members_apart", { id: project }).catch(() => false),
+        ]);
         if (!sameAccount() || !openingIsCurrent()) return false;
 
         const change = <T>(command: string, signal: AbortSignal, extra: Record<string, unknown> = {}) => {
@@ -81,7 +85,7 @@ export const itemSharePublisher = {
           return call<T>(command, { ...item, ...extra });
         };
         const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
-        openSecretShare({ title, ...copies, link: link ?? undefined }, {
+        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
