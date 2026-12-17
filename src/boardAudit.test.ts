@@ -49,7 +49,13 @@ describe("a task's comments and audit log", () => {
     const log = auditLog([c("finch", "Tests pass.", "2026-12-17T16:30:00Z")], [{ at: Date.parse("2026-12-17T16:25:00Z"), by: "DROdio", before: null, after: "Ana" }], undefined, created);
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([`sous: Epic created from msg-${msg}`, "DROdio: Made Ana Accountable", "finch: Tests pass."]);
     expect(createdEntry({ ...epic, issue_type: "bug", description: "No message." })!.text).toBe("Task created");
+    expect(createdEntry({ ...epic, issue_type: "task", description: `Ana (Yoke msg ${msg}): stop recording.` })!.text).toBe(`Task created from msg-${msg}`);
     expect(createdEntry({ issue_type: "task", created_at: null, created_by: null, description: `msg-${msg}` })).toBeNull();
+  });
+
+  it("keeps a note whose time is unknown at the end, not before the dated ones", () => {
+    const log = auditLog([{ author: "finch", text: "Undated.", created_at: null }, c("iris", "Dated.")], []);
+    expect(log.map((e) => e.text)).toEqual(["Dated.", "Undated."]);
   });
 
   it("says when the Accountable person only changed their name, not that another took over", () => {

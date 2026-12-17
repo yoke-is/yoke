@@ -593,13 +593,13 @@ export interface AuditEntry {
 }
 
 /** The line that starts an epic's or task's audit log: who made it, when, and the message that
- *  asked for it (the first msg-<id> its description cites), or nothing when bd recorded neither
- *  who nor when. */
+ *  asked for it (the first message its description cites, as msg-<id> or "Yoke msg <id>"), or
+ *  nothing when bd recorded neither who nor when. */
 export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "created_by" | "description">): AuditEntry | null {
   const at = Date.parse(b.created_at ?? "") || 0;
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
-  const msg = /(?<![\w./:-])msg-([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
+  const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
   return { at, who: b.created_by ?? "", text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 
@@ -619,9 +619,9 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
 }
 
 /** A task's audit log, oldest first after the line saying how it was made: its log notes and each
- *  change of who is Accountable. When a
- *  change is between two people who share a name, each is told apart as the Accountable picker
- *  does: by `hint` (such as their role, from their member id), then the end of their id. */
+ *  change of who is Accountable, with any whose time is unknown last. When a change is between two
+ *  people who share a name, each is told apart as the Accountable picker does: by `hint` (such as
+ *  their role, from their member id), then the end of their id. */
 export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null): AuditEntry[] {
   const accountable = (c: AccountableChange) => {
     const before = c.before === null ? null : arciPerson(c.before, c.before_id);
@@ -635,5 +635,6 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
   ];
-  return [...(created ? [created] : []), ...entries.sort((a, b) => a.at - b.at)];
+  const time = (e: AuditEntry) => e.at || Infinity;
+  return [...(created ? [created] : []), ...entries.sort((a, b) => time(a) - time(b) || 0)];
 }
