@@ -17,7 +17,8 @@ describe("the per-test timeout on a loaded Mac", () => {
   it("stays at vitest's default while the load is within the cores", () => {
     expect(loadedTimeout(3, 18)).toBe(5000);
     expect(loadedTimeout(18, 18)).toBe(5000);
-    expect(timeoutNote(5000, 18, 18)).toBeNull();
+    expect(timeoutNote(5000, 18)).toBeNull();
+    expect(timeoutNote(undefined, 18)).toBeNull();
   });
 
   it("grows with each time the load passes the cores, up to a minute", () => {
@@ -26,8 +27,8 @@ describe("the per-test timeout on a loaded Mac", () => {
   });
 
   it("says when it raised the timeout and why", () => {
-    expect(timeoutNote(60000, 435.2, 18)).toBe(
-      "Machine load is 435 on 18 cores, so each test may take up to 60 s instead of 5 s.",
+    expect(timeoutNote(60000, 18)).toBe(
+      "This Mac's load is past its 18 cores, so each test may take up to 60 s instead of 5 s.",
     );
   });
 });
