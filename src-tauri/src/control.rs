@@ -286,7 +286,11 @@ fn mentions(text: &str, name: &str) -> bool {
         let tag = format!("@{h}");
         text.match_indices(&tag).any(|(i, _)| {
             !text[..i].chars().next_back().is_some_and(part)
-                && !text[i + tag.len()..].chars().next().is_some_and(part)
+                && !text[i + tag.len()..]
+                    .trim_start_matches(['\u{200C}', '\u{200D}'])
+                    .chars()
+                    .next()
+                    .is_some_and(part)
         })
     })
 }
@@ -3420,6 +3424,9 @@ mod tests {
         assert!(!mentions("@Sørenson can you look?", "Søren"));
         assert!(mentions("@علی can you look?", "علی"));
         assert!(!mentions("@علی\u{200C}ها can you look?", "علی"));
+        // A handle can't end in a joiner, so one before a space or the end leaves the mention.
+        assert!(mentions("@علی\u{200C} can you look?", "علی"));
+        assert!(mentions("thanks @علی\u{200C}", "علی"));
         assert_eq!(
             mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
             "zoe dorde lodz soren οδυσ"
