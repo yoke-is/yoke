@@ -227,7 +227,7 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   const { inboxView, inboxBadge, mentionCounts } = await import("./inboxView");
   const mentionCount = (p: string) => mentionCounts().get(p) ?? 0;
   const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
-  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Nair@ana can you check.*Mentions you, not opened yet\./), "Mentions you, not opened yet. Open in Yoke's chat"]]);
+  expect(blue().map((b) => [b.textContent, b.title])).toEqual([[expect.stringMatching(/Priya Nair@ana can you check.*\? Mentions you, not opened yet\./), "Open in Yoke's chat"]]);
   expect([mentionCount("p"), inboxBadge()]).toEqual([1, 2]);
   blue()[0].click();
   expect(showInChat).toHaveBeenCalledWith("p", "m1");
