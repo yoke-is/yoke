@@ -349,7 +349,7 @@ describe("an invite link Yoke was opened with", () => {
       await takeJoinLink();
       expect(app.select).toHaveBeenCalledWith(room);
       const said = document.querySelector(".toast")?.textContent ?? "";
-      expect(said).toContain("Studio no longer lets you in. Leave it from the top of its chat, then open a new invite.");
+      expect(said).toContain("Studio no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.");
       expect(said).not.toContain("Yoke opened it");
     }
   });

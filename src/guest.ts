@@ -91,7 +91,7 @@ export async function takeJoinLink() {
     // A removed guest's reusable link is refused, so they need to leave and get a new invite.
     const shut = state.joined?.removed || state.joined?.deleted || state.joined?.left_org;
     return toast(shut
-      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then open a new invite.`
+      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
