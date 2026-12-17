@@ -196,6 +196,7 @@ try {
   await memberPage.getByText(privateItem.text).waitFor();
   await assertDestination(memberPage, room, privateItem);
   await assertHandBack(memberAuth, memberPage);
+  assert.equal(await memberPage.getByRole("button", { name: "Request to join" }).count(), 0, "a member isn't offered a request to join");
   await memberPage.screenshot({ path: join(directory, "members.png") });
   await memberAuth.screenshot({ path: join(directory, "members-sign-in-tab.png") });
 
@@ -227,8 +228,10 @@ try {
   await outsider.goto(privateShare.url.href);
   const outsiderAuth = await signIn(outsider);
   await outsider.getByText(
-    "Ask the person who sent the link to admit you to the project.", { exact: true },
+    "Ask the person who sent the link to admit you to the project, or request to join.", { exact: true },
   ).waitFor({ timeout: 5000 });
+  // A members-only item they can't open still offers the request, beside the links.
+  await outsider.getByRole("button", { name: "Request to join" }).waitFor();
   await assertHandBack(outsiderAuth, outsider);
   await outsiderAuth.screenshot({ path: join(directory, "not-member-sign-in-tab.png") });
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
@@ -247,7 +250,22 @@ try {
   await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
   assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
   await outsider.screenshot({ path: join(directory, "join-not-member.png") });
+  // Request to join records one request for this account, which the host reads.
+  await notMember.getByRole("button", { name: "Request to join" }).click();
+  await notMember.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  assert.equal(await notMember.getByRole("button", { name: "Request to join" }).count(), 0, "one request, then no button");
+  await outsider.screenshot({ path: join(directory, "join-requested.png") });
+  const { requests } = await (await request(root + "/join-requests", 200, { token: host })).json();
+  assert.equal(requests.length, 1, "the host sees one request");
+  assert.equal(requests[0].status, "open");
+  assert.equal(requests[0].share, publicShare.path.split("/").at(-1), "it names the item it came from");
   await notMember.getByRole("button", { name: "Not now" }).click();
+  // Back on the members-only item, signed in again, the page says they already asked.
+  await outsider.goto(privateShare.url.href);
+  await signIn(outsider);
+  await outsider.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
+  await outsider.screenshot({ path: join(directory, "already-requested.png") });
 
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
@@ -266,7 +284,7 @@ try {
   await request(privateShare.path, 404, { token: browserGuest });
   await memberPage.reload();
   await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
-  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), public fallback, older snapshot, both links revoked.");
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

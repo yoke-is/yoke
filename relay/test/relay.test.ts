@@ -3305,6 +3305,31 @@ describe("asking to join a project from a shared item", () => {
     expect((await mark(r, sam.member, "dismissed", sam.token)).status).toBe(403);
   });
 
+  it("takes the ask from the shared item page's browser session, on this relay's sign-in origin only", async () => {
+    const r = await project();
+    const sam = await stranger();
+    const origin = "https://relay-staging.yoke.is";
+    const session = async (azp = origin) =>
+      new SignJWT({ sid: "sess_jointest", azp })
+        .setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(sam.member)
+        .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await signingKey);
+    const page = async (method: string, at = origin, azp = origin) =>
+      SELF.fetch(`${at}/api/rooms/${r.room}/shares/${share}/join`, {
+        method, headers: { authorization: `Bearer ${await session(azp)}`, "cf-connecting-ip": `198.18.11.${++ip % 250}` },
+      });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await (await page("GET")).json()).toEqual({ status: "none" });
+    // A session made for another site, or sent to another address, isn't taken.
+    expect((await page("POST", origin, BASE)).status).toBe(401);
+    expect((await page("POST", BASE)).status).toBe(401);
+    expect(await requests(r)).toEqual([]);
+    const asked = await page("POST");
+    expect(asked.status).toBe(201);
+    expect(await (await page("GET")).json()).toEqual({ status: "requested" });
+    expect(await requests(r)).toEqual([expect.objectContaining({ member: sam.member, name: "Sam Lovelace", share, status: "open" })]);
+    warn.mockRestore();
+  });
+
   it("is not an invite: asking adds no member, opens no socket and reads no members-only item", async () => {
     const r = await project();
     const sam = await stranger();

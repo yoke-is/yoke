@@ -482,7 +482,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
     let caller: { user: string; person: Person | null } | Response;
     if (this.meta("guest_scope") === "project") {
-      const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+      const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+      // The shared item's own page asks with the reader's browser session, pinned to this relay's
+      // sign-in origin as on its reads; the app asks with its own sign-in.
+      const origin = this.env.DEPLOY_LOGIN_ORIGIN;
+      const session = origin && new URL(request.url).origin === origin
+        ? await verifyPreviewSession(bearer, this.env, origin)
+        : null;
+      const token = session ?? await verifyToken(bearer, this.env);
       if (!token) return error("unauthorized", 401);
       try {
         // Reading where they stand needs only who they are: Clerk is asked only to record an ask.
