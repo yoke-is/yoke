@@ -1841,11 +1841,11 @@ mockIPC(async (cmd, args) => {
       }
       if (cmd === "dm_unforget") {
         const kept = mockDmDeleted.get(`${a.id}|${a.with}`);
-        if (!kept) throw { kind: "invalid", message: "That conversation was deleted more than a day ago, so it can't be brought back" };
+        if (!kept) return false;
         mockDmDeleted.delete(`${a.id}|${a.with}`);
         const since = of.get(a.with) ?? [];
         of.set(a.with, [...kept, ...since.filter((m) => !kept.some((k) => k.id === m.id))]);
-        return null;
+        return true;
       }
       const list = of.get(a.to) ?? [];
       if (cmd === "dm_resend") {

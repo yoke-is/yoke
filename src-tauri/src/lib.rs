@@ -4909,16 +4909,15 @@ async fn dm_forget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Strin
     .await
 }
 
-/// Undo: bring back the conversation with `with` deleted from this Mac within the day.
+/// Undo: bring back the conversation with `with` deleted from this Mac within the day. False
+/// when there is nothing left to bring back.
 #[tauri::command]
-async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<()> {
+async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String) -> R<bool> {
     on_dms(g, r, move |g, r| {
         let (store, _) = dm_store(g, r, &id)?;
-        match store.unforget(&with, chat::now_ms()) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(dm::NOTHING_TO_UNDO.into()),
-            Err(e) => Err(e.to_string()),
-        }
+        store
+            .unforget(&with, chat::now_ms())
+            .map_err(|e| e.to_string())
     })
     .await
 }
