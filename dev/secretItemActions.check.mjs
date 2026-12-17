@@ -42,6 +42,31 @@ try {
   const own = page.locator(`.msg.me[data-msg="${turn}"]`);
   await own.waitFor();
   assert.equal(await share(own).count(), 1, 'The host toolbar has a registered publisher');
+
+  // With no publisher for the project, the sent message keeps its original overlay: Copy on the
+  // outer corner, Reply, then More inboard.
+  await page.evaluate(async () => {
+    const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
+    registerSecretItemPublisher({ canShare: () => false, open() {} });
+  });
+  await share(own).waitFor({ state: 'detached' });
+  await own.hover();
+  {
+    const [more, reply, copy, bubble] = await Promise.all([
+      own.locator('.msg-menu > summary'),
+      own.getByRole('button', { name: 'Reply', exact: true }),
+      own.getByRole('button', { name: 'Copy message', exact: true }),
+      own.locator('.bubble'),
+    ].map((locator) => locator.boundingBox()));
+    assert.ok(more && reply && copy && bubble, 'Copy, Reply and More are visible without a publisher');
+    assert.ok(more.x < reply.x && reply.x < copy.x, 'More, Reply, Copy without a publisher');
+    assert.ok(copy.x + copy.width > bubble.x + bubble.width, 'Copy keeps the outer corner without a publisher');
+    await page.screenshot({
+      path: join(output, 'sent-message-no-publisher.png'),
+      clip: { x: Math.max(0, bubble.x - 16), y: Math.max(0, bubble.y - 24), width: Math.min(width - bubble.x + 16, bubble.width + 32), height: bubble.height + 40 },
+    });
+  }
+
   await page.evaluate(async (project) => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     const { openSecretShare } = await import('/src/components/secretShare.ts');
@@ -82,6 +107,18 @@ try {
     assert.ok(boxes.every(Boolean), 'All four actions are visible');
     const x = boxes.map((box) => box.x);
     assert.ok(x.every((value, i) => i === 0 || value > x[i - 1]), 'Copy, Reply, Secret link, More');
+    // The same drawn tip as Copy and Reply, not the browser's title tooltip.
+    const drawn = async (button) => {
+      await button.hover();
+      return button.evaluate((el) => {
+        const after = getComputedStyle(el, '::after');
+        return { title: el.getAttribute('title'), content: after.content, look: [after.backgroundColor, after.color, after.font, after.borderRadius] };
+      });
+    };
+    const reply = await drawn(buttons[1]);
+    const tip = await drawn(share(row));
+    assert.deepEqual([tip.title, tip.content], [null, '"Secret link"'], 'The Secret link shows the drawn tip, not a title');
+    assert.deepEqual(tip.look, reply.look, 'The Secret link tip looks like Reply\'s');
   }
 
   async function messageScreenshot(row, filename) {
@@ -169,7 +206,7 @@ try {
   await boardItem('task', 'yoke-7k2.4', task);
   assert.equal(await page.evaluate(() => window.secretItems.publications()), 0, 'Opening the dialog never publishes');
   assert.deepEqual(errors, []);
-  console.log('Secret links: verified toolbar order, exact message/task/epic targets, and zero publications.');
+  console.log('Secret links: verified toolbar order with and without a publisher, the styled tip, exact message/task/epic targets, and zero publications.');
 } finally {
   await browser.close();
 }

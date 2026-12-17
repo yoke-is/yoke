@@ -76,6 +76,7 @@ it("shares the selected chat row in toolbar order without including neighboring 
     expect(reply.getAttribute("aria-label")).toBe("Reply");
     expect(reply.previousElementSibling!.getAttribute("aria-label")).toBe("Copy message");
     expect(share.nextElementSibling!.className).toBe("msg-menu");
+    expect([share.dataset.tip, share.hasAttribute("title")]).toEqual(["Secret link", false]);
     share.click();
     expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, text }, share);
   }
