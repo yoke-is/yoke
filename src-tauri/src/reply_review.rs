@@ -615,10 +615,19 @@ pub(crate) fn allows(
         };
         // Until receipt is confirmed, hold the reply and keep polling the same ID.
         store::write_json(&path, &review)?;
-        // Orphaned reply files have no authenticated author to exclude from the pool.
-        // They use the established Concierge route.
-        let body = prompt(source, text, &policy, &review.id, &hash, false);
-        let sent = bridge.send_background_review(project, &review.id, &body, threads);
+        // An orphaned reply has no known author to exclude. Reviewers only answer review
+        // tickets, so any idle one may check it. The Concierge takes the check only when no
+        // reviewer is free, because the reply stays hidden until a verdict arrives.
+        let reviewer = available_reviewer(bridge, project, |_| false)
+            .ok()
+            .flatten();
+        let body = prompt(source, text, &policy, &review.id, &hash, reviewer.is_some());
+        let sent = match &reviewer {
+            Some(reviewer) => {
+                bridge.send_review_to(project, &reviewer.name, &review.id, &body, threads)
+            }
+            None => bridge.send_background_review(project, &review.id, &body, threads),
+        };
         match sent {
             Err(BridgeError::Unconfirmed(_)) => return Err(held()),
             Ok(()) => {
@@ -1354,7 +1363,7 @@ mod failure_tests {
     }
 
     #[test]
-    fn an_orphaned_reply_uses_the_concierge_and_deduplicates_an_uncertain_send() {
+    fn an_orphaned_reply_goes_to_an_idle_pool_reviewer_and_deduplicates_an_uncertain_send() {
         let (rig, project, threads, _) = setup();
         fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
         let source = "~/.yoke/replies/msg-orphan.md";
@@ -1370,10 +1379,38 @@ mod failure_tests {
             .filter(|call| call[0] == "ticket")
             .collect();
         assert_eq!(tickets.len(), 1);
-        assert_eq!(tickets[0][4], "sous");
+        assert_eq!(tickets[0][4], "peer");
         let (_, sent, hash) = record(&rig, &project, source, text);
         answer(&rig, &sent, &hash, None, false);
         assert!(allows(&rig.bridge, &restarted, &project, source, text).unwrap());
+    }
+
+    #[test]
+    fn an_orphaned_reply_skips_a_busy_reviewer_for_an_idle_one() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","queued":0},{"name":"busy","role":"reviewer","state":"busy","queued":1},{"name":"free","role":"reviewer","state":"idle","queued":0}]}"#,
+        );
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let source = "~/.yoke/replies/msg-orphan.md";
+        let text = "Please finish signing in.";
+        assert!(candidate_text(&rig.bridge, &threads, &project, source, text).is_err());
+        let recipients: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|call| call[0] == "ticket")
+            .map(|call| call[4].clone())
+            .collect();
+        assert_eq!(recipients, ["free"]);
+        let (_, review, hash) = record(&rig, &project, source, text);
+        answer(&rig, &review, &hash, None, false);
+        assert_eq!(
+            candidate_text(&rig.bridge, &threads, &project, source, text)
+                .unwrap()
+                .as_deref(),
+            Some(text)
+        );
     }
 
     #[test]
@@ -2391,7 +2428,7 @@ mod hands_review_tests {
             assert!(rig
                 .calls()
                 .iter()
-                .any(|call| call[0] == "ticket" && call[4] == "sous"));
+                .any(|call| call[0] == "ticket" && call[4] == "peer"));
             let policy = policy(&rig.bridge).unwrap();
             let hash = key(&project.id, source, candidate, &policy);
             let review: Review = store::read_json(
