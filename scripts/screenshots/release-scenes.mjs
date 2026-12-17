@@ -591,7 +591,7 @@ export const SCENES = {
     query: 'library=demo&mode=guest',
     steps: [
       { text: 'Guests now see the project’s Library. It stays on the host’s Mac.', at: 'main.library .lib-guest' },
-      { text: 'Owners and Collaborators can add to it; Viewers can look and open.', at: 'main.library .lib-adders' },
+      { text: 'Owners and Collaborators can add to it; Viewers can look.', at: 'main.library .lib-adders' },
     ],
     run: async ({ page }) => {
       await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();

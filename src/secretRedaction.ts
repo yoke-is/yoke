@@ -5,9 +5,9 @@ export const SECRET_MARKER = "[REDACTED SECRET]";
 const PREFIXES = ["sk-ant-", "sk-", "spk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "AKIA", "ASIA"];
 
 // Links anyone may open by design, so their ids aren't keys; only a known prefix in the id is hidden.
-// Just the shape such a link has, for the kinds Chief shares (one trailing slash allowed): anything
-// else is screened like any other word.
-const PUBLIC_LINK = /https:\/\/chief\.bot\/shared\/(?:capture)\/([A-Za-z0-9_-]{1,64})\/?(?![A-Za-z0-9_+\/=-])/;
+// Just the shape such a link has, for the kinds of Chief share link confirmed so far (one trailing
+// slash allowed): anything else is screened like any other word.
+const PUBLIC_LINK = /https:\/\/chief\.bot\/shared\/(?:capture|chat)\/([A-Za-z0-9_-]{1,64})\/?(?![A-Za-z0-9_+\/=-])/;
 const PIECE = new RegExp(`${PUBLIC_LINK.source}|[A-Za-z0-9_+\\/=\\-]+`, "g");
 
 function prefixed(word: string): boolean {

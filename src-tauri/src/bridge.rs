@@ -233,13 +233,13 @@ pub(crate) fn with_library(
     }
 }
 
-/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
-/// that doesn't exist. The message certainly wasn't delivered.
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
+/// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
@@ -2387,16 +2387,22 @@ done
 "#;
 
 /// `$1`: the message id to note beside each moved reply (`<file>.msg`), or empty for none.
+/// A file already in `shown/` was moved by another poll and only gets its note; one in neither
+/// place is an error, so a lost reply isn't reported as moved.
 const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; id=$1; shift
 mkdir -p "$d/shown" || exit 1
+missing=0
 for n; do
   if [ -e "$d/$n" ]; then
     mv -f "$d/$n" "$d/shown/$n" || exit 1
   elif [ ! -e "$d/shown/$n" ]; then
+    printf 'no reply file %s\n' "$n" >&2
+    missing=1
     continue
   fi
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
+exit "$missing"
 "#;
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
@@ -3078,6 +3084,25 @@ pub(crate) mod tests {
             fs::read_to_string(d.join(format!("shown/{ID}.1.md.msg"))).unwrap(),
             format!("msg-{ID}\n")
         );
+        // Already moved by another poll: only the note is written. Lost: an error, not a move.
+        assert!(run(ID, format!("{ID}.1.md")).success());
+        assert!(!run(ID, format!("{ID}.2.md")).success());
+        // A lost file doesn't stop the rest of the batch from moving.
+        fs::write(d.join(format!("{ID}.3.md")), "c").unwrap();
+        let batch = format!(
+            "set -- {ID} {} {}\n{ACK_SCRIPT}",
+            sh_quote(&format!("{ID}.2.md")),
+            sh_quote(&format!("{ID}.3.md"))
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(batch)
+            .env_clear()
+            .env("HOME", home.path())
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert!(d.join(format!("shown/{ID}.3.md")).exists());
     }
 
     #[test]

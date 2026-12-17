@@ -13,6 +13,7 @@ use crate::store::{read_json, write_json, Project};
 
 pub(super) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
 pub(super) const RECEIPT: &str = "<!-- yoke:front-desk-receipt -->";
+const AWAY: &str = "front-desk-away-";
 
 #[derive(Serialize, Deserialize)]
 struct Route {
@@ -88,6 +89,11 @@ pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
 
 /// The route file stays in place for the life of the message. Lock it across
 /// processes when publishing a reply, handing off, or cancelling.
+///
+/// Lock order: `agent_enter` for the message (when the caller takes it), then this route lock,
+/// then `Threads::write`. Take them in that order everywhere, or two polls can deadlock. The
+/// lock blocks until it is free; every holder only reads and appends local files, so the wait
+/// is short.
 pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
     let Ok(path) = record_path(b, id, "route") else {
         return Ok(None);
@@ -100,6 +106,35 @@ pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// The note saying `desk` has left the swarm and the lead takes its messages, or None when the
+/// thread already says so and `desk` hasn't taken a message since.
+pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Event> {
+    // The file is `front-desk-away-<desk>-<id>.md`; an id has no '-', so the last one ends the name.
+    let names = |file: &str| {
+        file.strip_prefix(AWAY)
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .and_then(|rest| rest.rsplit_once('-'))
+            .is_some_and(|(name, _)| name == desk)
+    };
+    let told = events.iter().rev().find_map(|e| match e {
+        Event::Sent { cook: Some(c), .. } if c == desk => Some(false),
+        Event::Posted { file, .. } if names(file) => Some(true),
+        _ => None,
+    });
+    if told == Some(true) {
+        return None;
+    }
+    let id = crate::store::new_id();
+    Some(Event::Posted {
+        file: format!("{AWAY}{desk}-{id}.md"),
+        id,
+        at: now_ms(),
+        text: format!(
+            "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
+        ),
+    })
 }
 
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
@@ -354,8 +389,8 @@ impl Threads {
         let marker = format!("<!-- yoke:helper-reply {} -->", completion.reply_id);
         let answer = raw.as_ref().ok().and_then(|replies| {
             let reply = replies.iter().find(|reply| reply.is_final)?;
-            let body = helper_body(&reply.text, &marker)?;
-            Some((reply.file.clone(), body.to_string()))
+            let body = helper_answer(&reply.text, &marker)?;
+            Some((reply.file.clone(), body))
         });
         let fresh = {
             let _route = lock_route(b, id)?;
@@ -408,6 +443,9 @@ impl Threads {
         for event in fresh {
             if let Event::Reply { file, is_final, .. } = event {
                 let reply_id = if is_final { &completion.reply_id } else { id };
+                // Not retried: the final answer ends the message, which then leaves the poll, so a
+                // failed move leaves the helper's file in replies/. It is recorded as shown and
+                // isn't shown again. A desk file written after the end is left there too.
                 if let Err(e) = b.ack_replies_for(project, reply_id, Some(id), &[file]) {
                     eprintln!("yoke: moving shown replies for {id}: {e}");
                 }
@@ -415,6 +453,51 @@ impl Threads {
         }
         raw.map(|_| true)
     }
+}
+
+/// Shown above a helper's answer that came without its reply line.
+const UNMARKED_ANSWER: &str =
+    "_This answer came without the line Yoke expects at its top, so it's shown as written._";
+/// How a helper's reply line starts; its dispatch's reply id follows.
+const REPLY_LINE: &str = "<!-- yoke:helper-reply ";
+/// Shown when a helper's answer file holds nothing to show.
+const EMPTY_ANSWER: &str = "_The helper's answer was empty._";
+
+/// What a helper's final reply file shows the person, so a malformed file still ends the wait
+/// instead of leaving the message open for good. A file that opens with another dispatch's reply
+/// line is a replay and shows nothing.
+fn helper_answer(text: &str, marker: &str) -> Option<String> {
+    if let Some(body) = helper_body(text, marker) {
+        return Some(body.to_string());
+    }
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    if let Some(line) = text.strip_prefix(REPLY_LINE) {
+        // A reply line for another dispatch is a replay. This dispatch's line, but not on a line
+        // of its own, still carries the answer after it.
+        // Read the same way on both sides: reply ids are letters and digits.
+        let reply_id = |line: &str| -> String {
+            let line = line.trim_start();
+            line.chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect()
+        };
+        let id = reply_id(line);
+        if Some(&id) != marker.strip_prefix(REPLY_LINE).map(reply_id).as_ref() {
+            return None;
+        }
+        let line = line.trim_start();
+        text = line[id.len()..]
+            .trim_start()
+            .trim_start_matches("-->")
+            .trim_start();
+    }
+    if crate::reply_review::without_attention_markers(text)
+        .trim()
+        .is_empty()
+    {
+        return Some(EMPTY_ANSWER.to_string());
+    }
+    Some(format!("{UNMARKED_ANSWER}\n\n{text}"))
 }
 
 /// The answer below a helper's reply line, when the file opens with the line for this dispatch
@@ -446,6 +529,101 @@ mod tests {
             {"name":"fern","role":"eng","state":"idle"}
         ]}"#,
         )
+    }
+
+    #[test]
+    fn a_helper_answer_without_its_reply_line_is_shown_with_a_note_and_archived() {
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let Event::Sent { id, .. } = t
+            .send(&r.bridge, &p.id, &p, "Check the release status.")
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        let handoff = progress(&id);
+        let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+        t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+            .unwrap();
+        let calls = r.calls();
+        let ticket = calls
+            .iter()
+            .find(|args| args[0] == "ticket" && args[4] == "fern")
+            .unwrap();
+        let pattern = regex::Regex::new(r"~/.yoke/replies/([A-Z0-9]+)\.md").unwrap();
+        let reply_id = pattern.captures(&ticket[5]).unwrap()[1].to_string();
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        let file = format!("{reply_id}.md");
+        fs::write(replies.join(&file), "The release is ready.").unwrap();
+
+        t.poll(&r.bridge, &p.id).unwrap();
+        let events = t.load(&p.id).unwrap();
+        let answer = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Reply {
+                    id: original,
+                    is_final: true,
+                    text,
+                    ..
+                } if original == &id => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the helper's answer ends the wait");
+        assert!(answer.contains(UNMARKED_ANSWER), "{answer}");
+        assert!(answer.contains("The release is ready."), "{answer}");
+        assert!(!replies.join(&file).exists());
+        assert!(replies.join("shown").join(&file).exists());
+    }
+
+    #[test]
+    fn a_helper_file_says_what_was_wrong_with_it() {
+        let marker = "<!-- yoke:helper-reply R1 -->";
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R1 -->\nDone.", marker).as_deref(),
+            Some("Done.")
+        );
+        // Another dispatch's file is a replay, not an answer to this message.
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R2 -->\nReplayed.", marker),
+            None
+        );
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R1 -->\n  ", marker).as_deref(),
+            Some(EMPTY_ANSWER)
+        );
+        assert_eq!(
+            helper_answer("\u{feff}\n ", marker).as_deref(),
+            Some(EMPTY_ANSWER)
+        );
+        assert_eq!(
+            helper_answer("Done without the line.", marker),
+            Some(format!("{UNMARKED_ANSWER}\n\nDone without the line."))
+        );
+        // This dispatch's line with the answer on the same line, or spaced oddly, still answers.
+        for text in [
+            "<!-- yoke:helper-reply R1 --> Done.",
+            "<!-- yoke:helper-reply R1-->\nDone.",
+            "<!-- yoke:helper-reply R1  -->Done.",
+            "<!-- yoke:helper-reply  R1 -->\nDone.",
+        ] {
+            assert_eq!(
+                helper_answer(text, marker),
+                Some(format!("{UNMARKED_ANSWER}\n\nDone.")),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R2 --> Done.", marker),
+            None
+        );
+        assert_eq!(
+            helper_answer("<!-- yoke:helper-reply R12 -->\nDone.", marker),
+            None
+        );
     }
 
     #[test]
@@ -863,6 +1041,72 @@ mod tests {
                 .filter(|e| matches!(e, Event::Sent { .. }))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn a_note_about_one_desk_doesn_t_stand_for_a_desk_whose_name_it_begins() {
+        let told = away_note(&[], "sage-2", "sage-2").unwrap();
+        assert!(away_note(std::slice::from_ref(&told), "sage", "sage").is_some());
+        assert!(away_note(&[told], "sage-2", "sage-2").is_none());
+        let told = away_note(&[], "sage", "sage").unwrap();
+        assert!(away_note(std::slice::from_ref(&told), "sage-2", "sage-2").is_some());
+        assert!(away_note(&[told], "sage", "sage").is_none());
+    }
+
+    #[test]
+    fn the_thread_says_once_that_a_departed_front_desk_s_messages_go_to_the_lead() {
+        let r = rig();
+        let p = r.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let away = r.dir.path().join("desk-away");
+        let fails = r.dir.path().join("ticket-fails");
+        // While `desk-away` exists, kitchen has no cook called desk.
+        fs::write(
+            r.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = desk ] && [ -e '{0}' ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous.' > '{1}'; else rm -f '{1}'; fi\n",
+                away.display(),
+                fails.display()
+            ),
+        )
+        .unwrap();
+        let notes = || {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Posted { file, text, .. } if file.starts_with("front-desk-away-") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        fs::write(&away, "").unwrap();
+        t.send(&r.bridge, &p.id, &p, "First question").unwrap();
+        assert_eq!(
+            notes(),
+            ["desk, the front desk, has left this project's swarm. Messages go to the project lead until desk is back or another front desk is chosen in Agents."]
+        );
+        let last = t.load(&p.id).unwrap();
+        assert!(
+            matches!(&last[last.len() - 2], Event::Sent { text, .. } if text == "First question"),
+            "the note follows the message it explains"
+        );
+        t.send(&r.bridge, &p.id, &p, "Second question").unwrap();
+        assert_eq!(notes().len(), 1, "said once, not on every message");
+
+        fs::remove_file(&away).unwrap();
+        t.send(&r.bridge, &p.id, &p, "Desk is back").unwrap();
+        fs::write(&away, "").unwrap();
+        t.send(&r.bridge, &p.id, &p, "Gone again").unwrap();
+        assert_eq!(
+            notes().len(),
+            2,
+            "a desk that came back and left again is reported again"
         );
     }
 }
