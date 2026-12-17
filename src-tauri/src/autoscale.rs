@@ -16,6 +16,8 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
+/// Idle CPU, in percent, a Mac needs before it takes on more work.
+const HIRE_IDLE_CPU: f64 = 35.0;
 const FILE: &str = "autoscaler.json";
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -214,7 +216,7 @@ impl ReviewLoad {
 /// the build hire also needs the same CPU headroom.
 fn can_make_build_room(host: &Host) -> bool {
     host.count >= host.capacity
-        && host.idle >= 35.0
+        && host.idle >= HIRE_IDLE_CPU
         && host.idle_reviewers > REVIEWER_FLOOR
         && host.pools.iter().any(Pool::needs_builder)
 }
@@ -337,7 +339,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             continue;
         }
         for p in &h.pools {
-            if p.ready > 0 && h.idle >= 35.0 && h.count <= h.capacity {
+            if p.ready > 0 && h.idle >= HIRE_IDLE_CPU && h.count <= h.capacity {
                 if let Some(a) = p.agents.iter().find(|a| {
                     free(a)
                         && managed(state, p, a)
@@ -405,7 +407,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 }
             }
         }
-        if h.count >= h.capacity || h.idle < 35.0 {
+        if h.count >= h.capacity || h.idle < HIRE_IDLE_CPU {
             continue;
         }
         // Build and reviewer hires share the capacity check and host cooldown.
