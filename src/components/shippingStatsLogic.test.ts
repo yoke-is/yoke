@@ -60,7 +60,9 @@ describe("closing", () => {
     for (const reason of [
       "Closed as duplicate of x", "Closed: won't do", "Cancelled", "Rejected by the host", "Abandoned", "Invalid",
       "Cannot reproduce", "Already done in x", "No longer needed", "superseded by x",
-      "Merged into memory foo", "Not merged: the PR was closed",
+      "Merged into memory foo", "Not merged: the PR was closed", "Won’t do", "Can’t reproduce",
+      // Matching anywhere trades these for the given-up ones: they leave a day unmarked, never a false mark.
+      "Removed duplicate rows",
     ]) expect(closing(task("a", reason)), reason).toBeNull();
     expect(closing(task("a", "Merged in #1"))).toBe("shipped");
   });
