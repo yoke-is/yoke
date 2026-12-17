@@ -133,6 +133,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, answerMarks, card);
   let answers: RailAnswer[] = [];
   let answerEls: HTMLButtonElement[] = [];
+  const opens = new WeakMap<HTMLButtonElement, () => void>();
   let backMark: RailBack | null = null;
   let backEl: HTMLButtonElement | null = null;
   let dots: Dot[] = [];
@@ -140,7 +141,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let hot: HTMLElement | null = null;
   let hoverY = 0;
   let tops: number[] = [];
-  let drag: { y0: number; moved: boolean } | null = null;
+  // A press on an answer tick is that tick's click unless it moves: then it scrubs like the rail.
+  let drag: { y0: number; moved: boolean; tick: boolean } | null = null;
 
   const layout = () => {
     tops = prompts.map((p) => p.el.offsetTop);
@@ -204,9 +206,13 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
 
   el.addEventListener("pointerdown", (e) => {
-    if ((e.target as Element).closest(".rail-answer, .rail-back")) return;
-    drag = { y0: e.clientY, moved: false };
+    const target = e.target as Element;
+    if (target.closest(".rail-back")) return;
+    const tick = !!target.closest(".rail-answer");
+    drag = { y0: e.clientY, moved: false, tick };
     el.classList.add("scrub");
+    // A tick takes the pointer only once it drags, so a press that stays put is still its click.
+    if (tick) return;
     el.setPointerCapture?.(e.pointerId);
     e.preventDefault();
   });
@@ -215,13 +221,17 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     hoverY = y;
     showCard(!drag && (e.target as Element).closest(".rail-answer, .rail-back") ? null : nearest(y));
     if (!drag) return;
-    drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
+    if (!drag.moved && Math.abs(e.clientY - drag.y0) > 3) {
+      drag.moved = true;
+      // Captured, the release lands on the rail rather than the tick, so a drag isn't also its click.
+      if (drag.tick) el.setPointerCapture?.(e.pointerId);
+    }
     if (!drag.moved) return;
     thread.scrollTop = (y / thread.clientHeight) * thread.scrollHeight - PAD;
     mark();
   });
   el.addEventListener("pointerup", (e) => {
-    const click = drag && !drag.moved;
+    const click = drag && !drag.moved && !drag.tick;
     drag = null;
     el.classList.remove("scrub");
     if (click) jump(nearest(yOf(e))?.first ?? -1);
@@ -261,13 +271,21 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const update = (next: RailPrompt[], nextAnswers: RailAnswer[] = []) => {
     prompts = next;
     answers = nextAnswers;
-    answerEls = answers.map((a) => {
-      const tick = button(null, a.open, "rail-answer");
+    // The same question keeps its button through redraws: a click needs one element under both its
+    // press and its release, so a button replaced in between would lose it.
+    const kept = new Map(answerEls.map((tick) => [tick.dataset.key, tick]));
+    answerEls = answers.map((a, i) => {
+      const key = a.el.dataset.msg ?? `#${i}`;
+      const tick = kept.get(key) ?? focusKeyed(button(null, () => opens.get(tick)?.(), "rail-answer"), `rail-answer:${key}`);
+      kept.delete(key);
+      tick.dataset.key = key;
+      opens.set(tick, a.open);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
-      return focusKeyed(tick, `rail-answer:${a.el.dataset.msg}`);
+      return tick;
     });
-    answerMarks.replaceChildren(...answerEls);
+    const same = answerEls.length === answerMarks.children.length && answerEls.every((tick, i) => answerMarks.children[i] === tick);
+    if (!same) answerMarks.replaceChildren(...answerEls);
     claim();
   };
   const back = (next: RailBack | null) => {

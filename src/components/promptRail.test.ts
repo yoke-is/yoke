@@ -299,6 +299,57 @@ describe("the rail", () => {
     expect(r.el.classList.contains("scrub")).toBe(true);
   });
 
+  describe("a red tick for a question waiting on an answer", () => {
+    const setup = () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      const msg = prompts[10].el;
+      msg.dataset.msg = "ask-10";
+      const opened: string[] = [];
+      const answer = (tag: string) => ({ el: msg, label: "Answer Ada's question", open: () => opened.push(tag) });
+      r.update(prompts, [answer("first")]);
+      r.layout();
+      const tick = () => r.el.querySelector<HTMLButtonElement>(".rail-answer")!;
+      return { r, answer, opened, tick };
+    };
+
+    it("keeps its button through a redraw, so a click begun before it still lands, on the newest question", () => {
+      const { r, answer, opened, tick } = setup();
+      const pressed = tick();
+      pressed.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      r.update(prompts.slice(), [answer("second")]);
+      r.layout();
+      expect(tick()).toBe(pressed);
+      expect(pressed.isConnected).toBe(true);
+      pressed.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      pressed.click();
+      expect(opened).toEqual(["second"]);
+    });
+
+    it("scrubs the thread when dragged from, and isn't opened by the drag", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(true);
+      pointer(r.el, "pointerup", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it("opens on a press that stays put, without also jumping the thread", () => {
+      const { opened, tick } = setup();
+      const t = tick();
+      t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      t.dispatchEvent(new PointerEvent("pointermove", { clientY: 41, bubbles: true }));
+      t.dispatchEvent(new PointerEvent("pointerup", { clientY: 41, bubbles: true }));
+      t.click();
+      expect(opened).toEqual(["first"]);
+      expect(thread.scrollTop).toBe(0);
+    });
+  });
+
   it("stepTarget finds nothing past either end", () => {
     const tops = [0, 400, 800];
     expect(stepTarget(tops, 0, 400, 1200, -1)).toBe(-1);
