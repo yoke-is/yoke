@@ -17,9 +17,9 @@ pub const PRODUCTION_RELAY: &str = "https://yoke.is";
 /// Yoke's staging relay. Rooms made on it stay on it, whatever the default later becomes.
 pub const STAGING_RELAY: &str = "https://relay-staging.yoke.is";
 /// Where new rooms, sign-in, credits and the account go; `YOKE_RELAY` overrides. A room made
-/// earlier on staging stays there, but someone signed in on yoke.is can't reach it, because its
-/// owner and members are staging accounts: share the project again. Release builds sign in with
-/// the live Clerk instance that production serves (the `YOKE_CLERK_*` repository variables).
+/// earlier on staging stays there until the host moves it (`Rooms::move_room`). Release builds
+/// sign in with the live Clerk instance that production serves (the `YOKE_CLERK_*` repository
+/// variables).
 pub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;
 const TICK: Duration = Duration::from_secs(4);
 /// The most one round may spend making oversize images smaller for the room.
@@ -406,8 +406,13 @@ impl Api {
     }
 
     pub fn with_token(room: &Room, token: Token) -> Api {
+        Api::at(&room.relay, &room.room, token)
+    }
+
+    /// The routes of room `room` on `relay`.
+    pub fn at(relay: &str, room: &str, token: Token) -> Api {
         Api {
-            url: format!("{}/api/rooms/{}", room.relay, room.room),
+            url: format!("{}/api/rooms/{room}", relay.trim_end_matches('/')),
             token,
         }
     }
@@ -906,6 +911,74 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
 }
 
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+/// The `since` a one-shot connection asks with, so the relay replays nothing: the largest
+/// integer it reads as exact.
+const REPLAY_NOTHING: u64 = (1 << 53) - 1;
+/// The longest a one-shot connection waits for the relay's hello, or its pong.
+const POST_WAIT: Duration = Duration::from_secs(15);
+
+/// Send `frames` to room `room` on `relay`, as its host, over one short connection; Ok once a
+/// pong says the relay took them all. A frame the relay refuses ends it with the relay's code.
+pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> Result<(), String> {
+    let token = token()?;
+    let base = relay
+        .trim_end_matches('/')
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let mut ws = connect(&format!("{base}/api/rooms/{room}/ws"))?;
+    let auth = serde_json::json!({"type": "auth", "token": token, "since": REPLAY_NOTHING});
+    ws.send(Message::text(auth.to_string()))
+        .map_err(|e| e.to_string())?;
+    let wait = |ws: &mut Socket, done: &dyn Fn(&Message) -> bool| -> Result<(), String> {
+        let until = Instant::now() + POST_WAIT;
+        while Instant::now() < until {
+            match ws.read() {
+                Ok(Message::Close(c)) => {
+                    return Err(format!(
+                        "the relay closed the connection ({})",
+                        c.map_or(0, |c| u16::from(c.code))
+                    ))
+                }
+                Ok(m) if done(&m) => return Ok(()),
+                Ok(Message::Text(t)) => {
+                    if let Ok(f) = serde_json::from_str::<Frame>(&t) {
+                        if f.kind == "error" {
+                            return Err(format!(
+                                "the relay refused a frame ({})",
+                                f.error.unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("no answer from the relay".into())
+    };
+    let hello = |m: &Message| match m {
+        Message::Text(t) => serde_json::from_str::<Frame>(t).is_ok_and(|f| f.kind == "hello"),
+        _ => false,
+    };
+    wait(&mut ws, &hello)?;
+    for f in frames {
+        ws.send(Message::text(
+            serde_json::to_string(f).expect("serializable"),
+        ))
+        .map_err(|e| e.to_string())?;
+    }
+    ws.send(Message::Ping(Default::default()))
+        .map_err(|e| e.to_string())?;
+    wait(&mut ws, &|m| matches!(m, Message::Pong(_)))?;
+    let _ = ws.close(None);
+    Ok(())
+}
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
