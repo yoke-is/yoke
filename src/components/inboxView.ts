@@ -464,6 +464,11 @@ export function inboxView(): HTMLElement {
     render();
   }, "link");
   markRead.disabled = !unread;
+  // Mark all read would clear items the search hides, which the person can't see.
+  if (searchWords(query).length) {
+    markRead.disabled = true;
+    markRead.title = "Show all to mark everything read";
+  }
   const sections = [
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     handsSection(),

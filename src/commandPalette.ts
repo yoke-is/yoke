@@ -136,7 +136,7 @@ function draw(current: Palette, keepSelection = true) {
     container.append(row);
   }
   highlight(current);
-  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
+  current.status.textContent = [!current.results.some((e) => e.target.kind !== "inbox") ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
 }
 /** A search typed here, run over everything in the Inbox: a guest's Mac has no Inbox. Last, so Enter

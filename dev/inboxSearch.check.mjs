@@ -53,6 +53,12 @@ try {
   assert.equal(await field.inputValue(), 'signing');
   assert.deepEqual(await visible(), ['Only you can do']);
   await page.screenshot({ path: `${out}/4-from-command-k.png`, fullPage: true });
+  // With the app's own Escape handling: the first press clears the search and the Inbox stays.
+  await field.focus();
+  await page.keyboard.press('Escape');
+  await note.waitFor({ state: 'detached' });
+  assert.equal(await field.inputValue(), '');
+  assert.equal(await page.locator('main.inbox').count(), 1, 'Escape with a search typed keeps the Inbox open');
   assert.deepEqual(errors, []);
   console.log('ok inbox search');
 } finally { await browser.close(); }

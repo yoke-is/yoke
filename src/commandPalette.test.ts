@@ -158,6 +158,10 @@ it("ends every search with Search the Inbox, which opens the Inbox showing all t
   // An empty search has nothing to look for.
   openCommandPalette();
   expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+  // A search nothing else matches still says so above the Inbox row.
+  search("qqzzxx");
+  expect(document.querySelector(".command-status")!.textContent).toContain("No matching destinations.");
+  expect(document.querySelectorAll(".command-option")).toHaveLength(1);
 });
 it("offers a guest no Inbox search", () => {
   app.state.role = "guest"; app.state.projects = [local];

@@ -418,6 +418,10 @@ it("searching shows only the items holding every word typed, and Show all brings
   expect(el.querySelector(".inbox-search-note")!.textContent).toBe("1 of 3 items match “DEPLOY yoke”. Show all");
   // Every section's empty line is a hidden section now, never a false "nothing waits on you".
   expect(el.querySelector<HTMLElement>("section[aria-label='Tasks that need you']")!.hidden).toBe(true);
+  // Mark all read would clear what the search hides.
+  const markRead = () => [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-head button")].find((b) => b.textContent === "Mark all read")!;
+  expect(markRead().disabled).toBe(true);
+  expect(markRead().title).toBe("Show all to mark everything read");
   [...el.querySelectorAll<HTMLButtonElement>(".inbox-search-note button")].find((b) => b.textContent === "Show all")!.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
   expect(field.value).toBe("");
@@ -425,6 +429,7 @@ it("searching shows only the items holding every word typed, and Show all brings
   expect(all.querySelector(".inbox-search-note")).toBeNull();
   expect([...all.querySelectorAll<HTMLElement>("section")].every((s) => !s.hidden)).toBe(true);
   expect(sections(all)["Tasks that need you"]).toHaveLength(1);
+  expect(markRead().title).toBe("");
 });
 
 it("says when nothing matches, and Escape in the field clears the search", async () => {
