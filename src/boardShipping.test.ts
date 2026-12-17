@@ -95,3 +95,21 @@ it("moves a card on to In production while the task list stays the same", async 
     vi.useRealTimers();
   }
 });
+
+it("fills in a stage drawn while everything was stopped once it resumes", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    observeStop(true);
+    const { el, call } = board(proj, [tasks[3]]);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead="t-live"]')).not.toBeNull());
+    expect(call).not.toHaveBeenCalledWith("pull_request_stage", expect.anything());
+    observeStop(false);
+    vi.advanceTimersByTime(AGE_TICK_MS);
+    await vi.waitFor(() => expect(stageOf(el, "t-live")?.textContent).toBe("In production"));
+    const line = stageOf(el, "t-live")!.firstChild;
+    vi.advanceTimersByTime(AGE_TICK_MS);
+    expect(stageOf(el, "t-live")!.firstChild, "an unchanged stage isn't drawn again").toBe(line);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -1364,6 +1364,8 @@ class Board {
     if (!shippedIn(b.close_reason).length) return null;
     const el = h("p", { class: "card-ship" });
     const show = (s: Shipping | null) => {
+      // Unchanged on a tick: left alone, so its tooltip and any selection stay.
+      if (s ? el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
       el.hidden = !s;
       if (!s) return void el.replaceChildren();
       el.dataset.stage = s.key;
@@ -1373,7 +1375,7 @@ class Board {
     const read = () => {
       const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
       show(now);
-      void next?.then((s) => { if (s && el.isConnected) show(s); });
+      void next?.then((s) => { if (s) show(s); });
     };
     this.shipReads.set(el, read);
     read();
