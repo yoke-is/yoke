@@ -227,6 +227,7 @@ describe("limitBar", () => {
       const row = limitBar(NOW * 1000)!.querySelector(".limit-moved")!;
       const [link, back, dismiss] = row.querySelectorAll("a, button");
       expect(link).toMatchObject({ tagName: "A", textContent: "Details" });
+      expect(row.querySelector('a[aria-label="Usage limit details"]')).toBe(link);
       expect(back.textContent).toBe("Move back");
       expect(dismiss.getAttribute("aria-label")).toBe("Dismiss move notice");
       (link as HTMLElement).click();
