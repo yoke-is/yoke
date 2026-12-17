@@ -137,13 +137,25 @@ try {
   await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
   const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
   const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
-  assert.match(await signUp.getAttribute("href"), /^\/s\/auth\/[0-9a-f]{32}$/);
-  assert.equal(await logIn.getAttribute("href"), await signUp.getAttribute("href") + "#log-in", "Log in opens the same handoff on Log in");
+  const handoff = await signUp.getAttribute("href");
+  assert.match(handoff, /^\/s\/auth\/[0-9a-f]{32}$/);
+  assert.equal(await logIn.getAttribute("href"), handoff + "#log-in", "Log in opens the same handoff on Log in");
   assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
   await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
   await signedOut.getByRole("button", { name: "Not now" }).click();
   await signedOut.waitFor({ state: "hidden" });
   assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).inputValue(), "Count me in");
+  // The handoff serves the sign-in page itself, so #log-in reaches it. Clerk isn't loaded for this
+  // reader, so the page never mounts and the mark stays in the address to be read.
+  const loginTab = anonymous.context().waitForEvent("page");
+  await (await pressPost(anonymous, "Count me in")).getByRole("link", { name: "Log in", exact: true }).click();
+  const login = await loginTab;
+  await login.waitForLoadState("domcontentloaded");
+  assert.equal(new URL(login.url()).hash, "#log-in");
+  assert.equal(new URL(login.url()).pathname, handoff);
+  await login.close();
+  await anonymous.getByText("Finish in the new tab, then return here.", { exact: true }).waitFor();
+  assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
 
   const updated = { ...publicItem, text: "Updated fixture task snapshot." };
   await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(updated) } });

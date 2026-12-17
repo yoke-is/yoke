@@ -113,10 +113,18 @@ function offerSignIn(key, required) {
  *  join instead of sending anything; what they typed stays in the box. */
 function offerReply(key, signedIn) {
   let reply = document.querySelector('.reply');
+  let draft = '';
+  if (reply?.querySelector('textarea').readOnly) {
+    // Kept read-only after a member read; this reader can't post here either, but may join.
+    draft = reply.querySelector('textarea').value;
+    reply.remove();
+    reply = null;
+  }
   if (!reply) {
     reply = document.createElement('div');
     reply.className = 'reply';
     const box = document.createElement('textarea');
+    box.value = draft;
     box.rows = 3;
     box.placeholder = 'Write a reply…';
     box.setAttribute('aria-label', 'Reply');
@@ -138,7 +146,9 @@ function retireReply(note = 'Your draft is kept here to copy.') {
   if (!box.value.trim()) return reply.remove();
   box.readOnly = true;
   const said = document.createElement('p');
+  said.id = 'reply-note';
   said.textContent = note;
+  box.setAttribute('aria-describedby', said.id);
   reply.replaceChildren(box, said);
 }
 

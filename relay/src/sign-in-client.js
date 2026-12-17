@@ -254,8 +254,10 @@ export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  // A link that says #log-in opens on Log in; the page opens on Sign up otherwise.
+  // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
+  // once, so the toggle's reload opens on Sign up, as its label says.
   let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
+  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {

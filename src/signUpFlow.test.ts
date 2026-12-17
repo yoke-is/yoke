@@ -250,6 +250,7 @@ describe('which way the page opens', () => {
       document.body.innerHTML = page;
       mountEmailPage({ client: {} } as any, config);
       expect([document.querySelector('button')!.textContent, document.querySelector('.switch')!.textContent], hash).toEqual([button, toggle]);
+      expect(location.hash, 'read once, so a reload opens on Sign up').toBe('');
     }
     document.querySelector<HTMLAnchorElement>('.switch')!.click();
     expect(document.querySelector('button')!.textContent).toBe('Log in');
