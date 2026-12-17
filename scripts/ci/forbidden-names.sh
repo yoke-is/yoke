@@ -13,18 +13,25 @@ here=$(cd "$(dirname "$0")" && pwd)
 git merge-base "$1" "$2" >/dev/null 2>&1 \
   || { echo "forbidden-names: no common history for $1 and $2: fetch both in full" >&2; exit 2; }
 commits=$(git rev-list "$1..$2") || { echo "forbidden-names: can't list $1..$2" >&2; exit 2; }
+# A common ancestor can show through a merge's second parent while the first-parent line is still
+# cut, so a shallow boundary inside the range also means a cut range.
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  cut=$(grep -xF -f "$(git rev-parse --git-path shallow)" <<<"$commits")
+  [ -z "$cut" ] || { echo "forbidden-names: history is cut at ${cut:0:12} inside $1..$2: fetch both in full" >&2; exit 2; }
+fi
 patterns=$(mktemp); trap 'rm -f "$patterns"' EXIT
-grep -v '^#' "$here/forbidden-names.txt" | tr -d '[:blank:]\r' | grep . >"$patterns"
+# Each name is one token written in pieces: strip CR, skip comments, then join the pieces.
+tr -d '\r' <"$here/forbidden-names.txt" | grep -v '^[[:space:]]*#' | tr -d '[:blank:]' | grep . >"$patterns"
 [ -s "$patterns" ] || { echo "forbidden-names: the list is empty" >&2; exit 2; }
 # grep without -q reads all its input, so the command feeding it never dies of a closed pipe.
 has() { grep -aiF -f "$patterns" >/dev/null; }
 found=0
 for c in $commits; do
   where=()
-  git log -1 --format=%B "$c" | has && where+=(message)
-  git diff-tree --no-commit-id -r -m --root --name-only "$c" | has && where+=(path)
+  git log -1 --format='%an %ae %cn %ce%n%B' "$c" | has && where+=(message or author)
+  git -c core.quotePath=false diff-tree --no-commit-id -r -m --root --name-only "$c" | has && where+=(path)
   # Every added line, file headers included: a path hit shows here too, which is harmless.
-  git diff-tree --no-commit-id -r -m --root -p --text --no-ext-diff --no-textconv -U0 "$c" \
+  git -c core.quotePath=false diff-tree --no-commit-id -r -m --root -p --text --no-ext-diff --no-textconv -U0 "$c" \
     | grep -a '^+' | has && where+=(content)
   if [ ${#where[@]} -gt 0 ]; then
     echo "commit ${c:0:12} adds a forbidden name in its ${where[*]}"
