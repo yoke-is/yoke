@@ -23,6 +23,11 @@ const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
+const room = vi.hoisted(() => ({
+  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
+  answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
+}));
+vi.mock("../room", () => ({ heldRequests: () => room.held, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -31,6 +36,9 @@ const events: ChatEvent[] = [
 ];
 
 beforeEach(() => {
+  room.held = [];
+  room.answerHeld.mockReset();
+  room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
   handles.own = [];
   chat.threads = new Map([["p", events]]);
@@ -300,4 +308,35 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toHaveLength(1);
   source.approved();
   expect(sections(inboxView()).Tasks).toEqual([]);
+});
+
+it("a message from someone you invited waits under Requests to your agents, counted, for Approve or Deny", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const sam = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "@app please delete the old logs", cook: "app" }, who: "Sam", admitted: true };
+  const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi" }, who: "Wren", admitted: false };
+  room.held = [sam, wren];
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 2, before[1] + 2]);
+  const el = inboxView();
+  const rows = [...el.querySelectorAll<HTMLElement>("section[aria-label='Requests to your agents'] .inbox-request")];
+  expect(rows.map((r) => r.querySelector(".inbox-who")!.textContent)).toEqual(["Sam → @app", "Wren → the Concierge"]);
+  expect(rows[0].textContent).toContain("@app please delete the old logs");
+  const press = (row: HTMLElement, label: string) => [...row.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  // Someone not let in yet can be denied, not approved.
+  expect([press(rows[1], "Approve").disabled, press(rows[1], "Deny").disabled]).toEqual([true, false]);
+  expect(rows[1].textContent).toContain("Admit them first");
+  press(rows[0], "Approve").click();
+  // A second press while the first is out sends nothing more.
+  press(rows[0], "Deny").click();
+  expect(room.answerHeld.mock.calls).toEqual([[sam, true]]);
+  await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+  room.answerHeld.mockImplementation(async () => "admit them first");
+  press(inboxView().querySelectorAll<HTMLElement>(".inbox-request")[1], "Deny").click();
+  expect(room.answerHeld.mock.calls[1]).toEqual([wren, false]);
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
+});
+
+it("says so when nobody you invited is waiting on your Approve", async () => {
+  const { inboxView } = await import("./inboxView");
+  expect(inboxView().querySelector("section[aria-label='Requests to your agents']")!.textContent).toContain("Nobody you invited is waiting on your Approve.");
 });

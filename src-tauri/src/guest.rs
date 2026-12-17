@@ -6505,6 +6505,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         h.refresh(&relay).unwrap();
         h.admit("m1", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Owner));
+        // The host let invited people's messages through without approval.
+        h.room.auto_approve = true;
         let mut seq = 0;
         let steer = || OwnerAsk::Steer {
             cook: "eng1".into(),
@@ -6535,7 +6537,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             "{log}"
         );
         // While the host approves guests' messages first, a steer doesn't skip that line.
-        h.set_hold(true);
+        h.room.auto_approve = false;
         let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
         assert_eq!(
             g.answer(&id),
@@ -6543,7 +6545,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         assert_eq!(sous.steered.borrow().len(), 1);
         // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
-        h.set_hold(false);
+        h.room.auto_approve = true;
         let relay = people(Collaborator, Collaborator);
         h.refresh(&relay).unwrap();
         let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
