@@ -596,6 +596,50 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
   return `Moved to ${columnTitle(to)} by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}`;
 }
 
+/** What dropping an epic card on a lane does. Its tasks decide Blocked and Done, so it moves
+ *  only between Backlog and In progress: forward asks for its work to start, back stops it. */
+export type EpicDrop =
+  | { kind: "none" }
+  | { kind: "refuse"; why: string }
+  | { kind: "start"; from: Column }
+  | { kind: "stop"; tasks: Bead[]; after: Column };
+
+export function epicDrop(epic: Bead, to: Column, all: Bead[], byId: Map<string, Bead>): EpicDrop {
+  const from = epicColumn(epic, all, byId);
+  if (from === to) return { kind: "none" };
+  if (to === "blocked" || to === "done") return { kind: "refuse", why: `its tasks decide when it's ${columnTitle(to)}` };
+  if (from === "blocked" || from === "done") return { kind: "refuse", why: `its tasks hold it in ${columnTitle(from)}` };
+  if (to === "in_progress") return { kind: "start", from };
+  const kids = all.filter((k) => k.parent === epic.id && !isEpic(k));
+  const tasks = kids.filter((k) => columnOf(k, byId) === "in_progress");
+  if (!tasks.length) return { kind: "refuse", why: "no task is under way to stop; it shows In progress because some of its tasks are done" };
+  const stopped = new Set(tasks.map((t) => t.id));
+  const rest = all.map((b) => (stopped.has(b.id) ? { ...b, status: "open" } : b));
+  return { kind: "stop", tasks, after: epicColumn(epic, rest, new Map(rest.map((b) => [b.id, b]))) };
+}
+
+const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+const holder = (b: Bead) => (b.assignee?.trim() ? ` (${b.assignee.trim()})` : "");
+
+/** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+  const one = tasks.length === 1;
+  const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
+  const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+}
+
+/** The Concierge's ticket when an epic is dragged to In progress. */
+export function epicStartTicket(epic: Bead): string {
+  return `Moved ${name(epic)} to In progress on the board. Start its work: pick up its tasks in Backlog.`;
+}
+
+/** The Concierge's ticket when an epic is dragged back to Backlog, naming the tasks it stopped. */
+export function epicStopTicket(epic: Bead, tasks: Bead[]): string {
+  const one = tasks.length === 1;
+  return `Moved ${name(epic)} back to Backlog on the board. Stop all work on it: ${listed(tasks.map((t) => `${name(t)}${holder(t)}`))} ${one ? "is" : "are"} back in Backlog. Tell ${one ? "its agent" : "their agents"} to stop.`;
+}
+
 /** The Concierge's ticket for a comment posted on a card. */
 export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;

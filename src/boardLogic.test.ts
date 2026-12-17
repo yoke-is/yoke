@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, APPROVED, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -632,5 +632,70 @@ describe("readBeadsAnswer", () => {
   it("refuses a missing list for a version the caller doesn't hold", () => {
     expect(() => readBeadsAnswer({ version: "v2" }, "v1")).toThrow();
     expect(() => readBeadsAnswer({ version: "v2" }, null)).toThrow();
+  });
+});
+
+describe("dragging an epic between lanes", () => {
+  const epic = bead("e", { issue_type: "epic", title: "Ship it" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", title: `Task ${id}`, ...over });
+  const working = (id: string, who = "eng1") => kid(id, { status: "in_progress", assignee: who });
+  const plan = (kids: Bead[], to: Column, e = epic) => {
+    const all = [e, ...kids];
+    return epicDrop(e, to, all, new Map(all.map((x) => [x.id, x])));
+  };
+
+  it("goes from Backlog to In progress: the Concierge is asked to start it, and nothing stops", () => {
+    const p = plan([kid("a"), kid("b")], "in_progress");
+    expect(p).toEqual({ kind: "start", from: "backlog" });
+  });
+
+  it("goes back from In progress to Backlog, stopping every task under way and only those", () => {
+    const p = plan([working("a"), working("b", "eng2"), kid("c"), kid("d", { status: "closed" })], "backlog");
+    expect(p.kind).toBe("stop");
+    if (p.kind !== "stop") return;
+    expect(p.tasks.map((t) => t.id)).toEqual(["a", "b"]);
+    // Done tasks keep it In progress after the stop, and the person is told so beforehand.
+    expect(p.after).toBe("in_progress");
+    expect(plan([working("a"), kid("c")], "backlog")).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("is refused onto Blocked or Done: its tasks put it there", () => {
+    for (const to of ["blocked", "done"] as const) {
+      const p = plan([working("a")], to);
+      expect(p.kind).toBe("refuse");
+      if (p.kind === "refuse") expect(p.why).toBe(`its tasks decide when it's ${to === "done" ? "Done" : "Blocked"}`);
+    }
+  });
+
+  it("is refused out of Blocked or Done, where its tasks hold it", () => {
+    expect(plan([working("a"), kid("b", { status: "blocked" })], "backlog")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a", { status: "closed" })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Done" });
+  });
+
+  it("does nothing dropped on its own lane", () => {
+    expect(plan([working("a")], "in_progress")).toEqual({ kind: "none" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("is refused back to Backlog when nothing is under way: only done tasks keep it In progress", () => {
+    expect(plan([kid("a", { status: "closed" }), kid("b")], "backlog")).toEqual({ kind: "refuse", why: "no task is under way to stop; it shows In progress because some of its tasks are done" });
+  });
+
+  it("asks before stopping, naming each task and who has it", () => {
+    const a = working("a");
+    const b = working("b", "eng2");
+    expect(epicStopQuestion(epic, [a, b], "backlog")).toBe(
+      "Move epic-e back to Backlog? This stops work on 2 tasks: task-a “Task a” (eng1) and task-b “Task b” (eng2). They go back to Backlog, and the Concierge tells their agents to stop.",
+    );
+    expect(epicStopQuestion(epic, [a], "in_progress")).toBe(
+      "Move epic-e back to Backlog? This stops work on 1 task: task-a “Task a” (eng1). It goes back to Backlog, and the Concierge tells its agent to stop. The epic stays In progress, since some of its tasks are done.",
+    );
+  });
+
+  it("tells the Concierge to start or to stop, naming the tasks", () => {
+    expect(epicStartTicket(epic)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
+    expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
+      "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",
+    );
   });
 });

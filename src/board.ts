@@ -49,6 +49,10 @@ import {
   type AccountableChange,
   moveComment,
   moveTicket,
+  epicDrop,
+  epicStartTicket,
+  epicStopQuestion,
+  epicStopTicket,
   assignTicket,
   startRefusal,
   moveTo,
@@ -261,6 +265,8 @@ class Board {
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
+  /** An epic dropped back on Backlog, waiting for a yes before its work stops. */
+  private stopping: { epic: Bead; tasks: Bead[]; after: Column } | null = null;
   /** A title or comment write is in flight; each control waits only for its own. */
   private renaming = false;
   private posting = false;
@@ -1140,7 +1146,8 @@ class Board {
       setTimeout(() => window.removeEventListener("click", stop, true), 0);
       const to = laneAt(e)?.dataset.column as Column | undefined;
       if (!to) return;
-      if (to === "blocked") {
+      if (isEpic(b)) void this.dropEpic(b, to);
+      else if (to === "blocked") {
         this.blocking = b;
         this.render();
       } else void this.move(b, to);
@@ -1259,6 +1266,7 @@ class Board {
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
+    if (this.stopping) nodes.push(this.stopPrompt(this.stopping));
     if (this.note) {
       const n = this.note;
       const undo = n.undo ? h("button", { type: "button" }, icon(Undo2, 14), "Undo") : null;
@@ -1682,7 +1690,7 @@ class Board {
     return el;
   }
 
-  /** An epic in the lane its tasks put it in. Its tasks move it, so it can't be dragged. */
+  /** An epic in the lane its tasks put it in. It drags only between Backlog and In progress (epicDrop). */
   private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const s = summarizeEpic(b, this.beads ?? [], byId);
     const column = statusColumn(b, this.beads ?? [], byId);
@@ -1693,6 +1701,7 @@ class Board {
         "data-bead": b.id,
         "data-bead-id": b.id,
         "data-status": column,
+        ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
       },
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
@@ -1702,7 +1711,89 @@ class Board {
       h("p", { class: "line" }, s.line),
     );
     el.addEventListener("click", () => this.open(b.id));
+    el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
+  }
+
+  /** An epic card dropped on a lane: forward asks for its work to start, back asks before stopping it. */
+  private async dropEpic(epic: Bead, to: Column) {
+    const all = this.beads ?? [];
+    const drop = epicDrop(epic, to, all, new Map(all.map((x) => [x.id, x])));
+    if (drop.kind === "none") return;
+    if (drop.kind === "refuse") {
+      this.toast(`Can't move ${this.label(epic)} to ${columnTitle(to)}: ${drop.why}.`);
+      return;
+    }
+    if (drop.kind === "stop") {
+      this.stopping = { epic, tasks: drop.tasks, after: drop.after };
+      this.render();
+      return;
+    }
+    // Its own status records the start; the lane still follows its tasks (epicColumn).
+    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    if (actor === null) return;
+    await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
+    const told = await this.tell(epicStartTicket(epic));
+    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Couldn't tell the Concierge to start ${this.label(epic)}.`);
+    await this.reread();
+  }
+
+  /** Each task under way goes back to Backlog, the epic says so, and the Concierge tells their agents. */
+  private async stopEpic(epic: Bead, tasks: Bead[]) {
+    const stopped: Bead[] = [];
+    let actor: string | null = null;
+    for (const t of tasks) {
+      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.backlog });
+      if (by === null) continue;
+      actor = by;
+      stopped.push(t);
+      await this.write(t.id, { kind: "comment", text: moveComment("backlog", by, `work on ${this.label(epic)} stopped`) });
+    }
+    if (!stopped.length) return void (await this.reread());
+    if (epic.status === "in_progress") await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
+    await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
+    const told = await this.tell(epicStopTicket(epic, stopped));
+    const missed = tasks.length - stopped.length;
+    const undo = () => void this.restartEpic(epic, stopped);
+    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missed ? ` ${missed} couldn't be moved.` : ""}${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    await this.reread();
+  }
+
+  /** Undo of a stop: the stopped tasks go back to In progress with whoever held them. */
+  private async restartEpic(epic: Bead, tasks: Bead[]) {
+    const back: Bead[] = [];
+    for (const t of tasks) {
+      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.in_progress });
+      if (by === null) continue;
+      back.push(t);
+      await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
+    }
+    if (back.length) await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`);
+    await this.reread();
+  }
+
+  /** Asks before an epic's work stops, naming each task it stops. */
+  private stopPrompt(s: { epic: Bead; tasks: Bead[]; after: Column }): HTMLElement {
+    const go = (stop: boolean) => {
+      this.stopping = null;
+      if (stop) void this.stopEpic(s.epic, s.tasks);
+      else this.render();
+    };
+    const yes = h("button", { type: "submit" }, "Stop work");
+    const no = h("button", { type: "button" }, "Cancel");
+    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after)), yes, no);
+    no.addEventListener("click", () => go(false));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      go(true);
+    });
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
+    queueMicrotask(() => no.isConnected && no.focus());
+    return form;
   }
 
   /** Why a card is held: red when its person must act, ink with an amber mark for a wait. */
