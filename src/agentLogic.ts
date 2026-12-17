@@ -172,6 +172,22 @@ export function taskBead(
   return shared ?? (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
 }
 
+/** The task an agent row shows, and the project it belongs to: the agent's own project's task,
+ *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
+ *  that Mac's project often has no task list while its agents work the panel's. */
+export function rowTask(
+  own: string | null,
+  ticket: string | undefined,
+  project: string,
+  panel: string | null,
+  panelIds: ReadonlySet<string>,
+): { bead: string; project: string } | null {
+  if (own) return { bead: own, project };
+  if (!panel || panel === project) return null;
+  const bead = leadingBead(ticket, panelIds);
+  return bead ? { bead, project: panel } : null;
+}
+
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */
 export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | undefined): string {
   if (a.state !== "busy") return "";

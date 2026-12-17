@@ -4,7 +4,7 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, chooseFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -85,7 +85,7 @@ export function agentsPanel(p: Project): HTMLElement {
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, (r, a) => remoteAgentRow(r, a, p.id)));
 }
 
 /** Choose the existing agent that handles incoming chat in this project. */
@@ -108,11 +108,12 @@ function frontDeskPicker(p: Project, roster: AgentState[]): HTMLElement | null {
 
 /** A row for an agent on another Mac, under Remote: a local row, live screen and ⋯ actions included.
  *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
-export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
-  return withContext(row(r, a, true), agentContext(r, a));
+export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
+  return withContext(row(r, a, true, panel), agentContext(r, a));
 }
 
-function row(p: Project, a: AgentState, remote = false): HTMLElement {
+/** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
+function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
   const guest = isGuestIn(p.id);
   const kind = kindOf(a.backend);
@@ -120,22 +121,26 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
-  const bead = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
   const first = a.active ? tickets?.[a.active] : undefined;
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
+  const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
   // The live view and dialogs close unless their project is the selected one, so a remote row
   // selects its Mac's project before opening either, as its task pill does.
-  const here = () => { if (remote && state.selected !== p.id) select(p.id); };
+  const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -147,7 +152,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
   const live = (...parts: (HTMLElement | null)[]) => {
-    const b = button(parts, () => { here(); openLive(p, a.name); }, "peek");
+    const b = button(parts, () => { selectMac(); openLive(p, a.name); }, "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
@@ -161,8 +166,9 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const status = !opened && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
-  // The mark takes the project square's colours, its task bead's state included.
-  const { color, why } = markColor(p, a);
+  // The mark takes the project square's colours, its task bead's state included; a borrowed task's
+  // state comes from the panel's board, so another Mac's square can stay a calmer colour.
+  const { color, why } = markColor(p, a, borrowed && task ? task : undefined);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
@@ -191,8 +197,8 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Instructions", () => { here(); openInstructions(p.id, a.name, shown, false); }),
-          menuItem("Reset instructions", () => { here(); openInstructions(p.id, a.name, shown, true); }),
+          menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
+          menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
