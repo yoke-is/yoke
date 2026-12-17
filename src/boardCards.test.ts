@@ -308,8 +308,8 @@ describe("an epic in a lane", () => {
     expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked");
     // Held only by a task, the epic itself has no reason line; the line counts the held task.
     expect(card.querySelector(".why")).toBeNull();
-    // The lane counts its tasks, as the project light does.
-    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1");
+    // The lane counts its tasks, as the project light does, and names its epics apart.
+    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("1 · 1 epic");
     expect(el.querySelectorAll('.lane[data-column="blocked"] .card')).toHaveLength(2);
   });
 
@@ -318,5 +318,20 @@ describe("an epic in a lane", () => {
     const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
     expect(card.querySelector(".why.needs-you")!.textContent).toBe("Needs you");
+    // Alone in its lane, it isn't counted as a task there, and the lane says so.
+    expect(el.querySelector('.lane[data-column="blocked"] h3 span')!.textContent).toBe("0 · 1 epic");
+    expect(el.querySelector('.lane[data-column="blocked"] .lane-empty')).toBeNull();
+  });
+
+  it("caps Done by its tasks, with an epic whose tasks are all done always shown, and never a closed epic", async () => {
+    const done = Array.from({ length: 41 }, (_, i) => kid(`e-1.${i}`, { status: "closed", closed_at: `2026-12-01T00:00:${String(i).padStart(2, "0")}Z` }));
+    const closed = { ...epic, id: "e-old", status: "closed" };
+    const el = await draw([epic, ...done, closed]);
+    const lane = el.querySelector<HTMLElement>('.lane[data-column="done"]')!;
+    expect(lane.querySelector("h3 span")!.textContent).toBe("41 · 1 epic");
+    expect(lane.querySelector('.epic-card[data-bead-id="e-1"]')).not.toBeNull();
+    expect(lane.querySelectorAll(".card:not(.epic-card)")).toHaveLength(40);
+    expect(lane.querySelector(".more")!.textContent).toBe("1 more done");
+    expect(el.querySelector('[data-bead-id="e-old"]')).toBeNull();
   });
 });

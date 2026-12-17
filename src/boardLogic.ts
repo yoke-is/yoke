@@ -376,7 +376,8 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
     return tasks(a, b);
   };
   for (const b of all) {
-    if (isEpic(b) && (filter || b.status === "closed")) continue;
+    // Exactly the epics on the left go in a lane: open ones, and none while filtering to one.
+    if (isEpic(b) && (filter || !place.has(b.id))) continue;
     if (filter && b.parent !== filter) continue;
     if (label !== null && !b.labels.includes(label)) continue;
     columns[statusColumn(b, all, byId)].push(b);

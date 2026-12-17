@@ -1190,17 +1190,21 @@ class Board {
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
             const all = model.columns[key];
-            const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
+            // Tasks are counted and capped, as on the project light; an open epic always shows.
+            const epics = all.filter(isEpic);
+            const tasks = all.filter((b) => !isEpic(b));
+            const shownTasks = key === "done" ? tasks.slice(0, DONE_SHOWN) : tasks;
+            const shown = [...epics, ...shownTasks];
+            const count = `${tasks.length}${epics.length ? ` · ${epics.length} ${epics.length === 1 ? "epic" : "epics"}` : ""}`;
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
-              // The count is of tasks, as on the project light; the Epics column counts epics.
-              h("h3", {}, title, h("span", {}, String(all.filter((b) => !isEpic(b)).length))),
+              h("h3", {}, title, h("span", {}, count)),
               h(
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
-                all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
+                tasks.length > shownTasks.length ? h("p", { class: "more" }, `${tasks.length - shownTasks.length} more done`) : null,
                 all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
@@ -1511,7 +1515,7 @@ class Board {
         this.riskPill(b),
         ...this.assignee(b),
       ),
-      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1534,12 +1538,17 @@ class Board {
       },
       h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
       // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
-      columnOf(b, byId) === "blocked" ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       h("p", { class: "line" }, s.line),
     );
     el.addEventListener("click", () => this.open(b.id));
     return el;
+  }
+
+  /** Why a card is held: red when its person must act, ink with an amber mark for a wait. */
+  private why(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    return h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId)));
   }
 
   private riskPill(b: Bead, inDetails = false): HTMLElement | null {
