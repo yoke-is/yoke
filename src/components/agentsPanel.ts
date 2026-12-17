@@ -99,22 +99,28 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
-  const bead = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
   const first = a.active ? tickets?.[a.active] : undefined;
+  // Another Mac's project often has no task list of its own while its agents work this one's
+  // tasks, so its ticket's leading id is looked up among the open project's tasks too.
+  const here = remote ? state.selected : null;
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const borrowed = !own && here && here !== p.id ? leadingBead(first, chat.beadIds.get(here) ?? new Set()) : null;
+  const bead = own ?? borrowed;
+  const beadProject = borrowed ? here! : p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
+  const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
   // The live view and dialogs close unless their project is the selected one, so a remote row
   // selects its Mac's project before opening either, as its task pill does.
-  const here = () => { if (remote && state.selected !== p.id) select(p.id); };
+  const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -126,7 +132,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
   const live = (...parts: (HTMLElement | null)[]) => {
-    const b = button(parts, () => { here(); openLive(p, a.name); }, "peek");
+    const b = button(parts, () => { selectMac(); openLive(p, a.name); }, "peek");
     b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
     b.setAttribute("title", "Open the live view");
     if (watching) b.setAttribute("aria-pressed", "true");
@@ -170,8 +176,8 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Instructions", () => { here(); openInstructions(p.id, a.name, shown, false); }),
-          menuItem("Reset instructions", () => { here(); openInstructions(p.id, a.name, shown, true); }),
+          menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
+          menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
