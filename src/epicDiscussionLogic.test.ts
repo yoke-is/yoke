@@ -24,6 +24,11 @@ describe("discussionOf", () => {
     ]);
   });
 
+  it("keeps a late reply under its own message, not under one sent after it", () => {
+    const thread = turns([sent("01A", 1, "re: yoke-ep1 first"), sent("01B", 2, "re: yoke-ep1 second"), reply("01A", 3, "answer to first")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => l.key)).toEqual(["01A", "01A#0", "01B"]);
+  });
+
   it("takes in a turn whose reply names the epic, and leaves out other epics", () => {
     const thread = turns([sent("01A", 1, "what's next?"), reply("01A", 2, "epic-ep1 is next."), sent("01B", 3, "re: yoke-ep2 hi")]);
     expect(discussionOf(thread, "yoke-ep1").map((l) => l.key)).toEqual(["01A", "01A#0"]);

@@ -16,8 +16,8 @@ export interface DiscussionLine {
 }
 
 /**
- * Every turn whose message or a reply names `id`, oldest first, each as its message and then its
- * final replies. Progress notes and status lines are left out, as the chat folds them away.
+ * Every turn whose message or a reply names `id`, in thread order, each as its message and then
+ * its final replies. Progress notes and status lines are left out, as the chat folds them away.
  */
 export function discussionOf(turns: Turn[], id: string): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
@@ -34,7 +34,8 @@ export function discussionOf(turns: Turn[], id: string): DiscussionLine[] {
       out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), reply: true });
     });
   }
-  return out.sort((a, b) => a.at - b.at);
+  // Turns come oldest first with their replies in order: a late reply stays under its message.
+  return out;
 }
 
 /** What a redraw compares: a line added, or one whose words changed. */
