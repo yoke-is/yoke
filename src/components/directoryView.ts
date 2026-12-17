@@ -1,4 +1,4 @@
-import { call, render, state } from "../app";
+import { call, render, selectedProject, state } from "../app";
 import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
@@ -11,7 +11,8 @@ import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent } from "./directoryOpen";
-import { ownProjects } from "../role";
+import { isGuestIn, ownProjects } from "../role";
+import type { Project } from "../logic";
 
 /** Each project's room members, read when the directory opens; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
@@ -35,12 +36,19 @@ async function readPeople() {
   render();
 }
 
-/** Who the directory lists now, from the projects' status and the rooms last read. */
+/** The project People lists: the selected one, unless this Mac only joined it. */
+function shownProject(): Project | null {
+  const p = selectedProject();
+  return p && !isGuestIn(p.id) ? p : null;
+}
+
+/** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
+  const shown = shownProject();
   return directory(
     hostName ?? "",
     signedInPerson()?.user_id ?? null,
-    ownProjects().map((p) => {
+    (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
       const tickets = agentsState.briefs.get(p.id)?.tickets;
@@ -80,21 +88,24 @@ function personCard(p: Person): HTMLElement {
     h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in any of your projects' rooms; their agents are in your projects."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in this project's room; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
   );
 }
 
-/** Who to ask and what they can do: each person, their roles, and their agents under them. */
+/** Who to ask in the selected project and what they can do: each person, their role there, and
+ *  their agents in it under them. */
 export function directoryView(): HTMLElement {
   if (hostName === null) void readPeople();
-  const people = currentDirectory();
+  const p = selectedProject();
+  if (p && isGuestIn(p.id))
+    return h("main", { class: "form-view directory" }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
   return h(
     "main",
-    { class: "form-view directory" },
-    ...people.map(personCard),
+    { class: "form-view directory", "aria-label": p ? `People in ${p.name}` : "People" },
+    ...currentDirectory().map(personCard),
   );
 }
 
