@@ -385,12 +385,14 @@ pub fn is_help(text: &str) -> bool {
 /// JSON values means one of them failed.
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
-/// The labels a cook's own pull never takes: only a person can move those, or they wait on one.
-pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
+/// The labels a cook's own pull never takes: only a person can move those, they wait on one,
+/// or (needs-access) they need a credential, dashboard, deploy or release a cook may not have.
+pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK), never a needs-you or very-high task, and skips a task another agent claimed first.
+/// (ROOM_OK), never a needs-you, needs-access or very-high task, and skips a task another
+/// agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -1672,9 +1674,9 @@ kitchen() {{ {ticket}; }}",
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
-            out.contains("--exclude-label retro,needs-you,risk:very-high"),
+            out.contains("--exclude-label retro,needs-you,needs-access,risk:very-high"),
             "{out}"
         );
     }
@@ -1841,6 +1843,9 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             "the preamble carries the pull command"
         );
         assert!(t.contains("You route\n  only the judgment calls."));
+        // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
+        assert!(t.contains("bd update ID --add-label needs-access"));
+        assert!(t.contains("(never needs-you, needs-access or risk:very-high;"));
         assert!(
             t.contains(&format!("`{}`", pull_next())),
             "one code span, so the agent copies it whole"
