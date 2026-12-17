@@ -80,7 +80,7 @@ try {
     }, role === 'host');
     if (role === 'host') assert.equal(projectName, 'Site');
     for (const [name, pattern, go] of list) {
-      const expected = pattern.replace(/^P\b/, projectName);
+      const expected = pattern.replace(/^P\b/, () => projectName);
       await page.evaluate(async (go) => {
         const app = await import('/src/app.ts');
         app.setMode({ kind: 'view' });

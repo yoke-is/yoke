@@ -26,8 +26,8 @@ export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
-  const page = pageName();
-  if (page) return crumbBar(page, availability());
+  const crumbs = pageCrumbs();
+  if (crumbs) return crumbBar(crumbs, availability());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -90,9 +90,10 @@ interface Crumb { label: string; go: () => void; says: string }
 function projectCrumb(p: Project): Crumb {
   return {
     label: p.name,
+    // The view first: while another page is open, its draw changes nothing on screen.
     go: () => {
-      if (state.mode.kind !== "view") setMode({ kind: "view" });
       setView(lastBuildView());
+      if (state.mode.kind !== "view") setMode({ kind: "view" });
     },
     says: `Open ${p.name}'s Build`,
   };
@@ -100,17 +101,16 @@ function projectCrumb(p: Project): Crumb {
 
 /** A top-level page shown with a breadcrumb instead of the project's bar: "Project › Page" for a page
  *  about one project (and "› Name" on a person's page), or "Yoke › Page" for one about none. */
-function pageName(): { page: string; crumbs: Crumb[] } | null {
+function pageCrumbs(): Crumb[] | null {
   const p = selectedProject() ?? null;
   const home: Crumb = {
     label: "Yoke",
     go: () => (state.mode.kind === "view" ? setView(lastBuildView()) : setMode({ kind: "view" })),
     says: "Return to Yoke",
   };
-  const top = (page: string, go: () => void): { page: string; crumbs: Crumb[] } =>
-    ({ page, crumbs: [home, { label: page, go, says: `Show ${page}` }] });
-  const of = (project: Project, page: string, go: () => void): { page: string; crumbs: Crumb[] } =>
-    ({ page, crumbs: [projectCrumb(project), { label: page, go, says: `Show ${project.name}'s ${page}` }] });
+  const top = (page: string, go: () => void): Crumb[] => [home, { label: page, go, says: `Show ${page}` }];
+  const of = (project: Project, page: string, go: () => void): Crumb[] =>
+    [projectCrumb(project), { label: page, go, says: `Show ${project.name}'s ${page}` }];
   switch (state.mode.kind) {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
@@ -122,7 +122,7 @@ function pageName(): { page: string; crumbs: Crumb[] } | null {
       const mode = state.mode;
       if (person === null) return at;
       // On a person's page, People goes back to everyone.
-      return { page: "People", crumbs: [...at.crumbs, { label: person, go: () => setMode(mode), says: `Show ${person}` }] };
+      return [...at, { label: person, go: () => setMode(mode), says: `Show ${person}` }];
     }
   }
   if (!p) return null;
@@ -150,7 +150,7 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
 }
 
 /** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
-function crumbBar({ crumbs }: { crumbs: Crumb[] }, availability: HTMLElement | null): HTMLElement {
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
   return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
 }
 
