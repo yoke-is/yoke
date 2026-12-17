@@ -29,6 +29,7 @@ import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide
 import {
   beadLabel,
   COLUMNS,
+  claimableNow,
   PRIORITIES,
   DROP_STATUS,
   isEpic,
@@ -1163,6 +1164,13 @@ class Board {
     }
   }
 
+  /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
+   *  are held, waiting on the person, kept for the host's approval or lessons. */
+  private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
+    const n = backlog.filter((b) => claimableNow(b, byId)).length;
+    return h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+  }
+
   private body(): Node[] {
     if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
     if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
@@ -1196,6 +1204,7 @@ class Board {
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
+              key === "backlog" ? this.claimable(all, byId) : null,
               h(
                 "div",
                 { class: "lane-cards" },

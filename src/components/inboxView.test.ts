@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-import { HOST, NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
+import { HOST, NEEDS_ANSWER_MARKER, eventKey, type ChatEvent } from "../thread";
 
 const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
@@ -57,10 +57,10 @@ it("starts each project read up to now, so only what comes after shows; a questi
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
   localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 1 } } }));
-  const { inboxView, inboxBadge } = await import("./inboxView");
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el)["New in your threads"]).toHaveLength(1);
-  expect(inboxBadge()).toBe(2);
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([2, 2]);
   el.querySelector<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")!.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
@@ -68,7 +68,18 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
   el = inboxView();
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(sections(inboxView())["New in your threads"]).toHaveLength(0);
-  expect(inboxBadge()).toBe(1);
+  // The question still waits on an answer, but it has been seen: counted, no longer unread.
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([1, 0]);
+});
+
+it("a new question alone turns the pill red and enables Mark all read, which marks it seen", async () => {
+  // Read up to the reply, so the question after it is the only new item.
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const markRead = () => [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
+  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 1, false]);
+  markRead().click();
+  expect([inboxBadge(), inboxUnreadCount(), markRead().disabled]).toEqual([1, 0, true]);
 });
 
 it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {

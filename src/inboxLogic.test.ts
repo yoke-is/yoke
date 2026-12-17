@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
 import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -27,6 +27,17 @@ describe("inboxOf", () => {
     expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
     expect(inbox.answer[0].projectName).toBe("P");
     expect(inboxCount(inbox)).toBe(4);
+  });
+
+  it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
+    const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
+    expect(inboxUnread(fresh)).toBe(4);
+    const seen = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
+    expect(seen.answer.map((i) => i.fresh)).toEqual([undefined]);
+    expect([inboxCount(seen), inboxUnread(seen)]).toEqual([1, 0]);
+    // A project with no cursor yet has nothing unread, its question included.
+    expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
   });
 
   it("what is at or before the cursor has been seen; a question still waits", () => {

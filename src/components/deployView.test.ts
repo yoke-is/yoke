@@ -24,16 +24,11 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("Check run: Vercel preview");
  expect(view.querySelector(".deploy-document")).toBeNull();
 });
-it("puts the project breadcrumb and its single documentation action above deployment details", () => {
+it("puts its single documentation action above deployment details, leaving the breadcrumb to the app bar", () => {
  const value = { repository: "hooli/search", methods: [], instructions: null, warnings: ["Checks unavailable"], needs_instructions: true };
  const view = discoveryView(project, { loading: false, sending: false, sent: false, value }, vi.fn());
  const header = view.querySelector("header")!;
- const breadcrumb = header.querySelector('nav[aria-label="Breadcrumb"]')!;
- expect(breadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe("Deploy");
- const back = breadcrumb.querySelector("button")!;
- expect(back.textContent).toBe("Search");
- back.click();
- expect(setView).toHaveBeenCalledWith("board");
+ expect(view.querySelector('nav[aria-label="Breadcrumb"]')).toBeNull();
  expect(header.querySelector("h2")?.textContent).toBe("Document how the Search project ships");
  const actions = view.querySelectorAll(".deploy-document");
  expect(actions).toHaveLength(1);

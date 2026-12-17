@@ -3,6 +3,7 @@ const status = document.querySelector('[role="status"]');
 const title = document.querySelector('h1');
 const content = document.querySelector('article');
 const actions = document.querySelector('nav');
+const join = document.querySelector('dialog');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
 
 function decodeBase64Url(value) {
@@ -31,6 +32,7 @@ function showUnavailable(message = unavailable) {
   content.textContent = '';
   content.hidden = true;
   actions.replaceChildren();
+  retireReply();
   status.textContent = message;
 }
 
@@ -61,6 +63,8 @@ async function readItem(key, token) {
   content.hidden = false;
   status.textContent = '';
   actions.replaceChildren();
+  if (member === true) retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
+  else offerReply(key, !!token);
   const target = itemTarget(item);
   if (!target) return;
   if (member === true) {
@@ -70,25 +74,127 @@ async function readItem(key, token) {
   else status.textContent = 'Sign in with a project member account to open this item in Yoke.';
 }
 
+let signIn = null;
+
+/** Where to sign in so the session comes back to this tab. Every sign-in link shares one channel,
+ *  and the first session it brings reads the item again with it. */
+function signInHref(key) {
+  if (!signIn) {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    const channel = new BroadcastChannel('yoke-item-share:' + id);
+    signIn = { id, channel };
+    let taken = false;
+    channel.addEventListener('message', async event => {
+      const token = event.data?.token;
+      if (taken || typeof token !== 'string' || !token) return;
+      taken = true;
+      signIn = null;
+      for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
+      if (join.open) join.close();
+      status.textContent = 'Opening shared item…';
+      try { await readItem(key, token); }
+      catch { showUnavailable(); }
+      // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
+      const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
+        .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
+      channel.postMessage({ done: { links, note: status.textContent } });
+      channel.close();
+    });
+    window.addEventListener('pagehide', () => channel.close(), { once: true });
+  }
+  return '/s/auth/' + signIn.id;
+}
+
 function offerSignIn(key, required) {
-  const channelId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-    byte => byte.toString(16).padStart(2, '0')).join('');
-  const channel = new BroadcastChannel('yoke-item-share:' + channelId);
-  const link = linkTo('/s/auth/' + channelId, required ? 'Sign in to Yoke' : 'Open in project');
+  const link = linkTo(signInHref(key), required ? 'Sign in to Yoke' : 'Open in project');
+  link.dataset.signIn = '';
   if (required) status.textContent = 'Only project members can view this item. Sign in in the new tab, then return here.';
   else link.addEventListener('click', () => {
     status.textContent = 'Sign in in the new tab, then return here.';
   });
-  channel.addEventListener('message', async event => {
-    const token = event.data?.token;
-    if (typeof token !== 'string' || !token) return;
-    channel.close();
-    link.remove();
-    status.textContent = 'Opening shared item…';
-    try { await readItem(key, token); }
-    catch { showUnavailable(); }
-  });
-  window.addEventListener('pagehide', () => channel.close(), { once: true });
+}
+
+/** A reply box for a reader who isn't a member. Posting takes membership, so Post explains how to
+ *  join instead of sending anything; what they typed stays in the box. */
+function offerReply(key, signedIn) {
+  let reply = document.querySelector('.reply');
+  let draft = '';
+  if (reply?.querySelector('textarea').readOnly) {
+    // Kept read-only after a member read; this reader can't post here either, but may join.
+    draft = reply.querySelector('textarea').value;
+    reply.remove();
+    reply = null;
+  }
+  if (!reply) {
+    reply = document.createElement('div');
+    reply.className = 'reply';
+    const box = document.createElement('textarea');
+    box.value = draft;
+    box.rows = 3;
+    box.placeholder = 'Write a reply…';
+    box.setAttribute('aria-label', 'Reply');
+    const post = document.createElement('button');
+    post.type = 'button';
+    post.textContent = 'Post';
+    reply.append(box, post);
+    actions.before(reply);
+  }
+  reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
+}
+
+/** Takes the reply box away once this page can't post. A draft in it stays, read-only, with `note`. */
+function retireReply(note = 'Your draft is kept here to copy.') {
+  if (join.open) join.close();
+  const reply = document.querySelector('.reply');
+  if (!reply) return;
+  const box = reply.querySelector('textarea');
+  if (!box.value.trim()) return reply.remove();
+  box.readOnly = true;
+  const said = document.createElement('p');
+  said.id = 'reply-note';
+  said.textContent = note;
+  box.setAttribute('aria-describedby', said.id);
+  reply.replaceChildren(box, said);
+}
+
+function askToJoin(key, signedIn) {
+  const heading = document.createElement('h2');
+  heading.id = 'join-title';
+  heading.textContent = 'Join this project to take part';
+  const why = document.createElement('p');
+  const choices = document.createElement('div');
+  choices.className = 'choices';
+  if (signedIn) {
+    why.textContent = 'This account isn\'t a member of the project. Ask the person who sent you this link to add you, then open this item in Yoke to reply.';
+  } else {
+    why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
+    const signUp = document.createElement('a');
+    signUp.className = 'primary';
+    signUp.textContent = 'Sign up';
+    signUp.href = signInHref(key);
+    const logIn = document.createElement('a');
+    logIn.className = 'quiet';
+    logIn.textContent = 'Log in';
+    logIn.href = signInHref(key) + '#log-in';
+    for (const link of [signUp, logIn]) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.addEventListener('click', () => {
+        join.close();
+        status.textContent = 'Finish in the new tab, then return here.';
+      });
+    }
+    choices.append(signUp, logIn);
+  }
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'quiet';
+  close.textContent = 'Not now';
+  close.addEventListener('click', () => join.close());
+  choices.append(close);
+  join.replaceChildren(heading, why, choices);
+  join.showModal();
 }
 
 async function openSharedItem() {

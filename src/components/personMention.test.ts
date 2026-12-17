@@ -117,6 +117,12 @@ describe("@-mentioning the project's people", () => {
       ["@marble", false],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    // Each person's pill opens their page in People: a room member by their id, the host as themself.
+    (pills[1] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
+    (pills[0] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
+    expect(pills[2].tagName).toBe("SPAN");
   });
 
   it("offers and draws a person typed without their name's accents, or with them", async () => {
