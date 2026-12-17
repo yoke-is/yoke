@@ -273,7 +273,7 @@ pub enum Counted {
     },
     /// The host declined a revocation of `target`: the member's devices that refused it on that
     /// revocation's word take its statements again.
-    Decline { target: String },
+    Decline { target: String, revocation: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -845,7 +845,10 @@ impl HostChains {
         let target = target.clone();
         let p = mc.pending.remove(at);
         mc.declined.insert(hash.clone());
-        let declined = Counted::Decline { target };
+        let declined = Counted::Decline {
+            target,
+            revocation: hash.clone(),
+        };
         let mut out = vec![Accepted::Countersigned(self.countersign(
             host,
             &s.body.member,
@@ -972,12 +975,12 @@ impl MemberView {
                     self.trusted.remove(id);
                     self.revoked.insert(id.clone());
                 }
+                // A refusal of a device now revoked has nothing left to wait for.
+                self.refused.retain(|_, t| !revoked.contains(t));
             }
-            Counted::Decline { .. } => {
-                if let Some(h) = &b.statement {
-                    self.refused.remove(h);
-                    self.declined.insert(h.clone());
-                }
+            Counted::Decline { revocation, .. } => {
+                self.refused.remove(revocation);
+                self.declined.insert(revocation.clone());
             }
         }
         Ok(())
