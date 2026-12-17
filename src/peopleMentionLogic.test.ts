@@ -53,7 +53,28 @@ describe("personMentions with punctuated names", () => {
   });
 });
 
+describe("personMentions with names outside the Latin alphabet", () => {
+  it("keeps every letter of a name, dropping only accents from Latin ones", () => {
+    expect(handles([{ name: "李雷" }, { name: "Łukasz Nowak" }, { name: "प्रिया शर्मा" }, { name: "Ольга Иванова" }, { name: "Zoë" }])).toEqual([
+      ["李雷", "李雷"],
+      ["Łukasz", "Łukasz Nowak"],
+      ["Łukasz-Nowak", "Łukasz Nowak"],
+      ["प्रिया", "प्रिया शर्मा"],
+      ["प्रिया-शर्मा", "प्रिया शर्मा"],
+      ["Ольга", "Ольга Иванова"],
+      ["Ольга-Иванова", "Ольга Иванова"],
+      ["Zoe", "Zoë"],
+    ]);
+  });
+});
+
 describe("mentionsAny", () => {
+  it("finds a handle in any script", () => {
+    expect(mentionsAny("Can @李雷 look?", ["李雷"])).toBe(true);
+    expect(mentionsAny("Ask @ольга.", ["Ольга"])).toBe(true);
+    expect(mentionsAny("Ask @Łukasz-Nowak.", ["Łukasz", "Łukasz-Nowak"])).toBe(true);
+  });
+
   it("finds a handle written outside code, in any case", () => {
     expect(mentionsAny("Can @mark look?", ["Mark", "Mark-Smith"])).toBe(true);
     expect(mentionsAny("Ask @Mark-Smith.", ["Mark", "Mark-Smith"])).toBe(true);

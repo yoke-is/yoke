@@ -256,13 +256,16 @@ export function mentionables(projects: Project[], here?: Project): Mentionable[]
   return out;
 }
 
-// A handle ends in a word character, so "@AP." and "@AP," mean AP.
 export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 
-const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
+// A handle is letters (with their marks), digits and underscores in any script, joined by "." or
+// "-". It ends in one of those, so "@AP." and "@AP," mean AP.
+const HANDLE = String.raw`[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.-]*[\p{L}\p{M}\p{N}_])?`;
+const MENTION = new RegExp(String.raw`(^|\s)@(${HANDLE})`, "gu");
+const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})([.,:;!?]*)(?=\s|$)`, "u");
 
 export function leadingMention(text: string): RegExpMatchArray | null {
-  return /^\s*@(\w(?:[\w.-]*\w)?)([.,:;!?]*)(?=\s|$)/.exec(text);
+  return LEADING_MENTION.exec(text);
 }
 
 /**
@@ -372,7 +375,7 @@ export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] 
 
 /** The "@partial" word the caret is in, if any. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([\w.-]*)$/.exec(mentionSource(text).slice(0, caret));
+  const m = /(^|\s)@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(mentionSource(text).slice(0, caret));
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
