@@ -17,15 +17,15 @@ function portal(issuer: URL): string | null {
 
 /** The second Clerk instance's settings when the authorization being resumed (`resume`, or the
  *  `redirect_url` a development instance adds) is on its issuer or account portal; else the first's. */
-function instanceFor(env: SignInEnv, search: string): { issuer?: string; client?: string; publishable?: string } {
-  const first = { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, publishable: env.CLERK_PUBLISHABLE_KEY };
+function instanceFor(env: SignInEnv, search: string): { issuer?: string; client?: string; mac?: string; publishable?: string } {
+  const first = { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, mac: env.CLERK_MAC_AUDIENCE, publishable: env.CLERK_PUBLISHABLE_KEY };
   if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE || !env.CLERK_ALT_PUBLISHABLE_KEY) return first;
   const query = new URLSearchParams(search);
   try {
     const at = new URL(query.get("resume") ?? query.get("redirect_url") ?? "").origin;
     const alt = new URL(env.CLERK_ALT_ISSUER);
     if (at === alt.origin || at === portal(alt))
-      return { issuer: env.CLERK_ALT_ISSUER, client: env.CLERK_ALT_AUDIENCE, publishable: env.CLERK_ALT_PUBLISHABLE_KEY };
+      return { issuer: env.CLERK_ALT_ISSUER, client: env.CLERK_ALT_AUDIENCE, mac: env.CLERK_ALT_MAC_AUDIENCE, publishable: env.CLERK_ALT_PUBLISHABLE_KEY };
   } catch { /* not an address: the first instance's page */ }
   return first;
 }
@@ -36,7 +36,7 @@ export function authLogo(): Response {
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
 export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "" }: { home?: string; search?: string } = {}): Response {
-  const { issuer, client, publishable } = instanceFor(env, search);
+  const { issuer, client, mac, publishable } = instanceFor(env, search);
   let origin: string;
   try {
     const url = new URL(issuer ?? "");
@@ -50,7 +50,7 @@ export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search =
     if (atob(encoded) !== new URL(origin).hostname + "$") throw new Error();
   } catch { return new Response("Sign-in is not available right now.", { status: 503 }); }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
-  const config = JSON.stringify({ issuer: origin, client, home }).replace(/</g, "\\u003c");
+  const config = JSON.stringify({ issuer: origin, client, mac, home }).replace(/</g, "\\u003c");
   const start = `window.addEventListener('load', async () => { try { await window.Clerk.load(); if (window.Clerk.user) { mountExistingSession(window.Clerk, ${config}); return; } mountEmailPage(window.Clerk, ${config}); document.querySelector('button[type="submit"]').disabled = false; } catch (failure) { settle(); console.warn('Yoke sign-in:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'Sign-in is not available right now. Return to Yoke and try again.'; document.querySelector('button[type="submit"]').disabled = true; } });`;
   const scripts = `<script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${origin}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}" type="module">${script}\n${start}</script>`;
   const html = template.replaceAll("{{NONCE}}", nonce).replace("{{AUTH_SCRIPTS}}", () => scripts);
