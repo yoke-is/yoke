@@ -16,7 +16,7 @@ vi.mock("./inboxView", () => ({
 const openAgentChatLog = vi.hoisted(() => vi.fn());
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false, openAgentChatLog }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
-vi.mock("./allocation", () => ({ allocationBadge: () => null, syncAllocation: () => {} }));
+vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 
