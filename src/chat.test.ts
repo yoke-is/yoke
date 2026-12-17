@@ -366,6 +366,22 @@ describe("reply review status", () => {
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
+  it("what the reply poll held goes once there is nothing left for it to poll", async () => {
+    const { app, chat, tick } = await polled(() => []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" ? [["m1", WAIT]] : [] })) as never);
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
+      // The held message is cancelled: the reply poll stops, and its status goes with it.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }, { type: "cancelled", id: "m1", at: Date.now() }]);
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
   it("an ordinary notice neither hides held review status nor is replaced by it", async () => {
     const { app, chat, tick } = await polled((id) => (id === "a" ? [["m1", WAIT]] : []));
     try {
