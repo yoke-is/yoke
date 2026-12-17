@@ -2,7 +2,7 @@
 // Ticking a blog swaps the plain caption for a rich-text editor; the social buttons keep getting
 // its words as plain text. Yoke only saves drafts: publishing stays on the blog.
 import { button, h } from "../dom";
-import { plainText, richTextHtml, textToHtml } from "../blogShareLogic";
+import { plainText, richTextHtml, textToParagraphs } from "../blogShareLogic";
 import type { Call } from "../settings";
 
 export interface Blog {
@@ -79,7 +79,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   function sync() {
     const any = picked().length > 0;
     // A post already written keeps its formatting when a blog is ticked again.
-    if (any && compose.hidden && !editor.textContent?.trim()) editor.innerHTML = textToHtml(caption.value);
+    if (any && compose.hidden && !editor.textContent?.trim()) editor.replaceChildren(...textToParagraphs(caption.value));
     compose.hidden = !any;
     captionField.hidden = any;
     save.hidden = !any;

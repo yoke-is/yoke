@@ -81,23 +81,31 @@ export function richTextHtml(root: Node): string {
   return out;
 }
 
-/** A plain caption as paragraphs: a blank line starts a new one. */
-export function textToHtml(text: string): string {
+/** A plain caption as paragraphs, built as elements: a blank line starts a new one. */
+export function textToParagraphs(text: string): HTMLParagraphElement[] {
   return text
     .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean)
-    .map((p) => `<p>${escapeText(p).replace(/\n/g, "<br>")}</p>`)
-    .join("");
+    .map((p) => {
+      const para = document.createElement("p");
+      p.split("\n").forEach((line, i) => {
+        if (i) para.append(document.createElement("br"));
+        para.append(line);
+      });
+      return para;
+    });
 }
 
-/** The editor's contents as plain text, for posts that take no formatting. */
+const unescape = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+
+/** The editor's contents as plain text, for posts that take no formatting. Read from
+ *  `richTextHtml`'s output, whose few tags are known, so no markup is parsed again. */
 export function plainText(root: Node): string {
-  const box = document.createElement("div");
-  box.innerHTML = richTextHtml(root);
-  const text = (n: Node): string =>
-    [...n.childNodes].map((c) => (c instanceof HTMLBRElement ? "\n" : c instanceof Element ? text(c) : c.textContent ?? "")).join("");
-  return [...box.children]
-    .map((b) => (b.tagName === "UL" || b.tagName === "OL" ? [...b.children].map((li) => `- ${text(li)}`).join("\n") : text(b)))
+  const html = richTextHtml(root);
+  const blocks = html.match(/<(p|h2|h3|blockquote|ul|ol)>[\s\S]*?<\/\1>/g) ?? [];
+  const words = (s: string) => unescape(s.replace(/<br>/g, "\n").replace(/<[^>]+>/g, ""));
+  return blocks
+    .map((b) => (/^<[uo]l>/.test(b) ? (b.match(/<li>[\s\S]*?<\/li>/g) ?? []).map((li) => `- ${words(li)}`).join("\n") : words(b)))
     .join("\n\n");
 }

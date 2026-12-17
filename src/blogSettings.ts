@@ -12,7 +12,7 @@ function msg(e: unknown): string {
 export function blogSettingsSection(call: Call): HTMLElement {
   const el = h("section", { class: "blogs", "aria-label": "Blogs" });
   const name = h("input", { name: "blog_name", "aria-label": "Blog name", placeholder: "My blog", spellcheck: "false" });
-  const url = h("input", { name: "blog_url", type: "url", "aria-label": "MCP address", placeholder: "https://example.com/api/mcp/", spellcheck: "false" });
+  const url = h("input", { name: "blog_url", type: "url", "aria-label": "MCP address", placeholder: "MCP address, starting with https://", spellcheck: "false" });
   const key = h("input", { name: "blog_key", type: "password", "aria-label": "Key", placeholder: "Key, if the blog needs one", autocomplete: "off" });
   const list = h("ul", { class: "blog-list" });
   const status = h("p", { class: "help", "aria-live": "polite" });
