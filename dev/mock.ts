@@ -2482,6 +2482,8 @@ mockIPC(async (cmd, args) => {
     }
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
+    case "deploy_note_read":
+      return mockDeployNote;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
