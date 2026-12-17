@@ -27,7 +27,7 @@ try {
       app.setMode({ kind: 'inbox' });
     });
     await page.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ hasText: 'Land the voice composer' }).waitFor();
-    await page.locator("section[aria-label='Needs your answer'] .inbox-item").first().waitFor();
+    await page.locator("section[aria-label='Needs you'] .inbox-item").first().waitFor();
 
     const shape = await page.evaluate(() => [...document.querySelectorAll('main.inbox section.inbox-section')].map((s) => ({
       label: s.getAttribute('aria-label'),
@@ -40,7 +40,7 @@ try {
       assert.ok(s.rows > 0, `${s.label} is drawn with nothing in it`);
       for (const k of s.kinds) assert.ok(['Chat', 'Epic', 'Task'].includes(k), `${s.label} has a row without a kind icon`);
     }
-    assert.ok(shape.find((s) => s.label === 'Needs your answer').kinds.every((k) => k === 'Chat'));
+    assert.ok(shape.find((s) => s.label === 'Needs you').kinds.every((k) => k === 'Chat'));
     assert.ok(shape.find((s) => s.label === 'Tasks that need you').kinds.every((k) => k === 'Task'));
     const text = await page.locator('main.inbox').innerText();
     assert.ok(!text.includes('A task that finished'), 'done task news is listed');
