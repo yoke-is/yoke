@@ -85,6 +85,15 @@ it("puts Open in app at the top right, beside the title and above the message, o
   // Yoke for Mac taking focus clears the note.
   window.dispatchEvent(new Event("blur"));
   expect(status()).toBe("");
+  // A note that has since been replaced stays, and clicking again still leaves one note to clear.
+  app.click();
+  app.click();
+  document.querySelector('[role="status"]')!.textContent = "Sign in in the new tab, then return here.";
+  window.dispatchEvent(new Event("blur"));
+  expect(status()).toBe("Sign in in the new tab, then return here.");
+  app.click();
+  window.dispatchEvent(new Event("blur"));
+  expect(status()).toBe("");
 });
 
 it("a signed-in member's click on Open in app opens the item in the app", async () => {
