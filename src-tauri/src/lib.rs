@@ -74,6 +74,7 @@ pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
+mod transcripts;
 pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -2243,9 +2244,11 @@ async fn memory_feedback(
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
@@ -2272,6 +2275,15 @@ async fn memory_read(
         }
         let p = b.store().get_project(&id)?;
         let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
+        // A sign-out or account change mid-read must not write into, or delete from, the
+        // folder it left; the identity is held steady while each change is made.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        let now = chat::now_ms();
+        let events = memory_events(&config, &id, events, &dir, now, &hold, || {
+            screens_of(b, &p, now, &|| stop.is_stopped())
+        });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
@@ -2302,11 +2314,6 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
-        // A sign-out or account change mid-read must not write into, or delete from, the
-        // folder it left; the identity is held steady while each change is made.
-        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
-            auth::while_user(&who, change).map_err(|e| e.to_string())
-        };
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),
@@ -2329,6 +2336,75 @@ async fn memory_read(
         Ok(asking(state))
     })
     .await
+}
+
+/// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
+/// host allowed them (`sparkle_transcripts_allowed`). Only then, and at most once a minute
+/// (`transcripts::due`), are the screens read (`screens`) and taken into the transcript log,
+/// while `hold` keeps the signed-in person steady; the log's chunks are added in time order.
+fn memory_events(
+    config: &store::Config,
+    id: &str,
+    mut events: Vec<chat::Event>,
+    dir: &std::path::Path,
+    now: u64,
+    hold: sparkle::Holder,
+    screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
+) -> Vec<chat::Event> {
+    if !config.sparkle_transcripts_allowed(id) {
+        return events;
+    }
+    if transcripts::due(dir, id, now) {
+        // A read that fails counts too, so an unreachable swarm isn't asked on every open.
+        let (read, failed) = match screens() {
+            Ok(screens) => (screens, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let mut read = Some(read);
+        let kept = hold(&mut || {
+            let screens = read.take().unwrap_or_default();
+            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+        });
+        if let Some(e) = failed.or(kept.err()) {
+            applog::write(&format!(
+                "Memory: agents' sessions for {id} weren't read: {e}"
+            ));
+        }
+    }
+    events.extend(transcripts::events(dir, id));
+    events.sort_by_key(chat::Event::at);
+    events
+}
+
+/// After this long, one Memory read starts no more screen reads; the rest wait for the next.
+/// A read already under way can take the bridge's own call limit.
+const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Each of the project's agents and its whole screen, one after another, starting none after
+/// `SCREENS_FOR` or once everything is stopped; one not reached is left for the next read.
+/// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
+/// from ever being read.
+fn screens_of(
+    b: &KitchenBridge,
+    p: &store::Project,
+    now: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let until = std::time::Instant::now() + SCREENS_FOR;
+    let mut agents = b.status(p).map_err(|e| e.to_string())?.agents;
+    if !agents.is_empty() {
+        let start = (now / transcripts::MIN_GAP_MS) as usize % agents.len();
+        agents.rotate_left(start);
+    }
+    Ok(agents
+        .iter()
+        .take_while(|_| std::time::Instant::now() < until && !stopped())
+        .filter_map(|a| {
+            agents::peek(b, p, &a.name, true)
+                .ok()
+                .map(|screen| (a.name.clone(), screen.lines))
+        })
+        .collect())
 }
 
 /// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
@@ -3894,6 +3970,176 @@ mod tests {
         ) -> Result<crate::sparkle::Followed, String> {
             Ok(crate::sparkle::Followed::default())
         }
+    }
+
+    /// A Sparkle that keeps the text of every line it is sent.
+    #[derive(Default)]
+    struct RecordingSparkle(std::sync::Mutex<Vec<String>>);
+    impl crate::sparkle::Api for RecordingSparkle {
+        fn open(&self, _: &str) -> Result<String, String> {
+            Ok("cnv_1".into())
+        }
+        fn add(&self, _: &str, turns: &[crate::sparkle::Turn]) -> Result<(), String> {
+            let mut sent = self.0.lock().unwrap();
+            sent.extend(turns.iter().map(|t| t.text.clone()));
+            Ok(())
+        }
+        fn follow(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<crate::sparkle::Followed, String> {
+            Ok(crate::sparkle::Followed::default())
+        }
+    }
+
+    const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+    /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
+    /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
+    fn read_memory(
+        config: &crate::store::Config,
+        dir: &std::path::Path,
+        now: u64,
+        screen: &[String],
+    ) -> (Vec<String>, bool) {
+        let chat = vec![crate::chat::Event::Sent {
+            id: "m1".into(),
+            at: 5,
+            text: "Ship it".into(),
+            to: "p1".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Default::default(),
+        }];
+        let read = std::cell::Cell::new(false);
+        let events = super::memory_events(config, "p1", chat, dir, now, &|change| change(), || {
+            read.set(true);
+            Ok(vec![("eng1".into(), screen.to_vec())])
+        });
+        let api = RecordingSparkle::default();
+        super::memory_read_in(
+            &api,
+            &Vec::new,
+            None,
+            dir,
+            "p1",
+            "Search",
+            &events,
+            "",
+            std::time::Duration::ZERO,
+            &|| true,
+            &|change| change(),
+        );
+        let sent = api.0.lock().unwrap().clone();
+        (sent, read.get())
+    }
+
+    fn sent_for(config: &crate::store::Config, dir: &std::path::Path) -> (Vec<String>, bool) {
+        let screen = [
+            format!("$ export GH={SECRET}"),
+            "$ cargo test".into(),
+            "ok".into(),
+        ];
+        read_memory(config, dir, 1_000, &screen)
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_is_asked_again_only_a_minute_later() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let tries = std::cell::Cell::new(0);
+        let read = |now| {
+            super::memory_events(&config, "p1", Vec::new(), d.path(), now, &|c| c(), || {
+                tries.set(tries.get() + 1);
+                Err("ssh: timed out".into())
+            })
+        };
+        read(1_000);
+        read(30_000);
+        assert_eq!(tries.get(), 1);
+        read(61_000);
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn no_screen_is_read_while_the_session_log_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        std::fs::create_dir_all(d.path().join("memory/transcripts-p1.json")).unwrap();
+        let read = std::cell::Cell::new(false);
+        super::memory_events(&config, "p1", Vec::new(), d.path(), 1_000, &|c| c(), || {
+            read.set(true);
+            Ok(Vec::new())
+        });
+        assert!(
+            !read.get(),
+            "no kitchen status or peek while the log can't be kept"
+        );
+    }
+
+    #[test]
+    fn a_second_memory_read_sends_only_the_sessions_new_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let first: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let (sent, _) = read_memory(&config, d.path(), 1_000, &first);
+        assert_eq!(
+            sent.len(),
+            2,
+            "the chat line and the first session chunk: {sent:?}"
+        );
+        let second: Vec<String> = ["o1", "o2", "o3", "n1", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        // Within a minute the screens aren't read again, and nothing new goes.
+        let (sent, read) = read_memory(&config, d.path(), 30_000, &second);
+        assert!(!read && sent.is_empty(), "{sent:?}");
+        let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
+        assert!(read);
+        assert_eq!(sent, ["(terminal session)\nn1"]);
+    }
+
+    #[test]
+    fn agents_sessions_go_to_memory_only_with_the_hosts_consent_and_redacted() {
+        let session = |sent: &[String]| sent.iter().any(|t| t.contains("terminal session"));
+        // Not ticked: the screens aren't even read, and only what the caller passed is sent.
+        let d = tempfile::tempdir().unwrap();
+        let (sent, read) = sent_for(&crate::store::Config::default(), d.path());
+        assert!(!read, "an unticked project's screens are never read");
+        assert!(!session(&sent), "{sent:?}");
+        // Ticked before transcripts were named: still waiting for the host's yes in Memory.
+        let d = tempfile::tempdir().unwrap();
+        let mut old: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p1"],"sparkle_agent_projects":["p1"]}"#)
+                .unwrap();
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(!read, "no screen is read before the host allows it");
+        assert_eq!(sent, ["Ship it"], "the chat goes, no session");
+        assert!(!d.path().join("memory/transcripts-p1.json").exists());
+        // The host's yes: the session goes too, with the secret redacted like chat.
+        assert!(old.allow_sparkle_agents("p1"));
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(read);
+        assert!(session(&sent), "{sent:?}");
+        assert!(sent.iter().all(|t| !t.contains(SECRET)), "{sent:?}");
+        assert!(sent.iter().any(|t| t.contains(crate::secrets::MARKER)));
+        let kept = std::fs::read_to_string(d.path().join("memory/transcripts-p1.json")).unwrap();
+        assert!(!kept.contains(SECRET), "nor is it kept on the Mac: {kept}");
+        // Unticking forgets the session log, and a later read sends none of it.
+        old.set_sparkle("p1", false);
+        crate::sparkle::forget(d.path(), "p1");
+        assert!(!d.path().join("memory/transcripts-p1.json").exists());
+        let (sent, read) = sent_for(&old, d.path());
+        assert!(!read);
+        assert!(!session(&sent), "{sent:?}");
     }
 
     #[test]

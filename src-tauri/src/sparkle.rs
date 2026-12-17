@@ -23,6 +23,8 @@ pub const MAX_TURNS: usize = 300;
 /// At most this many of those turns come from the agents' own conversation, so a busy
 /// swarm can't push the people's lines out of what Sparkle reads.
 pub const MAX_AGENT_TURNS: usize = 100;
+/// At most this many come from the agents' terminal sessions (`transcripts`), on top of those.
+pub const MAX_SESSION_TURNS: usize = 50;
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
@@ -409,14 +411,28 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
         }
     }
     said.retain(|(_, _, t, ..)| !t.trim().is_empty());
-    let agent_turns = said
+    let session = |id: &str| {
+        id.strip_prefix("agent-")
+            .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
+    };
+    let agent = |id: &str| id.starts_with("agent-") && !session(id);
+    let mut older_agent_turns = said
         .iter()
-        .filter(|(id, ..)| id.starts_with("agent-"))
-        .count();
-    let mut older_agent_turns = agent_turns.saturating_sub(MAX_AGENT_TURNS);
+        .filter(|(id, ..)| agent(id))
+        .count()
+        .saturating_sub(MAX_AGENT_TURNS);
+    let mut older_session_turns = said
+        .iter()
+        .filter(|(id, ..)| session(id))
+        .count()
+        .saturating_sub(MAX_SESSION_TURNS);
     said.retain(|(id, ..)| {
-        if older_agent_turns > 0 && id.starts_with("agent-") {
+        if older_agent_turns > 0 && agent(id) {
             older_agent_turns -= 1;
+            return false;
+        }
+        if older_session_turns > 0 && session(id) {
+            older_session_turns -= 1;
             return false;
         }
         true
@@ -963,6 +979,7 @@ pub fn paused(dir: &Path, project: &str, message: &str) -> MemoryState {
 /// Forget a project's kept moments (when it is opted out).
 pub fn forget(dir: &Path, project: &str) {
     let _ = std::fs::remove_file(dir.join("memory").join(format!("{project}.json")));
+    crate::transcripts::forget(dir, project);
 }
 
 /// Whether a key is saved, without reading the secret itself.
@@ -1411,6 +1428,50 @@ mod tests {
             speakers(&sent_now),
             vec!["person:Marcus Webb", "agent:Concierge"]
         );
+    }
+
+    #[test]
+    fn terminal_sessions_have_their_own_cap_and_leave_the_agents_conversation_alone() {
+        let mut events = vec![sent("m1", 1, "Ship it", Author::default(), None)];
+        for i in 0..80u64 {
+            events.push(agent_chat(
+                &format!("r{i}"),
+                10 + 2 * i,
+                "tests",
+                "Concierge",
+                &format!("report {i}"),
+                None,
+                true,
+                None,
+            ));
+            events.push(agent_chat(
+                &format!("{}{i}", crate::transcripts::ID_PREFIX),
+                11 + 2 * i,
+                "eng1",
+                "",
+                &format!("(terminal session)\nline {i}"),
+                None,
+                true,
+                None,
+            ));
+        }
+        let (t, _) = turns(&events, "Marcus Webb");
+        let sessions: Vec<&str> = t
+            .iter()
+            .filter(|t| t.id.starts_with("agent-session-"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(sessions.len(), MAX_SESSION_TURNS);
+        assert_eq!(sessions.last(), Some(&"(terminal session)\nline 79"));
+        let agents = t
+            .iter()
+            .filter(|t| t.id.starts_with("agent-") && !t.id.starts_with("agent-session-"))
+            .count();
+        assert_eq!(
+            agents, 80,
+            "sessions don't count against the agents' own turns"
+        );
+        assert!(t.iter().any(|t| t.text == "Ship it"));
     }
 
     #[test]
