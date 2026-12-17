@@ -3009,9 +3009,20 @@ impl Sous for AppSous<'_> {
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
         let host = shared_host(signed_in, &self.bridge.host_author().name);
+        let jobs = self.jobs();
+        // Whether each job's rules hold, worked out here so members see the host's view of them.
+        let status = jobs.as_ref().and_then(|_| {
+            let agents = st.agents.clone();
+            crate::rule_check::read_with(self.bridge, &p, || {
+                crate::rule_check::roles_of(self.bridge, &p, agents)
+            })
+            .map_err(|e| eprintln!("yoke: room job status: {e}"))
+            .ok()
+        });
         let mut v = shared_agents(st, &p.chief, &tasks, &host);
-        if let (Some(jobs), Some(o)) = (self.jobs(), v.as_object_mut()) {
+        if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
+            o.insert("job_status".into(), serde_json::json!(status));
         }
         Ok(v)
     }

@@ -230,7 +230,6 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "accountable_list",
     "jobs_start_over",
-    "jobs_status",
     "jobs_accept",
     "arci_lists",
     "arci_list_set",
@@ -367,6 +366,7 @@ const GUEST_SAFE: &[&str] = &[
     "room_accountable",
     "accountable_set",
     "jobs_list",
+    "jobs_status",
     "jobs_set",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
@@ -2874,10 +2874,16 @@ async fn jobs_set(
 #[tauri::command]
 async fn jobs_status(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
-) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+) -> R<Option<serde_json::Value>> {
+    // A member reads what the host worked out with the agents it sent.
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.job_status()));
+    }
     blocking(&b, move |b| {
-        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+        let status = rule_check::read(b, &b.store().get_project(&id)?)?;
+        Ok(Some(serde_json::json!(status)))
     })
     .await
 }
