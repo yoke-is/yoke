@@ -22,6 +22,7 @@
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
 //   capacity-unavailable  no Mac's agent capacity could be read
+//   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
@@ -2354,6 +2355,23 @@ mockIPC(async (cmd, args) => {
       return mockThumb();
     case "share_image":
       return null;
+    // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.
+    case "blog_list":
+      return mockBlogs();
+    case "blog_connect": {
+      if (!/^https:\/\//.test(String(a.url))) throw { kind: "invalid", message: "Use the blog’s MCP address, starting with https://." };
+      const blog = { id: `blog-${mockBlogs().length + 1}`, name: String(a.name).trim() || "My blog", url: String(a.url), can_undo: true };
+      mockBlogs().push(blog);
+      return blog;
+    }
+    case "blog_disconnect":
+      mockBlogs().splice(mockBlogs().findIndex((b) => b.id === a.id), 1);
+      return null;
+    case "blog_draft":
+      if (!String(a.title).trim()) throw { kind: "invalid", message: "Give the post a title." };
+      return { content: "draft-1", preview: "https://example.com/p/draft-1?preview=1", undo: "delete the draft" };
+    case "blog_undo":
+      return { content: a.content };
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2676,4 +2694,10 @@ function hands(): { items: { id: string; project: string; source: string; need: 
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
   ] : [] };
+}
+
+let blogs: { id: string; name: string; url: string; can_undo: boolean }[] | null = null;
+function mockBlogs() {
+  blogs ??= params.has("blogs") ? [{ id: "blog-1", name: "Team blog", url: "https://example.com/api/mcp/", can_undo: true }] : [];
+  return blogs;
 }
