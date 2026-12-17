@@ -397,7 +397,9 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 /// sync gets 20 seconds (`YOKE_SYNC_S`), so a claim reaches its ticket well inside an agent
 /// tool's limit, from a watchdog in the shell itself: stock macOS has no `timeout`, and a tool
 /// that execs `bd` would skip a shell function standing in for it. The watchdog polls, so no
-/// sleep outlives the sync, and a sync cut off takes its children (git) with it. The pull's
+/// sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
+/// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
+/// and KILL two seconds later. The pull's
 /// words go to a file, not a pipe, which a child could hold open. A failed pull or push claims
 /// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
@@ -409,13 +411,15 @@ pub fn pull_next() -> String {
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 {ROOM_OK} || {{ echo 'This Mac has no room for another task now.'; exit 0; }}; \
-t=${{YOKE_SYNC_S:-20}}; case $t in ''|*[!0-9]*) t=20;; esac; \
+t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
 tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
-kill -0 $s 2>/dev/null && {{ pkill -P $s; kill $s; }} ) >/dev/null 2>&1 & \
+kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; kill -9 $s $c ) >/dev/null 2>&1 & \
 wait $s; }}; \
 f=$(mktemp 2>/dev/null) || f=''; \
-tracker_sync pull >\"${{f:-/dev/null}}\" 2>&1 || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$(tail -n 1 \"${{f:-/dev/null}}\")\" >&2; \
+tracker_sync pull >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
+if [ $r -ne 0 ]; then why=$(tail -n 1 \"${{f:-/dev/null}}\"); [ $r -lt 128 ] || why=\"no answer in ${{t}}s\"; \
+printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"${{why:-exit $r}}\" >&2; fi; \
 [ -z \"$f\" ] || rm -f \"$f\"; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
@@ -1474,7 +1478,7 @@ mod tests {
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 30; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ {ticket}; }}",
@@ -1561,6 +1565,18 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             start.elapsed()
+        );
+        assert!(out.contains("(no answer in 1s)"), "{out}");
+        // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let left = std::process::Command::new("pgrep")
+            .args(["-f", "^sleep 37$"])
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&left.stdout)
         );
     }
 
