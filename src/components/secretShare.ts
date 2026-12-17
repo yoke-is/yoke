@@ -1,8 +1,8 @@
-import { AlignLeft, Link, List, Mail, Shield } from "lucide";
+import { AlignLeft, ChevronRight, Link, List, Mail, Shield } from "lucide";
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { writeClipboard } from "./copyButton";
-import { icon } from "./icons";
+import { icon, type Icon } from "./icons";
 import "./secretShare.css";
 
 export type SecretLinkVisibility = "anyone" | "members";
@@ -13,10 +13,11 @@ export type SecretShareLink = Readonly<{
   pending?: "visibility" | "revoke";
 }>;
 
+/** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
 export type SecretShareItem = {
   title: string;
-  textBlock: string;
-  headers: string;
+  textBlock?: string;
+  headers?: string;
   link?: SecretShareLink;
 };
 
@@ -74,8 +75,25 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     control.setAttribute("aria-label", label);
     return control;
   };
-  const copyText = copy(item.textBlock, "Copy text block", "Text block copied.");
-  const copyHeaders = copy(item.headers, "Copy headers", "Headers copied.");
+  // Each option opens to show exactly the text its Copy button writes; an empty one can't be copied.
+  const option = (text: string, glyph: Icon, label: string, copyLabel: string, done: string, empty: string) => {
+    const control = copy(text, copyLabel, done);
+    const row = h("div", { class: "secret-share-copy" },
+      h("details", {},
+        h("summary", { class: "secret-share-label" }, icon(ChevronRight, 14), icon(glyph), label),
+        text
+          ? h("pre", { class: "secret-share-preview", role: "region", tabindex: "0", "aria-label": `${label} preview` }, text)
+          : h("p", { class: "secret-share-muted" }, empty)),
+      control);
+    return { row, control, empty: !text };
+  };
+  const options = [
+    item.textBlock === undefined ? null
+      : option(item.textBlock, AlignLeft, "Share text block", "Copy text block", "Text block copied.", "No text in this item."),
+    item.headers === undefined ? null
+      : option(item.headers, List, "Copy all headers", "Copy headers", "Headers copied.", "No headers in this item."),
+  ].filter(o => o !== null);
+  const copies = options.length ? h("section", { class: "secret-share-copies" }, ...options.map(o => o.row)) : null;
   const emailLink = actions.emailLink?.bind(actions);
   const email = h("input", {
     type: "email", "aria-label": "Email address", placeholder: "name@example.com", required: "",
@@ -121,9 +139,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("h3", { class: "secret-share-label" }, icon(Link), "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
         h("p", { class: "secret-share-muted" }, "Opens at this section")),
-      h("section", { class: "secret-share-copies" },
-        h("div", {}, h("span", { class: "secret-share-label" }, icon(AlignLeft), "Share text block"), copyText),
-        h("div", {}, h("span", { class: "secret-share-label" }, icon(List), "Copy all headers"), copyHeaders)),
+      copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
     h("footer", {}, status, h("div", {}, revoke, close)), confirmation);
@@ -163,8 +179,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     linkLabel.data = link ? "Copy link" : "Create link";
     select.disabled = busy || pending === "revoke";
     linkButton.disabled = busy || !!pending;
-    copyText.disabled = busy || !item.textBlock;
-    copyHeaders.disabled = busy || !item.headers;
+    for (const o of options) o.control.disabled = busy || o.empty;
     email.disabled = send.disabled = busy || !link || !!pending;
     revoke.disabled = busy || !link;
   }
