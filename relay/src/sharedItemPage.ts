@@ -20,6 +20,10 @@ p:empty{display:none}
 a{display:inline-block;margin:.4rem 0;padding:.48rem .85rem;border:1px solid currentColor;border-radius:6px;color:#6b4700;text-underline-offset:.16em}
 a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 .reply{display:grid;gap:.5rem;margin-top:1.25rem}
+.reply-status{margin:0;font-size:.9rem}
+.sent{display:grid;gap:.5rem;margin:1.25rem 0 0;padding:0;list-style:none}
+.sent li{justify-self:end;max-width:85%;padding:.5rem .8rem;border-radius:12px;background:#fff3d6;white-space:pre-wrap;overflow-wrap:anywhere}
+button:disabled{opacity:.6;cursor:default}
 textarea{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8px;font:inherit;color:inherit;background:transparent;resize:vertical}
 button{justify-self:end;padding:.48rem 1rem;border:0;border-radius:6px;font:inherit;font-weight:600;color:#21201c;background:#ffb200;cursor:pointer}
 button:hover{background:#f0a400}
@@ -32,7 +36,7 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
 .choices .primary:hover{background:#f0a400}
 .choices .quiet{padding:.48rem .25rem;border:0;font-weight:400;color:inherit;background:none;text-decoration:underline}
-@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}}
+@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
 `;
 
 function nonce(): string {
