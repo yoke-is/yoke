@@ -69,6 +69,12 @@ it("loads the selected item before opening and dispatches narrow native requests
   ]);
 });
 
+it.each(["task", "epic"] as const)("offers the %s kind only its link, without text or header copies", async (kind) => {
+  itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link });
+});
+
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {
   const control = opener();
   let didLoad!: (link: SecretShareLink) => void;

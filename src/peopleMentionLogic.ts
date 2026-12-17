@@ -8,6 +8,8 @@
 import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Mentionable } from "./thread";
 
 export interface Person {
+  /** Their room member id, when they have one. */
+  id?: string;
   name: string;
   photo?: string | null;
   /** The person at this Mac. */

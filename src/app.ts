@@ -25,7 +25,8 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  | { kind: "people" };
+  /** People, or one person's page there when `person` names their key (`personKey`). */
+  | { kind: "people"; person?: string };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {

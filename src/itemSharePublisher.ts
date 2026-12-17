@@ -80,7 +80,8 @@ export const itemSharePublisher = {
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
           return call<T>(command, { ...item, ...extra });
         };
-        openSecretShare({ title, textBlock: text, headers: headersIn(text), link: link ?? undefined }, {
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
+        openSecretShare({ title, ...copies, link: link ?? undefined }, {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),

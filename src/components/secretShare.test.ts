@@ -171,6 +171,41 @@ it("copies only the selected link, text block or headers for the chosen action",
   expect(actions.revokeLink).not.toHaveBeenCalled();
 });
 
+it("previews exactly what each copy option copies, collapsed until opened", async () => {
+  const dialog = open({ ...item, link: { url, visibility: "anyone" } }, service());
+  const previews = [...dialog.querySelectorAll<HTMLDetailsElement>("details")];
+  expect(previews.map(d => d.querySelector("summary")?.textContent?.trim())).toEqual(["Share text block", "Copy all headers"]);
+  expect(previews.map(d => d.open)).toEqual([false, false]);
+  expect(previews.map(d => d.querySelector("pre")?.textContent)).toEqual([item.textBlock, item.headers]);
+  // A long preview scrolls, so a keyboard can reach it and a screen reader names it.
+  expect(previews.map(d => {
+    const pre = d.querySelector("pre")!;
+    return [pre.getAttribute("role"), pre.tabIndex, pre.getAttribute("aria-label")];
+  })).toEqual([["region", 0, "Share text block preview"], ["region", 0, "Copy all headers preview"]]);
+});
+
+it.each([
+  ["headers", { headers: "" }, 1, "No headers in this item.", "Copy headers"],
+  ["text", { textBlock: "" }, 0, "No text in this item.", "Copy text block"],
+] as const)("says there is nothing to copy when the item has no %s", (_kind, empty, index, note, label) => {
+  const dialog = open({ ...item, ...empty }, service());
+  const row = [...dialog.querySelectorAll("details")][index];
+  expect(row.querySelector("pre")).toBeNull();
+  expect(row.textContent).toContain(note);
+  expect(button(dialog, label).disabled).toBe(true);
+});
+
+it("offers only the link when the item has no text block or headers", () => {
+  const dialog = open({ title: "An epic" }, service());
+  expect(dialog.querySelector("details")).toBeNull();
+  expect(dialog.textContent).not.toContain("Share text block");
+  expect(dialog.textContent).not.toContain("Copy all headers");
+  const labels = [...dialog.querySelectorAll("button")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
+  expect(labels).toContain("Create link");
+  expect(labels).not.toContain("Copy text block");
+  expect(labels).not.toContain("Copy headers");
+});
+
 it("sends the current link and revokes it only after confirmation", async () => {
   const actions = service();
   const link: Link = { url, visibility: "members" };

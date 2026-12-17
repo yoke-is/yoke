@@ -7,9 +7,10 @@ const app = vi.hoisted(() => ({
   selectedProject: () => undefined,
 }));
 vi.mock("../app", () => app);
-const inbox = vi.hoisted(() => ({ talk: new Set<string>(), counts: {} as Record<string, number>, mentions: {} as Record<string, number> }));
+const inbox = vi.hoisted(() => ({ talk: new Set<string>(), counts: {} as Record<string, number>, mentions: {} as Record<string, number>, badge: 0, unread: 0 }));
 vi.mock("./inboxView", () => ({
-  inboxBadge: () => 0,
+  inboxBadge: () => inbox.badge,
+  inboxUnreadCount: () => inbox.unread,
   mentionCounts: vi.fn(() => new Map(Object.entries(inbox.mentions))),
   hasAgentTalk: (p: string) => inbox.talk.has(p),
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
@@ -24,6 +25,8 @@ beforeEach(() => {
   inbox.talk = new Set();
   inbox.counts = {};
   inbox.mentions = {};
+  inbox.badge = 0;
+  inbox.unread = 0;
   app.select.mockReset();
 });
 
@@ -50,6 +53,19 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
   app.state.role = "guest";
   expect(order()[0]).toBe("head");
   expect(order()).not.toContain("Inbox");
+});
+
+it("shows the Inbox count as a red pill while anything there is unread, and white once it has all been seen", () => {
+  const pill = () => {
+    const b = sidebar().querySelector<HTMLElement>("nav.side > button .inbox-badge");
+    return b && [b.textContent, b.classList.contains("unread"), b.getAttribute("aria-label")];
+  };
+  expect(pill()).toBeNull();
+  inbox.badge = 3;
+  inbox.unread = 2;
+  expect(pill()).toEqual(["3", true, "3 waiting, 2 unread"]);
+  inbox.unread = 0;
+  expect(pill()).toEqual(["3", false, "3 waiting, all seen"]);
 });
 
 it("turns a project's row blue while messages there @-mention you unopened, with how many", async () => {

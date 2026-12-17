@@ -17,6 +17,7 @@ import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
 import { admittedOwner, guestHere } from "../role";
 import { browserGuest } from "../platform";
+import { shownPerson } from "./directoryView";
 
 /** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
  *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
@@ -25,8 +26,8 @@ export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
-  const page = pageName();
-  if (page) return crumbBar(page, availability());
+  const crumbs = pageCrumbs();
+  if (crumbs) return crumbBar(crumbs, availability());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -61,7 +62,12 @@ export function toolbar(): HTMLElement {
     "header",
     { class: owner ? "app-bar joined-owner" : "app-bar" },
     conciergeMark(p),
-    h("h1", {}, p.name),
+    // Deploy and Shipped say where you are as "Project › Section", like every other page.
+    buildView() === null && (state.view === "deploy" || state.view === "shipped")
+      ? crumbNav([projectCrumb(p), state.view === "deploy"
+        ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
+        : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
+      : h("h1", {}, p.name),
     toggle,
     guest ? null : memberAvatars(p),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
@@ -77,36 +83,75 @@ export function toolbar(): HTMLElement {
   return bar;
 }
 
-/** A top-level page shown with a breadcrumb instead of the project's bar: its name, and the project
- *  it shows when it shows one project's people, items or memories. */
-function pageName(): { page: string; project: Project | null } | null {
+/** One part of a breadcrumb: what it says and where pressing it goes. */
+interface Crumb { label: string; go: () => void; says: string }
+
+/** The project's own crumb: its Chat or Board, whichever was shown last. */
+function projectCrumb(p: Project): Crumb {
+  return {
+    label: p.name,
+    // The view first: while another page is open, its draw changes nothing on screen.
+    go: () => {
+      setView(lastBuildView());
+      if (state.mode.kind !== "view") setMode({ kind: "view" });
+    },
+    says: `Open ${p.name}'s Build`,
+  };
+}
+
+/** A top-level page shown with a breadcrumb instead of the project's bar: "Project › Page" for a page
+ *  about one project (and "› Name" on a person's page), or "Yoke › Page" for one about none. */
+function pageCrumbs(): Crumb[] | null {
   const p = selectedProject() ?? null;
+  const home: Crumb = {
+    label: "Yoke",
+    go: () => (state.mode.kind === "view" ? setView(lastBuildView()) : setMode({ kind: "view" })),
+    says: "Return to Yoke",
+  };
+  const top = (page: string, go: () => void): Crumb[] => [home, { label: page, go, says: `Show ${page}` }];
+  const of = (project: Project, page: string, go: () => void): Crumb[] =>
+    [projectCrumb(project), { label: page, go, says: `Show ${project.name}'s ${page}` }];
   switch (state.mode.kind) {
-    case "settings": return { page: "Settings", project: null };
-    case "add": return { page: "Add project", project: null };
-    case "inbox": return { page: "Inbox", project: null };
-    case "people": return { page: "People", project: p };
+    case "settings": return top("Settings", () => setMode({ kind: "settings" }));
+    case "add": return top("Add project", () => setMode({ kind: "add" }));
+    case "inbox": return top("Inbox", () => setMode({ kind: "inbox" }));
+    case "people": {
+      const everyone = () => setMode({ kind: "people" });
+      const at = p ? of(p, "People", everyone) : top("People", everyone);
+      const person = shownPerson();
+      const mode = state.mode;
+      if (person === null) return at;
+      // On a person's page, People goes back to everyone.
+      return [...at, { label: person, go: () => setMode(mode), says: `Show ${person}` }];
+    }
   }
   if (!p) return null;
-  if (state.view === "library") return { page: "Library", project: p };
-  if (state.view === "memory" && !guestHere()) return { page: "Memory", project: p };
+  if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "memory" && !guestHere()) return of(p, "Memory", () => setView("memory"));
   return null;
 }
 
-/** The bar of a top-level page: "Yoke › Page", or "Yoke › Project › Page" for a page about one
- *  project, whose Yoke goes back to the project's Chat or Board, then Here/Away and the emergency
- *  Stop on the right. */
-function crumbBar({ page, project }: { page: string; project: Project | null }, availability: HTMLElement | null): HTMLElement {
-  const home = () => {
-    if (state.mode.kind === "view") setView(lastBuildView());
-    else setMode({ kind: "view" });
-  };
-  const back = withContext(button("Yoke", home, "breadcrumb-back"), controlContext(`Return from ${page} to Yoke`));
+/** A breadcrumb whose every part is a button; the last is the page shown, and its heading. */
+function crumbNav(crumbs: Crumb[]): HTMLElement {
   const sep = () => h("span", { "aria-hidden": "true" }, " › ");
-  return h("header", { class: "app-bar" }, h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" },
-    back, sep(), project ? h("span", { class: "breadcrumb-project", title: project.name }, project.name) : null, project ? sep() : null,
-    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
-  ), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
+  const parts: (HTMLElement | null)[] = [];
+  crumbs.forEach((c, i) => {
+    const last = i === crumbs.length - 1;
+    const b = withContext(button(c.label, c.go, i ? "breadcrumb-back" : "breadcrumb-back crumb-lead"), controlContext(c.says));
+    b.title = c.label;
+    if (i) parts.push(sep());
+    if (!last) parts.push(b);
+    else {
+      b.setAttribute("aria-current", "page");
+      parts.push(h("span", { role: "heading", "aria-level": "1" }, b));
+    }
+  });
+  return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
+}
+
+/** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
 }
 
 /** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */

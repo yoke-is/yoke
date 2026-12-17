@@ -301,6 +301,7 @@ describe("toolbar", () => {
       expect(crumb.textContent).toBe("Yoke › Settings");
       expect(crumb.querySelector('[aria-current="page"]')?.textContent).toBe("Settings");
       expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("Settings");
+      expect(crumb.querySelector('[role="heading"] [aria-current="page"]')?.tagName).toBe("BUTTON");
       expect(el.querySelector("h1")).toBeNull();
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
@@ -315,7 +316,7 @@ describe("toolbar", () => {
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
-  ])("puts a Yoke › Page breadcrumb with Here/Away and Stop on every top-level page (%s %s), naming the project a page shows", async (mode, view, name, project) => {
+  ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     app.state.mode = { kind: mode };
@@ -323,8 +324,9 @@ describe("toolbar", () => {
     try {
       const bar = (await import("./toolbar")).toolbar();
       const crumb = bar.querySelector('nav[aria-label="Breadcrumb"]')!;
-      expect(crumb.textContent).toBe(`Yoke › ${project}${name}`);
-      expect(crumb.querySelector('[role="heading"][aria-level="1"][aria-current="page"]')?.textContent).toBe(name);
+      // The project is named Yoke here: its pages read "Yoke › Page" once, never "Yoke › Yoke › Page".
+      expect(crumb.textContent).toBe(project ? `${p.name} › ${name}` : `Yoke › ${name}`);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"] [aria-current="page"]')?.textContent).toBe(name);
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
       expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
@@ -334,7 +336,79 @@ describe("toolbar", () => {
         expect(app.setView).toHaveBeenCalledWith("chat");
         expect(app.setMode).not.toHaveBeenCalled();
       } else expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      if (mode === "people") expect(app.setView).toHaveBeenCalledWith("chat");
     } finally { stop.state = null; app.state.view = "chat"; }
+  });
+
+  it("names the person on their page after People, which goes back to everyone", async () => {
+    app.state.mode = { kind: "people", person: "you" } as never;
+    try {
+      const { currentDirectory } = await import("./directoryView");
+      const me = currentDirectory()[0].name;
+      const crumb = (await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb.textContent).toBe(`Yoke › People › ${me}`);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"] [aria-current="page"]')?.textContent).toBe(me);
+      const people = [...crumb.querySelectorAll("button")].find((b) => b.textContent === "People")!;
+      people.click();
+      expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+      // A key no one has: the page says so, and the bar names People only.
+      app.state.mode = { kind: "people", person: "id:nobody" } as never;
+      expect((await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!.textContent).toBe("Yoke › People");
+    } finally { app.state.mode = { kind: "view" }; }
+  });
+
+  it.each([
+    ["People", { kind: "people" }, "chat", ["DROdio", "People"]],
+    ["a person", { kind: "people", person: "you" }, "chat", ["DROdio", "People", "@me"]],
+    ["Library", { kind: "view" }, "library", ["DROdio", "Library"]],
+    ["Memory", { kind: "view" }, "memory", ["DROdio", "Memory"]],
+    ["Deploy", { kind: "view" }, "deploy", ["DROdio", "Deploy"]],
+    ["Shipped", { kind: "view" }, "shipped", ["DROdio", "Shipped"]],
+  ])("on %s, the bar reads Project › Section and every crumb is a button that goes there", async (_, mode, view, words) => {
+    const name = p.name;
+    p.name = "DROdio";
+    app.state.mode = mode as never;
+    app.state.view = view;
+    try {
+      const { currentDirectory } = await import("./directoryView");
+      const me = currentDirectory()[0].name;
+      const shown = words.map((w) => (w === "@me" ? me : w));
+      const bar = (await import("./toolbar")).toolbar();
+      const crumb = bar.querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb.textContent).toBe(shown.join(" › "));
+      const buttons = [...crumb.querySelectorAll("button")];
+      expect(buttons.map((b) => b.textContent)).toEqual(shown);
+      expect(buttons.at(-1)!.getAttribute("aria-current")).toBe("page");
+      // Where each crumb goes, in order: the project's Build, then the section, then the person.
+      const went: unknown[][] = [];
+      for (const b of buttons) {
+        app.setMode.mockClear();
+        app.setView.mockClear();
+        b.click();
+        went.push([...app.setMode.mock.calls.map((c) => ["mode", c[0]]), ...app.setView.mock.calls.map((c) => ["view", c[0]])]);
+      }
+      const section = view === "chat"
+        ? [["mode", { kind: "people" }]]
+        : [["view", view]];
+      expect(went[0]).toEqual(mode.kind === "view" ? [["view", "chat"]] : [["mode", { kind: "view" }], ["view", "chat"]]);
+      expect(went[1]).toEqual(section);
+      if (words.length === 3) expect(went[2]).toEqual([["mode", mode]]);
+      // Deploy and Shipped keep the project's tabs beside it.
+      expect(!!bar.querySelector(".view-toggle")).toBe(view === "deploy" || view === "shipped");
+      expect(bar.querySelector("h1")).toBeNull();
+    } finally { p.name = name; app.state.mode = { kind: "view" }; app.state.view = "chat"; }
+  });
+
+  it("names the project without a breadcrumb on Build, and a guest's leftover Deploy shows Build's name", async () => {
+    const { toolbar } = await import("./toolbar");
+    expect(toolbar().querySelector("h1")?.textContent).toBe(p.name);
+    app.state.role = "guest";
+    app.state.view = "deploy";
+    try {
+      const bar = toolbar();
+      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')).toBeNull();
+      expect(bar.querySelector("h1")?.textContent).toBe(p.name);
+    } finally { app.state.role = "host"; app.state.view = "chat"; }
   });
 
   it("keeps the project's bar on Chat, so its Build tabs stay", async () => {
@@ -425,7 +499,7 @@ describe("toolbar", () => {
     app.state.view = "library";
     try {
       const bar = (await import("./toolbar")).toolbar();
-      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Yoke › Library");
+      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Library");
       expect(bar.querySelectorAll(".view-toggle button")).toHaveLength(0);
     } finally { app.state.view = "chat"; }
   });

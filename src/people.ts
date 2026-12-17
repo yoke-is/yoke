@@ -64,7 +64,7 @@ export function projectPeople(p: Project): Person[] {
     const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
     return [...host, { name: room.name, self: true }, ...roomNames(p).map((name) => ({ name }))];
   }
-  const members = admittedMembers(p).map((m) => ({ name: m.name, photo: m.photo }));
+  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
   // Without a room there is no one else to mention.
   return members.length ? [{ name: ownName(), self: true }, ...members] : [];
 }

@@ -6,7 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, MessageCircle, Plus, Users } from "lucide";
-import { inboxBadge, mentionCounts, unreadCount } from "./inboxView";
+import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
 import { handsButton } from "./hands";
@@ -122,12 +122,16 @@ function memoryRow(): HTMLElement | null {
   return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
 }
 
-/** Opens your inbox across every project, with how many items wait there. The host's: a guest's
- *  one room is its chat. */
+/** Opens your inbox across every project, with how many items wait there: a red pill while any of
+ *  them is unread, white once all have been seen. The host's: a guest's one room is its chat. */
 function inboxRow(navigate: Navigate): HTMLElement | null {
   if (state.role === "guest") return null;
   const n = inboxBadge();
-  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
+  const unread = n ? inboxUnreadCount() : 0;
+  const badge = n
+    ? h("span", { class: unread ? "inbox-badge unread" : "inbox-badge", "aria-label": `${n} waiting, ${unread ? `${unread} unread` : "all seen"}` }, String(n))
+    : null;
+  const row = button([icon(Inbox), "Inbox", badge], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
 }
