@@ -48,6 +48,13 @@ export interface ReplyPart {
   note?: boolean;
   /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
   key: string;
+  /** A reviewer's edit replaced the words: why, and what the agent first said. */
+  review?: Review;
+}
+
+export interface Review {
+  note: string;
+  original: string;
 }
 
 /** One message from the human and what came back for it. */
@@ -136,6 +143,9 @@ export function turns(events: ChatEvent[]): Turn[] {
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
       const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
+      const edit = POSTED_EDIT.exec(e.text);
+      const target = edit && out.find((t) => t.posted && t.id === edit[2]);
+      if (edit && target && applyEdit(target.replies[0], edit[1])) continue;
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
     }
   }
@@ -160,6 +170,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  for (const t of out) t.replies = withEdits(t.id, t.replies);
   // Two bot lines can share an event key (same exchange, same ms): number the later ones.
   for (const t of out) {
     const count = new Map<string, number>();
@@ -433,6 +444,42 @@ function leadingMarkers(text: string): { markers: string[]; rest: string } {
 }
 
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
+const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
+/** The edit of a posted message comes as its own post, naming the one it checked last. */
+const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
+/** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
+/** An edit made before the reply was shown arrives in one text with the original after it. */
+const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
+
+/** Puts a follow-up edit's words in place of `reply`, which was shown before review. Its markers
+ *  (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
+function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
+  const { markers, rest } = leadingMarkers(followUp);
+  const edit = EDIT.exec(rest);
+  if (!reply || reply.review || !edit || reviewNotice(reply.text) !== "Shown before review.") return false;
+  reply.review = { note: edit[1], original: stripMarkers(reply.text) };
+  reply.text = markers.map((m) => `${m}\n`).join("") + edit[2];
+  return true;
+}
+
+/** Each reviewer edit shown in place of the reply of `turn` it names. An edit that names none
+ *  (recorded before follow-ups named their reply) stays a line of its own. */
+function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
+  const kept: ReplyPart[] = [];
+  for (const r of replies) {
+    const edited = EDITED.exec(leadingMarkers(r.text).rest);
+    if (edited) {
+      const { markers } = leadingMarkers(r.text);
+      kept.push({ ...r, text: markers.map((m) => `${m}\n`).join("") + edited[1] + (edited[4] ?? ""), review: { note: edited[2], original: edited[3] } });
+      continue;
+    }
+    const named = REVIEWS.exec(r.text);
+    const target = named ? replies.find((k) => k.key === `reply|${turn}|${named[1]}`) : undefined;
+    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index))) kept.push(r);
+  }
+  return kept;
+}
 /** Reply review notices are metadata, including in saved quotes. */
 const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|$)\s*/;
 export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];

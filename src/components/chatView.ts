@@ -750,7 +750,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
-        reviewBadge(r.text),
+        reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         copyButton(copyReply, "Copy message"),
         ...replyActions(replyKey, copyReply, replies, {
