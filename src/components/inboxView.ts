@@ -20,6 +20,7 @@ import { handsCount, handsSection, handsTaskIds } from "./hands";
 import { needsYouTasks } from "./needsYouTasks";
 import { openInboxCard } from "./inboxCard";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
+import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -251,6 +252,11 @@ function dmSection(items: DmInboxItem[], now: number): HTMLElement {
 
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
+  // A search ends when the Inbox is left, so coming back never hides an item that needs you.
+  if (state.mode.kind !== "inbox" && query) {
+    query = "";
+    if (field) field.value = "";
+  }
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -389,6 +395,58 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
   );
 }
 
+/** What the Inbox's search field holds; empty shows every item. */
+let query = "";
+/** One field kept across redraws, so polling never takes the caret or a half-typed word from it. */
+let field: HTMLInputElement | null = null;
+
+/** Open the Inbox showing only what matches `q` (⌘K's "Search the Inbox"). */
+export function searchInbox(q: string) {
+  query = q;
+  if (field) field.value = q;
+  setMode({ kind: "inbox" });
+}
+
+function searchField(): HTMLInputElement {
+  if (field) return field;
+  const input = h("input", { type: "search", class: "inbox-search", "aria-label": "Search the Inbox", placeholder: "Search the Inbox", autocomplete: "off", spellcheck: "false" });
+  input.value = query;
+  input.addEventListener("input", () => { query = input.value; render(); });
+  input.addEventListener("keydown", (e) => {
+    // Escape clears a search first; an empty field lets it close the Inbox as usual.
+    if (e.key !== "Escape" || !input.value) return;
+    e.preventDefault();
+    input.value = query = "";
+    render();
+  });
+  return (field = input);
+}
+
+/** Hide the items in `sections` that don't hold every searched word, and any section left with none.
+ *  An item is a row of a section's list, or a project's live prompts under Only you can do. */
+function applySearch(sections: (HTMLElement | null)[]): HTMLElement | null {
+  const words = searchWords(query);
+  if (!words.length) return null;
+  let shown = 0;
+  let total = 0;
+  for (const s of sections) {
+    if (!s) continue;
+    const items = [...s.querySelectorAll<HTMLElement>(":scope > ul > li, :scope > .hands-live")];
+    let here = 0;
+    for (const item of items) {
+      const hit = matchesAll(item.textContent ?? "", words);
+      item.hidden = !hit;
+      if (hit) here++;
+    }
+    s.hidden = !here;
+    shown += here;
+    total += items.length;
+  }
+  const showAll = button("Show all", () => searchInbox(""), "link");
+  showAll.title = "Clear the search and show every Inbox item";
+  return h("p", { class: "inbox-search-note", role: "status" }, searchSummary(shown, total, query), " ", showAll);
+}
+
 /** Your inbox: what waits on your answer, mentions of you, and replies in your threads since you last
  *  looked, across every project. */
 export function inboxView(): HTMLElement {
@@ -406,10 +464,7 @@ export function inboxView(): HTMLElement {
     render();
   }, "link");
   markRead.disabled = !unread;
-  return h(
-    "main",
-    { class: "form-view inbox" },
-    h("div", { class: "inbox-head" }, markRead),
+  const sections = [
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     handsSection(),
     needsYouSection(tasksNeedingYou()),
@@ -418,5 +473,7 @@ export function inboxView(): HTMLElement {
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),
     tasksSection(news, now),
-  );
+  ];
+  const note = applySearch(sections);
+  return h("main", { class: "form-view inbox" }, h("div", { class: "inbox-head" }, searchField(), markRead), note, ...sections);
 }

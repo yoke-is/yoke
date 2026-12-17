@@ -401,3 +401,61 @@ it("says so when nobody you invited is waiting on your Approve", async () => {
   const { inboxView } = await import("./inboxView");
   expect(inboxView().querySelector("section[aria-label='Requests to your agents']")!.textContent).toContain("Nobody you invited is waiting on your Approve.");
 });
+
+it("searching shows only the items holding every word typed, and Show all brings back the rest", async () => {
+  const { inboxView } = await import("./inboxView");
+  needs.ids = ["t-1"];
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
+  const field = inboxView().querySelector<HTMLInputElement>("input.inbox-search")!;
+  field.value = "DEPLOY yoke";
+  field.dispatchEvent(new Event("input"));
+  expect(app.render).toHaveBeenCalled();
+  const el = inboxView();
+  // The same field comes back on each redraw, so typing never loses its caret to polling.
+  expect(el.querySelector("input.inbox-search")).toBe(field);
+  const visible = [...el.querySelectorAll<HTMLElement>("section")].filter((s) => !s.hidden).map((s) => s.getAttribute("aria-label"));
+  expect(visible).toEqual(["Needs your answer"]);
+  expect(el.querySelector(".inbox-search-note")!.textContent).toBe("1 of 3 items match “DEPLOY yoke”. Show all");
+  // Every section's empty line is a hidden section now, never a false "nothing waits on you".
+  expect(el.querySelector<HTMLElement>("section[aria-label='Tasks that need you']")!.hidden).toBe(true);
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-search-note button")].find((b) => b.textContent === "Show all")!.click();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
+  expect(field.value).toBe("");
+  const all = inboxView();
+  expect(all.querySelector(".inbox-search-note")).toBeNull();
+  expect([...all.querySelectorAll<HTMLElement>("section")].every((s) => !s.hidden)).toBe(true);
+  expect(sections(all)["Tasks that need you"]).toHaveLength(1);
+});
+
+it("says when nothing matches, and Escape in the field clears the search", async () => {
+  const { inboxView, searchInbox } = await import("./inboxView");
+  searchInbox("zebra");
+  const el = inboxView();
+  expect(el.querySelector(".inbox-search-note")!.textContent).toContain("Nothing in the Inbox matches “zebra”.");
+  expect([...el.querySelectorAll<HTMLElement>("section")].every((s) => s.hidden)).toBe(true);
+  const field = el.querySelector<HTMLInputElement>("input.inbox-search")!;
+  expect(field.value).toBe("zebra");
+  const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+  field.dispatchEvent(esc);
+  expect(esc.defaultPrevented).toBe(true);
+  expect(field.value).toBe("");
+  expect(inboxView().querySelector(".inbox-search-note")).toBeNull();
+  // An empty field leaves Escape to close the Inbox.
+  const again = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+  field.dispatchEvent(again);
+  expect(again.defaultPrevented).toBe(false);
+});
+
+it("forgets a search once the Inbox is left, so coming back shows every item", async () => {
+  const { inboxView, noteInboxSeen, searchInbox } = await import("./inboxView");
+  searchInbox("zebra");
+  expect(inboxView().querySelector(".inbox-search-note")).not.toBeNull();
+  noteInboxSeen();
+  expect(inboxView().querySelector(".inbox-search-note")).not.toBeNull();
+  app.state.mode = { kind: "view" };
+  noteInboxSeen();
+  app.state.mode = { kind: "inbox" };
+  const el = inboxView();
+  expect(el.querySelector(".inbox-search-note")).toBeNull();
+  expect(el.querySelector<HTMLInputElement>("input.inbox-search")!.value).toBe("");
+});

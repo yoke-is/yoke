@@ -16,7 +16,8 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
-vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread }));
+const inbox = vi.hoisted(() => ({ search: vi.fn() }));
+vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
 import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
@@ -142,6 +143,26 @@ it("finds a past message across projects, marks the match, and opens that thread
   expect(rows.map((r) => [r.querySelector(".command-option-label")!.firstChild!.textContent, r.querySelector(".command-option-detail")!.textContent, r.querySelector("mark")!.textContent])).toEqual([["AP", "Pool House iMac", "invoice"], ["Lena", "Yoke", "invoice"]]);
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
+});
+it("ends every search with Search the Inbox, which opens the Inbox showing all that match", () => {
+  chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "deploy note", to: "local", label: "AD" }]]]);
+  openCommandPalette(); search("  deploy ");
+  const groups = [...document.querySelectorAll<HTMLElement>("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"));
+  expect(groups.at(-1)).toBe("Inbox");
+  const row = document.querySelector<HTMLElement>('[aria-label="Inbox"] .command-option')!;
+  expect(row.textContent).toBe("Search the Inbox for “deploy”Show all that match");
+  // Enter still opens the best match; ↑ from the top wraps round to the Inbox row.
+  key("ArrowUp"); key("Enter");
+  expect(inbox.search).toHaveBeenCalledWith("deploy");
+  expect(document.querySelector('[role="combobox"]')).toBeNull();
+  // An empty search has nothing to look for.
+  openCommandPalette();
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+});
+it("offers a guest no Inbox search", () => {
+  app.state.role = "guest"; app.state.projects = [local];
+  openCommandPalette(); search("deploy");
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
 });
 it("searches a guest's own rooms only", () => {
   app.state.role = "guest"; app.state.projects = [local];

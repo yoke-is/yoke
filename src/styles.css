@@ -1144,6 +1144,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 
 /* Inbox: what waits on the host across every project. */
 .inbox .inbox-head { display: flex; justify-content: flex-end; }
+.inbox .inbox-head { align-items: center; gap: 12px; }
+.inbox .inbox-search { flex: 1; max-width: 360px; margin-right: auto; padding: 6px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+.inbox .inbox-search-note { margin-top: 12px; margin-bottom: 0; color: var(--muted); }
 .inbox .inbox-section { margin-top: 18px; }
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
 .inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
