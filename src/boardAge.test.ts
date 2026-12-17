@@ -32,6 +32,8 @@ const host = (list: Bead[], comments: Record<string, string> = {}) => {
   return { el, call };
 };
 const age = (el: HTMLElement, id: string) => el.querySelector(`[data-bead-id="${id}"] .card-age`)?.textContent ?? null;
+/** The first comment-time read answered: ages and the filter hold from here. */
+const readDone = (el: HTMLElement) => vi.waitFor(() => expect(el.querySelector(".board-stale-reading")).toBeNull());
 const shown = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(".lane-in_progress .card")].map((c) => c.dataset.beadId);
 
 describe("an in-progress card's last update", () => {
@@ -70,6 +72,7 @@ describe("In progress, not updated in", () => {
   it("over 1 day hides a card updated an hour ago and keeps the one stuck for two days", async () => {
     const { el } = host([task("t-hour", { updated_at: ago(HOUR) }), task("t-stuck", { updated_at: ago(2 * 86_400_000) })]);
     await vi.waitFor(() => expect(shown(el)).toEqual(expect.arrayContaining(["t-hour", "t-stuck"])));
+    await readDone(el);
     const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
     pick.value = "day";
     pick.dispatchEvent(new Event("change"));
@@ -90,6 +93,7 @@ describe("In progress, not updated in", () => {
   it("a chosen time: over 3 hours", async () => {
     const { el } = host([task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })]);
     await vi.waitFor(() => expect(shown(el).length).toBe(2));
+    await readDone(el);
     const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
     pick.value = "custom";
     pick.dispatchEvent(new Event("change"));
@@ -130,6 +134,7 @@ describe("In progress, not updated in", () => {
   it("keeps focus on the choice just made", async () => {
     const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
+    await readDone(el);
     const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
     pick.focus();
     pick.value = "hour";
@@ -140,6 +145,32 @@ describe("In progress, not updated in", () => {
 });
 
 describe("reading comment times", () => {
+  it("draws no age and holds the filter until the first read answers, and says it is reading", async () => {
+    localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "day" }));
+    let answer: (v: Record<string, string>) => void = () => {};
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [task("t-talked", { updated_at: ago(3 * 86_400_000) }), task("t-stuck", { updated_at: ago(3 * 86_400_000) })];
+      if (cmd === "bead_activity") return new Promise<Record<string, string>>((r) => (answer = r));
+      return null;
+    });
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_activity", expect.anything()));
+    expect(shown(el), "no filter on a guess").toEqual(["t-talked", "t-stuck"]);
+    expect(age(el, "t-talked"), "no age from updated_at alone").toBeNull();
+    expect(el.querySelector(".board-stale")?.textContent).toContain("Reading last updates…");
+    answer({ "t-talked": ago(HOUR) });
+    await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));
+    expect(age(el, "t-stuck")).toBe("Last update 3 days ago");
+    expect(el.querySelector(".board-stale")?.textContent).not.toContain("Reading");
+  });
+
+  it("an answer with no comments ends the reading too", async () => {
+    const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+    await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
+    expect(el.querySelector(".board-stale")?.textContent).not.toContain("Reading");
+  });
+
   it("once per list version, one read at a time", async () => {
     let version = "v1";
     let answer: (v: Record<string, string>) => void = () => {};
