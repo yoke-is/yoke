@@ -3,7 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SecretShareActions, SecretShareItem, SecretShareLink, SecretShareOpening } from "./components/secretShare";
 import { itemSharePublisher } from "./itemSharePublisher";
 
-const { state, auth, call, showDialog, clipboard } = vi.hoisted(() => ({
+const { state, auth, call, showDialog, clipboard, signInAgain } = vi.hoisted(() => ({
+  signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
   state: {
     role: "host", joined: null as { room: string } | null,
     mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
@@ -19,7 +20,7 @@ vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
   signedIn: (_title: string, then: () => void) => then(),
   signedInPerson: () => auth.current,
-  signInAgain: () => false,
+  signInAgain,
 }));
 
 const selected = {
@@ -35,6 +36,7 @@ function opener(): HTMLButtonElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  signInAgain.mockReset().mockReturnValue(false);
   call.mockReset().mockResolvedValue(link);
   auth.current = { user_id: "user_first" };
   Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
@@ -142,5 +144,15 @@ it("copies nothing when the read fails or the open is discarded", async () => {
 it("opens without copying when the click has to wait for a sign-in", async () => {
   auth.current = null;
   await expect(itemSharePublisher.open(selected, opener())).resolves.toBe(false);
+  expect(clipboard).not.toHaveBeenCalled();
+});
+
+it("opens a dialog after signing in again without the click's ended clipboard write", async () => {
+  call.mockRejectedValueOnce({ kind: "auth" }).mockResolvedValue(null);
+  signInAgain.mockImplementationOnce((_e, _what, then) => { then(); return true; });
+  const copied = itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][2]).toEqual({ create: true });
+  await expect(copied).resolves.toBe(false);
   expect(clipboard).not.toHaveBeenCalled();
 });

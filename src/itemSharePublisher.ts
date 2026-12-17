@@ -81,7 +81,8 @@ export const itemSharePublisher = {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-        }, { create: true, made: clip?.give, copied: clip?.copied });
+        // A retry after signing in again comes too late for the click's clipboard write, which has ended.
+        }, { create: true, ...(retry && clip ? { made: clip.give, copied: clip.copied } : {}) });
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

@@ -287,3 +287,26 @@ it("shows a green check on Copy link for a few seconds instead of a notice", asy
     vi.useRealTimers();
   }
 });
+
+it("hands on no address when Stop closes it while it makes the link", async () => {
+  const actions = service();
+  let finish!: (link: Link) => void;
+  actions.createLink.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const made = vi.fn();
+  const { stopped } = await import("../stopSignal");
+  const dialog = open(item, actions, { create: true, made, copied: Promise.resolve(false) });
+  expect(actions.createLink).toHaveBeenCalledOnce();
+  stopped();
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+  finish({ url, visibility: "anyone" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(made.mock.calls).toEqual([[null]]);
+});
+
+it("says so when Create link makes the link but can't copy it", async () => {
+  clipboard.mockRejectedValueOnce(new Error("Not allowed"));
+  const dialog = open(item, service());
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Link created. Couldn't copy it: press Copy link."));
+  expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
+});

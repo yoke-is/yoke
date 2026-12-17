@@ -192,10 +192,12 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (!link || pending) justCopied = false;
     const copied = justCopied;
     linkLabel.data = copied ? "Copied" : link ? "Copy link" : "Create link";
-    linkButton.classList.toggle("copied", copied);
-    const nextIcon = icon(copied ? Check : Link, 14);
-    linkIcon.replaceWith(nextIcon);
-    linkIcon = nextIcon;
+    if (linkButton.classList.contains("copied") !== copied) {
+      const nextIcon = icon(copied ? Check : Link, 14);
+      linkIcon.replaceWith(nextIcon);
+      linkIcon = nextIcon;
+      linkButton.classList.toggle("copied", copied);
+    }
     select.disabled = busy || pending === "revoke";
     linkButton.disabled = busy || !!pending;
     copyText.disabled = busy || !item.textBlock;
@@ -274,7 +276,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (copied) showCopied();
     else if (dialog.open && link && !link.pending && !busy && !status.textContent) status.textContent = "Couldn't copy the link. Press Copy link.";
   });
-  const hand = () => opening.made?.(link && !link.pending ? link.url : null);
+  // Once closed, the dialog has already said there is no link: one made after that is never handed on.
+  const hand = () => { if (!lifetime.signal.aborted) opening.made?.(link && !link.pending ? link.url : null); };
   if (opening.create && !link) {
     void run("creating a link", "", "Couldn't create the link.", async () => {
       link = await actions.createLink(visibility, lifetime.signal);
