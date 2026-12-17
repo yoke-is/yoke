@@ -14,6 +14,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
+import { inCardOnly } from "../cardChatLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -222,6 +223,9 @@ function groupTurns(turns: Turn[]) {
   return { groups, firstId };
 }
 
+/** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
+const mainTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
@@ -235,7 +239,7 @@ export function chatView(p: Project): HTMLElement {
   // reader at the very top stays there, to see the notice and project details above the turns.
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
-  const turns = threadTurns(p.id);
+  const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
@@ -272,7 +276,7 @@ export function chatView(p: Project): HTMLElement {
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    showLater(s.win, groupTurns(threadTurns(p.id)).groups.map(([first]) => first.id));
+    showLater(s.win, groupTurns(mainTurns(p.id)).groups.map(([first]) => first.id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);

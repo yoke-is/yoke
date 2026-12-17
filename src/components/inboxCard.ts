@@ -1,10 +1,14 @@
 // The card an Inbox item opens, like a Hands list entry: what is needed from the person, why it waits
 // on them, the recommended action, then Approve and Discuss. Approve answers in place: a question
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
-// the task with the Concierge told, as the Board's Approve does. Discuss opens the conversation.
-import { call, render, state } from "../app";
-import { APPROVED, UNBLOCK, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
-import { sendMessage, tellConcierge } from "../chat";
+// the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
+// the project lead inside the card, kept out of the main chat until the person takes it there.
+import { call, render, select, setMode, setView, state } from "../app";
+import { firstLine } from "../attention";
+import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
+import { cardLines, cardMoved, cardTurns, encodeCardChat, movedMessage } from "../cardChatLogic";
+import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
+import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
 import { askCard, approvalMessage, taskCard, type InboxCard } from "../inboxCardLogic";
 import type { InboxItem } from "../inboxLogic";
@@ -34,10 +38,29 @@ const untold = new Map<string, string>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
 
+/** The card's conversation with the lead, open once Discuss was pressed. */
+let talk: { el: HTMLElement; box: HTMLTextAreaElement; drawn: string; sending: boolean; problem: string } | null = null;
+
+const projectOf = (source: CardSource) => (source.kind === "ask" ? source.item.project : source.news.project);
+
+/** Which card a conversation belongs to: the same question or task opens the same one again. */
+export function cardKey(source: CardSource): string {
+  return source.kind === "ask" ? `ask:${source.item.project}:${source.item.key}` : `task:${source.news.project}:${source.news.id}`;
+}
+
+function cardAbout(source: CardSource): string {
+  return source.kind === "ask"
+    ? `${source.item.who} asks: ${firstLine(source.item.text, 400)}`
+    : `Blocked task ${beadLabel(source.news.id, false)}: ${source.news.title}`;
+}
+
+const cardTitle = (source: CardSource) => (source.kind === "ask" ? `${source.item.who}'s question` : source.news.title);
+
 export function openInboxCard(source: CardSource) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open = source;
   task = null;
+  talk = null;
   done = problem = "";
   shown = null;
   drawn = "";
@@ -66,6 +89,7 @@ export function openInboxCard(source: CardSource) {
 function forget() {
   open = null;
   task = null;
+  talk = null;
   shown = null;
   drawn = "";
   opening++;
@@ -123,6 +147,103 @@ export async function approve(source: CardSource): Promise<boolean> {
   return ok;
 }
 
+/** Send the person's words to the lead, marked as said in this card. */
+export async function sendInCard(source: CardSource, text: string): Promise<boolean> {
+  const p = project(projectOf(source));
+  if (!p || !text.trim() || !talk || talk.sending) return false;
+  const at = opening;
+  const t = talk;
+  t.sending = true;
+  t.problem = "";
+  render();
+  const ok = await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }));
+  t.sending = false;
+  if (ok) {
+    if (t.box.value.trim() === text.trim()) t.box.value = "";
+  } else {
+    t.problem = chat.sendError.get(p.id) ?? "The message wasn't sent. Try again.";
+    chat.sendError.delete(p.id);
+  }
+  if (at === opening) render();
+  return ok;
+}
+
+/** Post what was said in the card to the main chat, in the open, then show that chat. */
+export async function takeToChat(source: CardSource): Promise<boolean> {
+  const p = project(projectOf(source));
+  if (!p || !talk || talk.sending) return false;
+  const key = cardKey(source);
+  const lines = cardLines(cardTurns(threadTurns(p.id), key));
+  if (!lines.length) return false;
+  const t = talk;
+  t.sending = true;
+  t.problem = "";
+  render();
+  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: true }));
+  t.sending = false;
+  if (!ok) {
+    t.problem = chat.sendError.get(p.id) ?? "It wasn't posted to the main chat. Try again.";
+    chat.sendError.delete(p.id);
+    render();
+    return false;
+  }
+  closeInboxCard();
+  setMode({ kind: "view" });
+  select(p.id);
+  setView("chat");
+  return true;
+}
+
+function startTalk(source: CardSource) {
+  if (talk) return;
+  const box = h("textarea", { rows: "2", "aria-label": "Message to the project lead" });
+  const form = h("form", { class: "card-chat-box" }, box, h("button", { type: "submit" }, "Send"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void sendInCard(source, box.value);
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    void sendInCard(source, box.value);
+  });
+  const el = h("section", { class: "card-chat", "aria-label": "Discussion with the project lead" }, h("div", { class: "card-chat-lines" }), form, h("div", { class: "card-chat-foot" }));
+  talk = { el, box, drawn: "", sending: false, problem: "" };
+  render();
+  requestAnimationFrame(() => box.isConnected && box.focus({ preventScroll: true }));
+}
+
+/** Redraw the conversation's lines and footer when they change; the box keeps its words and focus. */
+function drawTalk(source: CardSource) {
+  if (!talk) return;
+  const p = project(projectOf(source));
+  const turns = p ? threadTurns(p.id) : [];
+  const key = cardKey(source);
+  const lines = cardLines(cardTurns(turns, key));
+  const moved = cardMoved(turns, key);
+  const waiting = cardTurns(turns, key).some((t) => !t.answered && !t.cancelled);
+  const lead = p ? chiefLabel(p) : "the project lead";
+  const sig = JSON.stringify([lines, moved, waiting, talk.sending, talk.problem, lead]);
+  const button_ = talk.el.querySelector<HTMLButtonElement>(".card-chat-box button")!;
+  button_.disabled = talk.sending;
+  if (sig === talk.drawn) return;
+  talk.drawn = sig;
+  const list = talk.el.querySelector(".card-chat-lines")!;
+  list.replaceChildren(
+    ...(lines.length ? [] : [h("p", { class: "muted" }, `Only ${lead} gets these. They stay in this card, out of the main chat, until you take them there.`)]),
+    ...lines.map((l) => h("div", { class: l.reply ? "card-chat-line reply" : "card-chat-line", "data-msg": l.key }, h("b", {}, l.who), h("p", {}, l.text))),
+    ...(waiting ? [h("p", { class: "muted", role: "status" }, `Waiting for ${lead}…`)] : []),
+  );
+  list.scrollTop = list.scrollHeight;
+  const foot = talk.el.querySelector(".card-chat-foot")!;
+  const move = Object.assign(button("Take it to the main chat", () => void takeToChat(source)), { disabled: !lines.length || talk.sending, title: "Posts what was said here to the project's chat, where everyone in it can read it" });
+  foot.replaceChildren(
+    ...(talk.problem ? [h("p", { class: "notice", role: "status" }, talk.problem)] : []),
+    ...(moved ? [h("p", { class: "muted" }, "Taken to the main chat.")] : []),
+    move,
+  );
+}
+
 function part(title: string, text: string): HTMLElement {
   return h("div", { class: "inbox-card-part" }, h("strong", {}, title), h("p", {}, text));
 }
@@ -141,7 +262,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (!open) return null;
   const source = open;
   if (!shown) {
-    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }));
+    const dialog = h("div", { class: "whats-new dialog hands inbox-card", role: "dialog", "aria-modal": "true", "aria-label": "What this needs from you" }, closeX(closeInboxCard), h("div", { class: "inbox-card-body" }), h("div", { class: "inbox-card-talk" }));
     shown = h("div", { class: "whats-new-scrim" }, dialog);
     shown.addEventListener("click", (e) => e.target === shown && closeInboxCard());
     // Handled here, so the window's Escape doesn't also leave the Inbox.
@@ -155,13 +276,21 @@ export function inboxCardOverlay(): HTMLElement | null {
   }
   const { title, where, card, note } = cardOf(source);
   const sending = posting !== null;
-  const key = JSON.stringify([title, where, card, note, sending, done, problem]);
+  const talkSlot = shown.querySelector(".inbox-card-talk")!;
+  if (talk && talk.el.parentElement !== talkSlot) talkSlot.replaceChildren(talk.el);
+  if (!talk && talkSlot.firstChild) talkSlot.replaceChildren();
+  drawTalk(source);
+  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk]);
   if (key !== drawn) {
     drawn = key;
     const approveButton = card?.approve && !done
       ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
-    const discuss = button("Discuss", () => { closeInboxCard(); source.discuss(); });
+    // Discuss opens the conversation in the card; once it is open, the item's place in the chat
+    // or on the Board is a press away.
+    const discuss = talk
+      ? button(source.kind === "ask" ? "Show in the chat" : "Open on the Board", () => { closeInboxCard(); source.discuss(); })
+      : button("Discuss", () => startTalk(source));
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.
     const hadFocus = shown.contains(document.activeElement);
     queueMicrotask(() => {

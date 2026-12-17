@@ -647,6 +647,11 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   if (to !== p.id) refreshProject(to);
 }
 
+/** Send to the project's lead (its Concierge), whoever the words name or the chat last asked. */
+export function sendToLead(p: Project, text: string, context?: string): Promise<boolean> {
+  return sendTo(p, p.id, text, context);
+}
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = []): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {

@@ -6,9 +6,18 @@ const app = vi.hoisted(() => ({
   state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" } },
   call: vi.fn(),
   render: vi.fn(),
+  select: vi.fn(),
+  setMode: vi.fn(),
+  setView: vi.fn(),
 }));
 vi.mock("../app", () => app);
-const chat = vi.hoisted(() => ({ sendMessage: vi.fn(async (..._a: unknown[]) => true), tellConcierge: vi.fn(async (..._a: unknown[]) => true) }));
+const chat = vi.hoisted(() => ({
+  sendMessage: vi.fn(async (..._a: unknown[]) => true),
+  tellConcierge: vi.fn(async (..._a: unknown[]) => true),
+  sendToLead: vi.fn(async (..._a: unknown[]) => true),
+  threadTurns: vi.fn((_id: string): unknown[] => []),
+  chat: { sendError: new Map<string, string>() },
+}));
 vi.mock("../chat", () => chat);
 
 const detail: BeadDetail = {
@@ -21,6 +30,10 @@ beforeEach(() => {
   app.render.mockReset();
   chat.sendMessage.mockClear();
   chat.tellConcierge.mockClear();
+  chat.sendToLead.mockReset();
+  chat.sendToLead.mockResolvedValue(true);
+  chat.threadTurns.mockReset();
+  chat.threadTurns.mockReturnValue([]);
 });
 
 const shown = async () => {
@@ -47,7 +60,7 @@ it("Approve on a blocked task posts the approval on the task and tells the Conci
   closeInboxCard();
 });
 
-it("Approve on a question sends the approval to the agent that asked; Discuss opens the chat", async () => {
+it("Approve on a question sends the approval to the agent that asked; Show in the chat opens it there", async () => {
   const { openInboxCard, closeInboxCard } = await import("./inboxCard");
   const discuss = vi.fn();
   openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." }, discuss });
@@ -72,6 +85,8 @@ it("Approve on a question sends the approval to the agent that asked; Discuss op
   openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." }, discuss });
   el = await shown();
   buttonNamed(el, "Discuss")!.click();
+  expect(discuss).not.toHaveBeenCalled();
+  buttonNamed(await shown(), "Show in the chat")!.click();
   expect(discuss).toHaveBeenCalled();
   const { inboxCardOverlay } = await import("./inboxCard");
   expect(inboxCardOverlay()).toBeNull();
@@ -167,5 +182,72 @@ it("a bare Unblock line the card doesn't read leaves a missed notice's approval 
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
   expect(await approve(source)).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(1);
+  closeInboxCard();
+});
+
+it("Discuss talks with the project lead inside the card, out of the main chat, until taken there", async () => {
+  const { decodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const discuss = vi.fn();
+  const item = { project: "p", projectName: "Yoke", key: "q7", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." };
+  openInboxCard({ kind: "ask", item, discuss });
+  let el = await shown();
+  document.body.append(el);
+  buttonNamed(el, "Discuss")!.click();
+  el = await shown();
+  expect(el.querySelector(".card-chat")?.textContent).toContain("out of the main chat");
+  // Nothing was said yet, so there is nothing to take to the main chat.
+  expect(buttonNamed(el, "Take it to the main chat")!.disabled).toBe(true);
+
+  const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
+  box.value = "Why now and not after the release?";
+  el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  const [p, text, context] = chat.sendToLead.mock.calls[0] as [{ id: string }, string, string];
+  // To the lead, never through the main chat's routing, and marked as this card's.
+  expect([p.id, text]).toEqual(["p", "Why now and not after the release?"]);
+  expect(decodeCardChat(context)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?" });
+  await vi.waitFor(() => expect(box.value).toBe(""));
+
+  // The lead's answer shows in the card.
+  chat.threadTurns.mockReturnValue([
+    { id: "c1", at: 2, text: "Why now and not after the release?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context,
+      replies: [{ at: 3, text: "The release waits on this merge.", isFinal: true, key: "c1#0" }] },
+  ]);
+  el = inboxCardOverlay()!;
+  expect([...el.querySelectorAll(".card-chat-line")].map((l) => l.textContent)).toEqual(["DanaWhy now and not after the release?", "ADThe release waits on this merge."]);
+  // A redraw keeps the box the person is typing in.
+  expect(el.querySelector(".card-chat textarea")).toBe(box);
+
+  buttonNamed(el, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
+  const [, moved, movedContext] = chat.sendToLead.mock.calls[1] as [unknown, string, string];
+  expect(moved).toContain("**Dana:** Why now and not after the release?");
+  expect(moved).toContain("**AD:** The release waits on this merge.");
+  expect(decodeCardChat(movedContext)).toEqual({ card: "ask:p:q7", about: "vale asks: Shall I merge now?", moved: true });
+  await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(inboxCardOverlay()).toBeNull();
+  expect(discuss).not.toHaveBeenCalled();
+  el.remove();
+  closeInboxCard();
+});
+
+it("a message the card couldn't send keeps its words and says why", async () => {
+  chat.sendToLead.mockImplementation(async () => {
+    chat.chat.sendError.set("p", "The lead isn't reachable.");
+    return false;
+  });
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  app.call.mockImplementation(async () => detail);
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  const el = await shown();
+  const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
+  box.value = "What's left?";
+  el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(async () => expect((await shown()).querySelector(".card-chat .notice")?.textContent).toBe("The lead isn't reachable."));
+  expect(box.value).toBe("What's left?");
+  expect(chat.chat.sendError.has("p")).toBe(false);
   closeInboxCard();
 });
