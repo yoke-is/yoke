@@ -33,6 +33,14 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/m
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
+Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
+user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
+`wrangler login` can see more than one account, every wrangler command run without a prompt fails with
+"More than one account available but unable to select one in non-interactive mode". Set
+`CLOUDFLARE_ACCOUNT_ID` to the relay account's id for those commands, for example
+`CLOUDFLARE_ACCOUNT_ID=<relay account id> npx wrangler deploy --env production`. `npx wrangler whoami`
+lists the accounts your login sees with their ids. The id isn't kept in this repo.
+
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
