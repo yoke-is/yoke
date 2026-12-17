@@ -827,6 +827,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, grouped ? `Cancelled for ${name}` : "Cancelled"));
+  else if (t.handedOff && (wait === "working" || wait === "slow")) {
+    if (mine && roleIn(p.id) === "host") {
+      const cancel = withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext("Cancel this message", p));
+      (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
+      f.append(h("div", { class: "working" }, cancel));
+    }
+  }
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (wait === "working") f.append(working(p, t, target, mine, name, grouped));
   else if (wait === "slow") {
