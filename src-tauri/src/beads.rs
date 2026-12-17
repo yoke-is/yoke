@@ -355,10 +355,9 @@ pub(crate) fn show_checked(
 }
 
 /// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it,
-/// with who made it, for the task's audit log. bd writes status, priority and assignee changes
-/// as `field_change` lines in its `interactions.jsonl` (`field_changes`); label changes and
-/// claims only as audit events, which `bd history --events` reads (bd 1.3 and later;
-/// `label_events`). A label change has `field` `label` and the label taken off in `before`, the
+/// with who made it, for the task's audit log. bd 1.3 and later keep them all as audit events,
+/// which `bd history --events` reads; an older bd writes only status, priority and assignee
+/// changes, as `field_change` lines in its `interactions.jsonl`. A label change has `field` `label` and the label taken off in `before`, the
 /// one put on in `after`; a claim has `field` `claim` and who claimed it in `after`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FieldChange {
@@ -376,13 +375,26 @@ pub struct FieldChange {
 /// reads its changes on every poll, and a tracker moves rarely.
 const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
 
-/// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
-/// `bd where`, as the project's folder may point bd at another one, asked again once it is
+/// Each change bd recorded to `id`, oldest first: from its audit events, or from a bd too old
+/// to read them, its `interactions.jsonl`, which bd 1.3 and later write only with
+/// `audit.enabled` on. The tracker's folder comes from `bd where`, as the project's folder may point bd at another one, asked again once it is
 /// `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the project's own Mac, in
 /// the C locale so its message for a missing file reads the same everywhere. A tracker with no
 /// such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
-    field_changes_within(b, project, id, TRACKER_DIR_TTL)
+    changes_within(b, project, id, EVENTS_REFUSED_TTL)
+}
+
+fn changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ask_again: Duration,
+) -> Result<Vec<FieldChange>> {
+    match event_changes(b, project, id, ask_again)? {
+        Some(changes) => Ok(changes),
+        None => field_changes_within(b, project, id, TRACKER_DIR_TTL),
+    }
 }
 
 fn field_changes_within(
@@ -453,20 +465,16 @@ fn read_field_changes(
 /// How long a bd that refused `--events` is taken at its word before it is asked again.
 const EVENTS_REFUSED_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Each label change and claim of `id` bd recorded as an audit event, oldest first. A bd too
-/// old to read them (before 1.3, which refuses `--events`) has none to show; that answer is
-/// kept per host and folder for 10 minutes, so polling an open task doesn't start a bd that
-/// can't answer each time, and an upgraded bd is still noticed.
-pub fn label_events(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
-    label_events_within(b, project, id, EVENTS_REFUSED_TTL)
-}
-
-fn label_events_within(
+/// Each change of `id` bd recorded as an audit event, oldest first, or None from a bd too old to
+/// read them (before 1.3, which refuses `--events`). That refusal is kept per host and folder
+/// for `ask_again`, so polling an open task doesn't start a bd that can't answer each time, and
+/// an upgraded bd is still noticed.
+fn event_changes(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
     ask_again: Duration,
-) -> Result<Vec<FieldChange>> {
+) -> Result<Option<Vec<FieldChange>>> {
     static REFUSED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
     > = std::sync::OnceLock::new();
@@ -479,7 +487,7 @@ fn label_events_within(
         .get(&key)
         .is_some_and(|at| at.elapsed() < ask_again)
     {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     match bd_read(b, project, &["history", id, "--events", "--json"]) {
         Ok(out) => {
@@ -487,17 +495,17 @@ fn label_events_within(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
-            Ok(parse_label_and_claim_events(&parse_array(
+            Ok(Some(parse_events(&parse_array(
                 "bd history --events",
                 &out,
-            )?))
+            )?)))
         }
         Err(e) if refuses_events(&e) => {
             refused
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, std::time::Instant::now());
-            Ok(Vec::new())
+            Ok(None)
         }
         Err(e) => Err(e),
     }
@@ -509,51 +517,86 @@ fn refuses_events(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Failed(m) if m.contains("unknown flag"))
 }
 
-/// The label changes and claims among bd's audit events. Status, priority and assignee events
-/// are left out: `interactions.jsonl` has those, with a closing reason.
-fn parse_label_and_claim_events(events: &[serde_json::Value]) -> Vec<FieldChange> {
-    let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    events
-        .iter()
-        .filter_map(|e| {
-            let comment = e["comment"].as_str().unwrap_or_default();
-            let (field, before, after) = match e["event_type"].as_str()? {
-                "label_added" => (
-                    "label",
-                    None,
-                    Some(comment.strip_prefix("Added label: ")?.to_string()),
-                ),
-                "label_removed" => (
-                    "label",
-                    Some(comment.strip_prefix("Removed label: ")?.to_string()),
-                    None,
-                ),
-                "label_renamed" => (
-                    "label",
-                    Some(text(&e["old_value"])?),
-                    Some(text(&e["new_value"])?),
-                ),
-                // Who it was claimed for is who claimed it; bd also writes it in `new_value`.
-                "claimed" => {
-                    let new: serde_json::Value = e["new_value"]
-                        .as_str()
-                        .and_then(|s| serde_json::from_str(s).ok())
-                        .unwrap_or_default();
-                    let by = text(&new["assignee"]).or_else(|| text(&e["actor"]))?;
-                    ("claim", None, Some(by))
-                }
-                _ => return None,
-            };
-            Some(FieldChange {
-                at: e["created_at"].as_str()?.to_string(),
+/// The status, priority, assignee and label changes and the claims among bd's audit events.
+/// An update (`updated`, `status_changed`, and `closed` or `reopened` made by `bd update`) has
+/// the bead as it was in `old_value` and the fields set in `new_value`; `bd close` and
+/// `bd reopen` put only the reason in `new_value`. A claim is one row, not also its status and
+/// assignee.
+fn parse_events(events: &[serde_json::Value]) -> Vec<FieldChange> {
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let json = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(serde_json::Value::is_object)
+    };
+    let mut out = Vec::new();
+    for e in events {
+        let (Some(kind), Some(at)) = (e["event_type"].as_str(), e["created_at"].as_str()) else {
+            continue;
+        };
+        let comment = e["comment"].as_str().unwrap_or_default();
+        let mut push = |field: &str, before, after, reason| {
+            out.push(FieldChange {
+                at: at.to_string(),
                 by: e["actor"].as_str().unwrap_or_default().to_string(),
                 field: field.to_string(),
                 before,
                 after,
-                reason: None,
+                reason,
             })
-        })
-        .collect()
+        };
+        match (kind, json(&e["new_value"])) {
+            ("updated" | "status_changed" | "closed" | "reopened", Some(set)) => {
+                let was = json(&e["old_value"]).unwrap_or_default();
+                for field in ["status", "priority", "assignee"] {
+                    let Some(after) = set.get(field) else {
+                        continue;
+                    };
+                    let (before, after) = (text(&was[field]), text(after));
+                    if before != after {
+                        push(field, before, after, None);
+                    }
+                }
+            }
+            ("closed", None) => push(
+                "status",
+                None,
+                Some("closed".into()),
+                text(&e["new_value"]).or_else(|| text(&e["comment"])),
+            ),
+            ("reopened", None) => push("status", Some("closed".into()), Some("open".into()), None),
+            ("label_added", _) => {
+                if let Some(label) = comment.strip_prefix("Added label: ") {
+                    push("label", None, Some(label.into()), None);
+                }
+            }
+            ("label_removed", _) => {
+                if let Some(label) = comment.strip_prefix("Removed label: ") {
+                    push("label", Some(label.into()), None, None);
+                }
+            }
+            ("label_renamed", _) => {
+                if let (Some(old), Some(new)) = (text(&e["old_value"]), text(&e["new_value"])) {
+                    push("label", Some(old), Some(new), None);
+                }
+            }
+            // Who it was claimed for is who claimed it; bd also writes it in `new_value`.
+            ("claimed", set) => {
+                let by = set
+                    .and_then(|s| text(&s["assignee"]))
+                    .or_else(|| text(&e["actor"]));
+                if by.is_some() {
+                    push("claim", None, by, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The tracker's folder from `bd where --json`: the object on the first line starting with `{`.
@@ -1927,78 +1970,110 @@ mod tests {
     }
 
     #[test]
-    fn label_changes_and_claims_come_from_bds_audit_events() {
+    fn every_change_comes_from_bds_audit_events() {
         // As `bd history ID --events --json` prints them (bd 1.3 and later).
         let events: Vec<serde_json::Value> = serde_json::from_str(
             r#"[
   {"id":"e1","issue_id":"yoke-a","event_type":"created","actor":"jasper","created_at":"2026-12-17T14:23:26-08:00"},
   {"id":"e2","issue_id":"yoke-a","event_type":"label_added","actor":"jasper","comment":"Added label: size:S","created_at":"2026-12-17T14:23:26-08:00"},
-  {"id":"e3","issue_id":"yoke-a","event_type":"claimed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"title\":\"private\"}","new_value":"{\"assignee\":\"otter\",\"status\":\"in_progress\"}","created_at":"2026-12-17T14:31:20-08:00"},
-  {"id":"e4","issue_id":"yoke-a","event_type":"status_changed","actor":"otter","new_value":"{\"status\":\"blocked\"}","created_at":"2026-12-17T14:40:00-08:00"},
+  {"id":"e3","issue_id":"yoke-a","event_type":"claimed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"open\",\"priority\":2}","new_value":"{\"assignee\":\"otter\",\"status\":\"in_progress\"}","created_at":"2026-12-17T14:31:20-08:00"},
+  {"id":"e4","issue_id":"yoke-a","event_type":"status_changed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"in_progress\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"status\":\"blocked\"}","created_at":"2026-12-17T14:40:00-08:00"},
   {"id":"e5","issue_id":"yoke-a","event_type":"label_removed","actor":"yoke-pump","comment":"Removed label: size:S","created_at":"2026-12-17T15:00:00-08:00"},
   {"id":"e6","issue_id":"yoke-a","event_type":"label_renamed","actor":"robin","old_value":"size:M","new_value":"size:L","comment":"Renamed label: 'size:M' to 'size:L'","created_at":"2026-12-17T15:05:00-08:00"},
-  {"id":"e7","issue_id":"yoke-a","event_type":"label_added","actor":"x","comment":"something else","created_at":"2026-12-17T15:06:00-08:00"}
+  {"id":"e7","issue_id":"yoke-a","event_type":"label_added","actor":"x","comment":"something else","created_at":"2026-12-17T15:06:00-08:00"},
+  {"id":"e8","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"status\":\"blocked\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"priority\":1,\"assignee\":\"\",\"title\":\"t\"}","created_at":"2026-12-17T15:10:00-08:00"},
+  {"id":"e9","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"priority\":1}","new_value":"{\"priority\":1,\"title\":\"u\"}","created_at":"2026-12-17T15:11:00-08:00"},
+  {"id":"e10","issue_id":"yoke-a","event_type":"closed","actor":"otter","new_value":"Shipped in #9","created_at":"2026-12-17T16:00:00-08:00"},
+  {"id":"e11","issue_id":"yoke-a","event_type":"reopened","actor":"robin","new_value":"not fixed","created_at":"2026-12-17T16:30:00-08:00"},
+  {"id":"e12","issue_id":"yoke-a","event_type":"closed","actor":"ana","old_value":"{\"status\":\"open\",\"priority\":1}","new_value":"{\"status\":\"closed\"}","created_at":"2026-12-17T17:00:00-08:00"}
 ]"#,
         )
         .unwrap();
-        let change =
-            |at: &str, by: &str, field: &str, before: Option<&str>, after: Option<&str>| {
-                FieldChange {
-                    at: at.into(),
-                    by: by.into(),
-                    field: field.into(),
-                    before: before.map(Into::into),
-                    after: after.map(Into::into),
-                    reason: None,
-                }
-            };
+        let change = |at: &str,
+                      by: &str,
+                      field: &str,
+                      before: Option<&str>,
+                      after: Option<&str>,
+                      reason: Option<&str>| FieldChange {
+            at: format!("2026-12-17T{at}-08:00"),
+            by: by.into(),
+            field: field.into(),
+            before: before.map(Into::into),
+            after: after.map(Into::into),
+            reason: reason.map(Into::into),
+        };
         assert_eq!(
-            parse_label_and_claim_events(&events),
+            parse_events(&events),
             vec![
+                change("14:23:26", "jasper", "label", None, Some("size:S"), None),
+                // One row for a claim, not also its status and assignee.
+                change("14:31:20", "otter", "claim", None, Some("otter"), None),
                 change(
-                    "2026-12-17T14:23:26-08:00",
-                    "jasper",
-                    "label",
-                    None,
-                    Some("size:S")
-                ),
-                change(
-                    "2026-12-17T14:31:20-08:00",
+                    "14:40:00",
                     "otter",
-                    "claim",
-                    None,
-                    Some("otter")
-                ),
-                change(
-                    "2026-12-17T15:00:00-08:00",
-                    "yoke-pump",
-                    "label",
-                    Some("size:S"),
+                    "status",
+                    Some("in_progress"),
+                    Some("blocked"),
                     None
                 ),
+                change("15:00:00", "yoke-pump", "label", Some("size:S"), None, None),
                 change(
-                    "2026-12-17T15:05:00-08:00",
+                    "15:05:00",
                     "robin",
                     "label",
                     Some("size:M"),
-                    Some("size:L")
+                    Some("size:L"),
+                    None
+                ),
+                change("15:10:00", "DROdio", "priority", Some("2"), Some("1"), None),
+                change("15:10:00", "DROdio", "assignee", Some("otter"), None, None),
+                change(
+                    "16:00:00",
+                    "otter",
+                    "status",
+                    None,
+                    Some("closed"),
+                    Some("Shipped in #9")
+                ),
+                change(
+                    "16:30:00",
+                    "robin",
+                    "status",
+                    Some("closed"),
+                    Some("open"),
+                    None
+                ),
+                change(
+                    "17:00:00",
+                    "ana",
+                    "status",
+                    Some("open"),
+                    Some("closed"),
+                    None
                 ),
             ]
         );
     }
 
     #[test]
-    fn label_events_are_read_from_bd_and_an_old_bds_refusal_is_kept_a_while() {
+    fn changes_come_from_bds_events_and_from_interactions_only_when_bd_refuses_them() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        // A stand-in bd counts each call and answers with `answer`: events, a refusal or a failure.
+        std::fs::write(
+            tmp.path().join("interactions.jsonl"),
+            "{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"ana\",\"issue_id\":\"t-3\",\"extra\":{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}\n",
+        )
+        .unwrap();
+        // A stand-in bd counts each call; `where` names the folder, `history` answers with
+        // `answer`: events, a refusal or a failure.
         let (calls, answer) = (tmp.path().join("calls"), tmp.path().join("answer"));
         let bd = tmp.path().join("bd");
         std::fs::write(
             &bd,
             format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\n. '{}'\n",
+                "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = where ]; then echo '{{\"path\": \"{}\"}}'; exit 0; fi\n. '{}'\n",
                 calls.display(),
+                tmp.path().display(),
                 answer.display()
             ),
         )
@@ -2009,8 +2084,8 @@ mod tests {
             std::fs::read_to_string(&calls)
                 .unwrap_or_default()
                 .lines()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
+                .filter(|l| l.starts_with("history"))
+                .count()
         };
         let home = tempfile::tempdir().unwrap();
         let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
@@ -2029,35 +2104,36 @@ mod tests {
             improving: false,
         };
         let long = Duration::from_secs(600);
+        let read = |ask_again| {
+            changes_within(&b, &p, "t-3", ask_again).map(|c| {
+                c.into_iter()
+                    .map(|c| format!("{} {}", c.by, c.field))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // bd answers: its events alone, not interactions.jsonl as well.
         answer_with(
-            r#"echo '[{"event_type":"claimed","actor":"ben","new_value":"{\"assignee\":\"ben\",\"status\":\"in_progress\"}","created_at":"2026-12-17T11:00:00Z"}]'"#,
+            r#"echo '[{"event_type":"updated","actor":"ben","old_value":"{\"priority\":2}","new_value":"{\"priority\":0}","created_at":"2026-12-17T11:00:00Z"}]'"#,
         );
-        let got = label_events_within(&b, &p, "t-3", long).unwrap();
-        assert_eq!(
-            got.iter()
-                .map(|c| (c.by.as_str(), c.field.as_str()))
-                .collect::<Vec<_>>(),
-            [("ben", "claim")]
-        );
-        assert_eq!(asked(), ["history t-3 --events --json"]);
+        assert_eq!(read(long).unwrap(), ["ben priority"]);
+        assert_eq!(asked(), 1);
         // A failed read is the caller's to show, and is asked again next time.
         answer_with("echo 'Error: database is locked' >&2; exit 1\n");
-        assert!(label_events_within(&b, &p, "t-3", long).is_err());
-        assert!(label_events_within(&b, &p, "t-3", long).is_err());
-        assert_eq!(asked().len(), 3);
-        // bd 1.2 refuses the flag: no events, and it isn't started again while that answer holds.
+        assert!(read(long).is_err());
+        assert!(read(long).is_err());
+        assert_eq!(asked(), 3);
+        // bd 1.2 refuses the flag: interactions.jsonl, and bd isn't asked for events again while
+        // that answer holds.
         answer_with("echo 'Error: unknown flag: --events' >&2; exit 1\n");
-        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
-        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
-        assert_eq!(asked().len(), 4);
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(asked(), 4);
         // Once that answer is older than the wait, an upgraded bd is asked, and answers.
         answer_with("echo '[]'\n");
-        assert!(label_events_within(&b, &p, "t-3", Duration::ZERO)
-            .unwrap()
-            .is_empty());
-        assert_eq!(asked().len(), 5);
-        assert!(label_events_within(&b, &p, "t-3", long).unwrap().is_empty());
-        assert_eq!(asked().len(), 6, "an answer forgets the refusal");
+        assert!(read(Duration::ZERO).unwrap().is_empty());
+        assert_eq!(asked(), 5);
+        assert!(read(long).unwrap().is_empty());
+        assert_eq!(asked(), 6, "an answer forgets the refusal");
     }
 
     #[test]

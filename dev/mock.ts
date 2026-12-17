@@ -451,8 +451,8 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl,
- *  and each label change and claim, as `bd history --events` reads them. The mock agent claimed
+/** Each change to a task's status, priority, assignee or labels, and each claim, as
+ *  `bd history --events` reads them. The mock agent claimed
  *  its task and asked for a person an hour ago, with its own bd calls. */
 const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [
   { bead: "yoke-7k2.7", at: new Date(Date.now() - 65 * 60_000).toISOString(), by: "mock", field: "claim", before: null, after: "mock" },
@@ -1804,9 +1804,7 @@ mockIPC(async (cmd, args) => {
       return jobsView();
     }
     case "bead_field_changes":
-      return fieldLog.filter((c) => c.bead === a.bead && c.field !== "label" && c.field !== "claim").map(({ bead: _, ...c }) => c);
-    case "bead_label_events":
-      return fieldLog.filter((c) => c.bead === a.bead && (c.field === "label" || c.field === "claim")).map(({ bead: _, ...c }) => c);
+      return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
