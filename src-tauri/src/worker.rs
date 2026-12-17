@@ -2003,6 +2003,8 @@ printf 'credential remains remote' > "$HOME/signed-in"
     }
     /// Fake worker tools under `home`; each `claude auth login` records its PID and a
     /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
+    /// What the fake worker's `df` reports free: 40 GB, well over setup's 6 GB.
+    const FAKE_FREE_KB: u64 = 41_943_040;
     fn fake_claude_worker(home: &std::path::Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let root = home.join(".local/share/yoke-worker");
@@ -2036,6 +2038,12 @@ IFS= read -r code
         tool("rustc", "#!/bin/sh\nexit 0\n");
         tool("kitchen", "#!/bin/sh\nexit 0\n");
         tool("tmux", "#!/bin/sh\nexit 0\n");
+        // The probe reads free space with `df -Pk "$HOME"`: report a fixed amount, so the tests
+        // don't turn on how full the Mac running them is.
+        tool(
+            "df",
+            &format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho \"disk 99999999 0 {FAKE_FREE_KB} 1% /\"\n"),
+        );
         // The sign-in runs a real Node script; the probe counts only Node 18 or later as ready.
         let path = std::env::var("PATH").unwrap_or_default();
         let node = node_18_on(&path).unwrap_or_else(|| {
@@ -2043,6 +2051,21 @@ IFS= read -r code
         });
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
         root
+    }
+    #[test]
+    fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_claude_worker(dir.path());
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), include_str!("worker/probe.sh"))])
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.lines().any(|l| l == format!("free_kb={FAKE_FREE_KB}")),
+            "{out}"
+        );
     }
     /// The first `node` on `path` that worker/probe.sh would count as ready, skipping older ones.
     fn node_18_on(path: &str) -> Option<std::path::PathBuf> {
