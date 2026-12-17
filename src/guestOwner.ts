@@ -131,7 +131,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
             ? h(
                 "span",
                 {},
-                `Remove ${m.name}? They'd need a new invite to come back. `,
+                `Remove ${m.name}? A secret link to this project would let them back in. `,
                 button(`Remove ${m.name}`, () => ((st.removing = null), void members(at, "remove", m.id)), "link"),
                 " · ",
                 button("Keep", () => ((st.removing = null), render()), "link"),
