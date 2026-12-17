@@ -1469,10 +1469,10 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         ));
         // Their own message, as rendered, and a comment people see, not one filed in the audit log.
         assert!(one_line.contains(
-            r#"Record their ask on it as a plain comment with msg-01J, not a "Log: " line."#
+            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
         ));
         assert!(one_line.contains(
-            "comments to what you ask the user, your answers, and asks you record from chat"
+            "comments to what you ask the user, your answers, and a feature ask that open work already covers"
         ));
     }
 
