@@ -483,8 +483,6 @@ async function leaveShutOut(v: GuestView) {
   try {
     // At the window's start the project list may not be in yet: its name goes in the note.
     if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
-    // The person pressed Leave meanwhile: theirs goes on, and the next refresh finds them gone.
-    if (leavePending || state.joined?.room !== v.room) return;
     const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
     try {
       localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify({ room: v.room, note }));

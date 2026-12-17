@@ -636,6 +636,23 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(2);
   });
 
+  it("lets a project left some other way while its name loads go, with no second leave", async () => {
+    app.state.role = "host";
+    app.state.projects = [{ id: "own", name: "Mine" }];
+    let loaded!: () => void;
+    app.loadProjects.mockImplementationOnce(() => new Promise<void>((r) => (loaded = r)));
+    app.state.joined = view({ removed: true });
+    watchGuest();
+    await vi.waitFor(() => expect(loaded).toBeDefined());
+    // Left meanwhile (the person's own Leave, which this window saw through).
+    app.state.joined = null;
+    loaded();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual([]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
   it("at the next start, doesn't tell of a leave that never went through", () => {
     stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
     app.state.joined = view({ removed: true });
