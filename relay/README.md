@@ -33,6 +33,11 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/m
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
+Both Workers, `yoke-relay` and `yoke-relay-staging`, are in the Cloudflare account that
+`account_id` in `wrangler.toml` names, not the user-content account the hosting plane uses
+([hosting/README.md](../hosting/README.md)). So a `wrangler login` that sees both accounts still deploys
+without asking which.
+
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.

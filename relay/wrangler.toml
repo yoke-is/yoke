@@ -7,6 +7,10 @@ name = "yoke-relay-staging"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
+# Both relays live in this Cloudflare account. A wrangler login that can see more than one account
+# can't choose in a non-interactive shell, so name it. It is an id, not a secret;
+# CLOUDFLARE_ACCOUNT_ID, when set, still wins. Wrangler applies it to --env production too.
+account_id = "734e77b7567bcf56f2862db61f0e6e1f"
 # The Clerk and APNs settings below are set in the Cloudflare dashboard, not here. Without this, a
 # deploy replaces the dashboard's plain-text vars with this file's (none), switching room sign-in
 # off. Wrangler reads keep_vars only at the top level; it applies to --env production too.
