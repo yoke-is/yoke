@@ -133,7 +133,7 @@ export const SCENES = {
     alt: 'The tasks that need you, listed in the Inbox',
     query: 'needs=3',
     steps: [
-      { text: 'The red count beside Chat and Board opens your Inbox, which counts the tasks that need you here.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
+      { text: 'This counts the tasks that need you, as the red count beside Chat and Board does.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-count" },
       { text: 'Each task that needs you is listed here. Click one to open it on its Board.', at: ".inbox section[aria-label='Tasks that need you'] .inbox-item" },
     ],
     run: async ({ page }) => {
