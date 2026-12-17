@@ -3,7 +3,7 @@ import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
-import { agentsCursor, inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
+import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import { turns as turnsOf, type ChatEvent } from "../thread";
@@ -118,6 +118,11 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
   return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length;
+}
+
+/** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all. */
+export function inboxUnreadCount(): number {
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length;
 }
 
 /** Conversations with messages this person hasn't read, in every project on this Mac. */
