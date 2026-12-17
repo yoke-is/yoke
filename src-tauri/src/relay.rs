@@ -17,8 +17,9 @@ pub const PRODUCTION_RELAY: &str = "https://yoke.is";
 /// Yoke's staging relay. Rooms made on it stay on it, whatever the default later becomes.
 pub const STAGING_RELAY: &str = "https://relay-staging.yoke.is";
 /// Where new rooms, sign-in, credits and the account go; `YOKE_RELAY` overrides. A room made
-/// earlier on staging keeps its saved relay. Release builds sign in with the live Clerk instance
-/// that production serves (the `YOKE_CLERK_*` repository variables).
+/// earlier on staging stays there, but someone signed in on yoke.is can't reach it, because its
+/// owner and members are staging accounts: share the project again. Release builds sign in with
+/// the live Clerk instance that production serves (the `YOKE_CLERK_*` repository variables).
 pub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;
 const TICK: Duration = Duration::from_secs(4);
 /// The most one round may spend making oversize images smaller for the room.
