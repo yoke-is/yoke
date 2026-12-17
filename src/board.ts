@@ -1354,7 +1354,6 @@ class Board {
     if (owed && got && this.commentsStale()) void this.readLastComments();
   }
 
-  /** The bottom line of an in-progress card: how long since the task last moved. */
   /** How far a done task has shipped, from the pull requests its close reason names: nothing for
    *  plain Done, filled in once GitHub answers. */
   private shipping(b: Bead): HTMLElement | null {
@@ -1373,6 +1372,7 @@ class Board {
     return el;
   }
 
+  /** The bottom line of an in-progress card: how long since the task last moved. */
   private age(b: Bead): HTMLElement | null {
     const moved = this.readingAges() ? null : this.moved(b);
     if (moved === null) return null;

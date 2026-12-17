@@ -197,17 +197,17 @@ fn cached_point(repo: &str, read: impl FnOnce() -> Option<Point>) -> Option<Poin
     use std::time::Instant;
     type Read = (Instant, Option<Point>);
     static POINTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
-    if let Some((at, point)) = POINTS.lock().ok()?.get_or_insert_default().get(repo) {
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || POINTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, point)) = lock().get_or_insert_default().get(repo) {
         if at.elapsed() < Duration::from_secs(60) {
             return point.clone();
         }
     }
     let point = read();
-    if let Ok(mut points) = POINTS.lock() {
-        points
-            .get_or_insert_default()
-            .insert(repo.into(), (Instant::now(), point.clone()));
-    }
+    lock()
+        .get_or_insert_default()
+        .insert(repo.into(), (Instant::now(), point.clone()));
     point
 }
 
@@ -254,6 +254,7 @@ fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
     let tag = tag.trim();
     let plain = !tag.is_empty()
         && !tag.starts_with(['-', '.'])
+        && !tag.contains("..")
         && tag
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
@@ -635,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_tag_that_could_bend_the_api_path_is_not_used() {
-        for tag in ["../x", "a/b", "-x", "v1?x=1", ""] {
+        for tag in ["../x", "a/b", "-x", "v1?x=1", "v1..2", ""] {
             let s = staged(&[
                 MERGED,
                 NO_DEPLOYS,
