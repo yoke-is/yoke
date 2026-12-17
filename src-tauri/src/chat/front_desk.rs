@@ -1,11 +1,11 @@
 //! A human message can be routed to a dedicated intake cook and handed off once.
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{display_name, Event, Role, Threads};
+use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, Reply, Result};
 use crate::preamble::{self, Scope, GUEST};
@@ -33,6 +33,15 @@ struct Dispatch {
     helper: String,
     label: String,
     outcome: Outcome,
+    #[serde(default)]
+    completion: Option<Completion>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Completion {
+    reply_id: String,
+    requester: Author,
+    receipt_seq: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +84,45 @@ pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
     if let Ok(path) = record_path(b, id, "route") {
         let _ = fs::remove_file(path);
     }
+}
+
+/// The route file stays in place for the life of the message. Lock it across
+/// processes when publishing a reply, handing off, or cancelling.
+pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
+    let Ok(path) = record_path(b, id, "route") else {
+        return Ok(None);
+    };
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => {
+            file.lock()?;
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn ended(events: &[Event], id: &str) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            Event::Cancelled { id: original, .. }
+                | Event::Reply { id: original, is_final: true, .. } if original == id
+        )
+    })
+}
+
+fn confirmed_dispatch(b: &KitchenBridge, id: &str) -> Result<Option<Dispatch>> {
+    let Ok(path) = record_path(b, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(read_json::<Dispatch>(&path)?.filter(|dispatch| {
+        dispatch.completion.is_some() && matches!(dispatch.outcome, Outcome::Queued { .. })
+    }))
+}
+
+pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
+    Ok(confirmed_dispatch(b, id)?.is_some())
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
@@ -153,6 +201,7 @@ impl Threads {
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
         };
+        let _route_lock = lock_route(b, id)?;
         let Some(route) = read_json::<Route>(&path)? else {
             return Ok(invalid());
         };
@@ -179,10 +228,7 @@ impl Threads {
         {
             return Ok(invalid());
         }
-        if events.iter().any(|e| {
-            matches!(e, Event::Cancelled { id: original, .. } |
-            Event::Reply { id: original, is_final: true, .. } if original == id)
-        }) {
+        if ended(&events, id) {
             return Ok(None);
         }
 
@@ -212,10 +258,12 @@ impl Threads {
             ));
         }
         let label = cook_label(b, project, &helper)?;
+        let reply_id = crate::store::new_id();
         let scope = Scope {
             id: project.id.clone(),
             name: project.name.clone(),
             folder: project.folder.clone(),
+            helper_reply: Some(reply_id.clone()),
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -238,6 +286,11 @@ impl Threads {
             helper,
             label,
             outcome: Outcome::InFlight,
+            completion: Some(Completion {
+                reply_id,
+                requester: author.clone(),
+                receipt_seq: reply.seq,
+            }),
         };
         // A complete record is published exclusively before any ticket can be sent.
         let staged = record.with_extension(format!("{}.tmp", crate::store::new_id()));
@@ -272,6 +325,109 @@ impl Threads {
         write_json(&record, &dispatch)?;
         Ok(Some(dispatch.receipt()))
     }
+
+    /// A confirmed helper has an independent reply slot, but publishes into the original turn.
+    pub(super) fn poll_helper(
+        &self,
+        b: &KitchenBridge,
+        project: &Project,
+        thread: &str,
+        id: &str,
+    ) -> Result<bool> {
+        let Some(dispatch) = confirmed_dispatch(b, id)? else {
+            return Ok(false);
+        };
+        let Some(completion) = &dispatch.completion else {
+            return Ok(false);
+        };
+        let Some(route) = read_json::<Route>(&record_path(b, id, "route")?)? else {
+            return Ok(true);
+        };
+        if route.thread != thread || route.project != project.id {
+            return Ok(false);
+        }
+        let Ok(_active) = self.agent_enter(thread, id) else {
+            return Ok(true);
+        };
+
+        let raw = b.poll_replies(project, &completion.reply_id);
+        let marker = format!("<!-- yoke:helper-reply {} -->", completion.reply_id);
+        let answer = raw.as_ref().ok().and_then(|replies| {
+            let reply = replies.iter().find(|reply| reply.is_final)?;
+            let body = helper_body(&reply.text, &marker)?;
+            Some((reply.file.clone(), body.to_string()))
+        });
+        let fresh = {
+            let _route = lock_route(b, id)?;
+            let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let events = self.load(thread)?;
+            if ended(&events, id) || !events.iter().any(|event| matches!(
+                event, Event::Sent { id: original, to, author, cook: Some(cook), .. }
+                    if original == id && to == &project.id && cook == &route.cook && author == &completion.requester
+            )) {
+                return Ok(true);
+            }
+
+            // Recover a receipt left unpublished between the queue response and the thread write.
+            let at = now_ms();
+            let receipt = Reply {
+                file: dispatch.file.clone(),
+                seq: completion.receipt_seq,
+                is_final: false,
+                text: format!("{RECEIPT}{}", dispatch.receipt()),
+            };
+            let mut fresh = new_replies(&events, id, vec![receipt], at);
+            if let Some((file, text)) = answer {
+                let answer = Event::Reply {
+                    id: id.into(),
+                    at,
+                    file,
+                    seq: None,
+                    is_final: true,
+                    text: crate::reply_review::published_text(b, &text),
+                    from: Some(dispatch.label.clone()),
+                };
+                // Checked like any reply to the person: shown now, its review edits it in place.
+                if let Err(error) = super::review_queue::stage(
+                    b,
+                    thread,
+                    project,
+                    &answer,
+                    &crate::reply_review::without_attention_markers(&text),
+                    Some(&dispatch.helper),
+                    completion.requester.role == Role::Host,
+                ) {
+                    // The answer still shows; only its later check is missing.
+                    crate::report::record(&format!("couldn't save a pending reply check: {error}"));
+                }
+                fresh.push(answer);
+            }
+            self.append(thread, &fresh)?;
+            fresh
+        };
+        for event in fresh {
+            if let Event::Reply { file, is_final, .. } = event {
+                let reply_id = if is_final { &completion.reply_id } else { id };
+                if let Err(e) = b.ack_replies_for(project, reply_id, Some(id), &[file]) {
+                    eprintln!("yoke: moving shown replies for {id}: {e}");
+                }
+            }
+        }
+        raw.map(|_| true)
+    }
+}
+
+/// The answer below a helper's reply line, when the file opens with the line for this dispatch
+/// and has something under it. An editor's byte order mark, blank lines before the line and
+/// spaces after it are skipped.
+fn helper_body<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let (header, body) = text.split_once('\n')?;
+    if header.trim_end() != marker {
+        return None;
+    }
+    let text = crate::reply_review::without_attention_markers(body);
+    (!text.trim().is_empty()).then_some(body)
 }
 
 #[cfg(test)]
@@ -290,6 +446,32 @@ mod tests {
             {"name":"fern","role":"eng","state":"idle"}
         ]}"#,
         )
+    }
+
+    #[test]
+    fn a_helper_answer_is_read_after_a_byte_order_mark_or_blank_lines() {
+        let marker = "<!-- yoke:helper-reply R1 -->";
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 -->\nDone.", marker),
+            Some("Done.")
+        );
+        assert_eq!(
+            helper_body("\u{feff}\n  <!-- yoke:helper-reply R1 -->\r\nDone.", marker),
+            Some("Done.")
+        );
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R2 -->\nReplayed.", marker),
+            None
+        );
+        assert_eq!(helper_body("Done without the line.", marker), None);
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 -->\n  ", marker),
+            None
+        );
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 --> \t\nDone.", marker),
+            Some("Done.")
+        );
     }
 
     #[test]
@@ -427,7 +609,117 @@ mod tests {
             body.contains("Find the open release tasks.")
                 && body.contains("Only include this project.")
         );
-        assert!(body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(body.contains(&format!("msg-{id}")));
+        assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+    }
+
+    #[test]
+    fn a_helper_answers_the_original_thread_as_itself_without_another_concierge_turn() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","queued":40},
+            {"name":"desk","role":"eng","state":"busy"},
+            {"name":"fern","role":"eng","state":"idle"}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.review_replies();
+        crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "Fern Helper").unwrap();
+        let Event::Sent { id, .. } = t
+            .send(&r.bridge, &p.id, &p, "Check the release status.")
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        let handoff = progress(&id);
+        // Kitchen confirmed the helper just before the app could save the receipt.
+        let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+        t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+            .unwrap();
+        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "New alias").unwrap();
+
+        let calls = r.calls();
+        let ticket = calls
+            .iter()
+            .find(|args| args[0] == "ticket" && args[4] == "fern")
+            .unwrap();
+        let pattern = regex::Regex::new(r"~/.yoke/replies/([A-Z0-9]+)\.md").unwrap();
+        let reply_id = &pattern.captures(&ticket[5]).unwrap()[1];
+        assert_ne!(
+            reply_id, id,
+            "the helper and desk need distinct reply files"
+        );
+
+        fs::write(
+            replies.join(format!("{id}.md")),
+            "A late answer from the desk.",
+        )
+        .unwrap();
+        let file = format!("{reply_id}.md");
+        let text = format!("<!-- yoke:helper-reply {reply_id} -->\nThe release is ready.");
+        fs::write(
+            replies.join(&file),
+            format!("<!-- yoke:helper-reply {id} -->\nReplayed answer."),
+        )
+        .unwrap();
+        let restarted = Threads::new(r.bridge.store().dir());
+        let got = restarted.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(got.events.len(), 2);
+        assert!(
+            matches!(&got.events[1], Event::Reply { id: original, text, is_final: false, .. }
+            if original == &id && text.ends_with("Queued with @Fern Helper."))
+        );
+
+        fs::write(replies.join(&file), &text).unwrap();
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| t.poll(&r.bridge, &p.id).unwrap());
+            restarted.poll(&r.bridge, &p.id).unwrap();
+            other.join().unwrap();
+        });
+        let events = restarted.load(&p.id).unwrap();
+        assert_eq!(events.len(), 3);
+        let answer = serde_json::to_value(&events[2]).unwrap();
+        assert_eq!(answer["id"], id);
+        assert_eq!(answer["from"], "Fern Helper");
+        // The helper's answer to the person is shown and checked like any other reply to them.
+        assert_eq!(
+            answer["text"],
+            "_Shown before review._\n\nThe release is ready."
+        );
+        assert_eq!(answer["is_final"], true);
+        let pending: Vec<_> = fs::read_dir(
+            r.bridge
+                .store()
+                .dir()
+                .join("reply-review-pending")
+                .join(&p.id),
+        )
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let staged: serde_json::Value = serde_json::from_str(&pending[0]).unwrap();
+        assert_eq!(staged["text"], "The release is ready.");
+        assert_eq!(staged["sender"], "fern");
+        assert_eq!(staged["owner"], true);
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{file}.msg")))
+                .unwrap()
+                .trim(),
+            format!("msg-{id}")
+        );
+
+        fs::write(replies.join(&file), &text).unwrap();
+        assert_eq!(t.poll(&r.bridge, &p.id).unwrap().events.len(), 3);
+        assert_eq!(
+            r.calls().iter().filter(|args| args[0] == "ticket").count(),
+            2
+        );
     }
 
     #[test]
@@ -487,7 +779,7 @@ mod tests {
     #[test]
     fn an_uncertain_handoff_is_not_reported_as_queued_or_retried() {
         let r = rig();
-        let p = r.project(LOCAL, "chef", "/work/chef");
+        let p = r.project("box", "chef", "/work/chef");
         let t = Threads::new(r.bridge.store().dir());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
         let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, "Investigate").unwrap() else {
@@ -508,6 +800,22 @@ mod tests {
                 .unwrap(),
             first
         );
+        let dispatch: Dispatch = read_json(&record_path(&r.bridge, &id, "handoff").unwrap())
+            .unwrap()
+            .unwrap();
+        let reply_id = dispatch.completion.unwrap().reply_id;
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(
+            replies.join(format!("{reply_id}.md")),
+            format!("<!-- yoke:helper-reply {reply_id} -->\nUnconfirmed answer."),
+        )
+        .unwrap();
+        let snapshot = t.poll(&r.bridge, &p.id).unwrap();
+        assert!(snapshot
+            .events
+            .iter()
+            .all(|e| !matches!(e, Event::Reply { is_final: true, .. })));
         assert_eq!(
             r.calls().iter().filter(|args| args[0] == "ticket").count(),
             2
