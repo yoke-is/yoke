@@ -58,11 +58,14 @@ describe("connected sessions", () => {
     const lines = () => [...form.querySelectorAll("code")].map((el) => el.textContent);
     const helper = "/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session";
     expect(lines()).toEqual([`claude mcp add --transport stdio 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`]);
+    const help = () => form.querySelector(".session-setup .help")!.textContent;
+    expect(help()).toBe("Run this in the session’s working folder on this Mac, under the project’s macOS account. Then restart the client.");
     const client = form.querySelector("select")!;
     client.value = "codex";
     client.dispatchEvent(new Event("change"));
     const command = `codex mcp add 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`;
     expect(lines()).toEqual([command]);
+    expect(help()).toBe("Run this on this Mac, under the project’s macOS account. Codex saves it for that account, so every Codex session there can use it as Dragon. Then restart Codex.");
     form.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click();
     await settle();
     expect(copy).toHaveBeenCalledWith(command);
