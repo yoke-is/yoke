@@ -99,4 +99,62 @@ describe("In progress, not updated in", () => {
     expect(el.querySelector<HTMLSelectElement>('.board-stale select[name="stale-unit"]')!.value).toBe("hours");
     expect(shown(el)).toEqual(["t-4h"]);
   });
+
+  it("says how many it hides, rather than that the lane is empty", async () => {
+    localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "day" }));
+    const { el } = host([task("t-hour", { updated_at: ago(HOUR) })]);
+    await vi.waitFor(() => expect(el.querySelector(".lane-in_progress .more")?.textContent).toBe("1 hidden by the filter"));
+    expect(el.querySelector(".lane-in_progress .lane-empty")).toBeNull();
+    expect(shown(el)).toEqual([]);
+  });
+
+  it("a chosen amount that isn't above 0 leaves the last one standing and says it again", async () => {
+    localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "custom", amount: 3, unit: "hours" }));
+    const { el } = host([task("t-2h", { updated_at: ago(2 * HOUR) }), task("t-4h", { updated_at: ago(4 * HOUR) })]);
+    await vi.waitFor(() => expect(shown(el)).toEqual(["t-4h"]));
+    const amount = el.querySelector<HTMLInputElement>('.board-stale input[name="stale-amount"]')!;
+    amount.value = "0";
+    amount.dispatchEvent(new Event("change"));
+    expect(amount.value).toBe("3");
+    expect(shown(el)).toEqual(["t-4h"]);
+    expect(JSON.parse(localStorage.getItem("yoke.board.stale.p-age")!)).toEqual({ key: "custom", amount: 3, unit: "hours" });
+  });
+
+  it("keeps focus on the choice just made", async () => {
+    const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+    await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
+    const pick = el.querySelector<HTMLSelectElement>('.board-stale select[name="stale"]')!;
+    pick.focus();
+    pick.value = "hour";
+    pick.dispatchEvent(new Event("change"));
+    expect(document.activeElement).toBe(el.querySelector('.board-stale select[name="stale"]'));
+    expect(document.activeElement).not.toBe(pick);
+  });
+});
+
+describe("reading comment times", () => {
+  it("once per list version, one read at a time", async () => {
+    let version = "v1";
+    let answer: (v: Record<string, string>) => void = () => {};
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return { version, beads: [task("t-1", { updated_at: ago(3 * HOUR) })] };
+      if (cmd === "bead_activity") return new Promise<Record<string, string>>((r) => (answer = r));
+      return null;
+    });
+    const el = boardView(proj, call as never, false);
+    document.body.append(el);
+    const reads = () => call.mock.calls.filter(([c]) => c === "bead_activity").length;
+    await vi.waitFor(() => expect(reads()).toBe(1));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "beads_list").length).toBe(2));
+    expect(reads(), "not while one is still reading").toBe(1);
+    answer({ "t-1": ago(HOUR) });
+    await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 1 hour ago"));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "beads_list").length).toBe(3));
+    expect(reads(), "the same list: the times already read stand").toBe(1);
+    version = "v2";
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reads()).toBe(2));
+  });
 });

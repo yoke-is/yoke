@@ -354,11 +354,8 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
-/// At most this many tasks are read per call: each costs one `bd comments`.
-const COMMENT_TIMES_MAX: usize = 200;
-
-/// Per project folder and task, the comment count last read and the newest comment's time.
-type CommentTimes = std::collections::HashMap<(String, String), (u64, Option<String>)>;
+/// Per host, project folder and task, the comment count last read and the newest comment's time.
+type CommentTimes = std::collections::HashMap<(String, String, String), (u64, Option<String>)>;
 
 /// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
 /// a comment leaves `updated_at` as it was. A task is read again only once its comment count
@@ -374,15 +371,27 @@ pub fn last_comments(
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
+    let here = |host: &str, folder: &str| host == project.kitchen.host && folder == project.folder;
+    // Tasks gone from the list, or without comments now, are forgotten.
+    known
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(host, folder, id), _| {
+            !here(host, folder) || counts.get(id).is_some_and(|&n| n > 0)
+        });
     let mut out = std::collections::BTreeMap::new();
-    for id in ids.iter().take(COMMENT_TIMES_MAX) {
+    for id in ids {
         let Some(&count) = counts.get(id) else {
             continue;
         };
         if count == 0 || check_bead_id(id).is_err() {
             continue;
         }
-        let key = (project.folder.clone(), id.clone());
+        let key = (
+            project.kitchen.host.clone(),
+            project.folder.clone(),
+            id.clone(),
+        );
         let held = known
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1003,6 +1012,13 @@ mod tests {
             Some("2026-12-17T14:00:00Z")
         );
         assert_eq!(reads(), 2);
+
+        // Its comments gone, it is forgotten: the same count later is read afresh.
+        list(0);
+        assert!(last_comments(&rig.bridge, &p, &ids).unwrap().is_empty());
+        list(3);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 3);
     }
 
     fn task(id: &str, status: &str) -> Bead {

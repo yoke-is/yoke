@@ -188,6 +188,12 @@ class Board {
   private staleFilter: StaleFilter = { key: "any" };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
+  /** The list version whose comment times were read, and whether a read runs or is owed. */
+  private lastCommentsVersion: string | null | undefined = undefined;
+  private readingComments = false;
+  private commentsOwed = false;
+  /** In-progress tasks the stale filter hides now. */
+  private staleHidden = 0;
   private ageTimer: number | undefined;
   /** In-progress ids drawn, and which of them the stale filter kept: a tick redraws when that changes. */
   private drawnStale = "";
@@ -363,7 +369,7 @@ class Board {
       for (const b of beads) if (b.status === "closed" || b.assignee?.trim()) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
-      if (!this.room) void this.readLastComments(beads);
+      if (!this.room && this.commentsStale()) void this.readLastComments();
       this.land(beads);
       this.landShared(beads);
       this.onBeads(beads, read);
@@ -1195,7 +1201,9 @@ class Board {
     const model = buildBoard(known, this.filter, this.labelFilter);
     this.filter = model.filter;
     const now = Date.now();
-    model.columns.in_progress = model.columns.in_progress.filter((b) => keptByStale(this.moved(b), now, this.staleFilter));
+    const working = model.columns.in_progress;
+    model.columns.in_progress = working.filter((b) => keptByStale(this.moved(b), now, this.staleFilter));
+    this.staleHidden = working.length - model.columns.in_progress.length;
     this.drawnStale = this.staleKey(known, now);
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
@@ -1230,7 +1238,8 @@ class Board {
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
                 all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
-                all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+                key === "in_progress" && this.staleHidden ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
+                all.length === 0 && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
           }),
@@ -1294,17 +1303,37 @@ class Board {
     }
   }
 
-  /** Newest comment times for the in-progress tasks: a comment is movement too. */
-  private async readLastComments(beads: Bead[]) {
-    const ids = beads.filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => b.id);
-    if (!ids.length) return;
+  /** The list changed since its comment times were read; a list without a version always has. */
+  private commentsStale(): boolean {
+    const version = this.listed?.version ?? null;
+    return version === null || version !== this.lastCommentsVersion;
+  }
+
+  /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
+   *  list version (a new comment changes bd's list through its count), one read at a time. */
+  private async readLastComments() {
+    if (this.readingComments) {
+      this.commentsOwed = true;
+      return;
+    }
+    const version = this.listed?.version ?? null;
+    const ids = (this.beads ?? []).filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => b.id);
+    this.readingComments = true;
     const gen = this.generation;
-    const got = await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null);
-    if (!got || this.stopped || gen !== this.generation) return;
-    const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
-    const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
-    this.lastComments = next;
-    if (!same) this.render();
+    const got = ids.length ? await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
+    this.readingComments = false;
+    if (this.stopped || gen !== this.generation) return;
+    if (got) {
+      this.lastCommentsVersion = version;
+      const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
+      this.lastComments = next;
+      if (!same) this.render();
+    }
+    // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
+    const owed = this.commentsOwed;
+    this.commentsOwed = false;
+    if (owed && got && this.commentsStale()) void this.readLastComments();
   }
 
   /** The bottom line of an in-progress card: how long since the task last moved. */
@@ -1319,7 +1348,7 @@ class Board {
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
   private staleFilterBar(): HTMLElement {
     const f = this.staleFilter;
-    const set = (next: StaleFilter) => {
+    const set = (next: StaleFilter, from: string) => {
       this.staleFilter = next;
       try {
         localStorage.setItem(STALE_KEY + this.project.id, JSON.stringify(next));
@@ -1327,24 +1356,30 @@ class Board {
         // Not saved: it still holds for this board.
       }
       this.render();
+      this.el.querySelector<HTMLElement>(`.board-stale [name="${from}"]`)?.focus({ preventScroll: true });
     };
     const pick = h("select", { name: "stale", "aria-label": "In progress, not updated in" }, ...STALE_CHOICES.map((c) => h("option", { value: c.key }, c.label)));
     pick.value = f.key;
     pick.addEventListener("change", () => {
       const key = pick.value as StaleKey;
-      set(key === "custom" ? { key, amount: f.amount ?? 2, unit: f.unit ?? "hours" } : { key });
+      set(key === "custom" ? { key, amount: f.amount ?? 2, unit: f.unit ?? "hours" } : { key }, "stale");
     });
     const custom: HTMLElement[] = [];
     if (f.key === "custom") {
       const amount = h("input", { type: "number", name: "stale-amount", min: "1", step: "1", value: String(f.amount ?? 1), "aria-label": "How many" });
       const unit = h("select", { name: "stale-unit", "aria-label": "Unit" }, ...STALE_UNITS.map((u) => h("option", { value: u.key }, u.key)));
       unit.value = f.unit ?? "hours";
-      const apply = () => {
+      const apply = (from: string) => {
         const n = Number(amount.value);
-        if (Number.isFinite(n) && n > 0) set({ key: "custom", amount: n, unit: unit.value as StaleUnit });
+        // No amount, or none above 0, isn't a time: the last one stands, and the field says it again.
+        if (!(Number.isFinite(n) && n > 0)) {
+          amount.value = String(f.amount ?? 1);
+          return;
+        }
+        set({ key: "custom", amount: n, unit: unit.value as StaleUnit }, from);
       };
-      amount.addEventListener("change", apply);
-      unit.addEventListener("change", apply);
+      amount.addEventListener("change", () => apply("stale-amount"));
+      unit.addEventListener("change", () => apply("stale-unit"));
       custom.push(amount, unit);
     }
     return h("div", { class: "board-stale" }, "In progress, not updated in", pick, ...custom);
