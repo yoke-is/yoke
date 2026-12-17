@@ -119,8 +119,9 @@ interface Attachment {
   issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
-  /** Until when this guest already has HELD_MAX key asks, or HELD_MAX other frames, in the backlog:
-   *  another one is refused before the backlog is counted again. */
+  /** This guest had HELD_MAX key asks, or HELD_MAX other frames, in the backlog: the seq of the one
+   *  whose leaving puts them under the cap. While it is still there, another is refused without
+   *  counting the backlog again. */
   heldFull?: { ask?: number; other?: number };
 }
 
@@ -649,12 +650,6 @@ export class Room extends DurableObject<RoomEnv> {
         "DELETE FROM frames WHERE yjs = 0 AND json_extract(frame, '$.from') = ? AND json_extract(frame, '$.body') GLOB 'keyask.*'",
         member,
       );
-      for (const ws of this.sockets(member)) {
-        const att = ws.deserializeAttachment() as Attachment;
-        if (att.heldFull?.ask === undefined) continue;
-        delete att.heldFull.ask;
-        ws.serializeAttachment(att);
-      }
     }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
@@ -943,25 +938,31 @@ export class Room extends DurableObject<RoomEnv> {
       // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
       // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
       // to tell. Counting reads the whole day's backlog, so once they are at the cap the socket
-      // remembers until when, and refuses without counting.
+      // remembers which frame has to leave first (by age, eviction or a new invite), and refuses
+      // while that one row is still there.
       const kind = keyAsk ? "ask" : "other";
-      const now = Date.now();
-      if ((att.heldFull?.[kind] ?? 0) > now) return this.reject(ws, "held_full");
+      const since = Date.now() - BACKLOG_MS;
+      const pin = att.heldFull?.[kind];
+      if (pin !== undefined && this.sql.exec("SELECT 1 FROM frames WHERE seq = ? AND ts >= ?", pin, since).toArray().length) {
+        return this.reject(ws, "held_full");
+      }
       const held = this.sql
-        .exec<{ body: string; ts: number }>(
-          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body, ts FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+        .exec<{ body: string; seq: number }>(
+          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body, seq FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
-          now - BACKLOG_MS,
+          since,
         )
         .toArray()
         .filter((f) => KEY_ASK.test(f.body) === keyAsk)
-        .map((f) => f.ts)
+        .map((f) => f.seq)
         .sort((a, b) => a - b);
       if (held.length >= HELD_MAX) {
-        // Under the cap again once enough of the oldest have left the backlog.
-        att.heldFull = { ...att.heldFull, [kind]: held[held.length - HELD_MAX] + BACKLOG_MS };
+        att.heldFull = { ...att.heldFull, [kind]: held[held.length - HELD_MAX] };
         ws.serializeAttachment(att);
         return this.reject(ws, "held_full");
+      } else if (pin !== undefined) {
+        delete att.heldFull![kind];
+        ws.serializeAttachment(att);
       }
     }
 

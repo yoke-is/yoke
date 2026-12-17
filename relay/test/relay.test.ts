@@ -1370,6 +1370,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     gc.send({ type: "send", body: keyAsk.body });
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    gc.send({ type: "send", body: "still here" });
+    expect((await host.next()).body).toBe("still here");
   });
 
   it("a waiting guest's message that only starts like a key ask counts as a message", async () => {
@@ -1592,9 +1594,7 @@ describe("sockets", () => {
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
       state.storage.sql.exec("UPDATE frames SET ts = ?", Date.now() - BACKLOG_MS - 1000);
     });
-    // A new socket: the refused one remembers the cap until a day after the oldest message.
-    const later = await authed(room, g.token);
-    later.send({ type: "send", body: "a day later" });
+    gc.send({ type: "send", body: "a day later" });
     expect((await host.next()).body).toBe("a day later");
   });
 
