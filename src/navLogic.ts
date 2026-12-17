@@ -7,9 +7,11 @@ export interface Place {
   view: View;
   /** The task open on the Board, or beside Chat. */
   task: string | null;
+  /** The person whose page People shows (`personKey`). */
+  person?: string;
 }
 
-export const samePlace = (a: Place, b: Place) => a.project === b.project && a.mode === b.mode && a.view === b.view && a.task === b.task;
+export const samePlace = (a: Place, b: Place) => a.project === b.project && a.mode === b.mode && a.view === b.view && a.task === b.task && a.person === b.person;
 
 /** ⌘←'s trail of places, newest last. Every draw reports where it left the person; a place that
  *  differs from the last one is a step. Going back restores a place in several draws (the project,

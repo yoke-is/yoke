@@ -60,6 +60,8 @@ export interface PersonAgent {
 }
 
 export interface Person {
+  /** Tells this person from another of the same name: their page's address in People. */
+  key: string;
   name: string;
   /** Where their photo is, when a room has one for them. */
   photo: string | null;
@@ -85,6 +87,13 @@ export const roleLabel = (role: string) => (role === "host" ? "Owner" : role[0].
 
 const folded = (name: string) => name.trim().toLowerCase();
 
+/** A person's key: the viewer, a sign-in account, or a name only (on a Mac's account when `mac`). */
+export function personKey(who: { you?: boolean; id?: string | null; name: string; mac?: string | null }): string {
+  if (who.you) return "you";
+  if (who.id) return `id:${who.id}`;
+  return `name:${JSON.stringify([folded(who.name), who.mac == null ? null : folded(who.mac)])}`;
+}
+
 /** What an agent is doing in a word, as the agents panel says it; idle reads as free. */
 function status(a: DirAgent): string {
   if (a.paused) return "paused";
@@ -101,8 +110,8 @@ function status(a: DirAgent): string {
  */
 export function directory(host: string, viewer: string | null, projects: readonly DirProject[]): Person[] {
   const people: Person[] = [];
-  const add = (name: string, you: boolean, mac: string | null): Person => {
-    const p = { name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
+  const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
+    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
     people.push(p);
     return p;
   };
@@ -111,7 +120,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   const account = (id: string, name: string): Person => {
     let p = byId.get(id);
     if (!p) {
-      p = add(name || "Unknown person", false, null);
+      p = add(name || "Unknown person", false, null, id);
       byId.set(id, p);
     }
     if (name) {
