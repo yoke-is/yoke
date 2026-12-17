@@ -141,10 +141,13 @@ export function dmPanel(p: Project): HTMLElement | null {
         d.read = Math.max(d.read, upTo);
         return;
       }
-      // Tried again once, after a wait, so a mark that keeps failing doesn't spin; not for a
-      // panel that has closed since.
+      // Tried again every few seconds while the panel is open, so a mark that keeps failing
+      // doesn't spin. The timer lifts the wait itself: it may fire a little early.
       d.retryAt = Date.now() + RETRY_MS;
-      setTimeout(() => { if (drawn === d) render(); }, RETRY_MS);
+      setTimeout(() => {
+        d.retryAt = 0;
+        if (drawn === d) render();
+      }, RETRY_MS);
     });
   }
   return d.panel;
