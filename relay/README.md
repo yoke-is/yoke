@@ -284,6 +284,7 @@ refuses it. Alerts for one room replace each other on the phone
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
+| `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
@@ -291,6 +292,12 @@ refuses it. Alerts for one room replace each other on the phone
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
 before applying Library requests. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
+
+An `epoch` carries the host's signed announcement of the room's current key
+epoch to one admitted member whose frames still come under an older key. Its
+`to` must name an admitted member other than the host, or the relay answers
+`bad_epoch`. Like
+`presence` it is never stored, and it is forwarded without `to`.
 
 A `dm` is one person's sealed message to one other: its `to` must name the host
 or an admitted member other than the sender, or the relay answers `bad_dm`. It

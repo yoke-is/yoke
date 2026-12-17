@@ -1241,6 +1241,38 @@ describe("sockets", () => {
     }
   });
 
+  it("carries the host's epoch announcement to the named member alone, unstored", async () => {
+    const r = await createRoom();
+    const behind = await guest(r, { name: "Behind" });
+    const peer = await guest(r, { name: "Peer" });
+    const waiting = await guest(r, { name: "Waiting", admit: false });
+    const host = await authed(r.room, r.hostToken, 3);
+    const bc = await authed(r.room, behind.token);
+    const pc = await authed(r.room, peer.token);
+    const phone = await remote(r.room, r.hostToken, 3);
+    const body = '{"body":{"epoch":2},"sig":"signed"}';
+    host.send({ type: "epoch", to: behind.member, body });
+    expect(await bc.next()).toEqual({ v: 1, from: r.host, device: "host", type: "epoch", body });
+    await Promise.all([pc.quiet(), phone.quiet()]);
+    // Not stored: a later socket for the same member replays nothing of it.
+    const after = await authed(r.room, behind.token);
+    await after.quiet();
+    const kept = await runInDurableObject(stub(r.room), (_: Room, state) =>
+      state.storage.sql.exec("SELECT 1 FROM frames WHERE json_extract(frame, '$.type') = 'epoch'").toArray().length,
+    );
+    expect(kept).toBe(0);
+
+    for (const client of [pc, phone]) {
+      client.send({ type: "epoch", to: behind.member, body });
+      expect(await client.next()).toMatchObject({ type: "error", error: "host_only" });
+    }
+    for (const to of [undefined, "", r.host, waiting.member, "nobody"]) {
+      host.send({ type: "epoch", ...(to !== undefined && { to }), body });
+      expect(await host.next()).toMatchObject({ type: "error", error: "bad_epoch" });
+    }
+    await Promise.all([bc.quiet(), pc.quiet(), phone.quiet()]);
+  });
+
   it("classifies a direct message for its admitted recipient's Mac alone", () => {
     const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
     const phone = { ...host, role: "remote" } as const;

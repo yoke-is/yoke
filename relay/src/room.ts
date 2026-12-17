@@ -22,9 +22,11 @@ import {
 const LIBRARY_REPLY = "library-reply";
 /** One person's sealed message to one other admitted person in the project, the host included. */
 const DM = "dm";
+/** The host's signed announcement of the room's current key epoch, to one member still sealing under an older one. */
+const EPOCH = "epoch";
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
@@ -1003,12 +1005,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    const to = type === LIBRARY_REPLY || type === DM ? msg.to : undefined;
+    const to = type === LIBRARY_REPLY || type === DM || type === EPOCH ? msg.to : undefined;
     if (type === LIBRARY_REPLY) {
       if (att.role !== "host") return this.reject(ws, "host_only");
       if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
         return this.reject(ws, "bad_library_reply");
       }
+    }
+    if (type === EPOCH && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
+      return this.reject(ws, "bad_epoch");
     }
     if (type === DM && att.admitted && (typeof to !== "string" || to === att.member || !this.admitted(to))) {
       return this.reject(ws, "bad_dm");
@@ -1070,9 +1075,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
+  /** Stores the frame (unless it is presence or an epoch announcement) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
-    if (frame.type !== "presence") frame.seq = this.store(frame);
+    if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
     const { to: _to, ...wire } = frame;
     const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {
@@ -1135,7 +1140,7 @@ function post(ws: WebSocket, text: string) {
 /**
  * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
  * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only. A frame
- * with `to` (a Library reply, a direct message) reaches that member's Mac alone, never the phone.
+ * with `to` (a Library reply, a direct message, an epoch announcement) reaches that member's Mac alone, never the phone.
  * `ask` and `notify` reach the host's own phone and no guest. The host and its phone are one
  * member, told apart by device.
  */
