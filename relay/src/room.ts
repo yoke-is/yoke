@@ -613,7 +613,8 @@ export class Room extends DurableObject<RoomEnv> {
     const written = writeKeyRows(this.ctx.storage, caller.user, isHost, rows, admitted);
     if (written === "ok") return new Response(null, { status: 204 });
     if (written === "not_yours") return error("not_yours", 403);
-    return error(written === "not_member" ? "no_member" : written === "row_held" ? "row_held" : "too_many_rows", 409);
+    const why = { not_member: "no_member", no_epoch: "no_epoch", row_held: "row_held", too_many: "too_many_rows" } as const;
+    return error(why[written], 409);
   }
 
   /** Email one of this room's live single-use invite links to one address, through Resend. The

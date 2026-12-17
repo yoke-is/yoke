@@ -13,8 +13,11 @@ export const EPOCHS_TABLE = "CREATE TABLE IF NOT EXISTS epochs (epoch INTEGER PR
 
 /** Rows one request may write. */
 export const ROWS_PER_WRITE = 100;
-/** Rows a room keeps in all, and rows one member may have written themselves. */
+/** Rows the host may keep in a room, and rows members may keep there of their own writing: apart,
+ *  so members' rows can't use up the room the host needs for a key change. */
 export const ROOM_ROWS_MAX = 5000;
+export const MEMBERS_ROWS_MAX = 2000;
+/** Rows one member may keep of their own writing. */
 export const MEMBER_ROWS_MAX = 500;
 /** Epochs a room keeps: a key change on each Remove, for a handful of people. */
 export const EPOCHS_MAX = 1000;
@@ -73,11 +76,12 @@ export function announcement(body: unknown): string | null {
   return b64(a, SIZES.announcement) ? a : null;
 }
 
-export type WriteResult = "ok" | "not_member" | "not_yours" | "row_held" | "too_many";
+export type WriteResult = "ok" | "not_member" | "not_yours" | "no_epoch" | "row_held" | "too_many";
 
 /** Writes `rows` as `writer`, all or none. The host writes rows for itself and any admitted member.
- *  Anyone else writes only rows for their own member id, never replaces a row the host wrote or
- *  another member's, and keeps at most MEMBER_ROWS_MAX rows of their own. `admitted` says whether
+ *  Anyone else writes only rows for their own member id and an epoch the host has announced (a hand-
+ *  over passes on keys a device already holds), never replaces a row the host wrote or another
+ *  member's, and keeps at most MEMBER_ROWS_MAX rows of their own. `admitted` says whether
  *  a member id is the host or an admitted member now: call it with no await between it and here. */
 export function writeKeyRows(
   storage: DurableObjectStorage, writer: string, isHost: boolean, rows: KeyRow[], admitted: (member: string) => boolean,
@@ -86,6 +90,7 @@ export function writeKeyRows(
   for (const r of rows) {
     if (!isHost && r.member !== writer) return "not_yours";
     if (!admitted(r.member)) return "not_member";
+    if (!isHost && !sql.exec("SELECT 1 FROM epochs WHERE epoch = ?", r.epoch).toArray().length) return "no_epoch";
   }
   const now = Date.now();
   try {
@@ -109,12 +114,9 @@ function write(sql: SqlStorage, writer: string, isHost: boolean, rows: KeyRow[],
       r.epoch, r.member, r.device, r.wrapped, r.signer, r.signature, now, isHost ? 1 : 0,
     );
   }
-  const total = sql.exec<{ n: number }>("SELECT count(*) AS n FROM room_keys").one().n;
-  if (total > ROOM_ROWS_MAX) return rollback("too_many");
-  if (!isHost) {
-    const own = sql.exec<{ n: number }>("SELECT count(*) AS n FROM room_keys WHERE member = ? AND host = 0", writer).one().n;
-    if (own > MEMBER_ROWS_MAX) return rollback("too_many");
-  }
+  const count = (where: string, ...args: SqlStorageValue[]) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM room_keys WHERE ${where}`, ...args).one().n;
+  if (isHost && count("host = 1") > ROOM_ROWS_MAX) return rollback("too_many");
+  if (!isHost && (count("host = 0") > MEMBERS_ROWS_MAX || count("host = 0 AND member = ?", writer) > MEMBER_ROWS_MAX)) return rollback("too_many");
   return "ok";
 }
 

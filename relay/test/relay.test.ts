@@ -9,7 +9,7 @@ import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
-import { MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
+import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -2980,6 +2980,10 @@ describe("room keys and epochs", () => {
     const res = await call(`/api/rooms/${r.room}/keys${query}`, { method: "GET", token: tok });
     return { status: res.status, rows: res.ok ? ((await res.json()) as Msg).rows as Msg[] : null };
   };
+  /** Epochs the host has announced, stored straight into the room. */
+  const announced = (r: Room_, from: number, to = from) => runInDurableObject(stub(r.room), (_: Room, state) => {
+    for (let e = from; e <= to; e++) state.storage.sql.exec("INSERT OR IGNORE INTO epochs VALUES (?, 'A', 0)", e);
+  });
   const what = (rows: Msg[] | null) => rows?.map((x) => `${x.epoch} ${x.member} ${x.device} ${x.host ? "host" : "own"} ${x.wrapped.slice(0, 1)}`);
 
   it("the host writes rows for itself and admitted members; each member reads only their own", async () => {
@@ -3001,6 +3005,11 @@ describe("room keys and epochs", () => {
     const r = await createRoom();
     const ada = await guest(r), ben = await guest(r, { name: "Ben" });
     expect((await put(r, r.hostToken, [row(1, ada.member, device(1))])).status).toBe(204);
+    // Only for an epoch the host has announced: a hand-over passes on keys a device already holds.
+    const early = await put(r, ada.token, [row(1, ada.member, device(2))]);
+    expect(early.status).toBe(409);
+    expect(((await early.json()) as Msg).error).toBe("no_epoch");
+    await announced(r, 1, 2);
     // A hand-over from Ada's old Mac to a new one (K3): hers to write, and hers to write again.
     expect((await put(r, ada.token, [row(1, ada.member, device(2))])).status).toBe(204);
     expect((await put(r, ada.token, [row(1, ada.member, device(2), "X".repeat(124))])).status).toBe(204);
@@ -3055,6 +3064,7 @@ describe("room keys and epochs", () => {
   it("keeps a member's own rows and the room's rows within their limits", async () => {
     const r = await createRoom();
     const ada = await guest(r);
+    await announced(r, 0, MEMBER_ROWS_MAX + 1);
     for (let b = 0; b < MEMBER_ROWS_MAX / ROWS_PER_WRITE; b++) {
       const rows = Array.from({ length: ROWS_PER_WRITE }, (_, i) => row(b * ROWS_PER_WRITE + i, ada.member, device(1)));
       expect((await put(r, ada.token, rows)).status).toBe(204);
@@ -3065,7 +3075,7 @@ describe("room keys and epochs", () => {
     expect((await read(r, ada.token)).rows!.length).toBe(MEMBER_ROWS_MAX);
     // The host's rows don't count toward hers, but the room's own limit holds for the host too.
     await runInDurableObject(stub(r.room), (_: Room, state) => {
-      for (let i = 0; i < ROOM_ROWS_MAX - MEMBER_ROWS_MAX - 1; i++) {
+      for (let i = 0; i < ROOM_ROWS_MAX - 1; i++) {
         state.storage.sql.exec("INSERT INTO room_keys VALUES (?, ?, ?, 'W', 'S', 'G', 0, 1)", i, r.host, device(9));
       }
     });
@@ -3073,10 +3083,25 @@ describe("room keys and epochs", () => {
     expect((await put(r, r.hostToken, [row(1, ada.member, device(2))])).status).toBe(409);
   });
 
+  it("members filling their own allowance leave the host room for a key change", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    await announced(r, 0, 1);
+    // Other members' rows, up to all members' allowance, as if many had handed keys over.
+    await runInDurableObject(stub(r.room), (_: Room, state) => {
+      for (let i = 0; i < MEMBERS_ROWS_MAX; i++) {
+        state.storage.sql.exec("INSERT INTO room_keys VALUES (0, ?, ?, 'W', 'S', 'G', 0, 0)", `user_other${i}`, device(9));
+      }
+    });
+    expect((await put(r, ada.token, [row(1, ada.member, device(1))])).status).toBe(409);
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1)), row(1, r.host, device(2))])).status).toBe(204);
+  });
+
   it("forgets a removed member's rows, and only theirs", async () => {
     const r = await createRoom();
     const ada = await guest(r), ben = await guest(r, { name: "Ben" });
     expect((await put(r, r.hostToken, [row(1, ada.member, device(1)), row(1, ben.member, device(2))])).status).toBe(204);
+    await announced(r, 1);
     expect((await put(r, ada.token, [row(1, ada.member, device(3))])).status).toBe(204);
     expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect(what((await read(r, r.hostToken)).rows)).toEqual([`1 ${ben.member} ${device(2)} host W`]);
@@ -3090,6 +3115,7 @@ describe("room keys and epochs", () => {
   it("a member removed while Clerk answers for their write gets no row", async () => {
     const r = await createRoom();
     const ada = await guest(r);
+    await announced(r, 1);
     await ageCache(r.room, ada.member);
     const release = holdClerk(ada.member);
     const asked = lookupOf(ada.member);
