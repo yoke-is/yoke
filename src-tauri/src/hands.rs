@@ -565,12 +565,15 @@ fn sync_tasks_at(
                 }
             };
             let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
+            let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
+            // Asked before the review is read: a verdict, once written, stays, so this outcome
+            // is the verdict's even if a late one lands while the review is read.
+            let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
             let reviewed =
                 crate::reply_review::reviewed_text(bridge, &threads, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
-            let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             let not_kept = reviewed.as_ref().is_ok_and(|text| {
                 text.as_deref()
                     .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
@@ -597,7 +600,6 @@ fn sync_tasks_at(
                     ));
                 }
                 // Only a verdict is final: a review that ran out of time can still get a late one.
-                let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
                 if let (Some(seen), true) = (seen, decided) {
                     let hash = hash.clone();
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -904,8 +906,11 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         assert_eq!(reads(), 2, "read until its review settled");
 
-        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
-        assert_eq!(reads(), 2, "an unchanged task isn't read again");
+        // The verdict came in while that sweep read the review, so it is kept from the next one.
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(reads(), 3);
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert_eq!(reads(), 3, "an unchanged task isn't read again");
         assert!(swept.problem.is_none());
         assert!(swept.items.len() == 1 && swept.items[0].active);
 
@@ -918,10 +923,10 @@ mod task_intake_tests {
         for record in &records {
             fs::remove_file(record).unwrap();
         }
-        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
         assert_eq!(
             reads(),
-            3,
+            4,
             "a task whose review record is gone is read again"
         );
         for (record, bytes) in records.iter().zip(&kept) {
@@ -929,11 +934,11 @@ mod task_intake_tests {
         }
 
         list("2026-12-16T00:00:00Z", 2);
-        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
-        assert_eq!(reads(), 4, "a new comment is read");
-        list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
-        assert_eq!(reads(), 5, "a changed task is read");
+        assert_eq!(reads(), 5, "a new comment is read");
+        list("2026-12-17T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
+        assert_eq!(reads(), 6, "a changed task is read");
     }
 
     #[test]
