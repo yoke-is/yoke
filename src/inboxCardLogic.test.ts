@@ -76,7 +76,20 @@ it("offers no Approve for lettered options, shown as pictures the card leaves ou
   const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich hero should the site use?\nA) Calm\n![A](a.png)\nB) Bold\n![B](b.png)\nI recommend B.`);
   expect(card.approve).toBe(false);
   expect(askCard(`${NEEDS_ANSWER_MARKER}\nWhich banner?\n**A:** a thin bar\n**B:** a card\nI recommend B.`).approve).toBe(false);
-  expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I ship it? Here is the plan: ![plan](p.png)`).approve).toBe(false);
+  const pictured = askCard(`${NEEDS_ANSWER_MARKER}\nShall I ship it? Here is the plan: ![plan](p.png)`);
+  expect(pictured.approve).toBe(false);
+  expect(pictured.needs).toBe("Shall I ship it?");
+});
+
+it("reads a time or a version at the start of a line as prose, not a list", () => {
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\n10:30 window, ok to deploy?`).approve).toBe(true);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\n2.0 is ready, shall I publish?`).approve).toBe(true);
+});
+
+it("offers no Approve when two sentences recommend, as either may be the one meant", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge? I recommend yes. Recommended because it's cheaper.`);
+  expect(card.approve).toBe(false);
+  expect(card.needs).toBe("Shall I merge?");
 });
 
 it("offers no Approve when the message asks two questions", () => {
@@ -84,6 +97,6 @@ it("offers no Approve when the message asks two questions", () => {
 });
 
 it("quotes a recommendation without its markdown", () => {
-  const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich one?\n**I recommend the _team_ account:** it outlives \`anyone\`.`);
-  expect(approvalMessage(undefined, card)).toBe(`Approved your recommendation: "I recommend the _team_ account: it outlives anyone". Go ahead.`);
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich one?\n**I recommend the _team_ account:** it outlives \`anyone\` in __init__.py.`);
+  expect(approvalMessage(undefined, card)).toBe(`Approved your recommendation: "I recommend the _team_ account: it outlives anyone in __init__.py". Go ahead.`);
 });

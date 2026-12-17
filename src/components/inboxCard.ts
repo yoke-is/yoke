@@ -28,7 +28,8 @@ let drawn = "";
 let opener: HTMLElement | null = null;
 /** Each open counts up, so an answer for a card since closed is dropped. */
 let opening = 0;
-/** Tasks ("project/task") approved on the task but whose Concierge wasn't told: Approve again only tells it. */
+/** Asks approved on their task whose Concierge wasn't told, by project, task and card: Approve again
+ *  only tells it. A task blocked anew has a new card, so its approval is posted again. */
 const untold = new Map<string, string>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
@@ -96,7 +97,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       reached = ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
-      const key = `${p.id}/${bead.id}`;
+      const key = JSON.stringify([p.id, bead.id, task && typeof task !== "string" ? task.card : null]);
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
       untold.set(key, actor);
