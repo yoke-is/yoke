@@ -26,7 +26,8 @@ deploys=$(grep -E 'wrangler|npm run deploy' <<<"$code")
 script=$(node -p 'require("./relay/package.json").scripts["deploy:staging"]')
 [ "$script" = 'wrangler deploy --env=""' ] && ok "deploy:staging is the top-level (staging) Worker" || bad "deploy:staging is now: $script"
 access=$(node -p 'require("./relay/package.json").scripts["check:production-access"]')
-[[ "$access" =~ ^CI=1\ wrangler\ deployments\ list\ --env\ production\ \>\ /dev/null\ \&\&\ echo\ \'[^\']*\'$ ]] && ok "check:production-access only reads production, without a login prompt" || bad "check:production-access is now: $access"
+expected="CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
+[ "$access" = "$expected" ] && ok "check:production-access only reads production, without a login prompt" || bad "check:production-access is now: $access"
 
 # Run the token check step as Actions would, with and without the secret.
 check=$(awk '
