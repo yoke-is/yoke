@@ -36,14 +36,17 @@ let announced: string | null = null;
 /** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
 let readingBody: { key: string; body: () => Element | null } | null = null;
 
-/** Every status read's answer, for controls gated on it. */
-const statusListeners = new Set<(s: AiStatus | null) => void>();
-export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+/** Every status read's answer, for controls gated on it, with the read's place in the order reads
+ *  began: compare it with `statusReadsBegun()` to tell an answer from a read begun after a moment. */
+const statusListeners = new Set<(s: AiStatus | null, read: number) => void>();
+export function onAiStatus(fn: (s: AiStatus | null, read: number) => void): () => void {
   statusListeners.add(fn);
   return () => void statusListeners.delete(fn);
 }
 /** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
 export const aiStatusNow = (): AiStatus | null | undefined => status;
+/** How many status reads have begun: a later answer whose read number is greater began after now. */
+export const statusReadsBegun = (): number => reads;
 
 /** The window's one read-aloud player. */
 export function shared(): Player {
@@ -82,7 +85,7 @@ export function readStatus(fresh = false): Promise<boolean> {
       reading = null;
       const now = readAloudOffered(status);
       // Before the stop, so a control turned off by this status can say why.
-      for (const fn of [...statusListeners]) fn(s);
+      for (const fn of [...statusListeners]) fn(s, id);
       if (!now) player?.stop();
       if (was !== now) render();
       return now;

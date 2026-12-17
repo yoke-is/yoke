@@ -229,6 +229,40 @@ it("global Stop blocks new replies until Speak is selected again", async () => {
   expect(spoken().map(x => x.text)).toEqual(["Resumed."]);
 });
 
+it("a status read begun before a charge refusal doesn't resume Speak; a later healthy read does", async () => {
+  const mod = await load(), playback = await import("../speech/playback"), { readStatus } = await import("./listenButton");
+  playback.setSpeakMode(true);
+  const charges = () => cmds().filter(c => c === "tts_charge").length;
+  let answer!: () => void;
+  status = new Promise(resolve => { answer = () => resolve(ON); });
+  const stale = readStatus(true);
+
+  charge = { status: "no_credits" };
+  mod.readNewReply("p:first", Date.now() + 1, "first", () => body("First.")); await flush();
+  expect(charges()).toBe(1);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("no credits left");
+
+  // The read answers healthy only now, but it began before the server refused the charge.
+  answer(); await stale; await flush();
+  mod.readNewReply("p:second", Date.now() + 2, "second", () => body("Second.")); await flush();
+  expect(charges()).toBe(1);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("no credits left");
+
+  // Credits added: a read begun after the refusal lets the next reply play, which clears the
+  // notice; the refused reply is never read again.
+  status = ON; charge = { status: "ok", balance_units: 1 }; statusChanged(); await flush();
+  mod.readNewReply("p:third", Date.now() + 3, "third", () => body("Third.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["Third."]);
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+
+  // An explicit Stop still holds through a healthy read.
+  (await import("../stopSignal")).stopped(); await flush();
+  statusChanged(); await flush();
+  mod.readNewReply("p:fourth", Date.now() + 4, "fourth", () => body("Fourth.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["Third."]);
+  playback.setSpeakMode(false);
+});
+
 it("never reads a guest's replies automatically", async () => {
   const mod = await load(); app.state.role = "guest"; (await import("../speech/playback")).setSpeakMode(true);
   mod.readNewReply("p:guest", Date.now() + 1, "guest", () => body("Guest.")); await flush();
