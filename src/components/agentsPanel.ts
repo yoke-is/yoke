@@ -24,7 +24,7 @@ import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { openInstructions, openSessionSetup } from "./dialogs";
+import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { unreadCount } from "./inboxView";
@@ -203,6 +203,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
           menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
+          withContext(menuItem("Autonomy", () => { selectMac(); openAutonomy(p.id, a.name, shown); }), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,

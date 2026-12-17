@@ -475,7 +475,7 @@ describe("agents panel", () => {
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Instructions", "Reset instructions", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Instructions", "Reset instructions", "Autonomy", "Retire"]);
     click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
   });
@@ -568,7 +568,7 @@ describe("agents panel", () => {
     await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -583,13 +583,13 @@ describe("agents panel", () => {
     try {
       let el = await panel();
       expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Instructions", "Reset instructions", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       // A staffed agent at work has nothing to keep it from yet.
       expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
       await pick("rev", "Keep");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
       el = await panel();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       await pick("rev", "Auto-retire");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
       expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");

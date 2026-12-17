@@ -328,6 +328,15 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+.dialog .autonomy-form { display: grid; gap: 10px; }
+.dialog .autonomy-form .yolo-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+.dialog .autonomy-form .yolo-note[hidden] { display: none; }
+.dialog .autonomy-form .yolo-note input { flex: none; margin-top: 2px; }
+.dialog .autonomy-form h3 { margin: 6px 0 0; font-size: 13px; }
+.dialog .autonomy-form .autonomy-people { margin: 0; padding-left: 18px; }
+.dialog .autonomy-form .row { display: flex; gap: 8px; align-items: center; }
+.dialog .autonomy-form .row[hidden] { display: none; }
+.dialog .autonomy-form .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .dialog .jobs-form { max-height: min(70vh, 640px); overflow-y: auto; }
 .dialog .jobs-form .job { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
 .dialog .jobs-form .job h3, .dialog .jobs-form .job h4 { margin: 0; }

@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
@@ -224,6 +225,9 @@ const HOST_ONLY: &[&str] = &[
     "add_project",
     "agent_answer",
     "agent_attach_command",
+    "agent_autonomy",
+    "agent_autonomy_set",
+    "agent_autonomy_undo",
     "agent_brief",
     "agent_hire",
     "agent_instructions",
@@ -5781,6 +5785,95 @@ async fn agent_instructions(
     .await
 }
 
+/// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
+/// an agent's owner sets how freely it takes others' requests.
+fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
+    let owners = owners::load(b.store())?;
+    let Some(owner) = owners.projects.get(id).and_then(|p| p.get(cook)) else {
+        return Ok(());
+    };
+    let me = owners::current(b);
+    let mine = me
+        .as_ref()
+        .is_some_and(|me| match (&owner.who.user_id, &me.user_id) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => owner.who.name == me.name,
+            _ => false,
+        });
+    if mine {
+        Ok(())
+    } else {
+        Err(bridge::BridgeError::Refused(format!(
+            "Only {}, whose agent {cook} is, can change its autonomy.",
+            owner.who.name
+        )))
+    }
+}
+
+/// An agent's own autonomy: its level, what it follows without one, and whose requests go
+/// ahead without the owner's Approve.
+#[tauri::command]
+async fn agent_autonomy(b: State<'_, Bridge>, id: String, cook: String) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        Ok(agent_autonomy::view(
+            dir,
+            &risk::for_settings(dir).0,
+            &id,
+            &cook,
+        )?)
+    })
+    .await
+}
+
+/// Save an agent's autonomy, if it has had `expect` changes. YOLO takes `responsible`: the
+/// owner ticked that they stay responsible for what it runs.
+#[tauri::command]
+async fn agent_autonomy_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    setting: agent_autonomy::Setting,
+    responsible: bool,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::set(
+            dir,
+            &defs,
+            &id,
+            &cook,
+            setting,
+            &by,
+            responsible,
+            expect,
+        )?)
+    })
+    .await
+}
+
+/// Undo an agent's last autonomy change, if it has had `expect` changes.
+#[tauri::command]
+async fn agent_autonomy_undo(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::undo(dir, &defs, &id, &cook, &by, expect)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_instructions_set(
     b: State<'_, Bridge>,
@@ -6732,6 +6825,9 @@ pub fn run() {
             agent_move_back,
             agent_instructions,
             agent_instructions_set,
+            agent_autonomy,
+            agent_autonomy_set,
+            agent_autonomy_undo,
             agent_instructions_reset,
             set_default_instructions,
             instruction_scan_status,
