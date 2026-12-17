@@ -41,6 +41,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       deploy.textContent = reading ? "Reading settings…" : busy ? "Sharing…" : deployed ? "Retry sharing" : "Deploy and share";
       close.textContent = deployed ? "Close without sharing" : "Close";
     }
+    const shareFailed = "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again.";
     async function load() {
       if (cancelled) return;
       if (!connectionsRunning()) { status.textContent = connectionPauseReason("reading preview settings"); return; }
@@ -56,7 +57,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
           h("p", {}, value.site === null ? "No built site found. Build the project before deploying." : `Publishes ${value.site || "the project folder"}. This shares uploaded files, not the dev server.`),
           h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members, and anyone who used a link from Shipped, can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
           h("p", {}, packLine(value.pack, !!value.live).text));
-        status.textContent = value.local ? "" : "Deploy this project from its host Mac.";
+        status.textContent = !value.local ? "Deploy this project from its host Mac." : deployed ? shareFailed : "";
       } catch { status.textContent = "Couldn't read preview settings. Refresh to try again."; }
       finally { busy = reading = false; if (!cancelled) controls(); }
     }
@@ -79,7 +80,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!events.some(e => e.type === "posted" && e.id === event.id)) replaceThread(project.id, [...events, event]);
         render(); finish();
       } catch (error) {
-        if (!cancelled) status.textContent = deployed ? "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again." : (error as Error)?.message || "The preview wasn't deployed. Try again.";
+        if (!cancelled) status.textContent = deployed ? shareFailed : (error as Error)?.message || "The preview wasn't deployed. Try again.";
       } finally { busy = false; if (!cancelled) controls(); }
     }
     dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });

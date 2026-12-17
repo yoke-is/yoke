@@ -70,9 +70,10 @@ it("labels a settings read as reading, not sharing", async () => {
 });
 
 it("says closing after a failed share drops the retry, and reopening deploys again", async () => {
+  let live: string | null = null;
   app.call.mockImplementation(async cmd => {
-    if (cmd === "site_deploy_state") return site;
-    if (cmd === "site_deploy") return { ok: true, url };
+    if (cmd === "site_deploy_state") return { ...site, live };
+    if (cmd === "site_deploy") { live = url; return { ok: true, url }; }
     throw new Error("disk unavailable");
   });
   const first = deployPage(project, page);
@@ -80,6 +81,9 @@ it("says closing after a failed share drops the retry, and reopening deploys aga
   button("Deploy and share").click();
   await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
   expect(document.body.textContent).toContain("Closing or Stop drops this retry: sharing later uploads the build again.");
+  button("Refresh").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry");
   button("Close without sharing").click(); await first;
   const second = deployPage(project, page);
   await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
