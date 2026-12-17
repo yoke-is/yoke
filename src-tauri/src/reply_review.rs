@@ -2096,6 +2096,12 @@ pub(crate) fn settled(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
     Ok(read_review(&review_path(bridge, hash))?.is_some_and(|review| review.settled()))
 }
 
+/// Whether the review has its verdict, which nothing changes after. One that ran out of time
+/// without a verdict is settled too, but a late verdict can still land in it.
+pub(crate) fn decided(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
+    Ok(read_review(&review_path(bridge, hash))?.is_some_and(|review| review.verdict.is_some()))
+}
+
 /// What one sweep did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Swept {
