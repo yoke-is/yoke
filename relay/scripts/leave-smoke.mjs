@@ -22,7 +22,9 @@
 // 3. Delete the three token files and browser profiles.
 //
 // YOKE_RELAY defaults to staging; anything but staging or a local relay is refused. The page is
-// always app-staging, an origin the relay's CORS allows. Prints no tokens. The room is deleted even
+// always app-staging, an origin the relay's CORS allows, so the browser steps need the staging relay:
+// a local one (127.0.0.1) serves the stand-in relay of scripts/leave-smoke.test.ts. Needs Node 22+
+// (its global WebSocket). Prints no tokens. The room is deleted even
 // when a check fails. A 429 stops the run as THROTTLED. Exit: 0 pass, 1 a check failed or the run broke.
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -31,6 +33,7 @@ const base = (process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is").replace
 const relay = new URL(base);
 if (!(relay.origin === "https://relay-staging.yoke.is" || (relay.protocol === "http:" && relay.hostname === "127.0.0.1")))
   throw new Error(`refusing relay ${relay.origin}: staging or 127.0.0.1 only`);
+if (typeof WebSocket !== "function") throw new Error("this Node has no global WebSocket: run it with Node 22 or later");
 const app = "https://app-staging.yoke.is";
 const [hostFile, viewerFile, collabFile, shot] = process.argv.slice(2);
 if (!hostFile || !viewerFile || !collabFile)
@@ -65,7 +68,14 @@ function socket(room, token) {
     const t = setTimeout(() => (waiters.splice(waiters.indexOf(waiter), 1), reject(new Error("timed out waiting for a frame"))), 10_000);
     waiters.push(waiter);
   });
-  const open = new Promise((r) => ws.addEventListener("open", r));
+  // A socket that never opens fails the run, so the room is still deleted.
+  const open = new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("the socket didn't open in 10 s")), 10_000);
+    ws.addEventListener("open", () => (clearTimeout(t), resolve()));
+    ws.addEventListener("error", () => (clearTimeout(t), reject(new Error("the socket failed to open"))));
+  });
+  // A socket nobody waits on yet must not end the process before the room is deleted.
+  open.catch(() => {});
   return { ws, next, auth: async () => { await open; ws.send(JSON.stringify({ type: "auth", token })); return next((m) => m.type === "hello"); } };
 }
 const describe = (members) => members.map((m) => `${m.role}:${m.admitted ? "admitted" : "waiting"}:${m.online ? "online" : "offline"}`).join(", ");

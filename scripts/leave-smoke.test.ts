@@ -53,26 +53,52 @@ test("refuses any relay but staging or a local one", async () => {
 
 test("a room whose check fails is still deleted, and no token is printed", async () => {
   // The Viewer's redeem is refused, so the second check fails.
-  const run = await smoke((method, url) => {
+  const result = await smoke((method, url) => {
     if (method === "POST" && url === "/api/rooms") return [201, { room: "r1" }];
     if (url === "/api/rooms/r1/invites") return [201, { secret: "inv" }];
     if (url === "/api/rooms/r1/redeem") return [403, { error: "forbidden" }];
     return [204];
   });
-  expect(run.code).not.toBe(0);
-  expect(run.out).toContain("FAIL: the Viewer redeems its invite");
-  expect(run.seen).toContain("DELETE /api/rooms/r1");
-  expect(run.out).toContain("disposable room deleted (204)");
-  expect(run.out).not.toMatch(/secret-\w+-token/);
+  expect(result.code).not.toBe(0);
+  expect(result.out).toContain("FAIL: the Viewer redeems its invite");
+  expect(result.seen).toContain("DELETE /api/rooms/r1");
+  expect(result.out).toContain("disposable room deleted (204)");
+  expect(result.out).not.toMatch(/secret-\w+-token/);
 }, 20_000);
 
 test("a rate limit reads as throttling, and the room is still deleted", async () => {
-  const run = await smoke((method, url) => {
+  const result = await smoke((method, url) => {
     if (method === "POST" && url === "/api/rooms") return [201, { room: "r1" }];
     if (url === "/api/rooms/r1/invites") return [429, { error: "rate_limited" }];
     return [204];
   });
-  expect(run.code).not.toBe(0);
-  expect(run.out).toContain("THROTTLED");
-  expect(run.seen).toContain("DELETE /api/rooms/r1");
+  expect(result.code).not.toBe(0);
+  expect(result.out).toContain("THROTTLED");
+  expect(result.seen).toContain("DELETE /api/rooms/r1");
 }, 20_000);
+
+// Up to the sockets: a room, a Viewer admitted and a Collaborator waiting.
+function upToSockets(rest: (method: string, url: string) => [number, unknown?] = () => [204]) {
+  let redeems = 0;
+  return (method: string, url: string): [number, unknown?] => {
+    if (method === "POST" && url === "/api/rooms") return [201, { room: "r1" }];
+    if (url === "/api/rooms/r1/invites") return [201, { secret: "inv" }];
+    if (url === "/api/rooms/r1/redeem")
+      return ++redeems === 1 ? [201, { role: "viewer", member: "user_v" }] : [201, { role: "collaborator", member: "user_c", admitted: false }];
+    return rest(method, url);
+  };
+}
+
+test("a socket that can't open fails the run instead of hanging, and the room is still deleted", async () => {
+  // The stand-in answers HTTP only, so each socket's upgrade fails.
+  const result = await smoke(upToSockets());
+  expect(result.code).not.toBe(0);
+  expect(result.out).toContain("the socket failed to open");
+  expect(result.seen).toContain("DELETE /api/rooms/r1");
+}, 30_000);
+
+test("a room the relay won't delete fails the run", async () => {
+  const result = await smoke(upToSockets((method, url) => (method === "DELETE" && url === "/api/rooms/r1" ? [500, { error: "internal" }] : [204])));
+  expect(result.code).not.toBe(0);
+  expect(result.out).toContain("FAIL disposable room deleted (500)");
+}, 30_000);
