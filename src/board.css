@@ -71,7 +71,7 @@
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
 /* Red text only when its person must act; a wait is ink with an amber mark (amber is never text). */
 .board-view .card .why { margin: 0 0 4px; font-size: 11.5px; color: var(--ink, #15140F); }
-.board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn, #e07b00); vertical-align: 1px; }
+.board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn, #c06900); vertical-align: 1px; }
 .board-view .card .why.needs-you { color: var(--bad, #a61b1b); }
 .board-view .card .why.needs-you::before { background: var(--bad, #a61b1b); }
 /* On a narrow card the pill and size go to a second line rather than being cut at the edge.
@@ -150,7 +150,7 @@
 .board-view .drawer dt { color: var(--b-faint); }
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer dd[data-status="blocked"] { color: var(--bad, #a61b1b); }
-.board-view .drawer .unblock { border: 1.5px solid var(--warn, #e07b00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
+.board-view .drawer .unblock { border: 1.5px solid var(--warn, #c06900); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--ink, #15140F); }
 /* Needs you is red like its dot: its person must act. A wait is amber, with an ink heading. */
 .board-view .drawer .unblock.needs-you { border-color: var(--bad, #a61b1b); }

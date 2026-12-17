@@ -30,7 +30,7 @@ describe("a task card", () => {
     const statuses: [Partial<Bead>, string, string][] = [
       [{}, "var(--idle, #a8a69f)", "Backlog"],
       // Blocked on something other than its person is a wait: amber.
-      [{ labels: ["blocked"] }, "var(--warn, #e07b00)", "Blocked"],
+      [{ labels: ["blocked"] }, "var(--warn, #c06900)", "Blocked"],
       [{ status: "in_progress", assignee: "eng1" }, "var(--ok, #2f9e5b)", "In progress"],
       [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
       // Waiting on its person puts a task in Blocked, red as the project light is: they must act.
