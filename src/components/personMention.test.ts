@@ -130,6 +130,27 @@ describe("@-mentioning the project's people", () => {
     expect(openLive).toHaveBeenLastCalledWith(p, "marble");
   });
 
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
+      ["BUTTON", "@Marble", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
+      ["BUTTON", "@Mary", true],
+    ]);
+    expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
+    (pills[0] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
   it("offers and draws a person typed without their name's accents, or with them", async () => {
     members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
     try {

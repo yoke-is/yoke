@@ -18,7 +18,7 @@ import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { conciergeName } from "../agentLogic";
+import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
@@ -181,10 +181,21 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   return pill;
 }
 
-/** The pill of the project's agent named by `written` (its @name), or null when no agent has it. */
+/** The pill of the project's agent named by `written` (its @name, in any case), or null when no
+ *  agent has it. The pill keeps the name as written. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
-  const [run] = agentRuns(p, [written]);
-  return run instanceof HTMLElement && run.dataset.said === written ? run : null;
+  const status = state.status.get(p.id);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const key = written.slice(1).toLowerCase();
+  const names = roster.flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
+  const name = names.find((n) => n.toLowerCase() === key);
+  if (!name) return null;
+  const said = `@${name}`;
+  const [run] = agentRuns(p, [said]);
+  if (!(run instanceof HTMLElement) || run.dataset.said !== said) return null;
+  run.lastChild!.textContent = written;
+  run.dataset.said = written;
+  return run;
 }
 
 type TurnGroup = [Turn, ...Turn[]];
