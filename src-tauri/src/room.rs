@@ -804,8 +804,8 @@ pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 pub const NO_JOIN_REQUESTS: &str = "This sharing service doesn't take requests to join yet.";
 /// A request to join that the relay no longer has: they joined, or it is over 30 days old.
 pub const NO_REQUEST: &str = "That request to join is gone: they may have joined already.";
-/// Undo of Admit on a request to join, once they are in the project.
-pub const REQUESTER_JOINED: &str = "They've joined already. Remove takes them out.";
+/// Undo of Admit on a request to join, once they used the invite and are in the room's list.
+pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove takes them out.";
 
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
@@ -7515,6 +7515,8 @@ pub(crate) mod tests {
         let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
         let (_, ask) = key_ask(&h, 1, "m1", &token);
         h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m1").is_some_and(|m| m.admitted));
+        assert!(h.requester_invite("m1").is_none(), "spent");
         let marks = relay.marked.borrow().len();
         assert_eq!(
             h.uninvite_requester("m1", &relay),
@@ -7546,7 +7548,10 @@ pub(crate) mod tests {
         let mut h = linked_room(d.path());
         h.set_requests(relay.join_requests().unwrap(), h.answers());
         let made = h.invite_requester("m1", "Proj", &relay, || unreachable!("no invite"));
-        assert!(made.is_err());
+        assert_eq!(
+            made.unwrap_err(),
+            "That request to join has no usable email address."
+        );
     }
 
     #[test]
