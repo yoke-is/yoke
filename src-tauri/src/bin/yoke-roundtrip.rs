@@ -2,6 +2,7 @@
 //! and print the reply file it writes back.
 //!
 //! Usage: yoke-roundtrip [--project NAME]... [--timeout SECS] [--text TEXT]
+//!        yoke-roundtrip --isolated [--keep]
 //! With no --project, every configured project is tried. Uses the same
 //! Application Support config as the app.
 //!
@@ -21,6 +22,7 @@ fn main() {
          and say which kitchen you are. No beads needed for this test.",
     );
     let mut isolated = false;
+    let mut text_set = false;
     let mut keep = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -36,7 +38,10 @@ fn main() {
                         .expect("seconds"),
                 )
             }
-            "--text" => text = args.next().expect("--text TEXT"),
+            "--text" => {
+                text = args.next().expect("--text TEXT");
+                text_set = true;
+            }
             other => {
                 eprintln!("unknown argument {other}");
                 std::process::exit(2);
@@ -45,7 +50,11 @@ fn main() {
     }
 
     if isolated {
-        let result = yoke_lib::roundtrip::isolated(keep, &mut |s| println!("{s}"));
+        if !names.is_empty() || timeout != Duration::from_secs(600) || text_set {
+            fail(&"--isolated takes only --keep: it messages no project");
+        }
+        // No other thread has started yet, so this process may point its own HOME elsewhere.
+        let result = yoke_lib::roundtrip::isolated(keep, true, &mut |s| println!("{s}"));
         if let Err(e) = result {
             fail(&e);
         }
