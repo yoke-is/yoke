@@ -21,22 +21,24 @@ pub struct Mention {
     pub photo: Option<String>,
 }
 
-/// A character a name can hold, as the page reads one: a letter, a mark (a vowel sign in
-/// Devanagari), a digit, `_` or `-`.
-fn name_char(c: char) -> bool {
-    word_char(c) || c == '-' || mark(c)
-}
-
-fn mark(c: char) -> bool {
-    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    MARK.get_or_init(|| regex::Regex::new(r"^\p{M}$").unwrap())
+/// Whether `c` is in a character class the page also uses, so the Mac and the page agree.
+fn in_class(class: &'static std::sync::OnceLock<regex::Regex>, pattern: &str, c: char) -> bool {
+    class
+        .get_or_init(|| regex::Regex::new(pattern).unwrap())
         .is_match(c.encode_utf8(&mut [0; 4]))
 }
 
-/// What carries a word on either side of a mention, as on the page: a letter, a digit or `_`,
-/// not a mark (Rust counts some marks as alphabetic; the page doesn't).
+/// A character a name can hold, as the page reads one: a letter, a mark (a vowel sign in
+/// Devanagari), a digit, `_` or `-`.
+fn name_char(c: char) -> bool {
+    static NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    in_class(&NAME, r"^[\p{L}\p{M}\p{N}_-]$", c)
+}
+
+/// What carries a word on either side of a mention, as on the page: a letter, a digit or `_`.
 fn word_char(c: char) -> bool {
-    (c.is_alphanumeric() && !mark(c)) || c == '_'
+    static WORD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    in_class(&WORD, r"^[\p{L}\p{N}_]$", c)
 }
 
 /// The window's table, as the Mac keeps it: names a mention can hold, agents of a kind the page
@@ -158,6 +160,8 @@ mod tests {
         assert!(mentions("नमस्ते @प्रिया!", "प्रिया"));
         // A vowel sign right before the @ ends the word before it, as it does on the page.
         assert!(mentions("नमस्ते@प्रिया", "प्रिया"));
+        // Nor does a symbol Rust counts as alphabetic but the page doesn't (a circled letter).
+        assert!(mentions("\u{24B6}@Sam", "Sam"));
     }
 
     #[test]
