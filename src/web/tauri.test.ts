@@ -236,3 +236,75 @@ it('notifies another tab to forget a room and closes its old socket', async () =
     expect(await second.invoke('chat_history', { id: room })).toEqual([]);
   } finally { first.dispose(); second.dispose(); }
 });
+
+it('joins on the first click when a pending room with a refused invite gets a newer link', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'e'.repeat(32), key = encode(new Uint8Array(32));
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const pending = { room, relay: 'https://yoke.is', key, name: 'A', secret: 'refused-invite', last_seq: 3, events: { e1: { text: 'kept' } }, outbox: [{ id: 'queued', text: 'unsent', at: 1 }] };
+  await store.write(sub, pending);
+  const redeemed: string[] = [], sockets: WebSocket[] = [];
+  const fetch = (async (_url: string, init: RequestInit) => {
+    const { invite } = JSON.parse(String(init.body));
+    redeemed.push(invite);
+    return invite === 'fresh-invite'
+      ? new Response(JSON.stringify({ member: 'member-A', name: 'A', role: 'collaborator', admitted: true }), { status: 201 })
+      : new Response(JSON.stringify({ error: 'invite_used_or_unknown' }), { status: 403 });
+  }) as unknown as typeof globalThis.fetch;
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=fresh-invite`, name: 'A' });
+    // The relay has no membership from the old invite, so recovery falls back to an invite.
+    expect(sockets).toHaveLength(1); expect(redeemed).toEqual([]);
+    sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+    await expect.poll(async () => (await store.rooms(sub))[0]?.member).toBe('member-A');
+    expect(redeemed).toEqual(['fresh-invite']);
+    const saved = (await store.rooms(sub))[0];
+    expect(saved).toMatchObject({ room, key, last_seq: 3, events: pending.events, outbox: pending.outbox });
+    expect(saved.secret).toBeUndefined();
+    expect(JSON.stringify(saved)).not.toContain('fresh-invite');
+    expect(await bridge.invoke('guest_view')).toMatchObject({ room, member: 'member-A', problem: null });
+  } finally { bridge.dispose(); store.db.close(); }
+});
+
+it('recovers membership from the old invite before using a newer link for the same pending room', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'f'.repeat(32), key = encode(new Uint8Array(32));
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key, name: 'A', secret: 'landed-invite' });
+  let redeems = 0; const sockets: WebSocket[] = [];
+  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { const socket = { close: () => {}, send: () => {} } as unknown as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=newer-invite`, name: 'A' });
+    sockets[0].onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);
+    await expect.poll(async () => (await store.rooms(sub))[0].member).toBe('member-A');
+    expect(redeems).toBe(0);
+    expect(JSON.stringify(await store.rooms(sub))).not.toContain('newer-invite');
+  } finally { bridge.dispose(); store.db.close(); }
+});
+
+it('closes a background recovery socket once hello completes its membership, keeping the selected room connected', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', relay = 'https://yoke.is', key = encode(new Uint8Array(32));
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const selected = '1'.repeat(32), background = '2'.repeat(32);
+  for (const room of [selected, background]) await store.write(sub, { room, relay, key, name: 'A', secret: `invite-${room}` });
+  const sockets = new Map<string, WebSocket>(), closed = new Set<string>();
+  const socket = (url: string) => {
+    const room = url.split('/rooms/')[1].split('/')[0];
+    const ws = { close: () => { closed.add(room); }, send: () => {} } as unknown as WebSocket;
+    sockets.set(room, ws); return ws;
+  };
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  const hello = (room: string) => sockets.get(room)!.onmessage!({ data: JSON.stringify({ type: 'hello', member: `member-${room}`, host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);
+  try {
+    await bridge.recoverPending();
+    await expect.poll(() => sockets.size).toBe(2);
+    expect(await bridge.invoke('guest_view')).toMatchObject({ room: selected });
+    hello(background); hello(selected);
+    await expect.poll(async () => (await store.rooms(sub)).every(record => record.member && !record.secret)).toBe(true);
+    await expect.poll(() => closed.has(background)).toBe(true);
+    expect(closed.has(selected)).toBe(false);
+    expect(await bridge.invoke('guest_view')).toMatchObject({ room: selected, connected: true });
+  } finally { bridge.dispose(); store.db.close(); }
+});

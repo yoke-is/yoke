@@ -1,6 +1,6 @@
 import { parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
-import { BrowserStore, RoomChangedError, type RoomRecord, type Pending } from './store';
+import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -58,6 +58,8 @@ export interface GuestEnv {
   persist: () => Promise<unknown>; changed: () => void; stale: () => void; now: () => number;
   forgotten?: (room: string, joinId?: string) => void;
   canvasChanged?: (room: GuestRoom) => void;
+  /** Hello turned this connection's pending invite into a membership. */
+  joined?: (room: GuestRoom) => void;
 }
 export class GuestRoom {
   socket: WebSocket | null = null; connected = false; host: string | null = null; hostSeen = 0;
@@ -88,7 +90,8 @@ export class GuestRoom {
   }
   async redeem() {
     const token = await this.env.token();
-    if (!await this.save()) throw new RoomChangedError();
+    // Redeeming means the relay holds no membership from the saved invite, so a newer one goes instead.
+    if (!await this.save(takeFallback)) throw new RoomChangedError();
     const pending = this.record;
     if (!pending.secret) return;
     const r = await this.env.fetch(`${pending.relay}/api/rooms/${pending.room}/redeem`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ invite: pending.secret, name: pending.name }) });
@@ -156,7 +159,7 @@ export class GuestRoom {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
         }
         finishedJoin = !!record.secret;
-        delete record.secret;
+        delete record.secret; delete record.fallback;
       })) return;
       if (finishedJoin) await this.env.persist();
       await this.ask(); await this.flush(); this.env.changed();
@@ -164,6 +167,7 @@ export class GuestRoom {
         this.canvasResync = true;
         this.env.canvasChanged?.(this);
       }
+      if (finishedJoin && !this.stopped) this.env.joined?.(this);
       return;
     }
     if (!this.host || f.from !== this.host) return;
@@ -345,5 +349,5 @@ export class GuestRoom {
   stop() { this.stopped = true; clearTimeout(this.timer); clearInterval(this.heartbeat); this.socket?.close(); this.socket = null; this.connected = false; this.takeCanvas(); }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
 }
