@@ -21,6 +21,8 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
+import { peopleMentions } from "../people";
+import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
@@ -32,7 +34,7 @@ import { markdown } from "./markdownView";
 import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
-import { reviewBadge } from "./reviewBadge";
+import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill } from "./personPill";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
@@ -47,7 +49,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine } from "../attention";
+import { firstLine, mentionHandlesFrom } from "../attention";
 import { promptCards } from "./promptCard";
 import { waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -146,9 +148,18 @@ export function showAnswerInChat(item: InboxItem) {
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
-  if (by === "guest") return [...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))];
+  const withPeople = (known: Mentionable[]) => [...known, ...peopleMentions(p, known.map((k) => k.handle))];
+  if (by === "guest") return withPeople([...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
-  return [...recipientMentions(p, joined ? [p] : ownProjects(), projectCooks), ...Object.keys(joined ? {} : chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+  return withPeople([...recipientMentions(p, joined ? [p] : ownProjects(), projectCooks), ...Object.keys(joined ? {} : chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }]);
+}
+
+// The viewer's own handles, as the chat marks them: none where an agent has the name.
+mentionHandlesFrom((p) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle));
+
+/** A mention of one of the project's people: their face and the @name they were mentioned by. */
+function personMentionPill(m: PersonMention, written: string): HTMLElement {
+  return h("span", { class: "mention person-mention", title: m.label }, memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null), written);
 }
 
 type TurnGroup = [Turn, ...Turn[]];
@@ -449,7 +460,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
-      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), reviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), agentReviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
@@ -474,7 +485,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       lead,
       where && h("span", { class: "agent-chat-mac", title: where }, where),
       h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e)), true), lead)),
-      reviewBadge(e.text),
+      agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p));
@@ -684,7 +695,11 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
     const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
       if (!part) return [];
-      if (i % 2) return [h("span", { class: "mention" }, handles[Number(part)])];
+      if (i % 2) {
+        const written = handles[Number(part)];
+        const person = roster.filter(isPersonMention).find((k) => k.handle.toLowerCase() === written.slice(1).toLowerCase());
+        return [person ? personMentionPill(person, written) : h("span", { class: "mention" }, written)];
+      }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));
     // The host's own window, for a file the host attached: a guest can name any path.

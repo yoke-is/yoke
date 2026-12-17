@@ -83,6 +83,47 @@ async function measured(page, steps, clip) {
   return out;
 }
 
+/**
+ * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
+ * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
+ * reload throws away everything the scene did, and a picture taken after one can't be trusted), or
+ * a redraw dropped what frame() marked. A control that's really missing fails both times.
+ */
+export async function captureScene(id, scene, open, shoot, retried = false) {
+  let page, navigated = null;
+  try {
+    page = await open(scene.query);
+    // A new document only: a URL change within the page (pushState, a hash) keeps what the scene did.
+    page.on('domcontentloaded', () => { navigated ??= page.url(); });
+    const { selector, pad = 16 } = await scene.run({ page });
+    await ready(page, selector, scene.steps);
+    const shot = await shoot(page, id, selector, pad, scene.steps);
+    if (navigated) throw Error(`the page navigated to ${navigated} while the scene ran`);
+    return shot;
+  } catch (e) {
+    // A navigation that began before the listener was on shows only in the error it causes.
+    if (page && !navigated && /Execution context was destroyed/.test(e.message)) navigated = page.url();
+    let again = null;
+    if (navigated) {
+      again = `the page navigated (to ${navigated}) while the scene ran`;
+    } else {
+      const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
+      if (marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0) {
+        again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
+      }
+    }
+    if (again && !retried) {
+      console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
+      await page.context().close().catch(() => {});
+      page = null;
+      return captureScene(id, scene, open, shoot, true);
+    }
+    throw Error(`Scene ${id}: ${e.message}${navigated && !e.message.startsWith('the page navigated') ? ` (the page navigated to ${navigated} while the scene ran)` : ''}`, { cause: e });
+  } finally {
+    await page?.context().close();
+  }
+}
+
 async function main() {
   const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' } } });
   if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
@@ -131,47 +172,27 @@ async function main() {
         throw e;
       }
     };
-    // A redraw can replace the element a scene's frame() marked, taking the mark with it. One more
-    // try from a fresh page covers that; a control that's really missing fails both times.
-    const capture = async (id, scene, retried = false) => {
-      let page;
-      try {
-        page = await fresh(scene.query);
-        const { selector, pad = 16 } = await scene.run({ page });
-        await ready(page, selector, scene.steps);
-        const target = page.locator(selector).first();
-        await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
-        const box = await target.boundingBox();
-        if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
-        // A 16:9 frame around the feature, inside the window.
-        const view = page.viewportSize();
-        const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
-        const height = Math.round(width * 9 / 16);
-        // Centred when the feature fits; otherwise from its top-left, where a feature starts.
-        const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
-        const x = start(box.x, box.width, width, view.width);
-        const y = start(box.y, box.height, height, view.height);
-        const file = `${id}.png`;
-        const clip = { x, y, width, height };
-        // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
-        const steps = await measured(page, scene.steps, clip);
-        await page.screenshot({ path: join(out, file), clip });
-        images.push({ id, file, alt: scene.alt, steps });
-      } catch (e) {
-        const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
-        const lost = !retried && marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0;
-        if (lost) {
-          console.error(`Scene ${id}: the page redrew what frame() marked; trying once more. Give this scene a stable selector instead of frame().`);
-          await page.context().close();
-          page = null;
-          return capture(id, scene, true);
-        }
-        throw Error(`Scene ${id}: ${e.message}`, { cause: e });
-      } finally {
-        await page?.context().close();
-      }
+    // A 16:9 frame around the feature, inside the window.
+    const shoot = async (page, id, selector, pad, steps) => {
+      const target = page.locator(selector).first();
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      const box = await target.boundingBox();
+      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+      const view = page.viewportSize();
+      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+      const height = Math.round(width * 9 / 16);
+      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+      const x = start(box.x, box.width, width, view.width);
+      const y = start(box.y, box.height, height, view.height);
+      const file = `${id}.png`;
+      const clip = { x, y, width, height };
+      // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
+      const measuredSteps = await measured(page, steps, clip);
+      await page.screenshot({ path: join(out, file), clip });
+      return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };
-    for (const id of ids) await capture(id, SCENES[id]);
+    for (const id of ids) images.push(await captureScene(id, SCENES[id], fresh, shoot));
   } finally {
     await browser.close();
   }
