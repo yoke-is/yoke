@@ -42,6 +42,22 @@ After a staging deploy, check the sign-in page the way the app reaches it, throu
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
 
+Before asking for a redirect URI to be registered on a Clerk OAuth client (a dashboard step only
+DROdio can take), check whether it already is. Without signing in, follow Clerk's authorize URL
+for that client and redirect; the first hop is a 302 either way, so follow the redirects:
+
+```sh
+issuer=https://clerk.yoke.is   # or the development instance's issuer
+client=…                       # the client id, as the relay's /sign-in page shows it
+redirect=https://app.yoke.is/oauth/callback
+curl -s -o /dev/null -L --max-redirs 4 -w '%{http_code} %{url_effective}\n' \
+  "$issuer/oauth/authorize?response_type=code&client_id=$client&redirect_uri=$redirect&code_challenge=$(printf 'x%.0s' $(seq 43))&code_challenge_method=S256&state=x"
+```
+
+A registered redirect goes on to the sign-in page (`accounts.yoke.is`, which answers curl with
+403); an unregistered one ends at `/oauth/authorize/continue` with 400 (`redirect_uri does not
+match`). Ask only for what the probe can't confirm.
+
 Then re-check multiplayer with two Clerk test-mode accounts on different teams. Sign each in with
 `YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
 Then, before the tokens expire, run `node relay/scripts/project-smoke.mjs <host file> <guest file>`
