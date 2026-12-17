@@ -1009,7 +1009,7 @@ fn session(
                         Ok(f) => {
                             // An ask for the room key has no answer before Admit, but whoever sent
                             // it now waits for one.
-                            let sent = f.kind == "send";
+                            let sent = f.kind == "send" || f.kind == crate::dm::KIND;
                             let replies = lock().on_frame(f, sous, members);
                             if sent || !replies.is_empty() {
                                 changed();
