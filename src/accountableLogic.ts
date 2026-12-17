@@ -66,9 +66,9 @@ export function accountableChoices(host: string, members: readonly Member[]): Ar
 }
 
 /** The option a saved pick shows as in the picker: the member it names by id, or whoever has
- *  its name (the host first) when only one does; a name two share shows as that name, as
- *  they write it. None
- *  when it is no one who may be Accountable now, so the picker shows the default. */
+ *  its name (the host first) when only one does; a name two share shows as that name, spelled
+ *  as one of them writes it. None when it is no one who may be Accountable now, so the picker
+ *  shows the default. */
 export function chosenOption(pick: ArciEntry | undefined, choices: readonly ArciEntry[], host: string, priorNames?: MemberNames): ArciEntry | undefined {
   if (pick === undefined || !arciName(pick).trim()) return undefined;
   const owner = choices.find((c) => typeof c === "string" && nameKey(c) === nameKey(host));

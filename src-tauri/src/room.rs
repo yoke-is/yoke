@@ -5264,14 +5264,17 @@ pub(crate) mod tests {
             name: name.into(),
         };
         // Under the name another member has, it is still theirs, and not that member's.
+        let history = || crate::accountable::history(d.path(), "P", "demo-1").unwrap();
         called(&mut h, "m1", "Ann", COLLABORATOR);
         assert_eq!(pick(&h), of("m1", "Ann"));
-        called(&mut h, "m2", "Sam", COLLABORATOR);
-        assert_eq!(pick(&h), of("m1", "Ann"));
-        let last = crate::accountable::history(d.path(), "P", "demo-1").unwrap();
-        let last = last.last().unwrap();
+        let changes = history();
+        let last = changes.last().unwrap();
         assert!(last.renamed);
         assert_eq!(last.after_id.as_deref(), Some("m1"));
+        // The other member taking their old name changes nothing of theirs.
+        called(&mut h, "m2", "Sam", COLLABORATOR);
+        assert_eq!(pick(&h), of("m1", "Ann"));
+        assert_eq!(history().len(), changes.len());
     }
 
     #[test]
