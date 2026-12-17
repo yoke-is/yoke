@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer } from "./composer";
 import { stopped } from "../stopSignal";
+import { SPEAK_TIP } from "./present";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -217,7 +218,7 @@ describe("Speak paused while Yoke is in the background", () => {
     window.dispatchEvent(new Event("focus"));
     await flush();
     expect(speak(vc).dataset.mic).toBe("live");
-    expect(speak(vc).title).toBe("");
+    expect(speak(vc).title).toBe(SPEAK_TIP);
     Object.defineProperty(document, "hidden", { value: true, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
     await flush();
@@ -599,4 +600,27 @@ it("updates the Speak source when an initialized composer attaches or detaches",
   document.body.append(vc.el); await flush(); expect(seen.at(-1)).toBe(true);
   vc.el.remove(); await flush(); expect(seen.at(-1)).toBe(false);
   vc.destroy(); un();
+});
+
+describe("reply audio mute", () => {
+  it("is one toggle with a fixed name and a pressed state, and says muted audio is still charged", async () => {
+    const { setRepliesMuted } = await import("../speech/playback");
+    setRepliesMuted(false);
+    const { vc } = await mount("speak");
+    const mute = vc.el.querySelector<HTMLButtonElement>(".vc-mute")!;
+    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "false"]);
+    expect(mute.title).toBe("Mute reply audio. Muted replies still play silently and use credits as usual.");
+    mute.click();
+    await flush();
+    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "true"]);
+    expect(mute.title).toBe("Reply audio is muted. Replies still play silently and use credits as usual.");
+    mute.click();
+    await flush();
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("Speak's tooltip says replies read aloud use credits, muted too", async () => {
+    const { vc } = await mount("speak");
+    expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title).toBe(SPEAK_TIP);
+  });
 });
