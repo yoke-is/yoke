@@ -610,7 +610,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || removedBy !== null, deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));

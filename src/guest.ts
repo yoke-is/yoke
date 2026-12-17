@@ -457,9 +457,10 @@ export function guestFacts(p?: Project): HTMLElement {
   );
 }
 
-/** The host removed this guest, or stopped sharing or deleted the project. Not a guest whose Yoke
- *  account the project no longer lets in (`left_org`): signing in to the right one fixes that. */
-const shutOut = (v: GuestView) => v.removed && !v.left_org;
+/** The host removed this guest, or stopped sharing or deleted the project. Not a guest the relay
+ *  only stopped letting in (4001, which a sign-in to another account also gets), nor one whose
+ *  account left the host's organization (`left_org`): signing in to the right one fixes those. */
+const shutOut = (v: GuestView) => v.removed && !v.left_org && (v.revoked === true || v.deleted === true);
 
 /** What a guest is told once their Yoke has left a project the host shut them out of. Kept in
  *  storage until shown, since leaving reloads a guest's window. */

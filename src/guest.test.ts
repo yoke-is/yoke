@@ -543,7 +543,7 @@ describe("a guest the host shut out leaves on their own", () => {
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
     // A Mac that also hosts stays open, so the project leaves its sidebar in place.
     app.state.role = "host";
-    app.state.joined = view({ removed: true, host: { name: "DROdio" } });
+    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
     expect(app.call).toHaveBeenCalledWith("guest_leave", {});
@@ -568,7 +568,7 @@ describe("a guest the host shut out leaves on their own", () => {
   it("leaves when the removal arrives while Yoke is open", async () => {
     app.state.role = "host";
     app.state.joined = view({ admitted: true, host_online: true });
-    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true }) : null));
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
     watchGuest();
     await flush();
     expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
@@ -580,7 +580,7 @@ describe("a guest the host shut out leaves on their own", () => {
 
   it("in a guest's own window, leaves, starts over, and then tells them once", async () => {
     // Removed while Yoke was closed: the saved room still says so when it opens again.
-    app.state.joined = view({ removed: true, host: { name: "DROdio" } });
+    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
     watchGuest();
     await vi.waitFor(() => expect(reload).toHaveBeenCalled());
     expect(app.call).toHaveBeenCalledWith("guest_leave", {});
@@ -605,11 +605,11 @@ describe("a guest the host shut out leaves on their own", () => {
 
   it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true });
+    app.state.joined = view({ removed: true, revoked: true });
     let stopped = true;
     app.call.mockImplementation(async (cmd: string) => {
       if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
-      return cmd === "guest_view" ? view({ removed: true }) : null;
+      return cmd === "guest_view" ? view({ removed: true, revoked: true }) : null;
     });
     watchGuest();
     await vi.waitFor(() => expect(toasts()).toHaveLength(1));
@@ -624,13 +624,13 @@ describe("a guest the host shut out leaves on their own", () => {
 
   it("leaves again when a room it rejoined removes it again", async () => {
     app.state.role = "host";
-    app.state.joined = view({ removed: true });
+    app.state.joined = view({ removed: true, revoked: true });
     watchGuest();
     await vi.waitFor(() => expect(app.state.joined).toBeNull());
     // Invited back to the same room, then removed again.
     app.state.projects = [hooli, { id: "own", name: "Mine" }];
-    app.state.joined = view({ removed: true });
-    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true }) : null));
+    app.state.joined = view({ removed: true, revoked: true });
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
     changed();
     await vi.waitFor(() => expect(app.state.joined).toBeNull());
     expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(2);
@@ -641,7 +641,7 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.projects = [{ id: "own", name: "Mine" }];
     let loaded!: () => void;
     app.loadProjects.mockImplementationOnce(() => new Promise<void>((r) => (loaded = r)));
-    app.state.joined = view({ removed: true });
+    app.state.joined = view({ removed: true, revoked: true });
     watchGuest();
     await vi.waitFor(() => expect(loaded).toBeDefined());
     // Left meanwhile (the person's own Leave, which this window saw through).
@@ -653,9 +653,20 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
+  it("stays when the relay only stopped letting this account in (which a sign-in to another account also gets)", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true });
+    watchGuest();
+    changed();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).not.toBeNull();
+    expect(toasts()).toEqual([]);
+  });
+
   it("at the next start, doesn't tell of a leave that never went through", () => {
     stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
-    app.state.joined = view({ removed: true });
+    app.state.joined = view({ removed: true, revoked: true });
     tellShutOut();
     expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
