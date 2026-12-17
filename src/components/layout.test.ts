@@ -1328,7 +1328,7 @@ describe("toolbar", () => {
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
 
-  it.each([["collaborator", false], ["viewer", false], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
+  it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
     byLabel((await import("./sidebar")).sidebar(), "Add project").click();

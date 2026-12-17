@@ -174,7 +174,7 @@ function draw(top: HTMLElement[]) {
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
-      state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
+      state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
     );
