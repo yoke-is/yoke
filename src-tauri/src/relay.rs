@@ -27,7 +27,7 @@ const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_EVERY: Duration = Duration::from_millis(250);
+pub(crate) const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
@@ -232,6 +232,17 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> 
     .map(drop)
 }
 
+/// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
+/// waiting on them. A member already admitted stays until the host removes them.
+pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+    agent()
+        .post(&format!("{base}/api/rooms/{room}/leave"))
+        .set("Authorization", &bearer(token)?)
+        .call()
+        .map(drop)
+        .map_err(why)
+}
+
 /// The close code of every socket in a room its host deleted: final, never reconnected.
 pub const CLOSE_DELETED: u16 = 4005;
 
@@ -343,10 +354,43 @@ fn invite_answer(
     }
 }
 
+/// Whether the relay may be handed `link` to email: a key-less invite's, with no field but those
+/// `relay/src/inviteEmail.ts` takes. Above all not the room key (`k=`).
+fn emailable(link: &str) -> bool {
+    link.split_once('#').is_some_and(|(_, fields)| {
+        fields.split('&').all(|f| {
+            matches!(
+                f.split_once('='),
+                Some(("i" | "relay" | "w" | "b" | "c" | "r" | "n", _))
+            )
+        })
+    })
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
+#[derive(Clone)]
 pub struct Api {
     url: String,
     token: Token,
+}
+
+const MAX_ITEM_SHARE_REPLY: u64 = 256 * 1024;
+pub(crate) const ITEM_SHARE_STOPPED: &str = "Everything is stopped. Resume to share an item.";
+
+pub(crate) enum ItemShareCreated {
+    Created,
+    IdUsed,
+}
+
+fn item_share_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(404 | 405, _) => {
+            "This shared item is unavailable. Make a new link if the sharing service supports it."
+                .into()
+        }
+        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        error => identity(error),
+    }
 }
 
 impl Api {
@@ -363,6 +407,14 @@ impl Api {
 
     /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
     pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+        self.new_invite(role).map(|(id, secret, _)| (id, secret))
+    }
+
+    /// `invite`, and whether the relay says it can email this one's link.
+    pub fn new_invite(
+        &self,
+        role: crate::room::RoomRole,
+    ) -> Result<(String, String, bool), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -370,16 +422,34 @@ impl Api {
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        invite_answer(&r, role).inspect_err(|_| {
+        let (id, secret) = invite_answer(&r, role).inspect_err(|_| {
             // The relay made an invite nobody will hold the link to: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
             }
-        })
+        })?;
+        Ok((id, secret, r["email"] == true))
+    }
+
+    /// Ask the relay to email `link` to `to`, naming `project`. True once the relay has sent it.
+    /// False when it couldn't (the email service failing, a send limit, or no sign-in), or when
+    /// `link` isn't one the relay may see: then nothing goes to it.
+    pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
+        let (true, Ok(auth)) = (emailable(link), bearer(&self.token)) else {
+            return false;
+        };
+        agent()
+            .post(&format!("{}/invite-email", self.url))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({ "to": to, "link": link, "project": project }))
+            .ok()
+            .and_then(|r| r.into_json::<serde_json::Value>().ok())
+            .is_some_and(|v| v["sent"] == true)
     }
 
     /// Withdraw an invite; one already gone is fine.
-    pub fn drop_invite(&self, id: &str) -> Result<(), String> {
+    /// True when the relay says the invite (or its room) was already gone.
+    pub fn drop_invite(&self, id: &str) -> Result<bool, String> {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
@@ -387,7 +457,146 @@ impl Api {
                 .call(),
             &["no_invite", "no_room"],
         )
-        .map(drop)
+    }
+
+    pub(crate) fn is_for_item_room(&self, room: &Room) -> bool {
+        self.url == format!("{}/api/rooms/{}", room.relay, room.room)
+    }
+
+    fn item_request(
+        &self,
+        method: &str,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("That isn't a shared-item link id.".into());
+        }
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let auth = bearer(&self.token)?;
+        // Getting the access token can refresh it over the network.
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
+        let url = format!(
+            "{}/api/rooms/{room}/shares/{id}",
+            base.trim_end_matches('/')
+        );
+        Ok(ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .request(method, &url)
+            .set("Authorization", &auth))
+    }
+
+    pub(crate) fn create_item_share(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ItemShareCreated, String> {
+        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        match self.item_request("POST", id, may_send)?.send_json(body) {
+            Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
+            Err(ureq::Error::Status(409, response)) => {
+                let mut reader = response.into_reader();
+                let code: serde_json::Value =
+                    serde_json::from_reader(std::io::Read::take(&mut reader, 512))
+                        .unwrap_or_default();
+                if code["error"] == "share_id_used" {
+                    Ok(ItemShareCreated::IdUsed)
+                } else {
+                    Err(SHARING_FAILED.into())
+                }
+            }
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    pub(crate) fn read_item_share(
+        &self,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
+        match self.item_request("GET", id, may_send)?.call() {
+            Ok(response) if response.status() == 200 => {
+                #[derive(serde::Deserialize)]
+                struct Item {
+                    sealed: String,
+                }
+                let item = serde_json::from_reader::<_, Item>(std::io::Read::take(
+                    response.into_reader(),
+                    MAX_ITEM_SHARE_REPLY,
+                ))
+                .map_err(|_| SHARING_FAILED.to_string())?;
+                Ok(Some(item.sealed))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    fn change_item_share(
+        &self,
+        method: &str,
+        id: &str,
+        body: Option<serde_json::Value>,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let request = self.item_request(method, id, may_send)?;
+        let response = match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        }
+        .map_err(item_share_error)?;
+        if response.status() == 204 {
+            Ok(())
+        } else {
+            Err(SHARING_FAILED.into())
+        }
+    }
+
+    pub(crate) fn replace_item_share(
+        &self,
+        id: &str,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PUT",
+            id,
+            Some(serde_json::json!({ "sealed": sealed })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn set_item_share_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PATCH",
+            id,
+            Some(serde_json::json!({ "visibility": visibility })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
+        self.change_item_share("DELETE", id, None, &|| true)
     }
 }
 
@@ -443,11 +652,7 @@ impl crate::room::Links for Api {
         })
     }
 
-    fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
-        #[derive(serde::Deserialize)]
-        struct List {
-            invites: Vec<crate::room::RelayInvite>,
-        }
+    fn invites(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -458,11 +663,7 @@ impl crate::room::Links for Api {
                 Err(_) => NO_LINKS.into(),
             });
         }
-        let r: List = r
-            .map_err(identity)?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        Ok(r.invites)
+        r.map_err(identity)?.into_json().map_err(|e| e.to_string())
     }
 }
 
@@ -506,7 +707,7 @@ impl Members for Api {
         )
         .map(drop)
     }
-    fn drop_invite(&self, invite: &str) -> Result<(), String> {
+    fn drop_invite(&self, invite: &str) -> Result<bool, String> {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
@@ -532,17 +733,30 @@ pub fn socket_url(room: &Room) -> String {
 #[derive(Default)]
 struct Outgoing {
     queue: VecDeque<Frame>,
+    /// Parts of Library answers, up to 45 MB of them for one item: each waits for `queue`.
+    library: VecDeque<Frame>,
     sent: VecDeque<Frame>,
     awaiting: Option<usize>,
 }
 
 impl Outgoing {
+    fn add(&mut self, frames: impl IntoIterator<Item = Frame>) {
+        for f in frames {
+            let body = f.body.as_deref();
+            if body.is_some_and(crate::library_room::is_library) {
+                self.library.push_back(f);
+            } else {
+                self.queue.push_back(f);
+            }
+        }
+    }
     /// The next frame to send; `sent` once it was written.
     fn next(&self) -> Option<&Frame> {
-        self.queue.front()
+        self.queue.front().or(self.library.front())
     }
     fn sent(&mut self) {
-        self.sent.extend(self.queue.pop_front());
+        let f = self.queue.pop_front();
+        self.sent.extend(f.or_else(|| self.library.pop_front()));
     }
     /// Whether to ping now: none in flight. Counts the frames it will confirm.
     fn ping(&mut self) -> bool {
@@ -559,9 +773,10 @@ impl Outgoing {
     }
     /// A new connection: what wasn't confirmed goes first.
     fn reconnect(&mut self) {
-        while let Some(f) = self.sent.pop_back() {
-            self.queue.push_front(f);
-        }
+        let mut again = std::mem::take(&mut self.sent);
+        again.append(&mut self.queue);
+        again.append(&mut self.library);
+        self.add(again);
         self.awaiting = None;
     }
 }
@@ -644,15 +859,28 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
         .and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT)))
         .map_err(|e| e.to_string())?;
-    let (mut ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
-    let timeout = Some(READ_EVERY);
-    match ws.get_mut() {
-        MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
-        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(timeout),
+    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    read_for(&ws, READ_EVERY)?;
+    Ok(ws)
+}
+
+/// A second handle on `ws`'s connection, so Stop can shut it down while a write is blocked.
+pub(crate) fn tcp_of(ws: &Socket) -> Option<TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.try_clone().ok(),
+        MaybeTlsStream::Rustls(s) => s.get_ref().try_clone().ok(),
+        _ => None,
+    }
+}
+
+/// How long a read on `ws` waits for something to arrive.
+pub(crate) fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(wait)),
+        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(Some(wait)),
         _ => Ok(()),
     }
-    .map_err(|e| e.to_string())?;
-    Ok(ws)
+    .map_err(|e| e.to_string())
 }
 
 /// One connection: whether the relay said hello, and how it ended.
@@ -739,6 +967,16 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
+        // With Library parts to send, only take what has already arrived.
+        let sending = greeted && !out.library.is_empty();
+        let wait = if sending {
+            Duration::from_millis(1)
+        } else {
+            READ_EVERY
+        };
+        if let Err(e) = read_for(&ws, wait) {
+            return end(greeted, Err(e));
+        }
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
@@ -757,22 +995,28 @@ fn session(
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
                             // aged out. Read without the room locked, as it can be slow.
+                            let before = lock().removals();
                             match members.list() {
-                                Ok(list) => lock().merge(list),
+                                Ok(list) => lock().merge_read(list, before),
                                 Err(e) => eprintln!("yoke: listing room members: {e}"),
                             }
                             changed();
                         }
                         Ok(f) if f.kind == "member" => {
-                            lock().on_frame(f, sous, members);
+                            // Someone a live link lets in hears about the messages it released.
+                            let replies = lock().on_frame(f, sous, members);
                             changed();
+                            out.add(replies);
                         }
                         Ok(f) => {
+                            // An ask for the room key has no answer before Admit, but whoever sent
+                            // it now waits for one.
+                            let sent = f.kind == "send" || f.kind == crate::dm::KIND;
                             let replies = lock().on_frame(f, sous, members);
-                            if !replies.is_empty() {
+                            if sent || !replies.is_empty() {
                                 changed();
                             }
-                            out.queue.extend(replies);
+                            out.add(replies);
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
@@ -807,7 +1051,13 @@ fn session(
                 )) {
                     return end(greeted, Err(e.to_string()));
                 }
+                // One Library part per pass: a big item takes a while on a slow upload, and
+                // chat, canvas, pings and Stop go on between its parts.
+                let library = out.queue.is_empty();
                 out.sent();
+                if library {
+                    break;
+                }
             }
         }
     }
@@ -830,9 +1080,11 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
 }
 
 #[cfg(test)]
+pub(crate) use tests::{json_reply, read_whole};
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room::tests::{acks, host_room, sam, send, FakeSous};
+    use crate::room::tests::{acks, host_room, library_ask, sam, send, FakeSous};
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -909,9 +1161,15 @@ mod tests {
         }
     }
 
-    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
-    /// races a body still on its way; its request line.
+    /// One whole HTTP request's request line.
     fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let whole = read_whole(tcp);
+        whole.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
+    /// races a body still on its way.
+    pub(crate) fn read_whole(tcp: &mut std::net::TcpStream) -> String {
         let mut got = Vec::new();
         let mut buf = [0; 1024];
         loop {
@@ -928,11 +1186,11 @@ mod tests {
                     })
                     .unwrap_or(0);
                 if body.len() >= len {
-                    return head.lines().next().unwrap_or_default().to_string();
+                    return text;
                 }
             }
             if n == 0 {
-                return text.lines().next().unwrap_or_default().to_string();
+                return text;
             }
         }
     }
@@ -995,11 +1253,82 @@ mod tests {
         (base, rx)
     }
 
-    fn json_reply(status: &str, body: &str) -> String {
+    pub(crate) fn json_reply(status: &str, body: &str) -> String {
         format!(
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn an_invite_email_counts_as_sent_only_when_the_relay_says_it_sent_it() {
+        let room = |base: &str| crate::room::new_room("p", base, "r1", "org_1", 0);
+        for (reply, sent) in [
+            (json_reply("200 OK", r#"{"sent":true}"#), true),
+            (
+                json_reply(
+                    "503 Service Unavailable",
+                    r#"{"error":"email_unavailable"}"#,
+                ),
+                false,
+            ),
+            (
+                json_reply("502 Bad Gateway", r#"{"error":"email_failed"}"#),
+                false,
+            ),
+            (
+                json_reply("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+                false,
+            ),
+            (
+                json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+                false,
+            ),
+            (json_reply("200 OK", r#"{}"#), false),
+        ] {
+            let (base, rx) = reply_once(reply.clone());
+            let api = Api::with_token(&room(&base), tokens());
+            assert_eq!(
+                api.email_invite("ada@example.com", KEYLESS, "Site"),
+                sent,
+                "{reply}"
+            );
+            assert_eq!(
+                rx.recv().unwrap(),
+                "POST /api/rooms/r1/invite-email HTTP/1.1"
+            );
+        }
+        let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
+        assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
+            .email_invite("a@b.co", KEYLESS, "p"));
+    }
+
+    const KEYLESS: &str = "https://yoke.is/join/r1#i=b&w=t&r=viewer&n=Site";
+
+    #[test]
+    fn a_link_with_the_room_key_is_never_handed_to_the_relay() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let api = Api::with_token(
+            &crate::room::new_room("p", &base, "r1", "org_1", 0),
+            tokens(),
+        );
+        for keyed in [
+            KEYLESS.replace('#', "#k=K&"),
+            format!("{KEYLESS}&k=K"),
+            format!("{KEYLESS}&k="),
+            format!("{KEYLESS}&K"),
+            format!("{KEYLESS}&key=K"),
+            KEYLESS.replace('#', ""),
+        ] {
+            assert!(
+                !api.email_invite("ada@example.com", &keyed, "Site"),
+                "{keyed}"
+            );
+            // Nobody called: there is no connection to take.
+            assert!(l.accept().is_err(), "{keyed}");
+        }
     }
 
     #[test]
@@ -1230,17 +1559,35 @@ mod tests {
             ),
             (Some("auth"), Some(expect_token), Some(expect_since))
         );
-        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
         ws.send(Message::text(hello.to_string())).unwrap();
+        // In one burst: the host has them all once it has the first.
         for f in frames {
-            ws.send(Message::text(serde_json::to_string(f).unwrap()))
+            ws.write(Message::text(serde_json::to_string(f).unwrap()))
                 .unwrap();
         }
+        ws.flush().unwrap();
+        // An ack that never comes fails the test instead of hanging it.
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
-            if let Ok(Message::Text(t)) = ws.read() {
-                got.push(serde_json::from_str(&t).unwrap());
+            match ws.read() {
+                Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) && Instant::now() < deadline => {}
+                Err(e) => panic!("{acks_wanted} acks wanted, got {got:?}: {e}"),
             }
+            assert!(
+                Instant::now() < deadline,
+                "{acks_wanted} acks wanted, got {got:?}"
+            );
         }
         got
     }
@@ -1312,6 +1659,29 @@ mod tests {
         o.reconnect();
         assert_eq!(kinds(&o.queue), ["b", "c"]);
         assert!(o.ping(), "a new connection may ping");
+    }
+
+    #[test]
+    fn library_parts_wait_for_every_other_frame_also_on_a_new_connection() {
+        let f = |body: &str| Frame {
+            body: Some(body.into()),
+            ..Frame::default()
+        };
+        let mut o = Outgoing::default();
+        let send = |o: &mut Outgoing| {
+            let body = o.next().and_then(|f| f.body.clone());
+            o.sent();
+            body.unwrap_or_default()
+        };
+        o.add([f("lib-1"), f("chat 1"), f("lib-2"), f("lib-3")]);
+        assert_eq!([send(&mut o), send(&mut o)], ["chat 1", "lib-1"]);
+        o.add([f("chat 2")]);
+        assert_eq!([send(&mut o), send(&mut o)], ["chat 2", "lib-2"]);
+        // None of it confirmed: it all goes again, chat first.
+        o.reconnect();
+        let again: Vec<_> = (0..5).map(|_| send(&mut o)).collect();
+        assert_eq!(again, ["chat 1", "chat 2", "lib-1", "lib-2", "lib-3"]);
+        assert!(o.next().is_none());
     }
 
     /// Serves one connection that the relay closes with `code`, then watches for longer than
@@ -1528,6 +1898,174 @@ mod tests {
     }
 
     #[test]
+    fn someone_whose_new_ask_waits_for_admit_again_shows_at_once() {
+        use crate::room::tests::{key_ask, link_token, linked_room};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let token = link_token(&mut h);
+        // The ask has no answer before Admit; the message after it does, which ends the stand-in.
+        let frames = [
+            key_ask(&h, 1, "m1", &token).1,
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let seen = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                serve(&l, "host-1", 0, &frames, 1);
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    let h = room.lock().unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push((h.room.last_seq, h.room.members[0].admitted));
+                },
+            );
+        });
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.contains(&(1, false)), "{seen:?}");
+    }
+
+    #[test]
+    fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
+        use crate::room::tests::FakeLinks;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let member = |seq: u64, admitted: bool| {
+            serde_json::from_value::<Frame>(serde_json::json!({
+                "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
+                "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+            }))
+            .unwrap()
+        };
+        // Waiting for Admit when they send; then the relay lets them in by the live link.
+        let frames = [
+            member(100, false),
+            send(&h, 101, "m1", "c1", serde_json::json!({"text": "hi"})),
+            member(102, true),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let served = s.spawn(|| {
+                // Stopped even when the stand-in fails, so the host loop ends too.
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&l, "host-1", 0, &frames, 2)
+                }));
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &relay,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            served
+                .join()
+                .unwrap()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        let h = room.lock().unwrap();
+        assert_eq!(
+            acks(&h, &got),
+            [
+                Ack::Waiting,
+                Ack::Sent {
+                    message: "T0".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chat_message_is_answered_while_a_big_library_item_is_going_out() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{is_library, Ask};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        // It goes out in 27 parts.
+        let new = NewItem {
+            kind: Some(Kind::File),
+            mime: "application/octet-stream".into(),
+            data: Some(STANDARD.encode(vec![7; 3_200_000])),
+            ..NewItem::default()
+        };
+        let lib = Library::of(d.path(), "P").unwrap();
+        let item = lib.add(new, "DROdio", 1).unwrap().id;
+        let open = library_ask(&h, "m1", &Ask::Get { item });
+        let chat = send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"}));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let got = serve(&l, "host-1", 0, &[open, chat], 1);
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let parts = got
+            .iter()
+            .filter(|f| f.body.as_deref().is_some_and(is_library))
+            .count();
+        assert!(
+            (1..10).contains(&parts),
+            "{parts} parts went out before the chat message was answered"
+        );
+    }
+
+    #[test]
     fn after_a_reconnect_the_backlog_is_handled_exactly_once() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -1633,7 +2171,7 @@ mod tests {
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
         assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
-        // Each connection announces the host, sealed.
+        // Each connection announces the host and its Library capability, sealed.
         for got in [&relay.0, &relay.1] {
             let p = got
                 .iter()
@@ -1650,7 +2188,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
-                serde_json::json!({"host": "online"})
+                serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true})
             );
         }
     }

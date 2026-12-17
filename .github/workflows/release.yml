@@ -8,9 +8,9 @@ name: Release
 #
 # Two jobs, so no dependency code shares a machine with the signing key: `build` runs the
 # dependency tree (npm install scripts, Cargo build scripts, the frontend build) with no
-# secrets, then hands over the binary. `release` installs the lockfile with every install
+# secrets, then hands over the binaries. `release` installs the lockfile with every install
 # script skipped and restores no cache `build` could have written; of the dependencies,
-# only the Tauri CLI ever runs there. It signs that binary.
+# only the Tauri CLI ever runs there. It signs the binaries.
 #
 # Each release carries the auto-update files too: the stapled app as a signed .app.tar.gz
 # and latest.json, which installed copies check at
@@ -64,25 +64,28 @@ jobs:
       - run: npm ci
       # The tmux bundled in the app, from pinned sources (scripts/build-tmux.sh).
       - run: scripts/build-tmux.sh
-      # Clerk's issuer and the "Yoke desktop" OAuth client id are public, so they are repository
-      # variables, compiled into the app (src-tauri/src/auth.rs). Without them sign-in, and so
-      # every room, says it isn't set up.
+      # Clerk's issuer and the Mac's OAuth client id are public, so they are repository variables,
+      # compiled into the app (src-tauri/src/auth.rs). The Mac's own client (YOKE_CLERK_MAC_CLIENT_ID)
+      # wins over the one the iPhone and web share. Without them sign-in, and so every room, says it
+      # isn't set up.
       - name: Check the Clerk settings
         env:
           YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
-          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_MAC_CLIENT_ID || vars.YOKE_CLERK_CLIENT_ID }}
         run: |
           if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
-            echo "::warning::YOKE_CLERK_ISSUER or YOKE_CLERK_CLIENT_ID is not set: this build can't sign in, so rooms won't work"
+            echo "::warning::YOKE_CLERK_ISSUER, or both YOKE_CLERK_MAC_CLIENT_ID and YOKE_CLERK_CLIENT_ID, are not set: this build can't sign in, so rooms won't work"
           fi
       - run: npx tauri build --features voice --no-bundle --config src-tauri/tauri.bundle-tmux.json
         env:
           YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
-          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_MAC_CLIENT_ID || vars.YOKE_CLERK_CLIENT_ID }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: yoke-binary
-          path: src-tauri/target/release/yoke
+          name: yoke-binaries
+          path: |
+            src-tauri/target/release/yoke
+            src-tauri/target/release/yoke-session
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -116,17 +119,21 @@ jobs:
         run: npm ci --ignore-scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: yoke-binary
-          path: ${{ runner.temp }}/yoke-binary
-      # Only the binary crosses from the build job: one regular file, nothing else.
-      - name: Put the binary in place
+          name: yoke-binaries
+          path: ${{ runner.temp }}/yoke-binaries
+      # Allow exactly the two regular Cargo binaries across from the build job.
+      - name: Put the Yoke binaries in place
         run: |
           set -euo pipefail
-          from="$RUNNER_TEMP/yoke-binary"
-          [ "$(ls -A "$from")" = yoke ] && [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] \
-            || { echo "::error::the build artifact should hold only the yoke binary: $(ls -A "$from" | tr '\n' ' ')"; exit 1; }
+          from="$RUNNER_TEMP/yoke-binaries"
+          shopt -s dotglob nullglob
+          files=("$from"/*)
+          [ "${#files[@]}" -eq 2 ] &&
+            [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] &&
+            [ -f "$from/yoke-session" ] && [ ! -L "$from/yoke-session" ] \
+            || { echo "::error::the build artifact should hold only yoke and yoke-session"; exit 1; }
           mkdir -p src-tauri/target/release
-          install -m 755 "$from/yoke" src-tauri/target/release/yoke
+          install -m 755 "$from/yoke" "$from/yoke-session" src-tauri/target/release/
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: yoke-tmux
@@ -196,7 +203,7 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: scripts/ci/import-certificate.sh
 
-      # `tauri bundle` packages the binary from the build job without compiling anything. It
+      # `tauri bundle` packages the binaries from the build job without compiling anything. It
       # signs, then notarizes and staples the app before it builds the DMG, so the app
       # inside the DMG carries its ticket. Tauri treats an empty variable as set, so only
       # the chosen route's variables are left in the environment.

@@ -7,8 +7,9 @@
 *.swp
 
 # Dependencies and builds
-node_modules/
+node_modules
 dist/
+dist-web/
 build/
 target/
 *.log

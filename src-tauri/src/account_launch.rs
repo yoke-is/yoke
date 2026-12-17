@@ -37,7 +37,7 @@ const LAUNCHER_SCRIPT: &str = r#"#!/bin/sh
 svc=$1 id=$2
 shift 2
 if ! tok=$(/usr/bin/security find-generic-password -s "$svc" -a "$id" -w 2>/dev/null) || [ -z "$tok" ]; then
-  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agent in Yoke." >&2
+  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agents in Yoke." >&2
   exit 78
 fi
 export CLAUDE_CODE_OAUTH_TOKEN="$tok"
@@ -266,6 +266,33 @@ pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// The saved account behind each account name in the global `kitchen.json`. Yoke names one by its
+/// id; a person can give one any name there, so a name is matched by the login its launcher uses.
+/// A name whose login Yoke hasn't saved is left out, as is every name when a file can't be read.
+pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> {
+    let file: Value = read_json(&root.join("kitchen.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut saved = crate::accounts::saved(store).unwrap_or_default();
+    saved.retain(|a| a.provider == "claude" && (a.keychain || !a.dir.is_empty()));
+    let names = file["accounts"].as_object().into_iter().flatten();
+    names
+        .filter_map(|(name, entry)| {
+            let launcher = entry["launcher"].as_array()?;
+            let acc = saved.iter().find(|a| {
+                let login = if a.keychain {
+                    a.id.clone()
+                } else {
+                    format!("CLAUDE_CONFIG_DIR={}", a.dir)
+                };
+                launcher.iter().any(|arg| *arg == login)
+            })?;
+            Some((name.clone(), acc.id.clone()))
+        })
+        .collect()
+}
+
 type CookAccounts = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 /// The shim for an older kitchen's `bin/claude`: `cooks` maps a cook's name to the launcher
@@ -478,6 +505,37 @@ mod tests {
         let v: Value = read_json(&path).unwrap().unwrap();
         assert!(v["accounts"].get("01abc").is_none());
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
+    }
+
+    #[test]
+    fn a_name_in_kitchen_json_leads_to_the_saved_account_its_launcher_signs_in_as() {
+        let (t, s) = store();
+        let saved = json!({ "accounts": [
+            { "id": "01dir", "provider": "claude", "label": "Work", "dir": "/acc/01dir" },
+            { "id": "01key", "provider": "claude", "label": "Home", "dir": "", "keychain": true },
+            { "id": "01cdx", "provider": "codex", "label": "Codex", "dir": "/acc/01cdx" },
+        ]});
+        write_json(&s.dir().join("accounts.json"), &saved).unwrap();
+        let env =
+            |dir: &str| json!({ "launcher": ["/usr/bin/env", format!("CLAUDE_CONFIG_DIR={dir}")] });
+        let file = json!({ "accounts": {
+            "work": env("/acc/01dir"),
+            "01dir": env("/acc/01dir"),
+            "01key": { "launcher": launcher_argv(Path::new("/Y/bin/yoke-claude-account"), "01key") },
+            "someone-elses": env("/acc/elsewhere"),
+            "usual": env(""),
+            "codex": env("/acc/01cdx"),
+            "odd": { "launcher": "claude" },
+        }});
+        std::fs::write(t.path().join("kitchen.json"), file.to_string()).unwrap();
+        let want = [("01dir", "01dir"), ("01key", "01key"), ("work", "01dir")];
+        assert_eq!(
+            kitchen_accounts(&s, t.path()),
+            want.map(|(name, id)| (name.to_string(), id.to_string()))
+                .into()
+        );
+        std::fs::write(t.path().join("kitchen.json"), "{ not json").unwrap();
+        assert!(kitchen_accounts(&s, t.path()).is_empty());
     }
 
     #[test]

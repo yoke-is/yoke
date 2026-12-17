@@ -8,15 +8,17 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment } from "../attachLogic";
-import { blobToBase64 } from "../base64";
+import { adding, withAttachments, type Attachment, type DraftAttachment } from "../attachLogic";
+import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { isGuestIn, roleIn } from "../role";
+import { fitRoomImage, ROOM_IMAGE_LIMIT } from "../roomImage";
 
-const files = new Map<string, Attachment[]>();
+const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
 interface Note {
   kind: "error" | "denied";
@@ -35,7 +37,7 @@ export function messageFor(id: string, text: string): Outgoing {
 
 export interface Outgoing {
   message: string;
-  sent: Attachment[];
+  sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
 }
@@ -55,10 +57,20 @@ export function dropAttachments(keep: Set<string>) {
 }
 
 /** Attach `path` to the project's next message; throws when it can't be. */
-async function attach(p: Project, path: string) {
+async function attach(p: Project, path: string, name?: string) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  files.set(p.id, adding(attached(p.id), a));
+  keepAttachment(p, name ? { ...a, name } : a);
+}
+
+function keepAttachment(p: Project, attachment: DraftAttachment) {
+  files.set(p.id, adding(attached(p.id), attachment));
   notes.delete(p.id);
+  render();
+}
+
+function attachError(p: Project, error: unknown) {
+  const detail = (error as Partial<UiError> | null)?.message;
+  notes.set(p.id, { kind: "error", text: detail ? `Couldn't attach that: ${detail}` : "Couldn't attach that file." });
   render();
 }
 
@@ -66,9 +78,43 @@ async function add(p: Project, path: string) {
   try {
     await attach(p, path);
   } catch (e) {
-    notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${(e as UiError).message}` });
-    render();
+    attachError(p, e);
   }
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+/** A host gives their agents a readable path. An invited member sends the image in the room. */
+export async function attachPngFiles(p: Project, picked: File[]) {
+  const guest = isGuestIn(p.id);
+  const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
+  let failed: { error: unknown } | undefined;
+  for (const file of picked) {
+    if (!stillInProject()) return;
+    try {
+      // Match the native PNG save limit before copying bytes out of the browser.
+      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
+      if (!stillInProject()) return;
+      const png = toBase64(bytes);
+      const name = file.name || "Screenshot.png";
+      if (guest) {
+        const image = await fitRoomImage(PNG_URL + png);
+        if (!stillInProject()) return;
+        const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
+        if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
+        keepAttachment(p, { name, thumb: image, image });
+      } else {
+        const path = await call<string>("drawing_save", { png });
+        if (!stillInProject()) return;
+        await attach(p, path, name);
+      }
+    } catch (e) {
+      failed = { error: e };
+    }
+  }
+  if (failed && stillInProject()) attachError(p, failed.error);
 }
 
 export async function attachFile(p: Project) {
@@ -128,8 +174,8 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
-  if(state.role !== "host") {
-    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return false;
+  if(roleIn(p.id) !== "host") {
+    notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -152,7 +198,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       changed: render,
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
-        if(state.role !== "host")throw new Error("Only the host can attach sketches.");
+        if(roleIn(p.id) !== "host")throw new Error("Only the project owner can attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
@@ -160,6 +206,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = draft.note.trim() || "Sketch feedback";
+        image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();
@@ -285,9 +332,9 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
   ];
 }
 
-/** A guest's window attaches nothing: the host's files and screen aren't theirs to send. */
-export function syncAttachIcons(icons: HTMLElement[]) {
-  for (const b of icons) b.hidden = state.role === "guest";
+/** Only hosts use these desktop file, screenshot and canvas controls. */
+export function syncAttachIcons(icons: HTMLElement[], p: Project) {
+  for (const b of icons) b.hidden = isGuestIn(p.id);
 }
 
 /** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image
@@ -300,8 +347,8 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: /\.pdf$/i.test(f.path), path: f.path, remove });
-    return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
+    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);
 }

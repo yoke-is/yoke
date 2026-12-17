@@ -635,6 +635,11 @@ pub fn add_signed_in(
     Ok(acc)
 }
 
+/// Every saved account, without reading their folders.
+pub fn saved(store: &Store) -> io::Result<Vec<Account>> {
+    Ok(load(store)?.accounts)
+}
+
 /// The saved account `id`.
 pub fn find(store: &Store, id: &str) -> io::Result<Account> {
     load(store)?

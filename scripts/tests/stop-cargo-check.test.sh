@@ -5,6 +5,7 @@
 # Run: bash scripts/tests/stop-cargo-check.test.sh
 set -uo pipefail
 unset YOKE_CARGO
+export YOKE_CARGO_WARM_DIR="" # Only the hook's own cargo call is counted here.
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"

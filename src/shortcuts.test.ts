@@ -16,7 +16,7 @@ const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
 const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
-const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, account: false, closed: [] as string[] }));
+const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, profile: false, account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -27,7 +27,7 @@ vi.mock("./commandPalette", () => palette);
 const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
 vi.mock("./nav", () => nav);
 // Each overlay closes itself (and leaves the page) when asked, as the real ones do.
-const shut = (name: "report" | "whatsNew" | "account") => {
+const shut = (name: "report" | "whatsNew" | "profile" | "account") => {
   if (!overlays[name]) return false;
   overlays[name] = false;
   overlays.closed.push(name);
@@ -36,6 +36,9 @@ const shut = (name: "report" | "whatsNew" | "account") => {
 vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
 vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("account") }));
+vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
+const settingsMod = vi.hoisted(() => ({ focusSettingsSearch: vi.fn(() => true) }));
+vi.mock("./settings", () => settingsMod);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -101,8 +104,15 @@ it("swallows a held key's repeats only when its first press acted", () => {
   expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
   expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(true);
   app.state.role = "guest";
-  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+});
+
+it("opens Add project with ⌘N on a Mac that only joined a project", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
 });
 
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
@@ -175,9 +185,9 @@ it.each([
   check();
 });
 
-it("⌘⇧R presses the Read aloud switch, and leaves the key to others where there's no switch (a guest)", () => {
+it("⌘⇧R presses the visible Speak mute control and leaves the key alone when it is absent", () => {
   dispose = installShortcuts();
-  const toggle = Object.assign(document.createElement("button"), { className: "bar-icon read-aloud-toggle" });
+  const toggle = Object.assign(document.createElement("button"), { className: "vc-mute" });
   const pressed = vi.fn();
   toggle.addEventListener("click", pressed);
   document.body.append(toggle);
@@ -262,6 +272,17 @@ it("Escape closes only the topmost overlay: the report, then What's new, then th
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
+it("Escape closes Edit profile from its own name field, and leaves the panel behind it open", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  Object.assign(overlays, { report: false, whatsNew: false, profile: true, account: false, closed: [] });
+  const field = document.createElement("input");
+  document.body.append(field);
+  expect(press("Escape", {}, field).defaultPrevented).toBe(true);
+  expect(overlays.closed).toEqual(["profile"]);
+  expect(app.setMode).not.toHaveBeenCalled();
+});
+
 it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to cancel itself", () => {
   dispose = installShortcuts();
   Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
@@ -297,6 +318,31 @@ it("Escape closes a side panel, but not under a dialog or the shortcut sheet", a
   expect(onClose).not.toHaveBeenCalled();
   expect(press("Escape").defaultPrevented).toBe(true);
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("leaves Escape to the Canvas editor while its controls can dismiss the panel", async () => {
+  dispose = installShortcuts();
+  const { closesOnEscape } = await import("./components/sidePanel");
+  const panel = document.createElement("aside");
+  panel.className = "canvas-panel";
+  const header = document.createElement("button");
+  const editor = document.createElement("div");
+  editor.className = "canvas-host";
+  const tool = document.createElement("button");
+  editor.append(tool);
+  panel.append(header, editor);
+  document.body.append(panel);
+  const close = vi.fn();
+  closesOnEscape(panel, close);
+  expect(press("Escape", {}, tool).defaultPrevented).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  expect(press("Escape", {}, header).defaultPrevented).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+  const inlineSketch = document.createElement("div");
+  inlineSketch.className = "canvas-host inline-sketch-editor";
+  document.body.append(inlineSketch);
+  expect(press("Escape", {}, inlineSketch).defaultPrevented).toBe(true);
+  expect(close).toHaveBeenCalledTimes(2);
 });
 
 it("Escape closes a side panel while closed message menus and hidden menus are on the page, but not while a menu is open", async () => {
@@ -437,4 +483,21 @@ it("doesn't move the screen behind an open dialog or menu with ⌘←", () => {
     popup.remove();
   }
   expect(nav.goBack).not.toHaveBeenCalled();
+});
+
+it("⌘F goes to Settings' search only while Settings is open and nothing is over it", () => {
+  dispose = installShortcuts();
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+  app.state.mode = { kind: "settings" };
+  const d = document.createElement("dialog");
+  d.setAttribute("open", "");
+  document.body.append(d);
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+  d.remove();
+  now += 1_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
 });

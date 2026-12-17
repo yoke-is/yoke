@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
+import { accountableFor } from "./accountableLogic";
 import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice";
 
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
@@ -45,6 +47,28 @@ describe("changesBetween", () => {
   });
 });
 
+it("what changed and who is Accountable are as the host's app has them, which tells the guests", () => {
+  const shared = JSON.parse(readFileSync(new URL("../test-fixtures/task-changes.json", import.meta.url), "utf8")) as {
+    before: Partial<Bead>[]; after: Partial<Bead>[]; changes: Record<string, string>;
+    host: string; people: string[]; chosen: Record<string, string>; messages: Record<string, string>; tasks: Partial<Bead>[]; accountable: Record<string, string>;
+    defaults: Record<string, { name: string; from: string }>;
+  };
+  const changes = changesBetween(shared.before.map(bead), shared.after.map(bead));
+  expect(Object.fromEntries(changes.map((c) => [c.id, c.to]))).toEqual(shared.changes);
+  const tasks = shared.tasks.map(bead);
+  const byId = new Map(tasks.map((b) => [b.id, b]));
+  const author = (id: string) => (shared.messages[id] ? { name: shared.messages[id], host: shared.messages[id] === shared.host } : null);
+  expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, shared.chosen, shared.people, shared.host, author).name]))).toEqual(shared.accountable);
+  // A task's default, its own pick aside, where it turned on a cited message: the host's Mac sends these to guests.
+  const defaults = tasks.flatMap((b) => {
+    let cites = false;
+    const asked = (id: string) => ((cites = true), author(id));
+    const { name, from } = accountableFor(b, byId, { ...shared.chosen, [b.id]: "" }, shared.people, shared.host, asked);
+    return cites ? [[b.id, { name, from }]] : [];
+  });
+  expect(Object.fromEntries(defaults)).toEqual(shared.defaults);
+});
+
 describe("hostHears", () => {
   const epic = bead({ id: "e", issue_type: "epic", created_by: "Ana" });
   const task = bead({ id: "t", parent: "e", created_by: "fern" });
@@ -85,15 +109,16 @@ it("the notice names the change and why the host hears it, and several changes s
 
 describe("informedNote", () => {
   it("says the host is told only when they are Accountable or Informed", () => {
-    expect(informedNote("DROdio", "DROdio", [])).toBe("You're told here when it's blocked or done.");
-    expect(informedNote("DROdio", "Ana", ["drodio"])).toBe("You're told here when it's blocked or done. Ana isn't told yet: Yoke tells only this Mac's person for now.");
+    expect(informedNote("DROdio", [], "DROdio", [])).toBe("You're told here when it's blocked or done.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"])).toBe("You're told here when it's blocked or done. fern isn't told yet: Yoke tells only the project's people for now.");
   });
 
-  it("names everyone else who should be told and isn't, once each", () => {
-    expect(informedNote("DROdio", "Ana", ["cl-106", "ana", "Ben"])).toBe("Ana, cl-106 and Ben aren't told yet: Yoke tells only this Mac's person for now.");
+  it("names once each the agents, and people no longer in the project, who should be told and aren't", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"])).toBe("cl-106 and Ben aren't told yet: Yoke tells only the project's people for now.");
   });
 
-  it("says nothing when there is no one", () => {
-    expect(informedNote("", "", [])).toBeNull();
+  it("says nothing when the guests it concerns are told, or there is no one", () => {
+    expect(informedNote("DROdio", ["Ana", "Ben"], "Ana", [" ben"])).toBeNull();
+    expect(informedNote("", [], "", [])).toBeNull();
   });
 });

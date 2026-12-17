@@ -5,6 +5,7 @@
 // Offsets are UTF-16 code units, the unit both JavaScript strings and macOS speech
 // (NSRange) count in, so a range a voice reports can be used as is.
 
+import { DOMAIN_ENDINGS } from "../markdown";
 import { redactSecrets } from "../secretRedaction";
 
 /** A position in the reply's DOM: a text node and an offset in it. */
@@ -27,7 +28,29 @@ type Block = { text: string; src: Source[] };
 
 const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
 const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
-const URL_RUN = /https?:\/\/[^\s<>"'`]+/g;
+const LABEL = String.raw`[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.`;
+const PORT = String.raw`(?::\d{1,5})?`;
+// A host as chat links one (a domain with a common site ending, so "README.md" and "Node.js"
+// stay words), or localhost or an IPv4 address, with an optional port.
+const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:${LABEL})+(?:${DOMAIN_ENDINGS}))${PORT}`;
+// Before a path or query, hosting addresses too: a name with two or more dots
+// (myapp.vercel.app/reset) or a common hosting ending (notion.so/page). Only before a real path
+// ("/" and a name), a "#/" route or a "name=" query or fragment (after the root "/" or not), so a
+// file name asked about ("prepare.test.ts?") or imported with a suffix ("vite.config.ts?raw",
+// "install.so#L3") stays a word.
+const HOSTED = String.raw`(?:(?:${LABEL}){2,}[a-z]{2,}|${LABEL}(?:app|so|run|info|to))${PORT}(?=\/[\p{L}\p{N}_@~%-]|\/?#\/|\/?[?#][\w.\[\]-]+=)`;
+// A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
+// continue a name, path or email. It runs to the next space, apostrophes included
+// (/O'Connor?code=1), so no part of a path or query is left to be read.
+const URL_CHARS = String.raw`[^\s<>"\x60]+`;
+const URL_RUN = new RegExp(String.raw`https?:\/\/${URL_CHARS}|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})${URL_CHARS}`, "giu");
+// The rest of an address chat cut its link short of: up to a space, or a dash, ellipsis or
+// double quote, which chat ends links at because a real address would percent-encode them.
+const GLUED = /^[^\s<>"\x60“”«»…–—]+/;
+// Sentence punctuation and closing quotes after an address, which are read as written.
+const URL_TRAIL = /[.,;:!?'’)\]}]+$/;
+// Link words that are themselves an address: a URL with a scheme, or a schemeless address.
+const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|(?:${HOST}|${HOSTED})(?:[/?#]\S*)?)$`, "iu");
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -61,6 +84,11 @@ function textSpan(el: Element): Stand | null {
 class Reader {
   blocks: Block[] = [];
   private cur: Block = { text: "", src: [] };
+  /** Set right after a link read as its site: chat ends a link at some characters an address
+   *  can hold (example.com/Zoë’s/reset?token=1 links only up to "Zoë"), so the text glued to
+   *  it, up to GLUED's stops or the end of the link's element, is the rest of that address and
+   *  is never read. */
+  private glued = false;
 
   private push(ch: string, src: Source) {
     if (/\s/.test(ch)) {
@@ -100,19 +128,44 @@ class Reader {
   text(node: Text) {
     const s = node.data;
     let at = 0;
+    if (this.glued) {
+      this.glued = false;
+      at = (GLUED.exec(s)?.[0] ?? "").replace(URL_TRAIL, "").length;
+    }
     for (const m of s.matchAll(URL_RUN)) {
-      const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
+      if (m.index < at) continue;
+      const url = m[0].replace(URL_TRAIL, "");
       const start = m.index;
       for (; at < start; at++) this.push(s[at], { node, offset: at });
-      const name = host(url);
+      const name = host(/^https?:\/\//i.test(url) ? url : `https://${url}`);
       this.say(name ? `link to ${name}` : "a link", { from: { node, offset: start }, to: { node, offset: start + url.length } });
       at = start + url.length;
     }
     for (; at < s.length; at++) this.push(s[at], { node, offset: at });
   }
 
+  /** Reads a link whose words are an address as "link to <host>", so its path and query are
+   *  never spoken or sent to a voice; returns false for a link with ordinary words, including a
+   *  file name such as "prepare.ts" that links somewhere else. */
+  private address(el: Element): boolean {
+    const shown = (el.textContent ?? "").trim();
+    const span = textSpan(el);
+    if (!span || !shown || /\s/.test(shown)) return false;
+    const name = host(/^[a-z][a-z0-9+.-]*:\/\//i.test(shown) ? shown : `https://${shown}`);
+    const target = host(el.getAttribute("data-href") ?? "");
+    if (!ADDRESS.test(shown) && !(name && name === target)) return false;
+    // Words naming another site than the link opens (not a parent domain of it) are read as
+    // "a link": neither host is right.
+    const same = !target || (!!name && (target === name || target.endsWith(`.${name}`)));
+    this.say(name && same ? `link to ${name}` : "a link", span);
+    this.glued = true;
+    return true;
+  }
+
   element(el: Element) {
+    this.glued = false;
     if (skipped(el)) return;
+    if (el.tagName === "A" && this.address(el)) return;
     if (el.tagName === "PRE") {
       this.close();
       const span = textSpan(el);
@@ -130,6 +183,7 @@ class Reader {
       if (child.nodeType === 3) this.text(child as Text);
       else if (child.nodeType === 1) this.element(child as Element);
     }
+    this.glued = false;
     if (paragraph) this.close();
   }
 }
@@ -175,7 +229,7 @@ function pieces(src: Source[]): Piece[] {
 }
 
 /** The reply in `root` as spoken paragraphs of at most `max` characters, in reading order.
- *  Fenced code becomes "Code omitted.", a URL becomes "link to <host>", controls and images
+ *  Fenced code becomes "Code omitted.", a web address becomes "link to <host>", controls and images
  *  are left out, and list items and table cells are read as separate sentences. */
 export function prepareSpeech(root: Element, max = MAX_PARAGRAPH): SpokenParagraph[] {
   const reader = new Reader();

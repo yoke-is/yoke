@@ -16,7 +16,11 @@ An optional `snapshot` is an embedded PNG, JPEG, GIF or WebP data URL, within th
 
 The card names the origin before connecting. **Load live page** requests that page only when the person presses it. **Reload** requests a fresh view; **Snapshot** closes the live frame and returns to the still. Expand opens the same card at full size, with Close returning to its original place. A page can refuse embedding or redirect elsewhere; Open externally remains available. A loaded frame is not a verified successful page response.
 
-The app permits a private preview protocol rather than arbitrary HTTP frames. A one-use local wrapper permits only the requested page origin and contains no scripts or host APIs. Both frames omit same-origin, top-navigation, popup, download and device permissions. The remote page can make its normal resource requests, as a website does. No local material is proxied or uploaded. Guests see literal private-network addresses, `.local` names and localhost references as **Host only**. This is an address heuristic: other names, including private DNS names, can resolve differently on each Mac; Yoke does not relay a host server. Stop removes live frames and invalidates pending wrappers; Resume never reloads them automatically.
+The app permits a private preview protocol rather than arbitrary HTTP frames. A one-use local wrapper permits only the requested page origin and contains no scripts or host APIs. Both frames omit same-origin, top-navigation, popup, download and device permissions. The remote page can make its normal resource requests, as a website does. No local material is proxied or uploaded. People invited to the project see literal private-network addresses, `.local` names and localhost references as **Host only**. This is an address heuristic: other names, including private DNS names, can resolve differently on each Mac; Yoke does not relay a host server. Stop removes live frames and invalidates pending wrappers; Resume never reloads them automatically.
+
+On a host-only page card in a project on this Mac, **Deploy preview** opens the built-preview settings: the folder to publish, current access and price. **Deploy and share** uses the same filtered static-site deployment as the Deploy tab, then records its stable address in the sealed project thread. A failed share can be retried without redeploying. No upload or share happens merely because a card is shown.
+
+The published address replaces matching cards in chat and task Media, including after reload; the original dev-server reference remains in the stored conversation. New previews stay Permissioned; existing previews keep their current access. Invited people can Load live page or Open externally, where Permissioned previews can require browser sign-in. A published build is not hot reload: newer source changes need another build and deploy. No dev-server traffic is tunneled. Stop or closing the publishing dialog prevents late sharing after an upload finishes.
 
 ## Sketches
 
@@ -28,23 +32,31 @@ Attached pictures and editable scenes remain together under the app’s `sketche
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
 
+## Share a screenshot
+
+Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
+
 ## Repeat the browser check
+
+For publishing a built preview, record the actual native thread post and isolated wrapper, then replay them under the production CSP with host, Viewer and Collaborator windows. The HTTPS demo is intercepted locally; the check does not make a paid deployment:
+
+```sh
+fixture_dir=$(mktemp -d)
+(cd src-tauri && YOKE_PUBLISHED_PREVIEW_FIXTURE="$fixture_dir/post.json" \
+  YOKE_PREVIEW_FIXTURE="$fixture_dir/wrapper.json" YOKE_PREVIEW_TEST_URL=https://built.example.test/ \
+  ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib page_)
+PUBLICATION_FIXTURE="$fixture_dir/post.json" PREVIEW_FIXTURE="$fixture_dir/wrapper.json" \
+  SCREENSHOT_DIR="$fixture_dir/shots" scripts/slot.sh -- \
+  python3 scripts/check-ui.py --timeout 240 -- node dev/guestPreviewDeploy.check.mjs
+```
 
 The check needs two browsers and a Rust toolchain. After `npm ci`, install the Chromium and WebKit builds that the repo's pinned `playwright-core` expects with `npx playwright-core install chromium webkit`. Leave `CHROME_PATH` unset to use that Chromium, or set it to another Chrome. Rust stable records the wrapper fixture.
 
-`scripts/check-ui.py` starts its own Vite server on a free port and stops it afterwards, so the check never depends on a server that is already running. Inside that run, the Rust test `protocol_response_is_scoped_single_use_and_refused_while_stopped` records the preview protocol's responses for the same origin, and the browser check replays them. Build the Rust tests first, so the build doesn't count against the check's deadline:
+`scripts/check-ui.py` starts its own Vite server on a free port and stops it afterwards, so the check never depends on a server that is already running. Inside that run, `dev/previewChecks.sh` has the Rust test `protocol_response_is_scoped_single_use_and_refused_while_stopped` record the preview protocol's responses for the same origin, then runs both browser checks that replay them: `dev/previewWrapper.check.mjs` and `dev/visualWork.check.mjs`. Build the Rust tests first, so the build doesn't count against the check's deadline:
 
 ```sh
 (cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib --no-run)
-python3 scripts/check-ui.py --timeout 600 -- sh -c '
-set -e
-origin=${YOKE_MOCK_URL%/dev/mock.html}
-out=$(mktemp -d)
-(cd src-tauri && YOKE_PREVIEW_TEST_URL="$origin/dev/visualWorkPage.html" YOKE_PREVIEW_FIXTURE="$out/fixture.json" \
-  ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib page_preview::tests::protocol_response)
-PREVIEW_ORIGIN="$origin" PREVIEW_FIXTURE="$out/fixture.json" SCREENSHOT_DIR="$out" \
-  scripts/slot.sh -- node dev/visualWork.check.mjs
-echo "Screenshots: $out"'
+python3 scripts/check-ui.py --timeout 600 -- sh dev/previewChecks.sh "$(mktemp -d)"
 ```
 
 The check opens the opt-in `/dev/mock.html?visual-work=1` fixture under the production CSP in headless Chromium and WebKit. It never opens a desktop app window.

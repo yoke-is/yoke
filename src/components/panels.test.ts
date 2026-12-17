@@ -128,6 +128,16 @@ describe("agents panel", () => {
     }
   });
 
+  it("offers the agent-to-agent log only on the host's Mac, since the room never carries it", async () => {
+    expect((await panel()).querySelector(".panel-head .agent-log-button")).not.toBeNull();
+    app.state.role = "guest";
+    try {
+      expect((await panel()).querySelector(".panel-head .agent-log-button")).toBeNull();
+    } finally {
+      app.state.role = "host";
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;
@@ -544,6 +554,33 @@ describe("agents panel", () => {
     vi.unstubAllGlobals();
   });
 
+  it("offers Keep on an idle agent that automatic staffing added, with no countdown, and Auto-retire once kept", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const { autoRetire } = await import("../agents");
+    autoRetire.kept.clear();
+    autoRetire.staffed = new Set(["p:rev", "p:app"]);
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - 60_000, seen: Date.now() });
+    try {
+      let el = await panel();
+      expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Instructions", "Reset instructions", "Retire"]);
+      // A staffed agent at work has nothing to keep it from yet.
+      expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
+      await pick("rev", "Keep");
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
+      el = await panel();
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Retire"]);
+      await pick("rev", "Auto-retire");
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
+      expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");
+    } finally {
+      autoRetire.staffed = undefined;
+      autoRetire.kept.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("draws the ring gray, with no dot, shrinking as time runs out to an 8% floor, and gone at zero", async () => {
     const { countdownRing } = await import("./agentsPanel");
     const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
@@ -676,8 +713,44 @@ describe("remote agents", () => {
     // Messaging works as before: it opens the agent's own chat.
     click(r.querySelector("button.name"));
     expect(app.select).toHaveBeenCalledWith("ph");
-    // Its own panel doesn't list it under Remote.
+    // Its own panel doesn't list it under Remote, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-group")).toBeNull();
+    Object.assign(app.state, { joined: { room: "p" } });
+    expect(agentsPanel(p as never).querySelector(".remote-group")).toBeNull();
+    Object.assign(app.state, { joined: null });
+  });
+
+  it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
+    const chat = await import("../chat");
+    const saved = vi.spyOn(chat, "savedThread");
+    const { agentsPanel } = await import("./agentsPanel");
+    const logs = (heading: string) => {
+      const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
+      return [...head.querySelectorAll("button")].map((b) => b.title);
+    };
+    const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
+    expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    // What's new between the agents shows on it, as it did on the sidebar's Agent conversations row.
+    const inbox = await import("./inboxView");
+    const unread = vi.spyOn(inbox, "unreadCount").mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 3 : 0));
+    const head = agentsPanel(p as never).querySelector(".panel-head")!;
+    expect([logs("Agents in Yoke"), head.querySelector(".agent-log-button .unread-badge")?.textContent]).toEqual([["Agent-to-agent chat log, 3 new"], "3"]);
+    unread.mockImplementation((id, kind) => (id === "p" && kind === "agents" ? 120 : 0));
+    expect(agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")?.textContent).toBe("99+");
+    unread.mockReturnValue(0);
+    expect([logs("Agents in Yoke"), agentsPanel(p as never).querySelector(".panel-head .agent-log-button .unread-badge")]).toEqual([["Agent-to-agent chat log"], null]);
+    unread.mockRestore();
+    saved.mockReturnValue([{ ...line, activity: "hired" }]);
+    expect(logs("Remote")).toEqual([]);
+    saved.mockReturnValue([line]);
+    expect(logs("Remote")).toEqual(["Agent-to-agent chat log: Pool House iMac"]);
+    const { toolbar } = await import("./toolbar");
+    expect(toolbar().querySelector('[title^="Agent-to-agent"]')).toBeNull();
+    // It opens that Mac's own log.
+    click(agentsPanel(p as never).querySelector(".remote-group .panel-head button"));
+    expect(app.select).toHaveBeenCalledWith("ph");
+    const { agentChatLogOpen } = await import("./agentChatLogPanel");
+    expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
   });
 
   it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
@@ -811,13 +884,31 @@ describe("sidebar", () => {
     expect(panel.querySelectorAll(".trash, .retire, .peek, .preview, button.name")).toHaveLength(0);
   });
 
-  it("removes a project from the trash can only after a confirmation", async () => {
-    click((await side()).querySelector(".trash"));
-    expect(app.removeProject).not.toHaveBeenCalled();
+  it("removes a project from the trash can only after a confirmation in a centered dialog", async () => {
     const el = await side();
-    expect(el.querySelector(".ask-del")!.textContent).toContain("Forget Yoke?");
-    click([...el.querySelectorAll(".ask-del button")].find((b) => b.textContent === "Forget")!);
+    const row = el.querySelector(".trash")!.parentElement!.innerHTML;
+    click(el.querySelector(".trash"));
+    expect(app.removeProject).not.toHaveBeenCalled();
+    expect(el.querySelector(".ask-del")).toBeNull();
+    expect(el.querySelector(".trash")!.parentElement!.innerHTML).toBe(row);
+    const ask = document.querySelector("dialog.confirm-dialog")!;
+    expect(ask.textContent).toContain("Forget Yoke?");
+    expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
+    expect(ask.textContent).toContain("retries on launch or sign-in");
+    click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     expect(app.removeProject).toHaveBeenCalledWith(p);
+    expect(document.querySelector("dialog.confirm-dialog")).toBeNull();
+  });
+
+  it("doesn't show the preview warning for a project on another Mac", async () => {
+    const project = { ...p, kitchen: { ...p.kitchen, host: "other-mac" } };
+    app.state.projects = [project];
+    click((await side()).querySelector(".trash"));
+    const ask = document.querySelector("dialog.confirm-dialog")!;
+    expect(ask.textContent).not.toContain("takes down");
+    expect(app.removeProject).not.toHaveBeenCalled();
+    click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
+    expect(app.removeProject).toHaveBeenCalledWith(project);
   });
 });
 

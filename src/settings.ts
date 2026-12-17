@@ -1,5 +1,6 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { settingsSearch } from "./settingsSearch";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -11,18 +12,19 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
-import { accountsSection } from "./accounts";
+import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
-import { state } from "./app";
+import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
+import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -92,6 +94,12 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -100,7 +108,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -135,6 +143,9 @@ export function settingsView(call: Call): HTMLElement {
       else button.removeAttribute("aria-current");
     }
   };
+  const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
+  el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -164,12 +175,20 @@ export function settingsView(call: Call): HTMLElement {
   };
   // Scroll does not bubble; capture observes the main pane even when it is reparented.
   document.addEventListener("scroll", onScroll, true);
-  // Integrations can load their headings later or hide unavailable features.
-  const observer = new MutationObserver(updateNav);
-  observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  // Integrations can add controls or change their labels after a section first appears.
+  const observer = new MutationObserver((changes) => {
+    updateNav();
+    search.scheduleRefresh(changes);
+  });
+  observer.observe(content, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["hidden", "aria-hidden", "aria-label", "aria-labelledby", "aria-describedby"],
+  });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
+    search.dispose();
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
@@ -208,11 +227,13 @@ export function settingsView(call: Call): HTMLElement {
   const ai = aiSettings(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
-  const accounts = accountsSection(call);
+  const accounts = accountsSection(call, undefined, (list, sequence) => {
+    if (view === el) onAccountsRead?.(list, sequence);
+  });
   stopMacs?.();
   const macs = macsSection(call);
   stopMacs = macs.stop;
-  const knightwatch = knightwatchSection(call, () => state.projects);
+  const knightwatch = knightwatchSection(call, ownProjects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
@@ -225,11 +246,12 @@ export function settingsView(call: Call): HTMLElement {
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksLoaded = false;
   let risksSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
+  let switchSaving = false;
+  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
-  const autonomyDescription = h("p", { class: "help" });
+  const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
   const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
@@ -462,9 +484,18 @@ export function settingsView(call: Call): HTMLElement {
     const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
       ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
     switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.disabled = switchSaving;
     switchAt.addEventListener("change", () => {
+      if (switchSaving) return;
       const percent = Number(switchAt.value);
-      save(() => call("set_switch_at", { percent }), percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.");
+      switchSaving = true;
+      switchAt.disabled = true;
+      void save(async () => {
+        const saved = await call<number>("set_switch_at", { percent });
+        onSwitchAtSaved?.(saved);
+      },
+        percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
+        () => { switchSaving = false; });
     });
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
@@ -490,7 +521,7 @@ export function settingsView(call: Call): HTMLElement {
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
 
-    const sendBoxes = state.projects.map((p) => {
+    const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
@@ -570,14 +601,15 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, only when someone opens Memory. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
-        momentNoise(call, state.projects),
+        momentNoise(call, ownProjects()),
         otherMemory(call),
       ),
       knightwatch,
       onePassword,
+      orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
@@ -587,7 +619,7 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -625,7 +657,7 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
@@ -660,7 +692,6 @@ export function settingsView(call: Call): HTMLElement {
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();

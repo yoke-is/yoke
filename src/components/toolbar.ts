@@ -1,38 +1,35 @@
 import { availabilityControl } from "./availability";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, iconButton, type Icon } from "./icons";
+import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
 import { needsYouCount, needsYouStepper } from "./needsYouStepper";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, Hammer, Monitor, PackageCheck, UserPlus, Rocket } from "lucide";
-import { readAloudSwitch } from "./readAloudSwitch";
-import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
+import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
+import { admittedOwner, guestHere } from "../role";
+import { browserGuest } from "../platform";
 
-/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
- *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
+ *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+ *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
-  if (state.mode.kind === "settings") {
-    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
-    return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
-      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ), h("span", { class: "spacer" }), availabilityControl());
-  }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
-  if (state.mode.kind === "inbox") return h("header", { class: "app-bar" }, h("h1", {}, "Inbox"), h("span", { class: "spacer" }), availabilityControl());
-  if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
+  const owner = !!admittedOwner(p?.id);
+  const availability = () => availabilityControl(owner);
+  const page = pageName();
+  if (page) return crumbBar(page, availability());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
+  const guest = guestHere();
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -44,49 +41,81 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
-  // Deploy and the products it shipped are the host's (D9).
-  if (state.role !== "guest") {
+  if (!guest || owner) {
     toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
     toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
 
+  const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
+    const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
+    b.title = unavailable ?? label;
+    b.setAttribute("aria-label", label);
+    if (unavailable) {
+      b.disabled = true;
+      b.setAttribute("aria-description", unavailable);
+    } else withShortcut(b, shortcut);
+    return withContext(b, controlContext(description, p));
+  };
+
   const bar = h(
     "header",
-    { class: "app-bar" },
+    { class: owner ? "app-bar joined-owner" : "app-bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
     toggle,
-    state.role === "guest" ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : conciergeName(p)),
+    guest ? null : memberAvatars(p),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    availabilityControl(),
-    agentChatLogButton(p),
-    readAloudSwitch(),
-    // Rooms and bots are the host's (D9).
-    state.role === "guest"
-      ? null
-      : h(
-          "span",
-          { class: "bar-acts" },
-          // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
-        ),
-    withStop(),
+    availability(),
+    !guest || owner ? h("span", { class: "bar-acts" },
+      state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
+        browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
+    ) : null,
+    browserGuest ? null : withStop(),
   );
-  for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
-    const label = action.textContent?.trim() ?? "";
-    action.title = label;
-    action.setAttribute("aria-label", label);
-  }
   return bar;
 }
 
-/** Chat or Board when Build is open, else null. A guest is always on Build: main.ts shows them Chat
- *  for any view of the host's. */
+/** A top-level page shown with a breadcrumb instead of the project's bar: its name, and the project
+ *  it shows when it shows one project's people, items or memories. */
+function pageName(): { page: string; project: Project | null } | null {
+  const p = selectedProject() ?? null;
+  switch (state.mode.kind) {
+    case "settings": return { page: "Settings", project: null };
+    case "add": return { page: "Add project", project: null };
+    case "inbox": return { page: "Inbox", project: null };
+    case "people": return { page: "People", project: p };
+  }
+  if (!p) return null;
+  if (state.view === "library") return { page: "Library", project: p };
+  if (state.view === "memory" && !guestHere()) return { page: "Memory", project: p };
+  return null;
+}
+
+/** The bar of a top-level page: "Yoke › Page", or "Yoke › Project › Page" for a page about one
+ *  project, whose Yoke goes back to the project's Chat or Board, then Here/Away and the emergency
+ *  Stop on the right. */
+function crumbBar({ page, project }: { page: string; project: Project | null }, availability: HTMLElement | null): HTMLElement {
+  const home = () => {
+    if (state.mode.kind === "view") setView(lastBuildView());
+    else setMode({ kind: "view" });
+  };
+  const back = withContext(button("Yoke", home, "breadcrumb-back"), controlContext(`Return from ${page} to Yoke`));
+  const sep = () => h("span", { "aria-hidden": "true" }, " › ");
+  return h("header", { class: "app-bar" }, h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" },
+    back, sep(), project ? h("span", { class: "breadcrumb-project", title: project.name }, project.name) : null, project ? sep() : null,
+    h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, page),
+  ), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
+}
+
+/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */
 function buildView(): "chat" | "board" | null {
-  const view = state.role === "guest" && state.view !== "board" ? "chat" : state.view;
-  return view === "chat" || view === "board" ? view : null;
+  const { view, selected } = state;
+  if (view === "chat" || view === "board") return view;
+  if (view === "library") return null;
+  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
+  return null;
 }
 
 /** Build's own bar under the app bar: Chat | Board, then Board's counts and the needs-you stepper. */
@@ -117,20 +146,6 @@ export function buildBar(p: Project): HTMLElement {
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
   if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
   return main;
-}
-
-/** Opens and closes the agent-to-agent chat log beside the current view. */
-// One button per project, kept across redraws so keyboard focus stays on it.
-const logButtons = new Map<string, HTMLButtonElement>();
-
-function agentChatLogButton(p: Project): HTMLElement {
-  let b = logButtons.get(p.id);
-  if (!b) {
-    b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => toggleAgentChatLog(p.id), "bar-icon agent-log-toggle");
-    logButtons.set(p.id, b);
-  }
-  b.setAttribute("aria-pressed", String(agentChatLogOpen(p.id)));
-  return withContext(b, controlContext("Show what the agents in this project said to each other", p));
 }
 
 function withStop(): HTMLElement | null {

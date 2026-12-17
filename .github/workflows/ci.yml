@@ -22,11 +22,12 @@ concurrency:
 jobs:
   # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
   # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
-  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
-  # in it changes something they check: Rust, scripts, CI, Cargo or package files
-  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
-  # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
-  # when the queue drops the PR, so run clippy and test before queueing.
+  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
+  # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
+  # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
+  # app-bar-fit. On a PR, Rust is checked on Linux only: formatting (rust-fmt) and clippy outside
+  # macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
+  # first shows when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
   # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
@@ -165,7 +166,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Restore the npm cache
         id: npm-cache
         uses: actions/cache/restore@v4
@@ -182,6 +183,8 @@ jobs:
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
         run: npm run build
+      - name: Browser guest build and security guards
+        run: npm run build:web
       - name: UI tests
         run: npm test
 
@@ -205,7 +208,7 @@ jobs:
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
+      - run: bash scripts/screenshots/install-chromium.sh
       - name: Standard scenes capture
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Every release scene captures
@@ -234,6 +237,28 @@ jobs:
       - name: Rust format
         working-directory: src-tauri
         run: cargo fmt --check
+
+  # Clippy on Linux, on every PR: the macOS legs run only in the merge queue, so this is where a
+  # build or lint error in the shared Rust shows before queueing. It can't see code behind
+  # cfg(target_os = "macos") or the voice feature; the queue's macOS legs still lint those.
+  # Its cache (shared-key, no job id in the key) is saved on main by cache-warm.yml.
+  rust-clippy-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tauri-linux-deps
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
@@ -318,8 +343,10 @@ jobs:
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
+          bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
+          bash scripts/tests/cargo-warm.test.sh
           bash scripts/tests/cancel-superseded.test.sh
       - name: Restore bundled tmux
         if: matrix.ui
@@ -366,7 +393,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, rust-fmt, build-and-test, app-bar-fit, capture]
+    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -375,6 +402,7 @@ jobs:
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
           RUST_FMT: ${{ needs.rust-fmt.result }}
+          RUST_CLIPPY_LINUX: ${{ needs.rust-clippy-linux.result }}
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
@@ -382,11 +410,12 @@ jobs:
           WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT rust-clippy-linux=$RUST_CLIPPY_LINUX macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
           [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
           [ "$RUST_FMT" = success ] || { echo "the Rust format check did not pass"; exit 1; }
+          [ "$RUST_CLIPPY_LINUX" = success ] || { echo "Linux clippy did not pass"; exit 1; }
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else

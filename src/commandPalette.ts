@@ -3,15 +3,19 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { openBead } from "./board";
 import { h, button } from "./dom";
 import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { showInChat } from "./components/chatView";
+import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
+import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
+import { hasAgentTalk, unreadCount } from "./components/inboxView";
+import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
 import { focusSettingsSection } from "./settings";
+import { roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -20,7 +24,7 @@ interface Palette {
   beforeActivate?: () => void;
 }
 let palette: Palette | null = null;
-const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions", message: "Messages" };
+const headings = { project: "Projects", task: "Tasks", agent: "Agents", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", message: "Messages" };
 /** The text each message result was found in, for its snippet. */
 const found = new Map<string, string>();
 
@@ -29,8 +33,13 @@ function destinations(): PaletteEntry[] {
   for (const p of state.projects) {
     entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
-    if (state.role === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
+    if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
+    }
+    // The log opens beside any view, so this reaches it from the Board or Library too.
+    if (!isRemoteAgent(p) && hasAgentTalk(p.id)) {
+      const n = unreadCount(p.id, "agents");
+      entries.push({ id: `agent-log:${p.id}`, label: p.name, detail: n ? `${AGENT_CHAT_LOG_TITLE} · ${n} new` : AGENT_CHAT_LOG_TITLE, keywords: "agent conversations agents talk", target: { kind: "agent-log", project: p.id } });
     }
   }
   const action = (id: string, label: string, detail = "Action", keywords = "") => entries.push({ id: `action:${id}`, label, detail, keywords, target: { kind: "action", action: id } });
@@ -38,10 +47,10 @@ function destinations(): PaletteEntry[] {
   if (p) {
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
     action("library", "Open Library", p.name, "files links recordings");
-    if (state.role === "host") action("memory", "Open Memory", p.name);
+    if (roleIn(p.id) === "host") action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
-    if (state.role === "host") {
-      action("add-agent", "Add agent…", p.name);
+    if (roleIn(p.id) === "host") {
+      action("add-agent", "Add agents…", p.name);
       if (state.relayUp) action("invite", "Invite people…", p.name);
     }
   }
@@ -146,11 +155,14 @@ function highlight(current: Palette) {
   else current.input.removeAttribute("aria-activedescendant");
 }
 function activate(entry: PaletteEntry) {
+  const returnTo = palette?.returnTo ?? null;
   palette?.beforeActivate?.();
-  closeCommandPalette(false);
   const t = entry.target;
+  // A dialog opened from here gives focus back, when it closes, to where the palette would have.
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
-  else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
+  else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
+  else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }

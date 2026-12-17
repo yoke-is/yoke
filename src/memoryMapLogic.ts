@@ -127,7 +127,7 @@ export const MEMORY_GROUPS = [
   { key: "preferences", title: "Preferences", description: "Preferences, grouped by their recorded wording.", tag: "prefers", x: 17, y: 61 },
   { key: "people", title: "People", description: "People named in memory attribution.", tag: "defined by", x: 49, y: 66 },
   { key: "work", title: "Work in flight", description: "Open work, including blocked or deferred tasks, and recorded chat actions. A chat action may already be complete.", tag: "working on", x: 81, y: 59 },
-  { key: "knowledge", title: "Memories", description: "Saved knowledge, facts found in chat, and completed tasks.", tag: "remembers", x: 49, y: 8 },
+  { key: "knowledge", title: "Memories", description: "Saved knowledge, facts found in chat and the Library, and completed tasks.", tag: "remembers", x: 49, y: 8 },
 ] as const;
 
 /** Wording is a browsing hint, never a replacement for the original type or text. */

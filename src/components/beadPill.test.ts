@@ -2,7 +2,7 @@
 import { memoryId } from "../memoryIdLogic";
 import { describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
@@ -13,6 +13,7 @@ describe("bead pills in a reply", () => {
   it("shows a known id (dotted child ids too) as a pill with its status dot that opens the card; unknown ids stay text", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
+    const { chatTask, clearChatTask } = await import("./chatTaskPanel");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-1v8", "yoke-1v8.4"]));
     chat.beadMarks.set("p", new Map(["yoke-1v8", "yoke-1v8.4"].map((id) => [id, { epic: false, color: "gray", words: "Task" }])));
@@ -27,22 +28,24 @@ describe("bead pills in a reply", () => {
     expect(pills[0].querySelector(".dot")?.classList).toContain("col-in_progress");
     expect(el.textContent).toContain("yoke-zzz isn't a bead.");
     pills[0].click();
-    expect(app.setView).toHaveBeenCalledWith("board");
-    expect(openBead).toHaveBeenCalledWith("yoke-1v8.4");
+    expect(chatTask(p.id)).toBe("yoke-1v8.4");
+    expect(app.setView).not.toHaveBeenCalled();
+    clearChatTask();
   });
 
   it("shows a known id in a sent message as a pill too, beside an @mention", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
+    const { chatTask, clearChatTask } = await import("./chatTaskPanel");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-1v8"]));
     chat.threads.set("p", [{ type: "sent", id: "m3", at: 1, text: "re: yoke-1v8 can @AD land this? yoke-zzz too", to: "p", label: "Concierge" }] as never);
     const bubble = chatView(p as never).querySelector('[data-msg="m3"] .bubble')!;
     expect([...bubble.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toEqual(["task-1v8"]);
     expect(bubble.textContent).toContain("yoke-zzz too");
-    openBead.mockClear();
     bubble.querySelector<HTMLButtonElement>(".bead-pill")!.click();
-    expect(openBead).toHaveBeenCalledWith("yoke-1v8");
+    expect(chatTask(p.id)).toBe("yoke-1v8");
+    clearChatTask();
   });
 
   it("uses the selected Remix glyph for saved-memory pills", async () => {

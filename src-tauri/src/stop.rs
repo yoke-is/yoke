@@ -151,7 +151,7 @@ pub struct StopState {
     pub running: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
-    /// Every kitchen has answered (or timed out): Resume may run.
+    /// Local cleanup is complete and every kitchen has answered or timed out. Resume may run.
     pub settled: bool,
     /// A pass over the project kitchens has finished during this stop.
     pub checked: bool,
@@ -193,7 +193,7 @@ impl Drop for Held<'_> {
     }
 }
 
-/// Counts a pass as finished when dropped, panic or not.
+/// Counts background Stop work as finished when dropped, panic or not.
 struct Passing<'a>(&'a AtomicUsize);
 
 impl Drop for Passing<'_> {
@@ -233,7 +233,8 @@ pub struct Stop {
     global_key: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
-    /// Suspend passes started and not yet finished; Resume waits for none.
+    cleanup: OnceLock<Watcher>,
+    /// Suspend passes and local cleanup still running. Resume waits for both.
     passing: AtomicUsize,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
@@ -304,6 +305,7 @@ impl Stop {
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
             kitchen_turn: Turn::default(),
+            cleanup: OnceLock::new(),
             passing: AtomicUsize::new(0),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
@@ -390,6 +392,11 @@ impl Stop {
         let _ = self.kitchens.set(k);
     }
 
+    /// Finish slow local work after telling the window about Stop. Resume waits for it.
+    pub(crate) fn set_cleanup(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.cleanup.set(Arc::new(f));
+    }
+
     /// The saved stop, even after a panic while it was held: a broken pass must not take the
     /// bar or Resume down with it.
     fn saved(&self) -> std::sync::MutexGuard<'_, Option<Stopped>> {
@@ -471,7 +478,7 @@ impl Stop {
     /// asks again only the kitchens not yet suspended. The flag is set even if the file can't
     /// be written: stopping must not fail.
     pub fn stop(self: &Arc<Self>, by: &str) -> StopState {
-        let first = {
+        let (first, cleanup) = {
             let mut saved = self.saved();
             if saved.is_none() {
                 let s = Stopped {
@@ -484,9 +491,13 @@ impl Stop {
                 *saved = Some(s);
                 self.save(&saved);
                 self.flag.store(true, Ordering::SeqCst);
-                true
+                let cleanup = self.cleanup.get().cloned();
+                if cleanup.is_some() {
+                    self.passing.fetch_add(1, Ordering::SeqCst);
+                }
+                (true, cleanup)
             } else {
-                false
+                (false, None)
             }
         };
         if first {
@@ -518,6 +529,17 @@ impl Stop {
             });
         }
         self.changed();
+        if let Some(cleanup) = cleanup {
+            let me = Arc::clone(self);
+            // one-shot: finishes local cancellation after the window has been notified
+            std::thread::spawn(move || {
+                {
+                    let _counted = Passing(&me.passing);
+                    cleanup();
+                }
+                me.changed();
+            });
+        }
         self.state()
     }
 
@@ -762,7 +784,7 @@ impl Stop {
             if self.passing.load(Ordering::SeqCst) > 0
                 || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
             {
-                return Err("Wait until every swarm has answered, then Resume.".into());
+                return Err("Wait for Stop to finish, then Resume.".into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -1016,13 +1038,30 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    (
+        "set_front_desk",
+        "Choose a front desk after resuming the swarm.",
+    ),
+    ("dm_send", "send a direct message"),
+    ("dm_resend", "send a direct message again"),
+    ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
+    // Read in the background as people are drawn; until Resume they show as their initials.
+    ("auth_photo", "load your photo"),
+    ("person_photo", "load people's photos"),
     ("capacity_estimate", "estimate available room"),
     ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
+    ("deploy_note_save", "write the deployment note"),
+    ("page_preview_share", "share a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
+    ("product_links", "read a product's links"),
+    ("product_link_make", "add people to a product"),
+    ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
+    ("orphan_previews", "check for previews of removed projects"),
+    ("orphan_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
     ("starter_ci_close", "close a pull request"),
@@ -1038,21 +1077,27 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
+    ("session_connect", "connect a session"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    // Draws a card thumbnail with sips.
+    ("library_preview", "draw Library previews"),
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
+    ("agent_move_plan", "read which agents can move"),
     ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("set_improving", "change Keep improving"),
     ("give_own_team", "prepare a project swarm"),
     ("room_create", "share a project"),
+    ("item_share_create", "share an item"),
+    ("item_share_visibility", "change link visibility"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_link", "invite someone"),
@@ -1067,6 +1112,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("library_make_memories", "make memories from a Library item"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1095,6 +1141,13 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Direct messages already on this Mac.
+    "dm_conversations",
+    "dm_conversation",
+    "dm_read",
+    "hands_list",
+    "hands_set_done",
+    "hands_seen",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
@@ -1107,6 +1160,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_edit",
     "library_remove",
     "library_restore",
+    "library_memory_available",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",
@@ -1116,6 +1170,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    "deploy_note_read",
+    "deploy_merged_count",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "products",
@@ -1144,11 +1200,16 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
+    // The signed-in person's own name and photo, changed only when they press Save.
+    "auth_set_name",
+    "auth_set_photo",
+    "auth_remove_photo",
     "set_badge",
     "notify",
     "list_projects",
     "rename_project",
     "set_chief",
+    "front_desks",
     "set_remote_agent",
     "remove_project",
     "list_kitchens",
@@ -1168,6 +1229,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_poll",
     "chat_outbox",
     "chat_record",
+    "chat_react",
     "chat_cancel",
     // Cancellation stays available; the resend path checks Stop before dispatch.
     "chat_agent_action",
@@ -1177,6 +1239,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_write",
     "accountable_list",
     "accountable_set",
+    "jobs_list",
+    "jobs_set",
+    "jobs_start_over",
+    "jobs_status",
+    "jobs_accept",
+    "room_task_changes",
+    "room_accountable",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -1188,6 +1257,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_canvas_send",
     "room_canvas_refuse",
     "canvas_export",
+    // The current window's pixels stay here, like reading a canvas or opening a picture.
+    "selection_capture",
+    "share_image",
     "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",
@@ -1250,6 +1322,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bot_poll",
     "agent_aliases",
     "set_agent_alias",
+    "session_members",
+    "session_helper_path",
+    "session_disconnect",
     "voices_get",
     "voices_set",
     "agent_peek",
@@ -1266,7 +1341,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_update_undo",
     "agent_attach_command",
     "room_view",
-    "room_links",
+    "room_invites",
     "app_mode",
     "choose_host",
     "setup_status",
@@ -1277,6 +1352,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_leave",
     "guest_dismiss",
     "take_join_link",
+    "take_shared_item_link",
     "terminal_open",
     "terminal_write",
     "terminal_resize",
@@ -1300,6 +1376,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_owned",
     "room_delete",
     "room_link_revoke",
+    "item_share_get",
+    "item_share_revoke",
     "env_undo_restore",
     "env_delete_replaced",
 ];
@@ -1661,8 +1739,9 @@ mod tests {
             // Tests start threads for stand-in servers; they run nothing in the app.
             let end = (1..lines.len())
                 .find(|&i| {
+                    let module = lines[i].trim_start();
                     lines[i - 1].trim() == "#[cfg(test)]"
-                        && lines[i].trim_start().starts_with("mod ")
+                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
                 })
                 .map_or(lines.len(), |i| i - 1);
             for (i, l) in lines[..end].iter().enumerate() {
@@ -2105,7 +2184,7 @@ mod tests {
         gate.wait();
         until("every kitchen answered", || s.state().settled);
         assert!(!s.resume(&[]).unwrap().stopped);
-        assert!(message.starts_with("Wait until every swarm"));
+        assert_eq!(message, "Wait for Stop to finish, then Resume.");
     }
 
     #[test]
@@ -3136,6 +3215,9 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in [
             "chat_history",
             "beads_list",

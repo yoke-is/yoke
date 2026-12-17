@@ -1,10 +1,36 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
-import { createVoiceComposer } from "./composer";
+import { createVoiceComposer as makeComposer } from "./composer";
 import { stopped } from "../stopSignal";
+import { SPEAK_TIP } from "./present";
+import { setRepliesMuted } from "../speech/playback";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// A composer runs a ticker until it is destroyed. One a test leaves running fires after the test
+// environment is gone and renders into a missing document, which fails the whole run, so every
+// composer made here is destroyed after its test.
+const alive = new Set<ReturnType<typeof makeComposer>>();
+const createVoiceComposer: typeof makeComposer = (...args) => {
+  const vc = makeComposer(...args);
+  const destroy = vc.destroy.bind(vc);
+  vc.destroy = () => {
+    alive.delete(vc);
+    destroy();
+  };
+  alive.add(vc);
+  return vc;
+};
+function destroyAlive() {
+  try {
+    for (const vc of [...alive]) vc.destroy();
+  } finally {
+    // The reply-audio mute is shared by every composer; each test starts unmuted.
+    setRepliesMuted(false);
+  }
+}
+afterEach(destroyAlive);
 
 /** The event shape of yoke-07q: about seven seconds of unbroken speech, so the VAD closes no
  *  segment, then a pause. Interim decodes arrive every ~0.9 s while the speaker talks. */
@@ -203,6 +229,34 @@ describe("room-conversation notice", () => {
   });
 });
 
+describe("selecting Speak", () => {
+  it("counts a click on Speak as a selection, but not a composer restoring Speak", async () => {
+    const { onSpeakPicked } = await import("../speech/playback");
+    let picks = 0;
+    const off = onSpeakPicked(() => void picks++);
+    const { vc } = await mount("speak");
+    expect(picks).toBe(0);
+    vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="send"]')!.click();
+    expect(picks).toBe(0);
+    vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.click();
+    expect(picks).toBe(1);
+    off(); vc.destroy();
+  });
+
+  it("counts a click on Speak that retries a failed mic as a selection", async () => {
+    const { onSpeakPicked } = await import("../speech/playback");
+    let picks = 0;
+    const off = onSpeakPicked(() => void picks++);
+    const { vc } = await mount("speak", async () => { throw { kind: "failed", message: "The mic didn't start." }; });
+    await flush();
+    const speak = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
+    expect(speak.dataset.mic).toBe("error");
+    speak.click();
+    expect(picks).toBe(1);
+    off(); vc.destroy();
+  });
+});
+
 describe("Speak paused while Yoke is in the background", () => {
   const speak = (vc: { el: HTMLElement }) => vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!;
 
@@ -217,7 +271,7 @@ describe("Speak paused while Yoke is in the background", () => {
     window.dispatchEvent(new Event("focus"));
     await flush();
     expect(speak(vc).dataset.mic).toBe("live");
-    expect(speak(vc).title).toBe("");
+    expect(speak(vc).title).toBe(SPEAK_TIP);
     Object.defineProperty(document, "hidden", { value: true, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
     await flush();
@@ -262,6 +316,9 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
     expect(vc.controller.view().pttHeld).toBe(true);
     expect(mic(vc).ptt).toBe("live");
+    vc.controller.setPlayback(true);
+    expect(mic(vc).ptt).toBe("");
+    vc.controller.setPlayback(false);
     const up = vi.spyOn(vc.controller, "pttUp");
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 1_000);
@@ -442,7 +499,7 @@ describe("marked words in the draft", () => {
       onEvent: async () => () => {},
     };
     const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "send" : null), set: () => {} };
-    const marks = (t: string) => t.split(/(@improver\b)/).filter(Boolean).map((text) => ({ text, mark: text === "@improver" }));
+    const marks = (t: string) => t.split(/(@improver\b)/).filter(Boolean).map((text) => ({ text, mark: text === "@improver" ? ("pill" as const) : undefined }));
     const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
     document.body.append(vc.el);
     await vc.controller.init();
@@ -460,6 +517,40 @@ describe("marked words in the draft", () => {
     await type("@improve please look");
     expect(draft().querySelectorAll(".vc-mark")).toHaveLength(0);
     expect(draft().textContent).toBe("@improve please look");
+    vc.destroy();
+    vc.el.remove();
+  });
+
+  it("draws code runs in code colours with dim backticks, and draws the words itself so the box can't show them plain", async () => {
+    const backend: VoiceBackend = {
+      status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+      prepare: async () => {},
+      start: async () => "MacBook Microphone",
+      stop: async () => "",
+      openSettings: async () => {},
+      onEvent: async () => () => {},
+    };
+    const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "send" : null), set: () => {} };
+    const marks = (t: string) => t.split(/(`)/).filter(Boolean).map((text, i, all) => ({ text, mark: text === "`" ? ("tick" as const) : all[i - 1] === "`" && all[i + 1] === "`" ? ("code" as const) : undefined }));
+    const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
+    document.body.append(vc.el);
+    await vc.controller.init();
+    const text = vc.el.querySelector("textarea")!;
+    const field = vc.el.querySelector(".vc-field")!;
+    const draft = () => vc.el.querySelector(".vc-ghost-draft")!;
+    text.value = "run `npm test` now";
+    text.dispatchEvent(new Event("input"));
+    await flush();
+    const code = [...draft().querySelectorAll(".vc-code")];
+    expect(code.map((c) => c.textContent)).toEqual(["`npm test`"]);
+    expect([...code[0].querySelectorAll(".vc-tick")].map((t) => t.textContent)).toEqual(["`", "`"]);
+    expect(draft().textContent).toBe("run `npm test` now");
+    expect(field.classList.contains("vc-coded")).toBe(true);
+    text.value = "run npm test now";
+    text.dispatchEvent(new Event("input"));
+    await flush();
+    expect(draft().querySelectorAll(".vc-code")).toHaveLength(0);
+    expect(field.classList.contains("vc-coded")).toBe(false);
     vc.destroy();
     vc.el.remove();
   });
@@ -538,4 +629,64 @@ it("page Return still serves a countdown when a newer composer is idle", async (
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await flush(); expect(first.sent).toEqual(["Ship the memo."]); expect(second.sent).toEqual([]);
   } finally { first.vc.destroy(); second.vc.destroy(); }
+});
+
+it("does not mark the Speak microphone live during reply playback", async () => {
+  const { setSpeechPlaying } = await import("../speech/playback");
+  const { vc, emit } = await mount();
+  try {
+    setSpeechPlaying(true); await flush();
+    expect(vc.el.querySelector<HTMLElement>('[data-mode="speak"]')!.dataset.mic).toBe("");
+    expect(vc.el.querySelector<HTMLElement>('[data-mode="speak"]')!.title).toBe("Paused while Yoke speaks");
+  } finally { emit({ type: "final", text: "" }); setSpeechPlaying(false); vc.destroy(); }
+});
+
+it("updates the Speak source when an initialized composer attaches or detaches", async () => {
+  vi.resetModules();
+  const { createVoiceComposer } = await import("./composer"), playback = await import("../speech/playback");
+  const seen: boolean[] = []; const un = playback.onSpeakEligibility(on => seen.push(on));
+  const vc = createVoiceComposer({ send() {}, prefs: { get: key => key === "yoke.voice.mode" ? "speak" : null, set() {} }, backend: {
+    status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+    prepare: async () => {}, start: async () => "Microphone", stop: async () => "", openSettings: async () => {}, onEvent: async () => () => {},
+  } });
+  // Made from a fresh module, so the file's cleanup can't see it: it is destroyed here whatever happens.
+  try {
+    await vc.controller.init(); vc.controller.setBackground(false);
+    document.body.append(vc.el); await flush(); expect(seen.at(-1)).toBe(true);
+    vc.el.remove(); await flush(); expect(seen.at(-1)).toBe(false);
+  } finally { vc.destroy(); un(); }
+});
+
+describe("reply audio mute", () => {
+  it("is one toggle with a fixed name and a pressed state, and says muted audio is still charged", async () => {
+    const { setRepliesMuted } = await import("../speech/playback");
+    setRepliesMuted(false);
+    const { vc } = await mount("speak");
+    const mute = vc.el.querySelector<HTMLButtonElement>(".vc-mute")!;
+    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "false"]);
+    expect(mute.title).toBe("Mute reply audio. Muted replies still play silently and use credits as usual.");
+    mute.click();
+    await flush();
+    expect([mute.getAttribute("aria-label"), mute.getAttribute("aria-pressed")]).toEqual(["Mute reply audio", "true"]);
+    expect(mute.title).toBe("Reply audio is muted. Replies still play silently and use credits as usual.");
+    mute.click();
+    await flush();
+    expect(mute.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("Speak's tooltip says replies read aloud use credits, muted too", async () => {
+    const { vc } = await mount("speak");
+    expect(vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="speak"]')!.title).toBe(SPEAK_TIP);
+  });
+});
+
+it("the cleanup after each test destroys a composer the test left running", async () => {
+  const { vc } = await mount("speak");
+  vc.controller.setBackground(false);
+  expect(vc.controller.canStartAutomaticReply()).toBe(true);
+  destroyAlive();
+  expect(alive.size).toBe(0);
+  expect(vc.el.isConnected).toBe(false);
+  // Destroyed, it can't start a reply, so a late tick has nothing to render.
+  expect(vc.controller.canStartAutomaticReply()).toBe(false);
 });

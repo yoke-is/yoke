@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -51,6 +52,17 @@ def wait_ready(child, log, port, timeout):
     raise TimeoutError("Vite did not announce readiness before the startup deadline")
 
 
+def server_log(log, limit=8192):
+    """The end of the dev server's output, for a failed check: a reload Vite sent the page shows there."""
+    try:
+        size = os.fstat(log.fileno()).st_size
+        text = os.pread(log.fileno(), limit, max(0, size - limit)).decode(errors="replace").strip()
+    except OSError:
+        return
+    if text:
+        print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
+
+
 def chromium_path(repo):
     """The Chromium build the repo's pinned playwright-core launches, or "" when it can't say."""
     probe = "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())"
@@ -68,6 +80,24 @@ def browser_hint(path, env):
         return None
     return (f"playwright-core's Chromium is not installed ({path}). Headless checks that use it "
             "will fail; install it with: npx playwright-core install chromium")
+
+
+@contextlib.contextmanager
+def slot(label):
+    """Hold one of this Mac's heavy-work slots (scripts/slot.sh), waiting for one to come free."""
+    command = ["bash", str(Path(__file__).with_name("slot.sh")), "--hold", "--label", label]
+    # In a session of its own, so a Ctrl-C doesn't give the slot back before the cleanup is done.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as holder:
+        try:
+            # It prints "held" once it has a slot or has given up waiting; either way the run goes on.
+            holder.stdout.readline()
+            # A check that asks slot.sh for a slot itself uses this one, or it would wait for its own.
+            os.environ["YOKE_SLOT_HELD"] = str(holder.pid)
+            yield
+        finally:
+            # Gives the slot back, or stops waiting for one. If this process is killed instead, the
+            # holder's stdin closes, and it keeps no slot after that.
+            holder.terminate()
 
 
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None):
@@ -97,9 +127,12 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **(env or {}), "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         result = checker.wait(timeout=timeout)
+        if result != 0:
+            server_log(log)
         return result if result >= 0 else 128 - result
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
+        server_log(log)
         return 124
     except (OSError, RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
@@ -161,10 +194,12 @@ def main():
     if hint:
         print(hint, file=sys.stderr, flush=True)
     try:
-        if args.base:
-            return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                           startup_timeout=args.startup_timeout)
-        return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
+        # Taken before any deadline starts, so waiting for a slot can't time a check out.
+        with slot(f"check-ui {args.repo.resolve()}"):
+            if args.base:
+                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                               startup_timeout=args.startup_timeout)
+            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)

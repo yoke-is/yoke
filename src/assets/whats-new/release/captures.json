@@ -1,157 +1,77 @@
 {
-  "version": "0.1.21",
-  "source": "14352167f13b560880c028c5e4bfb48ad25dc13b",
+  "version": "0.1.23",
+  "source": "ebaf977c156a1526049efa78919083c201b20bee",
   "images": [
     {
-      "id": "chat-search",
-      "file": "chat-search.png",
-      "alt": "Command-K finding a past chat message",
+      "id": "invite-people",
+      "file": "invite-people.png",
+      "alt": "Share the project, with an email invite and someone waiting to be admitted",
       "steps": [
         {
-          "text": "Press ⌘K and type a few words from something said in a chat.",
-          "x": 47.2,
-          "y": 23.1
+          "text": "Choose a role and enter the person’s email address.",
+          "x": 41.3,
+          "y": 62.3
         },
         {
-          "text": "Pick a message to open its chat right at it.",
+          "text": "Select Email invite to prepare the single-use invitation.",
+          "x": 59.1,
+          "y": 62.2
+        },
+        {
+          "text": "When the person joins, admitting them sends the project key.",
+          "x": 74.8,
+          "y": 81.7
+        }
+      ]
+    },
+    {
+      "id": "edit-profile",
+      "file": "edit-profile.png",
+      "alt": "Edit profile, with a name, photo, and Save button",
+      "steps": [
+        {
+          "text": "Enter the name you want people in projects to see.",
           "x": 50,
-          "y": 51.7
+          "y": 60.9
+        },
+        {
+          "text": "Save your name and photo.",
+          "x": 84.3,
+          "y": 84.6
         }
       ]
     },
     {
-      "id": "interrupt",
-      "file": "interrupt.png",
-      "alt": "Interrupt beside a message a busy agent is working on",
+      "id": "connected-session",
+      "file": "connected-session.png",
+      "alt": "A connected session with its client and setup command",
       "steps": [
         {
-          "text": "Press Interrupt on your message to stop that agent’s current turn.",
-          "x": 72.5,
-          "y": 61.2
+          "text": "Choose the client you use for the session.",
+          "x": 35.9,
+          "y": 21.2
         },
         {
-          "text": "Yoke says what stops and asks before it does.",
-          "x": 48.9,
-          "y": 61.3
+          "text": "Copy the setup command and run it in the session’s working folder.",
+          "x": 92.3,
+          "y": 52.3
         }
       ]
     },
     {
-      "id": "picture-names",
-      "file": "picture-names.png",
-      "alt": "Pictures in a sent message, each with its file name",
+      "id": "named-products",
+      "file": "named-products.png",
+      "alt": "The Add a product form on Deploy",
       "steps": [
         {
-          "text": "Each picture you send shows its file name.",
-          "x": 52.2,
-          "y": 72.5
+          "text": "Give the product a name.",
+          "x": 26.8,
+          "y": 39.9
         },
         {
-          "text": "On the host’s Mac, click the name to show the file in Finder.",
-          "x": 53.8,
-          "y": 52.1
-        }
-      ]
-    },
-    {
-      "id": "library-undo",
-      "file": "library-undo.png",
-      "alt": "The Library after a removal, with Undo",
-      "steps": [
-        {
-          "text": "Removed something by mistake? Press Undo.",
-          "x": 41.6,
-          "y": 21.4
-        },
-        {
-          "text": "Press it again for the one before: every removal from the last day comes back.",
-          "x": 32.6,
-          "y": 21.5
-        }
-      ]
-    },
-    {
-      "id": "library-open",
-      "file": "library-open.png",
-      "alt": "A stored Library file with Open and Download",
-      "steps": [
-        {
-          "text": "Open a stored file in its own app on your Mac.",
-          "x": 64.2,
-          "y": 29.3
-        },
-        {
-          "text": "Download saves a copy in Downloads and shows it in Finder.",
-          "x": 72.8,
-          "y": 29.3
-        }
-      ]
-    },
-    {
-      "id": "library-guests",
-      "file": "library-guests.png",
-      "alt": "A guest’s view of a shared project’s Library",
-      "steps": [
-        {
-          "text": "Guests now see the project’s Library. It stays on the host’s Mac.",
-          "x": 37.8,
-          "y": 22.3
-        },
-        {
-          "text": "Owners and Collaborators can add to it; Viewers can look and open.",
-          "x": 43.5,
-          "y": 13.2
-        }
-      ]
-    },
-    {
-      "id": "share-copy",
-      "file": "share-copy.png",
-      "alt": "Share this Project: a role’s secret link, with its copy button",
-      "steps": [
-        {
-          "text": "Press the copy button beside a link to copy it again; a check shows it worked.",
-          "x": 74.9,
-          "y": 53.8
-        },
-        {
-          "text": "The open card shows who joined with the link. Revoke stops it working.",
-          "x": 73.8,
-          "y": 61.6
-        }
-      ]
-    },
-    {
-      "id": "account-menu",
-      "file": "account-menu.png",
-      "alt": "The account menu at the bottom of the sidebar",
-      "steps": [
-        {
-          "text": "Click your name at the bottom of the sidebar for Settings, Help and What’s new.",
-          "x": 6.8,
-          "y": 32.1
-        },
-        {
-          "text": "Check for updates from the same menu.",
-          "x": 11.1,
-          "y": 72.1
-        }
-      ]
-    },
-    {
-      "id": "autonomy-instructions",
-      "file": "autonomy-instructions.png",
-      "alt": "Settings → Autonomy, with the agent instructions for the chosen level",
-      "steps": [
-        {
-          "text": "Read and edit what agents are told at the level you picked.",
-          "x": 63.8,
-          "y": 48.4
-        },
-        {
-          "text": "Go back to Yoke’s own wording any time.",
-          "x": 39,
-          "y": 71.3
+          "text": "Choose the folder containing its built site.",
+          "x": 17.8,
+          "y": 49.6
         }
       ]
     }

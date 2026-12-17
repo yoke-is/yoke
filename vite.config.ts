@@ -43,7 +43,7 @@ const noCdnPrebundle: EsbuildPlugin = {
   },
 };
 
-function canvasFonts(): Plugin {
+export function canvasFonts(): Plugin {
   return {
     name: "yoke-canvas-fonts",
     configureServer(server) {
@@ -95,5 +95,10 @@ export default defineConfig({
     maxWorkers: process.env.CI ? undefined : 4,
     // One machine-wide slot per run (scripts/slot.sh), so concurrent runs queue.
     globalSetup: ["scripts/vitest-slot.mjs"],
+    // Node 25 and later have their own `localStorage`, which hides happy-dom's (with no methods
+    // without --localstorage-file): turned off, tests see the one they get on .nvmrc's Node 22.
+    poolOptions: {
+      forks: { execArgv: Number(process.versions.node.split(".")[0]) >= 25 ? ["--no-experimental-webstorage"] : [] },
+    },
   },
 });

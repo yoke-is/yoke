@@ -1,4 +1,5 @@
 import { pageSummary } from "./pageMediaLogic";
+import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -7,7 +8,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -22,8 +23,8 @@ export const HOST: Author = { name: "", role: "host" };
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
+  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
@@ -35,7 +36,12 @@ export type ChatEvent =
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
   /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number };
+  | { type: "cancelled"; id: string; at: number }
+  /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
+  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
+
+/** Who reacted: a person, as any author, or an agent by its roster name. */
+export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
 
 export interface ReplyPart {
   at: number;
@@ -45,11 +51,22 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
+  key: string;
+  /** A reviewer's edit replaced the words: why, and what the agent first said. */
+  review?: Review;
+}
+
+export interface Review {
+  note: string;
+  original: string;
 }
 
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
+  /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
+  group_id?: string;
   at: number;
   text: string;
   /** Project whose chief of staff got the message. */
@@ -57,6 +74,8 @@ export interface Turn {
   label: string;
   replies: ReplyPart[];
   answered: boolean;
+  /** A front desk handoff has an outcome. The desk is no longer working this turn. */
+  handedOff?: boolean;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
   /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
@@ -85,7 +104,12 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
+  return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
+}
+
+/** How a message's header names its author's place: the project's owner, or someone invited to it. */
+export function authorPlace(a: Author): string {
+  return a.role === "host" ? "owner" : "invited";
 }
 
 /**
@@ -111,6 +135,7 @@ export function turns(events: ChatEvent[]): Turn[] {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
+      if (e.group_id) t.group_id = e.group_id;
       byId.set(e.id, t);
       out.push(t);
     } else if (e.type === "bot" && e.role === "me") {
@@ -124,14 +149,17 @@ export function turns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
-      const reply = { at: e.at, text: e.text, isFinal: true };
+      const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
+      const edit = POSTED_EDIT.exec(e.text);
+      const target = edit && out.find((t) => t.posted && t.id === edit[2]);
+      if (edit && target && applyEdit(target.replies[0], edit[1])) continue;
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
     }
   }
   const seen = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
-      byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
+      byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
     if (e.type === "cancelled") {
@@ -144,11 +172,32 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final });
-    t.answered ||= e.is_final;
+    const receipt = "<!-- yoke:front-desk-receipt -->";
+    if (!e.is_final && e.text.startsWith(receipt)) {
+      t.handedOff = true;
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(receipt.length), isFinal: false, note: true });
+    } else {
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final });
+      t.answered ||= e.is_final;
+    }
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  for (const t of out) t.replies = withEdits(t.id, t.replies);
+  // Two bot lines can share an event key (same exchange, same ms): number the later ones.
+  for (const t of out) {
+    const count = new Map<string, number>();
+    for (const r of t.replies) {
+      const n = count.get(r.key) ?? 0;
+      count.set(r.key, n + 1);
+      if (n) r.key = `${r.key}#${n}`;
+    }
+  }
+  const publications = publishedPages(events);
+  for (const turn of out) {
+    turn.text = withPublishedPages(turn.text, publications);
+    for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
+  }
   return out;
 }
 
@@ -178,7 +227,7 @@ export interface Mentionable {
 /** Where a message goes. */
 export type Target =
   | { kind: "kitchen"; project: string; label: string }
-  /** One of `here`'s cooks, by its kitchen name; `body` is the text after the leading @name. */
+  /** A cook by its kitchen name. Single-recipient routing removes the leading @name from `body`. */
   | { kind: "cook"; project: string; cook: string; label: string; body: string }
   /** A Plow-chat bot; `body` is the text without the leading @alias. */
   | { kind: "bot"; alias: string; body: string }
@@ -239,11 +288,75 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
-  for (const m of text.matchAll(MENTION)) {
-    const hit = known.find((k) => k.handle.toLowerCase() === m[2].toLowerCase());
+  for (const handle of authoredMentions(text)) {
+    const hit = known.find((k) => k.handle.toLowerCase() === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
+}
+
+type RecipientMention = Mentionable & { cook?: string };
+type CooksFor = (project: Project) => readonly Cook[];
+
+/** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
+export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
+  const known: RecipientMention[] = mentionables(projects, here);
+  const seen = new Set(known.map(({ handle }) => handle.toLowerCase()));
+  for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
+    for (const cook of cooksFor(project)) {
+      const key = cook.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
+    }
+  }
+  return known;
+}
+
+/** Mask code and Markdown quote lines in place, preserving offsets and word boundaries. */
+function mentionSource(text: string): string {
+  const mask = (span: string) => span.replace(/[^\r\n]/g, "\0");
+  let fence: string | undefined;
+  const prose = text.split("\n").map((line) => {
+    if (fence) {
+      if (closesCodeFence(line, fence)) fence = undefined;
+      return mask(line);
+    }
+    fence = codeFenceMarker(line);
+    return fence || /^[ \t]*>(?:[ \t]|$)/.test(line) ? mask(line) : line;
+  }).join("\n");
+  return prose.split(/(\r?\n[ \t]*\r?\n)/).map((paragraph) =>
+    paragraph.replace(/(?<![\\\x60])(\x60+)(?!\x60)[^\0]*?(?<!\x60)\1(?!\x60)/g, mask),
+  ).join("");
+}
+
+/** The recipient handles written outside code and quoted lines. */
+export function authoredMentions(text: string): string[] {
+  return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
+}
+
+/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
+  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
+  const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
+  const first = known.get(lead);
+  if (!first || (first.cook && first.project !== here.id)) {
+    // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
+    const bot = routeBot(text, bots);
+    if (bot && (!first || bot.kind === "bot")) return [bot];
+  }
+  const targets: Target[] = [];
+  const seen = new Set<string>();
+  for (const handle of authoredMentions(text)) {
+    const recipient = known.get(handle);
+    if (!recipient) continue;
+    const { project, cook, label } = recipient;
+    const key = JSON.stringify([project, cook]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+  }
+  return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
 }
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
@@ -267,7 +380,7 @@ export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] 
 
 /** The "@partial" word the caret is in, if any. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([\w.-]*)$/.exec(text.slice(0, caret));
+  const m = /(^|\s)@([\w.-]*)$/.exec(mentionSource(text).slice(0, caret));
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
@@ -280,7 +393,7 @@ export function completions(query: string, known: Mentionable[]): Mentionable[] 
 export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  for (const m of text.matchAll(MENTION)) {
+  for (const m of mentionSource(text).matchAll(MENTION)) {
     if (!known.some((k) => k.handle.toLowerCase() === m[2].toLowerCase())) continue;
     const start = m.index! + m[1].length;
     if (start > last) out.push({ text: text.slice(last, start), mention: false });
@@ -310,6 +423,7 @@ export function eventKey(e: ChatEvent): string {
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
+  if (e.type === "reaction") return `reaction|${e.id}`;
   return `sent|${e.id}`;
 }
 
@@ -320,15 +434,68 @@ export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER)
 
 /** An agent's message containing this asks the person something it can't go on without.
  *  Until they write in the thread again, it waits on them. It never shows. */
+export const QUIET_MARKER = "<!-- yoke:quiet -->";
+export const URGENT_MARKER = "<!-- yoke:urgent -->";
+export const isUrgent = (text: string) => leadingMarkers(text).markers.includes(URGENT_MARKER);
+export const isQuiet = (text: string) => { const markers = leadingMarkers(text).markers; return markers.includes(QUIET_MARKER) && !markers.includes(URGENT_MARKER) && !markers.includes(NEEDS_ANSWER_MARKER); };
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).some(line => line.trim() === marker);
 
-/** The two notices emitted by reply_review are metadata, including in saved quotes. */
+/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
+function leadingMarkers(text: string): { markers: string[]; rest: string } {
+  const markers: string[] = [];
+  let rest = text;
+  for (;;) {
+    const s = rest.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER, QUIET_MARKER, URGENT_MARKER].find((x) => s.startsWith(x));
+    if (!m) return { markers, rest };
+    markers.push(m);
+    rest = s.slice(m.length).trimStart();
+  }
+}
+
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
-const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_(?:\r?\n|$)\s*/;
+const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
+/** The edit of a posted message comes as its own post, naming the one it checked last. */
+const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
+/** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
+/** An edit made before the reply was shown arrives in one text with the original after it. */
+const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
+
+/** Puts a follow-up edit's words in place of `reply`, which was shown before review. Its markers
+ *  (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
+function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
+  const { markers, rest } = leadingMarkers(followUp);
+  const edit = EDIT.exec(rest);
+  if (!reply || reply.review || !edit || reviewNotice(reply.text) !== "Shown before review.") return false;
+  reply.review = { note: edit[1], original: stripMarkers(reply.text) };
+  reply.text = markers.map((m) => `${m}\n`).join("") + edit[2];
+  return true;
+}
+
+/** Each reviewer edit shown in place of the reply of `turn` it names. An edit that names none
+ *  (recorded before follow-ups named their reply) stays a line of its own. */
+function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
+  const kept: ReplyPart[] = [];
+  for (const r of replies) {
+    const edited = EDITED.exec(leadingMarkers(r.text).rest);
+    if (edited) {
+      const { markers } = leadingMarkers(r.text);
+      kept.push({ ...r, text: markers.map((m) => `${m}\n`).join("") + edited[1] + (edited[4] ?? ""), review: { note: edited[2], original: edited[3] } });
+      continue;
+    }
+    const named = REVIEWS.exec(r.text);
+    const target = named ? replies.find((k) => k.key === `reply|${turn}|${named[1]}`) : undefined;
+    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index))) kept.push(r);
+  }
+  return kept;
+}
+/** Reply review notices are metadata, including in saved quotes. */
+const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|$)\s*/;
 export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
 /** Internal markers can follow a review notice or sit between paragraphs. */
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()

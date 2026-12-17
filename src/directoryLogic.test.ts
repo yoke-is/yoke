@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAN, directory } from "./directoryLogic";
+import { CAN, directory, roleLabel } from "./directoryLogic";
 
 const owner = (name: string) => ({ name, this_mac: false, user_id: name.toLowerCase() });
 
@@ -27,6 +27,16 @@ describe("directory", () => {
     expect(directory("DROdio", null, projects).map((p) => [p.name, p.you])).toEqual([["DROdio", true], ["Ana", false], ["Ben", false], ["Zed", false]]);
   });
 
+  it("gives each person the photo a room has for them, and a Mac's account none", () => {
+    const at = (n: string) => `https://img.clerk.com/${n}`;
+    const [p, q] = projects;
+    const people = directory("DROdio", null, [
+      { ...p, members: [{ name: "Ana", admitted: true, photo: null }, { name: "Ben", admitted: true }, { name: "Cy", admitted: false, photo: at("cy") }] },
+      { ...q, members: [{ name: "Ana", admitted: true, photo: at("ana") }] },
+    ]);
+    expect(people.map((x) => [x.name, x.photo])).toEqual([["DROdio", null], ["Ana", at("ana")], ["Ben", null], ["Zed", null]]);
+  });
+
   it("says what each person may do in each project", () => {
     const [me, ana, ben] = directory("DROdio", null, projects);
     expect(me.roles.map((r) => [r.projectName, r.role])).toEqual([["Yoke", "host"], ["Site", "host"]]);
@@ -42,6 +52,40 @@ describe("directory", () => {
     expect(of("Ana")).toEqual([["fern", "eng", "working", "Tidy the map"], ["lark", "eng", "paused", null]]);
     expect(of("Zed")).toEqual([["wren", "eng", "blocked", null]]);
     expect(people.find((p) => p.name === "Zed")!.roles).toEqual([]);
+  });
+
+  it("keeps agents under a renamed room member", () => {
+    const project = {
+      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      members: [{ id: "user_ana", name: "Ana Lee", admitted: true, photo: "https://img.clerk.com/ana" }],
+      agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "Ana", user_id: "user_ana", this_mac: false } }],
+    };
+    expect(directory("Host", "user_host", [project]).slice(1).map((p) => [
+      p.name, p.photo, p.roles.map((r) => r.project), p.agents.map((a) => a.key),
+    ])).toEqual([["Ana Lee", "https://img.clerk.com/ana", ["p"], ["fern"]]]);
+  });
+
+  it("keeps people with the same name, their photos and their agents separate", () => {
+    const first = { id: "user_first", name: "Sam", admitted: true, photo: "https://img.clerk.com/first", role: "owner" };
+    const second = { id: "user_second", name: "Sam", admitted: true, photo: "https://img.clerk.com/second", role: "viewer" };
+    const project = {
+      id: "p", name: "Yoke", local: true, remote: false, mac: "this Mac",
+      members: [first, second],
+      agents: [
+        { name: "fern", role: "eng", state: "idle", owner: { name: first.name, user_id: first.id, this_mac: false } },
+        { name: "lark", role: "eng", state: "idle", owner: { name: second.name, user_id: second.id, this_mac: false } },
+      ],
+    };
+    const legacy = { ...project, id: "q", members: [{ name: "Sam", admitted: true }], agents: [] };
+    const people = directory("Host", "user_host", [legacy, project]).slice(1);
+    expect(people).toHaveLength(3);
+    expect(people.map((p) => [
+      p.name, p.photo, p.roles.map((r) => [r.project, r.role]), p.agents.map((a) => a.key),
+    ])).toEqual(expect.arrayContaining([
+      ["Sam", "https://img.clerk.com/first", [["p", "owner"]], ["fern"]],
+      ["Sam", "https://img.clerk.com/second", [["p", "viewer"]], ["lark"]],
+      ["Sam", null, [["q", "collaborator"]], []],
+    ]));
   });
 
   it("the host's own agents are theirs by sign-in or this Mac's account; another Mac's list gives no role", () => {
@@ -112,6 +156,15 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ name: "You", you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
   });
+});
+
+it("names every role Owner, Collaborator or Viewer; the person who runs the project is its Owner", () => {
+  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleLabel(r)} in Yoke: ${CAN[r]}`)).toEqual([
+    "Owner in Yoke: runs the project from this Mac and approves what ships",
+    "Owner in Yoke: invites people, steers agents and edits the Library",
+    "Collaborator in Yoke: messages the agents and adds to the Library",
+    "Viewer in Yoke: can look, not act",
+  ]);
 });

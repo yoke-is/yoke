@@ -14,7 +14,8 @@ code=$(sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$wf")
 
 grep -q '^  push:$' <<<"$code" && ok "runs on push" || bad "no push trigger"
 grep -q 'branches: \[main\]' <<<"$code" && ok "push is main only" || bad "push isn't limited to main"
-grep -q -- '- relay/\*\*' <<<"$code" && ok "only for relay/ changes" || bad "no relay/** paths filter"
+grep -q -- '- relay/\*\*' <<<"$code" && ok "runs for relay/ changes" || bad "no relay/** paths filter"
+grep -qF -- '- src/invitePath.ts' <<<"$code" && ok "runs for shared invite path changes" || bad "no shared invite path filter"
 grep -Eq 'pull_request|workflow_run' <<<"$code" && bad "a PR or workflow_run trigger would run branch code with the token" || ok "no PR triggers"
 grep -q "if: github.ref == 'refs/heads/main'" <<<"$code" && ok "the job runs only on main" || bad "the job isn't limited to main"
 grep -q 'environment: relay-staging' <<<"$code" && ok "uses the relay-staging environment" || bad "no relay-staging environment"
@@ -62,5 +63,36 @@ gated=$(grep -c "^      - if: steps.token.outputs.ready == 'true'" <<<"$body")
 first=$(grep -m1 '^      - ' <<<"$body")
 [ "$first" = "      - id: token" ] && ok "the token check runs first" || bad "the first step is: $first"
 [ "$gated" -eq $((steps - 1)) ] && ok "every step after the check is gated ($gated)" || bad "$gated of $((steps - 1)) steps after the check are gated"
+
+probe=$(awk '
+  /name: Staging Room storage answers after the deploy/ { step = 1; next }
+  step && /^        run: \|/ { body = 1; next }
+  body && /^          / { sub(/^          /, ""); print; next }
+  body { exit }
+' "$wf")
+[ -n "$probe" ] || { echo "FAIL can't read the Room storage check"; exit 1; }
+
+stub=$(mktemp -d)
+trap 'rm -f "$stub/curl"; rmdir "$stub"' EXIT
+cat > "$stub/curl" <<'CURL'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) response=$2; shift ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+[ "$url" = 'https://relay-staging.yoke.is/api/rooms/00000000000000000000000000000000/members' ] || exit 2
+printf '%s' "$probe_response" > "$response"
+printf '%s' "$probe_status"
+CURL
+chmod +x "$stub/curl"
+run_probe() {
+  PATH="$stub:$PATH" probe_status="$1" probe_response="$2" bash -euo pipefail -c "$probe"
+}
+run_probe 404 '{"error":"no_room"}' && ok "missing synthetic Room proves storage is reachable" || bad "the valid storage result failed"
+run_probe 500 '{"error":"storage_refused"}' && bad "storage refusal passed the deploy check" || ok "storage refusal fails the deploy check"
+run_probe 404 '{"error":"not_found"}' && bad "an unrelated 404 passed the deploy check" || ok "only a Room-level 404 passes"
 
 exit $fail
