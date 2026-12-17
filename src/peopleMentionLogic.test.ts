@@ -88,6 +88,8 @@ describe("mentionsAny", () => {
     expect(mentionsAny("@Zoë!", ["Zoe"])).toBe(true);
     expect(mentionsAny("hi @田中-さくら, look", ["田中-さくら"])).toBe(true);
     expect(mentionsAny("@李-Lei", ["李-Lei"])).toBe(true);
+    expect(mentionsAny("спроси @Mark-а", ["Mark", "Mark-Smith"])).toBe(true);
+    expect(mentionsAny("@田中-さくら", ["田中", "田中-さくら"])).toBe(true);
   });
 
   it("reaches every person by their whole name when their names mix scripts", () => {

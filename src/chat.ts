@@ -314,8 +314,8 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
-    const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(mentionKey(handle)))) {
+    const recipients = new Set(recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)));
+    if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }

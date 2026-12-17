@@ -275,19 +275,32 @@ const inScript = (script: RegExp | null, c: string) => (script ? script.test(c) 
  *  "@chefさん" chef and "@AP에게" AP. A "." or "-" may join runs in different scripts
  *  ("@田中-さくら", "@李-Lei"), as whole-name handles do. */
 function oneScript(word: string): string {
+  return handleIn(word)[0];
+}
+
+/** `oneScript(word)`, then, longest first, the handles it holds that end where a "." or "-" led
+ *  into another script: "@AP-у" (a Russian case ending) can mean AP. */
+function handleIn(word: string): string[] {
   let script: RegExp | null | undefined;
+  let before: RegExp | null | undefined;
+  let beforeEnd = 0;
+  const cuts: number[] = [];
   let at = 0;
   let end = 0;
   for (const c of word) {
     if (/\p{L}/u.test(c)) {
-      if (script === undefined) script = SCRIPTS.find((r) => r.test(c)) ?? null;
-      else if (!inScript(script, c)) break;
+      if (script === undefined) {
+        script = SCRIPTS.find((r) => r.test(c)) ?? null;
+        if (before !== undefined && before !== script) cuts.push(beforeEnd);
+      } else if (!inScript(script, c)) break;
     }
     at += c.length;
-    if (c === "." || c === "-") script = undefined;
-    else end = at;
+    if (c === "." || c === "-") {
+      if (script !== undefined) [before, beforeEnd] = [script, end];
+      script = undefined;
+    } else end = at;
   }
-  return word.slice(0, end);
+  return [end, ...cuts.reverse()].map((cut) => word.slice(0, cut));
 }
 
 /** `word` cut where its letters change script, the pieces joined by "-", so it reads whole as a
@@ -311,8 +324,11 @@ export function mentionKey(handle: string): string {
 }
 
 /** Each @handle written in `text`, where it starts (at its "@") and as written. */
-function mentionsIn(text: string): { at: number; handle: string }[] {
-  return Array.from(text.matchAll(MENTION), (m) => ({ at: m.index! + m[1].length, handle: oneScript(m[2]) })).filter((m) => m.handle);
+function mentionsIn(text: string, knows?: (key: string) => boolean): { at: number; handle: string }[] {
+  return Array.from(text.matchAll(MENTION), (m) => {
+    const handles = handleIn(m[2]);
+    return { at: m.index! + m[1].length, handle: (knows && handles.find((h) => knows(mentionKey(h)))) || handles[0] };
+  }).filter((m) => m.handle);
 }
 
 export function leadingMention(text: string): RegExpMatchArray | null {
@@ -334,7 +350,8 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
-  for (const handle of authoredMentions(text)) {
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const handle of authoredMentions(text, (k) => keys.has(k))) {
     const hit = known.find((k) => mentionKey(k.handle) === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
@@ -376,9 +393,10 @@ function mentionSource(text: string): string {
   ).join("");
 }
 
-/** The recipient handles written outside code and quoted lines, as `mentionKey`s. */
-export function authoredMentions(text: string): string[] {
-  return mentionsIn(mentionSource(text)).map((m) => mentionKey(m.handle));
+/** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
+ *  mention could mean more than one handle, `knows` picks the longest it knows. */
+export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
@@ -393,7 +411,7 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   const targets: Target[] = [];
   const seen = new Set<string>();
-  for (const handle of authoredMentions(text)) {
+  for (const handle of authoredMentions(text, (k) => known.has(k))) {
     const recipient = known.get(handle);
     if (!recipient) continue;
     const { project, cook, label } = recipient;
@@ -439,8 +457,9 @@ export function completions(query: string, known: Mentionable[]): Mentionable[] 
 export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  for (const { at, handle } of mentionsIn(mentionSource(text))) {
-    if (!known.some((k) => mentionKey(k.handle) === mentionKey(handle))) continue;
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const { at, handle } of mentionsIn(mentionSource(text), (k) => keys.has(k))) {
+    if (!keys.has(mentionKey(handle))) continue;
     if (at > last) out.push({ text: text.slice(last, at), mention: false });
     out.push({ text: `@${handle}`, mention: true });
     last = at + handle.length + 1;

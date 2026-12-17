@@ -82,5 +82,5 @@ export function personMentions(project: string, people: readonly Person[], taken
 export function mentionsAny(text: string, handles: readonly string[]): boolean {
   if (!handles.length) return false;
   const mine = new Set(handles.map(mentionKey));
-  return authoredMentions(text).some((m) => mine.has(m));
+  return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
 }

@@ -83,6 +83,8 @@ describe("route", () => {
     expect(to("@AP에게 물어봐", yoke, all)).toBe("I");
     expect(to("@APさん、お願いします", yoke, all)).toBe("I");
     expect(leadingMention("@李雷，你好")?.[1]).toBe("李雷");
+    expect(to("@AP-у посмотри", yoke, all)).toBe("I");
+    expect(to("ask @AP.これ", yoke, all)).toBe("I");
   });
 });
 
@@ -197,6 +199,7 @@ describe("mention autocomplete", () => {
     expect(splitMentions("@李雷 and @łukasz, ask @प्रिया.", people).filter((r) => r.mention).map((r) => r.text)).toEqual(["@李雷", "@łukasz", "@प्रिया"]);
     expect(splitMentions("mail ł@ukasz.pl", people).some((r) => r.mention)).toBe(false);
     expect(splitMentions("@李雷你好 and @Łukaszさん", people).filter((r) => r.mention).map((r) => r.text)).toEqual(["@Łukasz"]);
+    expect(splitMentions("спроси @Łukasz-а, ok", people)).toEqual([{ text: "спроси ", mention: false }, { text: "@Łukasz", mention: true }, { text: "-а, ok", mention: false }]);
   });
   it("matches a handle typed with or without its accents", () => {
     const people = [{ handle: "Zoe", project: "Y", label: "Zoë" }, { handle: "Łukasz", project: "Y", label: "Łukasz" }];
