@@ -354,6 +354,144 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
+/// One change bd recorded to a bead's status, priority or assignee, with who made it, for the
+/// task's audit log. bd writes these as `field_change` lines in its `interactions.jsonl`;
+/// it records no line for a label change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldChange {
+    pub at: String,
+    pub by: String,
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// What the closer wrote when the change closed the bead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How long the tracker folder `bd where` gave is used before it is asked again: a task page
+/// reads its changes on every poll, and a tracker moves rarely.
+const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
+
+/// Each change bd recorded to `id`'s fields, oldest first. The tracker's folder comes from
+/// `bd where`, as the project's folder may point bd at another one, asked again once it is
+/// `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the project's own Mac, in
+/// the C locale so its message for a missing file reads the same everywhere. A tracker with no
+/// such file has no changes yet.
+pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    field_changes_within(b, project, id, TRACKER_DIR_TTL)
+}
+
+fn field_changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ttl: Duration,
+) -> Result<Vec<FieldChange>> {
+    type Dirs = std::collections::HashMap<(String, String), (String, std::time::Instant)>;
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Dirs>> = std::sync::OnceLock::new();
+    check_bead_id(id)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let dirs = DIRS.get_or_init(Default::default);
+    let cached = dirs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(_, at)| at.elapsed() < ttl)
+        .map(|(dir, _)| dir.clone());
+    let dir = match cached {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (dir.clone(), std::time::Instant::now()));
+            dir
+        }
+    };
+    Ok(read_field_changes(b, project, id, &dir)?.unwrap_or_default())
+}
+
+/// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
+fn read_field_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    dir: &str,
+) -> Result<Option<Vec<FieldChange>>> {
+    let argv = [
+        "/usr/bin/env".to_string(),
+        "LC_ALL=C".into(),
+        "grep".into(),
+        "-F".into(),
+        "-e".into(),
+        format!("\"issue_id\":\"{id}\""),
+        "--".into(),
+        format!("{dir}/interactions.jsonl"),
+    ];
+    let out = b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        READ_TIMEOUT,
+    )?;
+    match out.code {
+        Some(0) => Ok(Some(parse_field_changes(&out.stdout, id))),
+        // No line names it.
+        Some(1) => Ok(Some(Vec::new())),
+        Some(2) if out.stderr.contains("No such file") => Ok(None),
+        _ => Err(BridgeError::Failed(format!(
+            "reading the tracker's changes: {}",
+            first_line(out.stderr.trim())
+        ))),
+    }
+}
+
+/// The tracker's folder from `bd where --json`: the object on the first line starting with `{`.
+fn tracker_dir(stdout: &str) -> Result<String> {
+    let start = stdout
+        .match_indices('{')
+        .find(|(i, _)| *i == 0 || stdout[..*i].ends_with('\n'))
+        .map(|(i, _)| i)
+        .ok_or_else(|| BridgeError::Parse(format!("bd where: {}", first_line(stdout.trim()))))?;
+    let v = serde_json::Deserializer::from_str(&stdout[start..])
+        .into_iter::<serde_json::Value>()
+        .next()
+        .and_then(|v| v.ok())
+        .ok_or_else(|| BridgeError::Parse("bd where json".into()))?;
+    v.get("path")
+        .and_then(|p| p.as_str())
+        .filter(|p| p.starts_with('/'))
+        .map(str::to_string)
+        .ok_or_else(|| BridgeError::Parse("bd where: no path".into()))
+}
+
+/// The `field_change` lines about exactly `id` (not a child such as `id.1`) in grep's output;
+/// a line that isn't one is skipped. An empty value (an assignee taken off) reads as none.
+fn parse_field_changes(stdout: &str, id: &str) -> Vec<FieldChange> {
+    let text = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["kind"] == "field_change" && v["issue_id"] == id)
+        .filter_map(|v| {
+            let extra = &v["extra"];
+            Some(FieldChange {
+                at: v["created_at"].as_str()?.to_string(),
+                by: v["actor"].as_str().unwrap_or_default().to_string(),
+                field: extra["field"].as_str()?.to_string(),
+                before: text(extra.get("old_value")),
+                after: text(extra.get("new_value")),
+                reason: text(extra.get("reason")),
+            })
+        })
+        .collect()
+}
+
 /// Per host, project folder and task, the comment count last read and the newest comment's time.
 type CommentTimes = std::collections::HashMap<(String, String, String), (u64, Option<String>)>;
 
@@ -1629,5 +1767,129 @@ mod tests {
         assert!(check_bead_id("a b").is_err());
         assert!(check_bead_id("a;rm").is_err());
         assert!(check_bead_id("").is_err());
+    }
+
+    #[test]
+    fn field_changes_are_this_beads_with_who_and_when() {
+        let out = concat!(
+            r#"{"id":"int-1","kind":"field_change","created_at":"2026-12-11T16:48:06Z","actor":"otter","issue_id":"yoke-a","extra":{"field":"status","new_value":"in_progress","old_value":"open"}}"#,
+            "\n",
+            // A child whose id starts with the same text, and another kind of line, are left out.
+            r#"{"id":"int-2","kind":"field_change","created_at":"2026-12-11T16:49:00Z","actor":"otter","issue_id":"yoke-a.1","extra":{"field":"status","new_value":"closed","old_value":"open"}}"#,
+            "\n",
+            r#"{"id":"int-3","kind":"llm_call","created_at":"2026-12-11T16:50:00Z","actor":"otter","issue_id":"yoke-a"}"#,
+            "\n",
+            r#"{"id":"int-4","kind":"field_change","created_at":"2026-12-11T22:54:25Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"priority","new_value":1,"old_value":"2"}}"#,
+            "\n",
+            r#"{"id":"int-5","kind":"field_change","created_at":"2026-12-12T22:22:01Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"assignee","new_value":"","old_value":"otter","reason":"released"}}"#,
+            "\n",
+            "not json\n",
+        );
+        let at = |s: &str| s.to_string();
+        assert_eq!(
+            parse_field_changes(out, "yoke-a"),
+            vec![
+                FieldChange {
+                    at: at("2026-12-11T16:48:06Z"),
+                    by: at("otter"),
+                    field: at("status"),
+                    before: Some(at("open")),
+                    after: Some(at("in_progress")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-11T22:54:25Z"),
+                    by: at("DROdio"),
+                    field: at("priority"),
+                    before: Some(at("2")),
+                    after: Some(at("1")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-12T22:22:01Z"),
+                    by: at("DROdio"),
+                    field: at("assignee"),
+                    before: Some(at("otter")),
+                    after: None,
+                    reason: Some(at("released"))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tracker_dir_is_bd_wheres_path() {
+        let out = "Note: a notice {not json}\n{\n  \"database_path\": \"/x/.beads/embeddeddolt\",\n  \"path\": \"/x/.beads\"\n}\n";
+        assert_eq!(tracker_dir(out).unwrap(), "/x/.beads");
+        assert!(tracker_dir("{\"path\": \"relative/.beads\"}").is_err());
+        assert!(tracker_dir("no tracker here").is_err());
+    }
+
+    #[test]
+    fn field_changes_ask_bd_where_once_until_it_is_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let line = |by: &str| {
+            format!("{{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"{by}\",\"issue_id\":\"t-1\",\"extra\":{{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}}}\n")
+        };
+        std::fs::write(old.join("interactions.jsonl"), line("ana")).unwrap();
+        // A stand-in bd: each `bd where` is counted, and names the folder in `points`.
+        let (calls, points) = (tmp.path().join("calls"), tmp.path().join("points"));
+        std::fs::write(&points, old.to_str().unwrap()).unwrap();
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
+                calls.display(),
+                points.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
+        let hour = Duration::from_secs(3600);
+        let read = |ttl| by(field_changes_within(&b, &p, "t-1", ttl).unwrap());
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(asked(), 1, "the folder is asked for once");
+        // The tracker moves. Until the folder is stale its old place reads as no changes, with
+        // no second `bd where`; once stale, bd is asked again.
+        std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
+        std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
+        std::fs::write(&points, new.to_str().unwrap()).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 1);
+        assert_eq!(read(Duration::ZERO), ["ben"]);
+        assert_eq!(asked(), 2);
+        // A tracker with no file yet has no changes, isn't an error, and asks bd nothing more.
+        std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 2);
     }
 }

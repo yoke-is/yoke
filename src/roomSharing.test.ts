@@ -17,7 +17,7 @@ const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
-const openRoom = { online: true, hold: false, members: [], held: [] };
+const openRoom = { online: true, members: [], held: [] };
 /** The dialog with an open room where each Email invite goes out by `how`, as invite i1, then i2 and so on.
  *  Withdrawing one fails with `fail`, or finds it `used` already. */
 function emails(how: "emailed" | "mail_app", fail?: unknown, used = false) {
@@ -249,18 +249,21 @@ it("a held message from someone not listed yet reads who has joined, once", asyn
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_act")).toHaveLength(1);
 });
 
-it("names the stored recipient before sending a held message", async () => {
+it("names the stored recipient on a held message, and Approve sends it or Deny declines it", async () => {
   const p = project("sharing-held-recipient");
   answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
-    ...openRoom, hold: true,
+    ...openRoom,
     members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
     held: [{ member: "user_sam", id: "m1", text: "Please review the chart.", cook: "app" }],
   } : cmd === "room_links" ? [] : null);
   mount(p);
-  await vi.waitFor(() => expect(find("Send to @app")).toBeDefined());
+  await vi.waitFor(() => expect(find("Approve")).toBeDefined());
   expect(document.querySelector(".room-held")?.textContent).toContain("Sam → @app");
-  find("Send to @app")!.click();
+  expect(document.body.textContent).toContain("wait for your Approve before any agent starts on them");
+  find("Approve")!.click();
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "approve", member: "user_sam", msg: "m1" });
+  find("Deny")!.click();
+  expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "discard", member: "user_sam", msg: "m1" });
 });
 
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
@@ -286,16 +289,15 @@ it("a person held in two projects, or held again after being listed, reads who h
   await vi.waitFor(() => expect(refreshes(first.id)).toBe(4));
 });
 
-it("has no Open, Check for guests, Close room or Hold checkbox; a room still holding can stop", async () => {
-  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, hold: true } : cmd === "room_links" ? [] : null));
+it("has no Open, Check for guests, Close room or Hold setting: every room asks before a message goes", async () => {
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom } : cmd === "room_links" ? [] : null));
   const p = project("sharing-plain");
   mount(p);
   await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
   const text = document.body.textContent!;
   for (const gone of ["Open ·", "Check for guests", "Close room", "Hold guest messages", "Works once"]) expect(text).not.toContain(gone);
   expect(document.querySelector("input[type=checkbox]")).toBeNull();
-  find("Stop holding")!.click();
-  expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "hold", on: false });
+  expect(find("Stop holding")).toBeUndefined();
 });
 
 it("does not offer a sharing Retry for an identity refusal", async () => {

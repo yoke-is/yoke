@@ -1174,6 +1174,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-item > .inbox-ago { grid-column: 6; }
 @media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } .inbox .inbox-item > .inbox-ago { grid-column: 3; grid-row: 1; } .inbox .inbox-item > .review-badge { grid-column: 1 / -1; justify-self: start; } }
 .inbox > * { width: min(860px, 100% - 64px); margin-inline: auto; }
+/* A request to the agents: what it says in full, since Approve sends exactly that. */
+.inbox .inbox-request { display: grid; grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 8px; }
+.inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.inbox .inbox-request .inbox-who { max-width: 220px; }
+.inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
+.inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-request-text { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
 .side .unread-badge, .agent-log-button .unread-badge { display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }

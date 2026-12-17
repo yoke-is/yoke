@@ -43,6 +43,7 @@
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
 //   hands               the Inbox lists two things only you can do
+//   held                with members: an admitted member's message to @AD waits for the host's Approve
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -199,7 +200,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -220,10 +221,13 @@ if (params.has("dms") && params.get("mode") === "guest") {
     { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
   ]]]));
 }
-if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+// `&held`: an admitted member's message to a named agent waits for the host's Approve too.
+if (params.has("members") && params.has("held"))
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-sam-1", text: "@AD can you draft the release notes for v0.2 from the merged PRs?", cook: "AD" });
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
@@ -452,6 +456,12 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
+/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [];
+const logField = (bead: string, field: string, before: unknown, after: unknown) => {
+  const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
+  if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
+};
 type MockKitchen = { host: string; name: string; id?: string; before?: string; result: string; problem?: string };
 /** The kitchens a stop leaves: `?stopped=partial` has one still running and one out of reach. */
 const stoppedKitchens = (how: string | null): MockKitchen[] => [
@@ -534,7 +544,7 @@ const seed: Project[] = [
 for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Boolean).map((s) => s.split(":"))) {
   const id = seed.find((p) => p.name === name || p.id === name)?.id;
   if (!id) continue;
-  const r = (rooms.get(id) ?? { online: true, hold: false, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
+  const r = (rooms.get(id) ?? { online: true, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
   const who = ["Mika Hart", "Theo Park", "Noor Aziz", "Iris Vale", "Juno Reyes"];
   for (const [i, n] of who.slice(0, Number(count) || 1).entries()) r.members.push({ id: `w-${id}-${i}`, name: n, admitted: false });
   rooms.set(id, r);
@@ -1539,9 +1549,11 @@ mockIPC(async (cmd, args) => {
       if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !peopleAgents.some((x) => params.has("people") && x.name === cook) && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
-        // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        // The host's app refuses every guest's steer: someone removed is told so, anyone but an
+        // Owner that only Owners steer, and an Owner that the host approves each request first.
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id)) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1642,6 +1654,7 @@ mockIPC(async (cmd, args) => {
         return version === null ? list : { version, beads: list };
       }
     case "bead_set_priority":
+      logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
       priorities.set(a.bead, Number(a.priority));
       return null;
     // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
@@ -1792,6 +1805,8 @@ mockIPC(async (cmd, args) => {
       jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
       return jobsView();
     }
+    case "bead_field_changes":
+      return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
@@ -1803,11 +1818,16 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
         throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
+        logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
-      if (b && w.kind === "assignee") b.assignee = (w as { assignee?: string }).assignee?.trim() || null;
+      if (b && w.kind === "assignee") {
+        const to = (w as { assignee?: string }).assignee?.trim() || null;
+        logField(a.bead, "assignee", b.assignee, to);
+        b.assignee = to;
+      }
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
     }
@@ -1928,7 +1948,7 @@ mockIPC(async (cmd, args) => {
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
-      const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
+      const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
     }

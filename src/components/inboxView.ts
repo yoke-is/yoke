@@ -94,6 +94,7 @@ function filterBar(f: InboxFilter): HTMLElement {
   return h("div", { class: "inbox-filter", role: "group", "aria-label": "Filter the Inbox" },
     h("span", { class: "muted" }, "Priority"), ...chips, pick, ...note);
 }
+import { answerHeld, heldRequests, type HeldRequest } from "../room";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -195,7 +196,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length + handsCount() + tasksNeedingYou().length;
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length;
 }
 
 /** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
@@ -230,9 +231,69 @@ function needsYouSection(all: { project: string; id: string }[], f: InboxFilter)
   );
 }
 
-/** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all. */
+/** How many of the Inbox row's items haven't been seen: 0 once the person has looked at them all.
+ *  A request to the agents counts until it is answered: looking at it doesn't let it through.
+ *  Hands items and tasks that need you stay out: seeing them doesn't settle them and Mark all
+ *  read leaves them, so they would keep the pill red for good. */
 export function inboxUnreadCount(): number {
-  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length;
+  return state.role === "guest" ? 0 : inboxUnread(currentInbox()) + taskNews().length + directMessages().length + requests().length;
+}
+
+/** Messages from people the host invited, waiting for Approve in the host's projects on this Mac. */
+function requests(): HeldRequest[] {
+  return heldRequests(ownProjects().filter((p) => !isRemoteAgent(p)));
+}
+
+/** Why an Approve or Deny didn't go, by project and message, until the next press. */
+const requestErrors = new Map<string, string>();
+/** Answers on their way, so a second press can't send one twice. */
+const answering = new Set<string>();
+
+function answerRequest(x: HeldRequest, approve: boolean) {
+  const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
+  if (answering.has(key)) return;
+  answering.add(key);
+  requestErrors.delete(key);
+  render();
+  void answerHeld(x, approve).then((why) => {
+    answering.delete(key);
+    if (why) requestErrors.set(key, why);
+    render();
+  });
+}
+
+function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement {
+  const items = ordered(all, f, (x) => x.project.id, () => null).map((x) => x.item);
+  const title = "Requests to your agents";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
+    items.length
+      ? h("ul", { class: "inbox-items" }, ...items.map((x) => {
+          const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
+          const to = x.held.cook ? `@${x.held.cook}` : "the Concierge";
+          const busy = answering.has(key);
+          const approve = button("Approve", () => answerRequest(x, true), "btn primary");
+          approve.title = `Send it to ${to} in ${x.project.name} now`;
+          approve.disabled = busy || !x.admitted;
+          const deny = button("Deny", () => answerRequest(x, false), "btn");
+          deny.title = `Don't send it; ${x.who} is told you declined it`;
+          deny.disabled = busy;
+          const why = requestErrors.get(key);
+          return h(
+            "li",
+            { class: "inbox-request" },
+            priorityIcon(null),
+            h("span", { class: "inbox-project" }, x.project.name),
+            h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
+            h("span", { class: "inbox-request-text" }, x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+            h("span", { class: "inbox-request-actions" }, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
+            why ? h("p", { class: "room-note", role: "alert" }, why) : null,
+          );
+        }))
+      : emptyLine(all.length, "Nobody you invited is waiting on your Approve."),
+  );
 }
 
 /** Conversations with messages this person hasn't read, in every project on this Mac. */
@@ -421,6 +482,7 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
+  const held = requests();
   const unread = inboxUnread(inbox) + news.length + dms.length;
   // It reads every item, so under a filter it says it reaches the hidden ones too.
   const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
@@ -438,6 +500,7 @@ export function inboxView(): HTMLElement {
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null)),
     needsYouSection(tasksNeedingYou(), f),
+    requestsSection(held, f),
     dmSection(dms, now, f),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now, f),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now, f),

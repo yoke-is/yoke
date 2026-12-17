@@ -140,6 +140,7 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bead_field_changes",
     "capacity_estimate",
     "deploy_inspect",
     "deploy_merged_count",
@@ -2770,6 +2771,24 @@ async fn open_spoken_content() -> R<()> {
 async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
     blocking(&b, move |b| {
         Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// Each change bd recorded to `bead`'s status, priority or assignee, oldest first, for the
+/// task's audit log.
+#[tauri::command]
+async fn bead_field_changes(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<beads::FieldChange>> {
+    blocking(&b, move |b| {
+        Ok(beads::field_changes(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+        )?)
     })
     .await
 }
@@ -5611,7 +5630,7 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
+/// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
@@ -5619,7 +5638,6 @@ async fn room_act(
     act: String,
     member: Option<String>,
     msg: Option<String>,
-    on: Option<bool>,
 ) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
@@ -5634,10 +5652,6 @@ async fn room_act(
                 (done, frames)
             }
             "revoke" => (h.revoke(&m, api), Vec::new()),
-            "hold" => {
-                h.set_hold(on.unwrap_or(false));
-                (Ok(()), Vec::new())
-            }
             "approve" => {
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
@@ -6782,6 +6796,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            bead_field_changes,
             host_name,
             canvas_load,
             canvas_stamp,

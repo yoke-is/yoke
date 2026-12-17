@@ -66,6 +66,7 @@ import {
   type Bead,
   type BeadsAnswer,
   type BeadDetail,
+  type FieldChange,
   type Column,
   type EpicSummary,
   type RankWrite,
@@ -259,6 +260,9 @@ class Board {
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
    *  couldn't be read; absent while the first read is out. */
   private accountableChanges = new Map<string, AccountableChange[] | "failed">();
+  /** Bead id → each change bd recorded to its status, priority or assignee, for its audit log, or
+   *  "failed" when it couldn't be read; absent while the first read is out. */
+  private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
   private expandedMentions = new Set<string>();
@@ -650,15 +654,21 @@ class Board {
     return h("div", { class: "assignee-label accountable-label" }, heading, pick);
   }
 
-  /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
+  /** Each change of who is Accountable for `id`, and each change bd recorded to its fields,
+   *  redrawn into its open page when they differ. */
   private async readAccountableChanges(id: string) {
     const latest = this.startRead(this.changeReads, id);
-    const answer = await this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null);
+    const [answer, recorded] = await Promise.all([
+      this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null),
+      this.call<FieldChange[]>("bead_field_changes", { id: this.project.id, bead: id }).catch(() => null),
+    ]);
     if (!latest()) return;
     const changes = Array.isArray(answer) ? answer : "failed";
+    const fields = Array.isArray(recorded) ? recorded : "failed";
     // Every poll reads them again: the same answer leaves the log, and the focus in it, alone.
-    if (JSON.stringify(changes) === JSON.stringify(this.accountableChanges.get(id))) return;
+    if (JSON.stringify([changes, fields]) === JSON.stringify([this.accountableChanges.get(id), this.fieldChanges.get(id)])) return;
     this.accountableChanges.set(id, changes);
+    this.fieldChanges.set(id, fields);
     // Only the log changes: replace it alone, so focus and a half-written comment stay put.
     const data = this.detail?.id === id ? this.detail.data : null;
     const shown = this.el.querySelector(".drawer .task-audit");
@@ -2048,8 +2058,8 @@ class Board {
     return [section, this.auditSection(b, notes)];
   }
 
-  /** The audit log of `b`: how it was made, then its log notes and Accountable changes, closed
-   *  until opened. */
+  /** The audit log of `b`: how it was made, then its log notes, Accountable changes and the
+   *  changes bd recorded to its status, priority and assignee, closed until opened. */
   private auditSection(b: Bead, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
     const changes = this.accountableChanges.get(b.id);
     // Two people who share a name are told apart as the pickers do: by role, or as having left.
@@ -2060,11 +2070,13 @@ class Board {
       const r = roles.get(id);
       return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
     };
-    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b));
+    const fields = this.fieldChanges.get(b.id);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
       changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
+      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority and assignee.") : null,
       entries.length
         ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
             h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),
