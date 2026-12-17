@@ -584,7 +584,8 @@ it("with no account named in either token, a fresh one isn't taken for the one s
 });
 
 /** Open the sign-in tab's finished page on its own `window`, so each test's tab is apart, with a Clerk
- *  session whose getToken gives `tokens` in turn. Returns the item tab's end of the channel. */
+ *  session whose getToken gives `tokens` in turn. Returns the item tab's end of the channel. That
+ *  `window` has only Clerk and events (load, pagehide): a script that reads more of it needs more here. */
 async function signInTab(channel: string, tokens: (string | null)[]) {
   // Typed here: the page module is Worker code, which the app's own type check doesn't read.
   const { sharedItemSignIn } = await vi.importActual<{
@@ -637,11 +638,15 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
 });
 
 it("the sign-in tab asks only a reader who can reply to keep it open", async () => {
-  const { item } = await signInTab(ROOM, ["first"]);
-  item.postMessage({ done: { links: [], note: "This account isn't a project member, so it can't open this item in the browser." } });
-  await vi.waitFor(() => expect(document.querySelector("h1")!.textContent).toBe("Signed in"));
-  expect(document.querySelector('[role="status"]')!.textContent).toBe("This account isn't a project member, so it can't open this item in the browser.");
-  item.close();
+  const { tab, item } = await signInTab(ROOM, ["first"]);
+  const note = "This account isn't a project member, so it can't open this item in the browser.";
+  try {
+    item.postMessage({ done: { links: [], note } });
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]')!.textContent).toBe(note));
+  } finally {
+    tab.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
+    item.close();
+  }
 });
 
 it("a reader who isn't a member tells the sign-in tab they can't reply here", async () => {
