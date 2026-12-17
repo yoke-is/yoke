@@ -16,6 +16,10 @@ use std::{
 
 pub(crate) const WAIT_MS: u64 = 120_000;
 const DISPATCH_RETRY_MS: u64 = 15_000;
+/// How long a task's review may go unanswered before it is sent once more. A reviewer works its
+/// tickets in turn and has taken ten minutes to reach one, so a shorter wait sends the same
+/// unchanged task twice; nobody waits on a task's review the way a held reply does.
+const TASK_RETRY_MS: u64 = 15 * 60_000;
 const UNCONFIRMED_RETRY_MS: u64 = 5 * WAIT_MS;
 /// How long a reply held past `WAIT_MS` waits between failed sends for review.
 const HELD_RETRY_MS: u64 = 300_000;
@@ -50,7 +54,11 @@ struct Review {
 
 impl Review {
     fn expired(&self) -> bool {
-        self.at == 0 || crate::chat::now_ms().saturating_sub(self.at) >= WAIT_MS
+        self.older_than(WAIT_MS)
+    }
+
+    fn older_than(&self, ms: u64) -> bool {
+        self.at == 0 || crate::chat::now_ms().saturating_sub(self.at) >= ms
     }
 
     // Zero records a refused dispatch. Records saved before `sent` existed never retry.
@@ -536,12 +544,16 @@ pub(crate) fn allows(
     if source.starts_with("task/") {
         let retried = if let Some(review) = read_review(&path)? {
             let expired = review.expired();
-            let retry = expired && review.can_retry();
+            // A first review still within its time is waiting for the reviewer, not lost. The retry
+            // keeps the short wait: after it the task goes on the list, and a late verdict still
+            // reaches it (hands.rs collects late answers).
+            let first_pending = review.can_retry() && !review.older_than(TASK_RETRY_MS);
+            let retry = review.can_retry() && !first_pending;
             match poll_verdict(bridge, project, &hash, &path, review) {
                 Ok(VerdictPoll::Ready(_)) => return Ok(true),
                 Ok(VerdictPoll::Unsaved(error)) => return Err(error),
                 Ok(VerdictPoll::Waiting) if retry && enabled(bridge) => true,
-                _ if expired => return Ok(true),
+                _ if expired && !first_pending => return Ok(true),
                 _ => return Err(held()),
             }
         } else {
@@ -1023,7 +1035,7 @@ mod failure_tests {
             "an outstanding review is given time to answer"
         );
         let (path, mut original, hash) = record(&rig, &project, &source, text);
-        original.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        original.at = crate::chat::now_ms().saturating_sub(TASK_RETRY_MS + 1);
         store::write_json(&path, &original).unwrap();
 
         let _ = check();
@@ -1057,6 +1069,37 @@ mod failure_tests {
             2,
             "no more dispatches after the retry expires"
         );
+    }
+
+    #[test]
+    fn a_slow_task_review_is_not_sent_again_before_its_answer() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let ticket_count = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+
+        assert!(check().is_err());
+        let (path, mut original, hash) = record(&rig, &project, &source, text);
+        // The reviewer is still working through earlier tickets three minutes on.
+        original.at = crate::chat::now_ms().saturating_sub(3 * 60_000);
+        store::write_json(&path, &original).unwrap();
+        assert!(check().is_err(), "the task stays held for its review");
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(ticket_count(), 1, "the unchanged task isn't sent again");
+
+        answer(&rig, &original, &hash, None, false);
+        assert!(
+            check().unwrap().is_some(),
+            "its answer, when it comes, counts"
+        );
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(ticket_count(), 1);
     }
 
     #[test]
@@ -1109,7 +1152,7 @@ mod failure_tests {
         assert!(check().is_err());
         fs::remove_file(unreadable).unwrap();
         let (path, mut review, hash) = record(&rig, &project, &source, text);
-        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        review.at = crate::chat::now_ms().saturating_sub(TASK_RETRY_MS + 1);
         store::write_json(&path, &review).unwrap();
 
         assert!(check().is_err());
