@@ -65,6 +65,28 @@ The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true`
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
 
+To read which Clerk instances a relay is configured with, without the dashboard or a secret, ask
+its sign-in page, on the real hosts: production is `https://yoke.is` (there is no `relay.yoke.is`)
+and staging `https://relay-staging.yoke.is`. A bare `/sign-in` shows only the first instance
+(`CLERK_ISSUER`); the page serves the second (`CLERK_ALT_*`) only when `?redirect_url=` (or
+`?resume=`) points at that instance's issuer, so ask once for each:
+
+```sh
+for relay in https://yoke.is https://relay-staging.yoke.is; do
+  for to in "" "?redirect_url=https://clerk.yoke.is/x" "?redirect_url=https://accepted-rattler-8017.clerk.accounts.dev/x"; do
+    echo "$relay/sign-in$to: $(curl -s "$relay/sign-in$to" | grep -o '{"issuer"[^}]*}' | head -1)"
+  done
+done
+```
+
+Each answer names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second);
+an empty one means the page couldn't serve sign-in. The two issuers above are the instances in use
+as of December 2026. A `redirect_url` that isn't a configured second instance, or a second instance
+missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLISHABLE_KEY`, gets
+the first instance, so two identical answers mean "no such second instance", not a second instance
+equal to the first.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
