@@ -137,6 +137,11 @@ impl DeviceKey {
     fn sign(&self, domain: &[u8], msg: &[u8]) -> String {
         B64.encode(self.pair.sign(&[domain, msg].concat()).as_ref())
     }
+
+    /// The X25519 secret keys are wrapped to.
+    pub(crate) fn kx_secret(&self) -> &StaticSecret {
+        &self.kx
+    }
 }
 
 /// A device's public keys, base64url.
@@ -1036,12 +1041,18 @@ impl MemberView {
         self.trusted.contains_key(id)
     }
 
+    /// A device this view trusts and takes statements from, with its public keys.
+    pub fn accepted(&self, id: &str) -> Option<&DevicePublic> {
+        self.trusted.get(id).filter(|_| self.accepts_from(id))
+    }
+
     /// Whether this device takes statements signed by `id`.
     pub fn accepts_from(&self, id: &str) -> bool {
         self.trusts(id) && !self.refused.values().any(|t| t == id)
     }
 }
 
+pub mod epochs;
 pub mod numbers;
 
 #[cfg(test)]

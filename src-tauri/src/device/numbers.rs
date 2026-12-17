@@ -35,6 +35,35 @@ pub enum Halt {
     Keychain(String),
 }
 
+/// What the project shows when the Keychain can't be read: not the Stop sharing message, since
+/// unlocking it is all that's needed.
+pub const UNLOCK: &str = "Unlock your Keychain to keep sharing this project";
+/// What the project shows, with Try again, when the Keychain couldn't be written.
+pub const KEYCHAIN_NOT_SAVED: &str = "Couldn't save this change to the Keychain";
+/// What a room out of step shows; Stop sharing is all it allows.
+pub const OUT_OF_STEP: &str =
+    "This project's sharing record is older than this Mac's. Stop sharing, then share it again.";
+/// What the project shows when its room file couldn't be written.
+pub const FILE_NOT_SAVED: &str = "Couldn't save this change to the project's sharing record";
+
+impl Halt {
+    /// The words the project shows. The Keychain's and the file system's own errors stay in the
+    /// log: they carry codes and paths, not what to do.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Halt::OutOfStep => OUT_OF_STEP,
+            Halt::Locked(_) => UNLOCK,
+            Halt::NotSaved(_) => FILE_NOT_SAVED,
+            Halt::Keychain(_) => KEYCHAIN_NOT_SAVED,
+        }
+    }
+
+    /// Whether the message comes with Try again: a write that failed may work next time.
+    pub fn try_again(&self) -> bool {
+        matches!(self, Halt::NotSaved(_) | Halt::Keychain(_))
+    }
+}
+
 /// The Keychain item of every hosted room's number, read and written under one lock.
 pub struct RoomNumbers<V: Vault> {
     vault: V,
@@ -134,6 +163,13 @@ pub struct Changed<T> {
     pub keychain_error: Option<String>,
 }
 
+impl<T> Changed<T> {
+    /// What the project shows, with Try again, when the Keychain write failed.
+    pub fn keychain_message(&self) -> Option<&'static str> {
+        self.keychain_error.as_ref().map(|_| KEYCHAIN_NOT_SAVED)
+    }
+}
+
 fn adds_trust(bodies: &[CounterBody]) -> bool {
     bodies
         .iter()
@@ -166,9 +202,13 @@ impl HostChains {
         Ok(h)
     }
 
-    /// The host may sign, countersign, wrap or seal for this room.
-    pub fn may_act(&self) -> bool {
-        self.gate.ready
+    /// The host may sign, countersign, wrap or seal for this room. The Keychain is read again
+    /// each time: one that locks mid-session stops the host here, as one locked at launch does.
+    pub fn may_act<V: Vault>(&self, numbers: &RoomNumbers<V>) -> Result<(), Halt> {
+        if !self.gate.ready {
+            return Err(Halt::OutOfStep);
+        }
+        numbers.read().map(|_| ()).map_err(Halt::Locked)
     }
 
     /// Make a trust change (K2a lists them): `op` runs on the chains, and the change with the
@@ -184,10 +224,7 @@ impl HostChains {
         now: u64,
         op: impl FnOnce(&mut HostChains, &DeviceKey) -> T,
     ) -> Result<Changed<T>, Halt> {
-        if !self.may_act() {
-            return Err(Halt::OutOfStep);
-        }
-        numbers.read().map_err(Halt::Locked)?;
+        self.may_act(numbers)?;
         let mut next = self.clone();
         next.gate.staging = true;
         let value = op(&mut next, host);
@@ -256,7 +293,7 @@ impl HostChains {
         numbers: &RoomNumbers<V>,
         save: impl FnOnce(&HostChains) -> Result<(), String>,
     ) -> Result<Vec<Countersign>, Halt> {
-        if !self.may_act() {
+        if !self.gate.ready {
             return Err(Halt::OutOfStep);
         }
         numbers

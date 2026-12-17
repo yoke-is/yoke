@@ -29,7 +29,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -284,6 +284,7 @@ refuses it. Alerts for one room replace each other on the phone
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
+| `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
@@ -291,6 +292,12 @@ refuses it. Alerts for one room replace each other on the phone
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
 before applying Library requests. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
+
+An `epoch` carries the host's signed announcement of the room's current key
+epoch to one admitted member whose frames still come under an older key. Its
+`to` must name an admitted member other than the host, or the relay answers
+`bad_epoch`. Like
+`presence` it is never stored, and it is forwarded without `to`.
 
 A `dm` is one person's sealed message to one other: its `to` must name the host
 or an admitted member other than the sender, or the relay answers `bad_dm`. It
@@ -432,7 +439,11 @@ Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
 is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
 relay. The page cannot make network requests.
 
-Set `WEB_STAGING_INVITES=true` on the production Relay to offer the existing
+The site Worker (yoke-is/yoke-site), not this one, serves the join page at
+`https://yoke.is/join/`, with the same two settings; this Worker's page serves
+links on its own address, such as relay-staging.yoke.is or a self-hosted relay.
+
+Set `WEB_STAGING_INVITES=true` on the Worker serving yoke.is to offer the existing
 staging web app from `https://yoke.is/join/` for invitations that explicitly name
 the staging Relay and carry a room key. This option is only used when
 `WEB_JOIN_RELAY` is unset. Remove it or set it to `false` to roll back the join-page

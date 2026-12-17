@@ -345,9 +345,22 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+      # People's Macs run the scripts with Apple's /bin/bash, which is bash 3.2, and BSD tools; the
+      # runner's `bash` may be a newer one installed beside it. The two script-test steps below put
+      # Apple's first on their own PATH, so they meet the same quirks (prefix assignments into a
+      # process substitution, BSD date) that agents' Macs do. Later steps keep the runner's bash.
+      - name: Make Apple's bash 3.2 available to the script tests
+        if: matrix.ui
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-bash"
+          ln -sf /bin/bash "$RUNNER_TEMP/mac-bash/bash"
+          v=$("$RUNNER_TEMP/mac-bash/bash" --version | sed -n 1p)
+          echo "$v"
+          case "$v" in *"version 3.2."*) ;; *) echo "expected bash 3.2"; exit 1 ;; esac
       - name: Release script tests
         if: matrix.ui
         run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/notary.test.sh
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
@@ -360,6 +373,17 @@ jobs:
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
           bash scripts/tests/cancel-superseded.test.sh
+      # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
+      - name: Script tests under bash 3.2
+        if: matrix.ui
+        run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
+          bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
+          bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+          npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui
         id: tmux-cache

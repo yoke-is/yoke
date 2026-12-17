@@ -53,6 +53,8 @@ describe("production routes on yoke.is", () => {
   it("leaves the rest of the site alone", () => {
     expect(routed("https://yoke.is/")).toBe(false);
     expect(routed("https://yoke.is/changelog")).toBe(false);
+    // The site Worker serves the join page, so an altered relay can't read links opened there.
+    expect(routed("https://yoke.is/join/0123456789abcdef0123456789abcdef")).toBe(false);
     expect(routed("https://yoke.is/api/other")).toBe(false);
     expect(routed("https://yoke.is/apix")).toBe(false);
     expect(routed("https://yoke.is/signin")).toBe(false);
