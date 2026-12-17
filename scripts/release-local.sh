@@ -231,6 +231,16 @@ if [ -n "$test_build" ]; then
   echo "TEST BUILD: not for release. Update files: $bundle/updater"
 else
   echo "Release gate report: $bundle/release-gate.log"
-  echo "To upload to the release, with the DMG also as Yoke.dmg:"
-  for f in "$dmg" "$bundle"/updater/*; do echo "  $f"; done
+  # The DMG goes up twice: under its versioned name, and as Yoke.dmg for the site's download link.
+  cp "$dmg" "$bundle/Yoke.dmg"
+  version="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' src-tauri/tauri.conf.json 2>/dev/null | head -1 || true)"
+  tag="v${version:-X.Y.Z}"
+  sha="$(git rev-parse HEAD 2>/dev/null || echo BUMP_COMMIT_SHA)"
+  echo "To publish it, from this checkout (only the last two steps are seen by anyone; publishing can't be undone):"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file ${notes:-docs/releases/$tag.md}"
+  echo "  gh release upload $tag $dmg $bundle/Yoke.dmg $bundle/updater/* --clobber"
+  echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
+  echo "  gh release edit $tag --draft=false"
+  echo "  gh run list --workflow release.yml --branch $tag --json databaseId -q '.[].databaseId' | xargs -n1 gh run cancel"
+  echo "The last line stops the build the new tag starts in release.yml, which this release doesn't need."
 fi
