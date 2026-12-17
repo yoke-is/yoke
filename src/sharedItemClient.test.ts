@@ -16,6 +16,9 @@ const target = new URLSearchParams({ room: ROOM, kind: item.kind, id: item.id })
 
 let answers: ((token: string | null) => Response)[] = [];
 const fetched: (string | null)[] = [];
+/** Every request the page made: where, how, and its body. */
+const requests: { url: string; method: string; body: string | undefined }[] = [];
+let linkKey: CryptoKey;
 
 async function sealed(key: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -26,7 +29,8 @@ async function sealed(key: CryptoKey): Promise<string> {
 /** Serve the page, open it with the link's key, and run its script. */
 async function open(webApp = WEB) {
   const raw = crypto.getRandomValues(new Uint8Array(32));
-  const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt"]);
+  const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  linkKey = key;
   // Loaded at run time: the page module is Worker code, typed by the relay's own tsconfig.
   const { sharedItemPage } = await vi.importActual<{ sharedItemPage: (room: string, id: string, webApp: string) => Response }>("../relay/src/sharedItemPage");
   const page = await sharedItemPage(ROOM, SHARE, webApp).text();
@@ -36,6 +40,7 @@ async function open(webApp = WEB) {
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     const token = (init.headers as Record<string, string>).authorization?.replace("Bearer ", "") ?? null;
     fetched.push(token);
+    requests.push({ url: _url, method: init.method ?? "GET", body: init.body as string | undefined });
     const answer = answers.shift();
     return answer ? answer(token) : new Response(JSON.stringify({ sealed: seal }), { status: 200 });
   }));
@@ -61,6 +66,7 @@ beforeEach(() => {
   vi.resetModules();
   answers = [];
   fetched.length = 0;
+  requests.length = 0;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -138,4 +144,90 @@ it("without a browser app, a reader who isn't signed in gets only Open in app", 
   await open("");
   await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
   expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app"]);
+});
+
+/** What a reply the page posted says, opened with the link's key as the host's Yoke opens it. */
+async function opened(body: string): Promise<{ id: string; text: unknown }> {
+  const { id, sealed } = JSON.parse(body) as { id: string; sealed: string };
+  const bytes = Uint8Array.from(atob(sealed.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12) }, linkKey, bytes.subarray(12));
+  return { id, ...JSON.parse(new TextDecoder().decode(plain)) };
+}
+
+const replyBox = () => document.querySelector<HTMLTextAreaElement>(".reply textarea")!;
+const postButton = () => document.querySelector<HTMLButtonElement>(".reply button")!;
+const replyStatus = () => document.querySelector(".reply-status")?.textContent;
+const sent = () => [...document.querySelectorAll(".sent li")].map((li) => li.textContent);
+const accepted = () => new Response(JSON.stringify({ status: "sent" }), { status: 202 });
+
+async function signedInMember() {
+  answers = [membersOnly, member];
+  await open();
+  await vi.waitFor(() => expect(link("Sign in to Yoke")).toBeDefined());
+  signIn(link("Sign in to Yoke")!);
+  await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+}
+
+it("a signed-in member's reply goes to the project's chat, sealed with the link's key, and shows as sent", async () => {
+  await signedInMember();
+  replyBox().value = "  Ship it on Friday  ";
+  answers = [accepted];
+  postButton().click();
+  await vi.waitFor(() => expect(sent()).toEqual(["Ship it on Friday"]));
+  const posted = requests.at(-1)!;
+  expect(posted.url).toBe(`/api/rooms/${ROOM}/shares/${SHARE}/reply`);
+  expect(posted.method).toBe("POST");
+  expect(fetched.at(-1)).toBe("member-session");
+  // The relay sees no words: only an id and the sealed reply.
+  expect(posted.body).not.toContain("Ship it");
+  const reply = await opened(posted.body!);
+  expect(reply.text).toBe("Ship it on Friday");
+  expect(reply.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  expect(replyBox().value).toBe("");
+  expect(replyStatus()).toBe("Sent. It shows in the project's chat once the host's Yoke is online.");
+  expect(document.querySelector("dialog")!.open).toBe(false);
+  // The app is still there to open it in.
+  expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + target);
+});
+
+it("when the page's sign-in has lapsed, signing in again posts the same reply once", async () => {
+  await signedInMember();
+  replyBox().value = "Later";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign in to post")).toBeDefined());
+  expect(replyStatus()).toBe("Sign in again in the new tab to post your reply. It stays here until then.");
+  expect(replyBox().value).toBe("Later");
+  const first = await opened(requests.at(-1)!.body!);
+  answers = [member, accepted];
+  signIn(link("Sign in to post")!);
+  await vi.waitFor(() => expect(sent()).toEqual(["Later"]));
+  // The same id, so the host's Yoke takes it once even if the first one had gone through.
+  expect((await opened(requests.at(-1)!.body!)).id).toBe(first.id);
+  expect(link("Sign in to post")).toBeUndefined();
+});
+
+it("a Viewer's reply is refused and kept to copy; a failed send can be tried again", async () => {
+  await signedInMember();
+  replyBox().value = "First try";
+  answers = [() => { throw new Error("offline"); }];
+  postButton().click();
+  await vi.waitFor(() => expect(replyStatus()).toBe("Your reply didn't send. Try again."));
+  expect(postButton().disabled).toBe(false);
+  expect(sent()).toEqual([]);
+  answers = [() => new Response(JSON.stringify({ error: "viewer" }), { status: 403 })];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Viewers can't post in this project. Your draft is kept here to copy."));
+  expect(replyBox().value).toBe("First try");
+  expect(replyBox().readOnly).toBe(true);
+  expect(document.querySelector(".reply button")).toBeNull();
+});
+
+it("a reader who isn't a member posts nothing: Post asks them to join", async () => {
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toBe(item.text));
+  replyBox().value = "Hello";
+  postButton().click();
+  expect(document.querySelector("dialog")!.open).toBe(true);
+  expect(requests.every((r) => r.method === "GET")).toBe(true);
 });

@@ -124,6 +124,57 @@ pub fn shared_item(dir: &std::path::Path, share: &str) -> Option<Target> {
     saved.into_iter().find(|s| s.id == share).map(|s| s.target)
 }
 
+/// The longest reply, in characters, that a shared item page may post.
+pub const REPLY_MAX: usize = 4000;
+
+/// A reply posted on the page of this Mac's live link `share` in `room`, opened with that link's
+/// key: the item it answers and its words. None when this Mac has no live link by that id in that
+/// room, or the reply doesn't open with the link's key or isn't one.
+pub fn open_reply(
+    dir: &std::path::Path,
+    room: &str,
+    share: &str,
+    sealed: &str,
+) -> Option<(Target, String)> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        text: String,
+    }
+    let saved: Vec<Saved> = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
+    let link = saved
+        .into_iter()
+        .find(|s| s.id == share && s.room == room && matches!(s.publication, Publication::Live))?;
+    let key = B64.decode(&link.key).ok()?;
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).ok()?);
+    let mut envelope = B64.decode(sealed).ok()?;
+    if envelope.len() <= 12 {
+        return None;
+    }
+    let nonce = Nonce::try_assume_unique_for_key(&envelope[..12]).ok()?;
+    let plain = key
+        .open_in_place(nonce, Aad::empty(), &mut envelope[12..])
+        .ok()?;
+    let text = serde_json::from_slice::<Reply>(plain).ok()?.text;
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > REPLY_MAX {
+        return None;
+    }
+    Some((link.target, text.to_string()))
+}
+
+impl Target {
+    /// What a reply from the item's shared page is about, ahead of its words in the chat.
+    pub fn reply_context(&self) -> String {
+        let kind = match self.kind {
+            Kind::Message => "message",
+            Kind::Task => "task",
+            Kind::Epic => "epic",
+        };
+        format!("Reply on the shared {kind} {}", self.id)
+    }
+}
+
 pub struct Shares {
     dir: PathBuf,
     operations: Mutex<()>,
@@ -458,6 +509,37 @@ fn seal(key: &[u8], plain: &[u8]) -> Result<String, String> {
     Ok(B64.encode(envelope))
 }
 
+/// Saves a live link to `target` as this Mac's, for tests: its key.
+#[cfg(test)]
+pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: Target) -> Vec<u8> {
+    let key = random::<32>().unwrap();
+    let mut saved: Vec<Saved> = fs::read(dir.join(FILE))
+        .ok()
+        .map(|b| serde_json::from_slice(&b).unwrap())
+        .unwrap_or_default();
+    saved.push(Saved {
+        project: "P".into(),
+        target,
+        room: room.into(),
+        relay: "https://relay.test".into(),
+        id: share.into(),
+        key: B64.encode(key),
+        visibility: Visibility::Anyone,
+        pending_visibility: None,
+        digest: String::new(),
+        refresh_pending: false,
+        publication: Publication::Live,
+    });
+    fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    key.to_vec()
+}
+
+/// A reply as a shared item page seals it, for tests.
+#[cfg(test)]
+pub(crate) fn seal_reply(key: &[u8], reply: &serde_json::Value) -> String {
+    seal(key, reply.to_string().as_bytes()).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +616,40 @@ mod tests {
 
     fn log(dir: &std::path::Path) -> String {
         fs::read_to_string(dir.join(crate::rooms::LINK_LOG)).unwrap()
+    }
+
+    #[test]
+    fn a_reply_opens_only_with_its_own_live_links_key_in_its_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = Target {
+            kind: Kind::Task,
+            id: "demo-1".into(),
+        };
+        let share = "a".repeat(32);
+        let key = live_link(dir.path(), ROOM, &share, task.clone());
+        let other = live_link(dir.path(), ROOM, &"b".repeat(32), task.clone());
+        let sealed = seal_reply(&key, &serde_json::json!({"text": "  On it  "}));
+        let opened = open_reply(dir.path(), ROOM, &share, &sealed).unwrap();
+        assert!(opened.0 == task);
+        assert_eq!(opened.1, "On it");
+        assert_eq!(opened.0.reply_context(), "Reply on the shared task demo-1");
+        // Another link's key, another room, an unknown link, or a revoked one: nothing opens.
+        let wrong = seal_reply(&other, &serde_json::json!({"text": "On it"}));
+        assert!(open_reply(dir.path(), ROOM, &share, &wrong).is_none());
+        assert!(open_reply(dir.path(), &"f".repeat(32), &share, &sealed).is_none());
+        assert!(open_reply(dir.path(), ROOM, &"c".repeat(32), &sealed).is_none());
+        for bad in [
+            serde_json::json!({"text": "   "}),
+            serde_json::json!({"text": "x".repeat(REPLY_MAX + 1)}),
+            serde_json::json!({"text": "hi", "cook": "x"}),
+        ] {
+            assert!(open_reply(dir.path(), ROOM, &share, &seal_reply(&key, &bad)).is_none());
+        }
+        let mut saved: Vec<Saved> =
+            serde_json::from_slice(&fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+        saved[0].publication = Publication::Revoking;
+        fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(open_reply(dir.path(), ROOM, &share, &sealed).is_none());
     }
 
     #[test]

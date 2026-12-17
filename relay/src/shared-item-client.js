@@ -11,6 +11,10 @@ function decodeBase64Url(value) {
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
 }
 
+function encodeBase64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 function itemTarget({ kind, id }) {
   if (typeof id !== 'string' || id.length > 128) return null;
   const valid = kind === 'message' ? /^[A-Za-z0-9_-]+(?:#[0-9]+)?$/ : /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
@@ -63,13 +67,17 @@ async function readItem(key, token) {
   content.hidden = false;
   status.textContent = '';
   actions.replaceChildren();
-  if (member === true) retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
-  else offerReply(key, !!token);
+  session = member === true ? token ?? null : null;
+  offerReply(key, !!token, member === true && !!session);
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
   // whoever is signed in on this page, or no one, it goes straight there.
   offerApp(target);
+  if (session && postAfterSignIn) {
+    postAfterSignIn = false;
+    void post(key);
+  }
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
@@ -91,6 +99,13 @@ function offerApp(target) {
 }
 
 let signIn = null;
+/** The signed-in member's session, which posts their replies; none for anyone else. */
+let session = null;
+/** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
+let postAfterSignIn = false;
+/** The reply being posted and its id, kept while it is retried so the host takes it once. */
+let posting = null;
+const REPLY_MAX = 4000;
 
 /** Where to sign in so the session comes back to this tab. Every sign-in link shares one channel,
  *  and the first session it brings reads the item again with it. */
@@ -131,9 +146,9 @@ function offerSignIn(key, required) {
   });
 }
 
-/** A reply box for a reader who isn't a member. Posting takes membership, so Post explains how to
- *  join instead of sending anything; what they typed stays in the box. */
-function offerReply(key, signedIn) {
+/** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
+ *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
   if (reply?.querySelector('textarea').readOnly) {
@@ -153,10 +168,88 @@ function offerReply(key, signedIn) {
     const post = document.createElement('button');
     post.type = 'button';
     post.textContent = 'Post';
-    reply.append(box, post);
-    content.after(reply);
+    const said = document.createElement('p');
+    said.className = 'reply-status';
+    said.setAttribute('aria-live', 'polite');
+    reply.append(box, post, said);
+    (document.querySelector('.sent') ?? content).after(reply);
   }
-  reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
+  reply.querySelector('button').onclick = member ? () => post(key) : () => askToJoin(key, signedIn);
+}
+
+function replyNote(text) {
+  const said = document.querySelector('.reply-status');
+  if (said) said.textContent = text;
+}
+
+/** Seals the member's reply with this link's key, which only the host's Yoke also holds, and sends
+ *  it. The relay checks who is signed in and passes it on; the host's Yoke opens it and posts it in
+ *  the project's chat as theirs. */
+async function post(key) {
+  const reply = document.querySelector('.reply');
+  const box = reply?.querySelector('textarea');
+  const button = reply?.querySelector('button');
+  if (!box || !button || button.disabled) return;
+  const text = box.value.trim();
+  if (!text) return box.focus();
+  if (text.length > REPLY_MAX) return replyNote('A reply can be up to 4,000 characters.');
+  if (posting?.text !== text) posting = { text, id: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))) };
+  const { id } = posting;
+  button.disabled = true;
+  replyNote('Sending…');
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const plain = new TextEncoder().encode(JSON.stringify({ text }));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
+    const response = await fetch(main.dataset.item + '/reply', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+      body: JSON.stringify({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) }),
+    });
+    if (response.status === 202) {
+      posting = null;
+      if (box.value.trim() === text) box.value = '';
+      showSent(text);
+      replyNote('Sent. It shows in the project\'s chat once the host\'s Yoke is online.');
+      return;
+    }
+    if (response.status === 401) {
+      // The page's sign-in lasts only so long: a new one posts this reply.
+      postAfterSignIn = true;
+      if (!actions.querySelector('a[data-sign-in]')) {
+        const again = linkTo(signInHref(key), 'Sign in to post');
+        again.dataset.signIn = '';
+      }
+      return replyNote('Sign in again in the new tab to post your reply. It stays here until then.');
+    }
+    const error = await response.json().then(body => body?.error, () => undefined);
+    if (response.status === 404) return showUnavailable();
+    if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
+    if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
+    replyNote('Your reply didn\'t send. Try again.');
+  } catch {
+    replyNote('Your reply didn\'t send. Try again.');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Shows a reply this page sent, above the box, as a chat would. */
+function showSent(text) {
+  let list = document.querySelector('.sent');
+  if (!list) {
+    list = document.createElement('ol');
+    list.className = 'sent';
+    list.setAttribute('aria-label', 'Your replies');
+    content.after(list);
+  }
+  const line = document.createElement('li');
+  line.textContent = text;
+  list.append(line);
 }
 
 /** Takes the reply box away once this page can't post. A draft in it stays, read-only, with `note`. */
@@ -219,7 +312,8 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
-    const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt']);
+    // Decrypts the item, and encrypts a member's reply for the host's Yoke.
+    const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);
   } catch { showUnavailable(); }
 }
