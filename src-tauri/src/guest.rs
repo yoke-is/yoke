@@ -1113,13 +1113,9 @@ impl GuestRoom {
         let body = f.body.as_deref().unwrap_or("");
         let store = self.dms();
         let me = self.j.member.clone();
-        // Handled now, so a reconnect doesn't replay it: frames come in `seq` order.
-        if let Some(seq) = f.seq.filter(|&s| s > self.j.last_seq) {
-            self.j.last_seq = seq;
-            self.persist();
-        }
         match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
+                // Not kept: left for the relay to replay on the next connection.
                 if let Err(e) = store.keep(&me, &m, now_ms()) {
                     eprintln!("yoke: keeping a direct message: {e}");
                     return;
@@ -1139,6 +1135,11 @@ impl GuestRoom {
                 }
             }
             Err(e) => eprintln!("yoke: a direct message from {from:?} was refused: {e}"),
+        }
+        // Handled, so a reconnect doesn't replay it: frames come in `seq` order.
+        if let Some(seq) = f.seq.filter(|&s| s > self.j.last_seq) {
+            self.j.last_seq = seq;
+            self.persist();
         }
     }
 
@@ -3385,6 +3386,27 @@ pub(crate) mod tests {
         let mine = g.dms().conversation("m1", "host-1").unwrap();
         assert_eq!(mine.len(), 1);
         assert!(mine[0].delivered);
+    }
+
+    #[test]
+    fn a_direct_message_that_couldnt_be_kept_is_left_for_the_relay_to_replay() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let mut seq = 0;
+        let frames = relayed(vec![h.dm("m1", "hi").unwrap()], "host-1", &mut seq);
+        // Where this Mac keeps the conversation can't be written.
+        let dir = d.path().join("guest").join("dm");
+        std::fs::write(&dir, "not a folder").unwrap();
+        g.on_frame(frames[0].clone(), Instant::now());
+        assert_eq!(g.j.last_seq, 0);
+        assert!(
+            dms_out(&mut g).is_empty(),
+            "no receipt for what wasn't kept"
+        );
+        std::fs::remove_file(&dir).unwrap();
+        g.on_frame(frames[0].clone(), Instant::now());
+        assert_eq!(g.j.last_seq, 1);
+        assert_eq!(dms_out(&mut g).len(), 1);
     }
 
     #[test]

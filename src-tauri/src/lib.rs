@@ -4799,7 +4799,8 @@ async fn dm_conversation(
     .await
 }
 
-/// This person has read their conversation with `with` up to `at` (ms since the epoch).
+/// This person has read their conversation with `with` up to `at`: the `when` of the newest
+/// message they saw, by this Mac's clock.
 #[tauri::command]
 async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String, at: u64) -> R<()> {
     on_dms(g, r, move |g, r| {

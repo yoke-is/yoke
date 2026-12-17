@@ -159,6 +159,8 @@ pub struct Shown {
     pub message: Message,
     /// For one this person sent: the other person's app has it.
     pub delivered: bool,
+    /// When it happened as this Mac counts it: what `mark_read` takes.
+    pub when: u64,
 }
 
 /// One conversation in a project, for a list of them.
@@ -287,6 +289,7 @@ impl Store {
             .filter_map(|l| match l {
                 Line::Message(m) => Some(Shown {
                     delivered: m.from == me && delivered.contains(m.id.as_str()),
+                    when: m.when(),
                     message: m.clone(),
                 }),
                 _ => None,
@@ -311,7 +314,8 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// This person has read the conversation with `other` up to `at`.
+    /// This person has read the conversation with `other` up to `at`: a message's `when`, by
+    /// this Mac's clock, never the sender's `at`.
     pub fn mark_read(&self, other: &str, at: u64) -> io::Result<()> {
         self.file(other)?;
         let mut marks = self.read_marks();
