@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
 const DONE_MAX: usize = 500;
@@ -237,12 +239,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             return None;
         }
     };
-    let me = host
-        .name()
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+    let me = host.name().trim().to_string();
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -276,15 +273,87 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
     Some(Look { me, projects })
 }
 
-/// Whether `text` @-mentions `me` as a whole name (`@dan`, not `@danielle`).
-fn mentions(text: &str, me: &str) -> bool {
-    let text = text.to_lowercase();
-    let tag = format!("@{me}");
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.match_indices(&tag).any(|(i, _)| {
-        !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + tag.len()..].chars().next().is_some_and(part)
+/// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
+/// name (`@dan`, not `@danielle`), compared as `mentionKey` in src/thread.ts compares them.
+fn mentions(text: &str, name: &str) -> bool {
+    let text = mention_key(text);
+    let part = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || matches!(c, '_' | '-' | '\u{200C}' | '\u{200D}')
+    };
+    handles(name).iter().any(|h| {
+        let tag = format!("@{h}");
+        text.match_indices(&tag).any(|(i, _)| {
+            !text[..i].chars().next_back().is_some_and(part)
+                && !text[i + tag.len()..]
+                    .trim_start_matches(['\u{200C}', '\u{200D}'])
+                    .chars()
+                    .next()
+                    .is_some_and(part)
+        })
     })
+}
+
+/// The handles `personMentions` (src/peopleMentionLogic.ts) makes from `name`, as `mention_key`s:
+/// the whole name with hyphens between its words ("Zoë Smith" is `zoe-smith`), and the first name
+/// up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+/// Known limits: the first name is kept even when someone else in the room shares it, which the
+/// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
+/// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
+fn handles(name: &str) -> Vec<String> {
+    let key = mention_key(name);
+    let word = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || c == '_'
+            || c == '\u{200C}'
+            || c == '\u{200D}'
+    };
+    let words: Vec<&str> = key
+        .split(|c: char| !word(c))
+        .map(|w| {
+            w.trim_start_matches(|c: char| {
+                is_combining_mark(c) || c == '\u{200C}' || c == '\u{200D}'
+            })
+        })
+        .map(|w| w.trim_end_matches(['\u{200C}', '\u{200D}']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out = vec![words.join("-")];
+    if words.len() > 1 && words[0].chars().count() > 1 {
+        out.push(words[0].to_string());
+    }
+    out.retain(|h| !h.is_empty());
+    out
+}
+
+/// `mentionKey` in src/thread.ts: lowercase, with accents gone from Latin letters ("Zoë" is
+/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there. "Latin" here is the
+/// Basic, Latin-1, Extended-A/B and Extended Additional letters, not all of Script=Latin.
+fn mention_key(s: &str) -> String {
+    let latin = |c: char| matches!(c, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
+    let mut out = String::new();
+    let mut after_latin = false;
+    for c in s.nfd() {
+        if is_combining_mark(c) && after_latin {
+            continue;
+        }
+        after_latin = latin(c);
+        out.push(c);
+    }
+    out.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ł' => 'l',
+            'ø' => 'o',
+            'đ' => 'd',
+            'ς' => 'σ',
+            c => c,
+        })
+        .collect()
 }
 
 /// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
@@ -3321,11 +3390,49 @@ mod tests {
 
     #[test]
     fn a_mention_is_the_whole_name() {
-        assert!(mentions("@Dan can you look?", "dan"));
-        assert!(mentions("thanks, @dan.", "dan"));
-        assert!(!mentions("@danielle can you look?", "dan"));
-        assert!(!mentions("mail me at x@dan.com", "dan"));
-        assert!(!mentions("@dan_bot status", "dan"));
+        assert!(mentions("@Dan can you look?", "Dan Rodio"));
+        assert!(mentions("thanks, @dan.", "Dan Rodio"));
+        assert!(!mentions("@danielle can you look?", "Dan Rodio"));
+        assert!(!mentions("mail me at x@dan.com", "Dan Rodio"));
+        assert!(!mentions("@dan_bot status", "Dan Rodio"));
+    }
+
+    #[test]
+    fn a_mention_is_the_handle_the_app_inserts() {
+        // Accents go and the first name stops at its first mark, in either case.
+        assert!(mentions("@Zoe can you look?", "Zoë Smith"));
+        assert!(mentions("@Zoe-Smith can you look?", "Zoë Smith"));
+        assert!(mentions("@Jean can you look?", "Jean-Luc Picard"));
+        assert!(mentions(
+            "@jean-luc-picard can you look?",
+            "Jean-Luc Picard"
+        ));
+        assert!(!mentions("@Jean-Luc can you look?", "Jean-Luc Picard"));
+        // A first name that leaves one letter is no handle: the whole name is.
+        assert!(!mentions("@O can you look?", "O'Brien"));
+        assert!(mentions("@O-Brien can you look?", "O'Brien"));
+        assert!(mentions("@Zoe can you look?", "Zoe"));
+        // Other scripts keep their letters and marks; ł ø đ fold to their Latin base.
+        assert!(mentions("@Soren can you look?", "Søren Kierkegaard"));
+        assert!(mentions("@Søren can you look?", "Søren Kierkegaard"));
+        assert!(mentions("@Lukasz can you look?", "Łukasz Nowak"));
+        assert!(mentions("@Łukasz can you look?", "Łukasz Nowak"));
+        assert!(mentions("@Мария can you look?", "Мария Иванова"));
+        assert!(mentions("@мария-иванова can you look?", "Мария Иванова"));
+        assert!(mentions("@प्रिया can you look?", "प्रिया"));
+        assert!(!mentions("@प्रि can you look?", "प्रिया"));
+        assert!(!mentions("@Sørenson can you look?", "Søren"));
+        assert!(mentions("@علی can you look?", "علی"));
+        assert!(!mentions("@علی\u{200C}ها can you look?", "علی"));
+        // A handle can't end in a joiner, so one before a space or the end leaves the mention.
+        assert!(mentions("@علی\u{200C} can you look?", "علی"));
+        assert!(mentions("thanks @علی\u{200C}", "علی"));
+        assert_eq!(
+            mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
+            "zoe dorde lodz soren οδυσ"
+        );
+        assert_eq!(mention_key("प्रिया"), "प्रिया");
+        assert!(!mentions("@ can you look?", ""));
     }
 
     #[test]

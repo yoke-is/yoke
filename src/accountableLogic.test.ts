@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountableFor, accountablePeople, defaultLabel, sentDefaults } from "./accountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks } from "./accountableLogic";
 
 const people = accountablePeople("DROdio", [
   { name: "Ana", admitted: true, role: "owner" },
@@ -111,5 +111,45 @@ describe("sentDefaults", () => {
       f: null,
     })).toEqual({ a: { name: "Ana", from: "message" }, b: { name: "Dan", from: "host" } });
     for (const sent of [undefined, null, [], "x"]) expect(sentDefaults(sent)).toEqual({});
+  });
+});
+
+describe("two people who share a name", () => {
+  const members = [
+    { id: "s1", name: "Sam", admitted: true, role: "owner" },
+    { id: "s2", name: "Sam", admitted: true },
+    { id: "v", name: "Vi", admitted: true, role: "viewer" },
+    { id: "w", name: "Wes", admitted: false },
+  ];
+  const choices = accountableChoices("DROdio", members);
+  const sam = (id: string) => ({ id, name: "Sam" });
+
+  it("are two choices, each by id, after the host by name", () => {
+    expect(choices).toEqual(["DROdio", sam("s1"), sam("s2")]);
+  });
+
+  it("each picked by id is the one Accountable, and shows as that option", () => {
+    const task = { id: "t", created_by: "fern" };
+    const identity = { members, hostId: "h" };
+    for (const id of ["s1", "s2"]) {
+      const chosen = { t: sam(id) };
+      expect(accountableFor(task, new Map(), chosen, accountablePeople("DROdio", members), "DROdio", undefined, identity)).toEqual({ ...sam(id), from: "chosen" });
+      expect(chosenOption(chosen.t, choices, "DROdio")).toEqual(sam(id));
+    }
+  });
+
+  it("a pick by their shared name, from before ids, shows as that name; the host's as the host", () => {
+    expect(chosenOption("sam", choices, "DROdio")).toBe("Sam");
+    expect(chosenOption("drodio", choices, "DROdio")).toBe("DROdio");
+    expect(chosenOption(sam("gone"), choices, "DROdio")).toBeUndefined();
+    expect(chosenOption("", choices, "DROdio")).toBeUndefined();
+  });
+
+  it("reach a guest as the host's Mac sends them, by id, or by name from a host before ids", () => {
+    expect(sentChoices(["DROdio", sam("s1"), { id: "", name: "x" }, 4], ["ignored"])).toEqual(["DROdio", sam("s1")]);
+    expect(sentChoices(undefined, ["DROdio", "Sam"])).toEqual(["DROdio", "Sam"]);
+    expect(sentPicks({ a: "Sam", b: "DROdio", c: 3 }, { a: "s2", b: 5 })).toEqual({ a: sam("s2"), b: "DROdio" });
+    expect(sentPicks({ a: "Sam" }, undefined)).toEqual({ a: "Sam" });
+    expect(sentPicks(null, {})).toEqual({});
   });
 });
