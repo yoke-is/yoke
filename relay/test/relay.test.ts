@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 
@@ -1711,6 +1711,35 @@ describe("sockets", () => {
     ]);
   });
 
+  it("direct messages keep their own backlog budget, so many of them push no room frame out", async () => {
+    const { room } = await createRoom();
+    const frames = [
+      ...Array.from({ length: 3 }, (_, i) => ({ type: "event", body: `e${i}` })),
+      ...Array.from({ length: DM_BACKLOG_MAX + 9 }, (_, i) => ({ type: "dm", body: String(i), to: "user_x" })),
+    ];
+    const kinds = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const frame of frames) forward({ v: 1, from: "u", ...frame });
+      return [...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, min(seq) lo FROM frames GROUP BY 1 ORDER BY 1")];
+    });
+    expect(kinds).toEqual([
+      { type: "dm", n: DM_BACKLOG_MAX, lo: 3 + 9 + 1 },
+      { type: "event", n: 3, lo: 1 },
+    ]);
+  });
+
+  it("gives a room whose counts began before direct messages had a class one for them", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DELETE FROM frame_counts WHERE yjs = 2");
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "u", type: "dm", body: "x", to: "user_x" });
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: 0 }, { yjs: 1, n: 0 }, { yjs: 2, n: 1 }]);
+    });
+  });
+
   it("appends to a full mixed backlog without reading it", async () => {
     const { room } = await createRoom();
     await runInDurableObject(stub(room), (relay: Room, state) => {
@@ -1762,12 +1791,12 @@ describe("sockets", () => {
 
       const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }]);
+        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }]);
       fresh.forward({ v: 1, from: "u", type: "event", body: "newest" });
       expect(sql.exec("SELECT yjs, min(seq) oldest, count(*) n FROM frames GROUP BY yjs ORDER BY yjs").toArray())
         .toEqual([{ yjs: 0, oldest: 4, n: BACKLOG_MAX }, { yjs: 1, oldest: ordinary + 1, n: 2 }]);
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }]);
+        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }]);
     });
   });
 
