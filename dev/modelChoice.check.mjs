@@ -15,6 +15,10 @@ try {
 
   const appRow = page.locator('.agents .agent:not(.remote-cook)').filter({ has: page.locator('.name', { hasText: /^app$/ }) });
   await appRow.waitFor();
+  // A closed row shows only the role; opening it (its caret) adds the model.
+  assert.equal(await appRow.locator('.role').textContent(), 'eng');
+  await appRow.locator('button.caret[aria-expanded="false"]').click();
+  await appRow.locator('button.caret[aria-expanded="true"]').waitFor();
   assert.equal(await appRow.locator('.role').textContent(), 'eng · Opus, high effort');
   await page.locator('aside.panel').screenshot({ path: `${out}/1-row-model.png` });
 

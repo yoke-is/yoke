@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -290,6 +290,17 @@ describe("pauseBanner", () => {
   });
 });
 
+describe("leadPendingLine", () => {
+  const last = { at: NOW - 600, project: "p", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+
+  it("says a lead move is under way, not done, and nothing for any other result", () => {
+    expect(leadPendingLine({ state: "lead_pending" }, last)).toBe("Yoke started moving the lead agent back to “Main”. Its conversation continues there once it resumes.");
+    expect(leadPendingLine({ state: "lead_pending" }, null)).toBe("Yoke started moving the lead agent to another account. Its conversation continues there once it resumes.");
+    expect(leadPendingLine({ state: "moved" }, last)).toBeNull();
+    expect(leadPendingLine(null, last)).toBeNull();
+  });
+});
+
 describe("movedLine", () => {
   const last = { at: NOW - 600, project: "p", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
 
@@ -302,6 +313,7 @@ describe("movedLine", () => {
     expect(movedLine({ ...last, renamed: "eng-moved" }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit. A new agent continues its work there.");
     // A running agent moved at the switch threshold: its account hadn't hit the limit yet.
     expect(movedLine({ ...last, at_percent: 91 }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” reached 91% of its limit.");
+    expect(movedLine({ ...last, cook: "sous", at_percent: 90 }, NOW, names)).toBe("Yoke moved the lead agent from “Main” to “Work” when “Main” reached 90% of its limit.");
   });
 });
 

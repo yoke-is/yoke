@@ -298,6 +298,48 @@ describe("limitBar", () => {
   });
 });
 
+describe("moving the lead back", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const said = "Yoke started moving the lead agent back to “Main”. Its conversation continues there once it resumes.";
+  const lead = { at: NOW - 60, project: "p1", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+
+  async function pressMoveBack(log: () => unknown): Promise<void> {
+    state.role = "host";
+    state.projects = [];
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [] });
+    setLastMove(lead);
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_move_back" ? { state: "lead_pending" } : cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? log() : null));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW * 1000);
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.textContent).toContain("Yoke moved the lead agent");
+    [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
+    await flush();
+    vi.useRealTimers();
+  }
+
+  it("says the move is under way until the core's window for it ends", async () => {
+    // The core stops offering the move while the request is pending.
+    await pressMoveBack(() => ({ last: null, held: [] }));
+    await refreshLimits();
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-asked")!.textContent).toBe(said);
+    expect(live().textContent).toContain(said);
+    // After two of the core's checks it reports a lead that hasn't resumed as a problem instead.
+    expect(limitBar((NOW + 121) * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+    expect(limitBar(NOW * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+  });
+
+  it("gives way at once to the core's problem with the lead", async () => {
+    await pressMoveBack(() => ({ last: null, held: [], failures: [{ at: NOW + 5, detail: "Yoke is still waiting for the lead's account change. Check the lead's live screen.", project: "p1", cook: "sous" }] }));
+    await refreshLimits();
+    const bar = limitBar((NOW + 10) * 1000)!;
+    expect(bar.querySelector(".limit-asked")).toBeNull();
+    expect(bar.textContent).toContain("Yoke is still waiting for the lead's account change.");
+  });
+});
+
 describe("a failed move", () => {
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -539,6 +581,35 @@ describe("closing the limit banners", () => {
       expect(chip(limitBar(NOW * 1000)!), "another account near its limit shows again").not.toBeNull();
     } finally {
       forget();
+    }
+  });
+
+  it("closes the problems line until a problem changes, across a reload", async () => {
+    state.role = "host";
+    state.status.clear();
+    forget();
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }] as never;
+    const detail = "Check the handover to the new agent. Compare the old agent's interrupted tickets with the new agent's queue before sending them again.";
+    let failures = [{ at: NOW - 60, detail, project: "p1", cook: "eng" }];
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [], failures });
+    const problems = () => [...(limitBar(NOW * 1000)?.querySelectorAll(".limit-problem") ?? [])].map((p) => p.textContent);
+    try {
+      await refreshLimits();
+      expect(problems()).toEqual([`An agent in Yoke: ${detail}`]);
+      limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>('[aria-label="Close these problems"]')!.click();
+      expect(problems()).toEqual([]);
+      // A reload forgets the window's memory; local storage still says the line was closed.
+      resetClosedBanners();
+      await refreshLimits();
+      expect(problems(), "still closed after a reload").toEqual([]);
+      failures = [...failures, { at: NOW - 30, detail: "The new agent is ready but Yoke couldn't confirm that the old one stopped.", project: "p1", cook: "qa" }];
+      await refreshLimits();
+      expect(problems(), "a new problem shows the line again").toHaveLength(2);
+    } finally {
+      forget();
+      call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+      await refreshLimits();
     }
   });
 

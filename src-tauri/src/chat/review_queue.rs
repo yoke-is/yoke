@@ -60,6 +60,7 @@ impl Anchor {
                 seq: None,
                 is_final: *is_final,
                 text: format!("{text}\n\n<!-- yoke:reviews {reviewed} -->"),
+                from: None,
             },
             Self::Post { id, .. } => Event::Posted {
                 id: format!("review{}", &hash[..20]),

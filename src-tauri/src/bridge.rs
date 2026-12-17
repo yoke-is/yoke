@@ -143,6 +143,29 @@ pub struct AgentState {
     /// usual login, and from a kitchen too old to say.
     #[serde(default, rename(deserialize = "account"), skip_serializing)]
     pub kitchen_account: Option<String>,
+    /// Present only when Kitchen supports an in-place lead account cutover.
+    #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
+    pub(crate) lead_cutover: Option<LeadCutover>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct LeadCutover {
+    pub(crate) account: Option<String>,
+    pub(crate) moving: bool,
+}
+
+fn lead_cutover_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<LeadCutover>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+impl AgentState {
+    pub(crate) fn lead_cutover(&self) -> Option<&LeadCutover> {
+        self.lead_cutover
+            .as_ref()
+            .filter(|_| self.name == "sous" && self.role == "sous")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1733,18 +1756,32 @@ impl KitchenBridge {
         files: &[String],
         note: bool,
     ) -> Result<()> {
-        check_id(message_id)?;
+        self.ack_replies_for(project, message_id, note.then_some(message_id), files)
+    }
+
+    /// Archive files from one reply slot while citing the message they answer.
+    pub(crate) fn ack_replies_for(
+        &self,
+        project: &Project,
+        reply_id: &str,
+        original: Option<&str>,
+        files: &[String],
+    ) -> Result<()> {
+        check_id(reply_id)?;
+        let id = original.unwrap_or("");
+        if let Some(id) = original {
+            check_id(id)?;
+        }
         for f in files {
-            if parse_reply_name(message_id, f).is_none() {
+            if parse_reply_name(reply_id, f).is_none() {
                 return Err(BridgeError::Invalid(format!(
-                    "not a reply file for {message_id}: {f}"
+                    "not a reply file for {reply_id}: {f}"
                 )));
             }
         }
         if files.is_empty() {
             return Ok(());
         }
-        let id = if note { message_id } else { "" };
         let script = format!("set -- {} {}\n{ACK_SCRIPT}", sh_quote(id), sh_join(files));
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
@@ -2138,6 +2175,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         peers,
         plow: None,
         improving: me.improving,
+        helper_reply: None,
         share: None,
         library: None,
         jobs: None,
@@ -2352,7 +2390,11 @@ done
 const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; id=$1; shift
 mkdir -p "$d/shown" || exit 1
 for n; do
-  mv -f "$d/$n" "$d/shown/$n" || exit 1
+  if [ -e "$d/$n" ]; then
+    mv -f "$d/$n" "$d/shown/$n" || exit 1
+  elif [ ! -e "$d/shown/$n" ]; then
+    continue
+  fi
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
 "#;
@@ -2774,7 +2816,13 @@ fn parse_usage(
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"]
+            let account =
+                if a["name"] == "sous" && a["role"] == "sous" && a["lead_cutover"].is_object() {
+                    &a["lead_cutover"]["account"]
+                } else {
+                    &a["account"]
+                };
+            let account = account
                 .as_str()
                 .map(|name| saved.get(name).cloned().unwrap_or_else(|| name.into()));
             (account, a["rate_limits"].clone())

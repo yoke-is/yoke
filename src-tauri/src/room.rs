@@ -5609,6 +5609,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "é".repeat(200_000),
         };
@@ -5644,6 +5645,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "\"\n\u{1}".repeat(70_000),
         };
@@ -5981,17 +5983,25 @@ pub(crate) mod tests {
             at: 1,
             file: "T1.md".into(),
             seq: None,
+            from: Some("Fern".into()),
             is_final: true,
             text: "done".into(),
         });
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1"}, {"id": "b-2"}]);
+        let out = h.tick(&sous, true);
         assert_eq!(
-            h.tick(&sous, true)
-                .iter()
-                .map(|f| f.kind.as_str())
-                .collect::<Vec<_>>(),
+            out.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
             vec!["event", "beads"]
         );
+        let (_, plain) = h
+            .key
+            .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Event>(&plain).unwrap(),
+            Event::Reply { id, from: Some(helper), is_final: true, .. }
+                if id == "T1" && helper == "Fern"
+        ));
     }
 
     /// A room whose admitted guest Sam can see bead b-1.
