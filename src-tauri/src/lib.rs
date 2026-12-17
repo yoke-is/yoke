@@ -5241,7 +5241,9 @@ async fn item_share_create(
         }
         let snapshot = match target.kind {
             item_shares::Kind::Message => {
-                item_share_snapshots::message_snapshot(&target, title, text)?
+                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
+                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
+                snapshot
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?

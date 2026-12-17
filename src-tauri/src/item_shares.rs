@@ -45,6 +45,52 @@ pub struct Snapshot {
     pub id: String,
     pub title: String,
     pub text: String,
+    #[serde(flatten)]
+    pub more: More,
+}
+
+/// What the shared page needs to draw an item as its panel in the app. A snapshot with a
+/// `status` carries the description alone in `text`; one without has the status in its words.
+#[derive(Default, Serialize)]
+pub struct More {
+    /// The project's name, for the page's banner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The Board column the app shows it in: backlog, blocked, in_progress or done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// A task's epic, by id; its mark is in `refs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// An epic's tasks, by id; their marks are in `refs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
+    /// The pill of each task or epic the item names or holds: never its title or words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<Ref>,
+}
+
+#[derive(Clone, Serialize, PartialEq, Debug)]
+pub struct Ref {
+    pub id: String,
+    pub epic: bool,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -586,6 +632,7 @@ mod tests {
                 id: "only-this-item".into(),
                 title: "Selected item".into(),
                 text: text.into(),
+                more: Default::default(),
             },
         )
     }

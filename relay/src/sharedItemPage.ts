@@ -3,10 +3,10 @@ import { signInPage, type SignInEnv } from "./sign-in";
 
 const ID = /^[0-9a-f]{32}$/;
 const STYLE = `
-:root{color-scheme:light dark;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#21201c;background:#f7f6f2}
+:root{--done:#15140f;color-scheme:light dark;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#21201c;background:#f7f6f2}
 *{box-sizing:border-box}
-body{margin:0;padding:clamp(1rem,5vw,3rem)}
-main{max-width:46rem;margin:clamp(1rem,7vh,5rem) auto;padding:clamp(1.25rem,5vw,3rem);border:1px solid #e1ded6;border-radius:1rem;background:#fff}
+body{margin:0}
+main{max-width:46rem;margin:clamp(1rem,7vh,5rem) max(clamp(1rem,5vw,3rem),calc((100% - 46rem) / 2));padding:clamp(1.25rem,5vw,3rem);border:1px solid #e1ded6;border-radius:1rem;background:#fff}
 header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.5rem 1rem;margin:0 0 .85rem}
 h1{flex:1 1 16rem;margin:0;font-size:clamp(1.5rem,5vw,2.35rem);line-height:1.18;overflow-wrap:anywhere}
 article{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -36,8 +36,44 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .choices .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
 .choices .primary:hover{background:#f0a400}
 .choices .quiet{padding:.48rem .25rem;border:0;font-weight:400;color:inherit;background:none;text-decoration:underline}
-@media(prefers-color-scheme:dark){:root{color:#efece4;background:#181715}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
+.banner{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:.5rem;min-height:2.25rem;margin:0 0 0;padding:.35rem clamp(.75rem,4vw,1.5rem);font-size:.875rem;color:#fff;background:#15140f}
+.banner .brand{display:inline-flex;align-items:center;gap:.4rem;margin:0;padding:0;border:0;font-weight:700;color:#fff;text-decoration:none;letter-spacing:.01em}
+.banner .brand svg{width:1.25rem;height:1.25rem}
+.banner .project{font-weight:500;color:#e8e5dc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.banner .project{margin-left:-.5rem}
+.banner .project:not(:empty)::before{content:": "}
+.banner .account{display:inline-flex;align-items:center;gap:.4rem;margin-left:auto;color:#e8e5dc;white-space:nowrap}
+.banner .account[hidden]{display:none}
+.avatar{display:inline-grid;place-items:center;width:1.4rem;height:1.4rem;border-radius:50%;font-size:.75rem;font-weight:700;color:#15140f;background:#ffb200}
+.title-row{display:flex;flex:1 1 16rem;flex-wrap:wrap;align-items:center;gap:.4rem .75rem}
+.title-row h1{flex:1 1 12rem;font-size:clamp(1.35rem,4vw,1.75rem)}
+.pill{display:inline-flex;align-items:center;gap:5px;margin:0 1px;padding:3px 6px;border:0;border-radius:5px;font:500 .78rem/1.2 ui-monospace,"SF Mono",Menlo,monospace;color:#15140f;background:#f1efe9;box-shadow:inset 0 0 0 1px #dedad0;text-decoration:none;white-space:nowrap;vertical-align:baseline}
+.pill:hover{background:#e8e5dc}
+.pill .dot{display:inline-block;width:7px;height:7px;border-radius:2px;background:var(--dot)}
+.pill svg.mark{color:var(--dot)}
+.pill .badges{display:inline-flex;align-items:center;gap:4px}
+.prio{display:inline-block;padding:2px 4px;border-radius:4px;font:700 .68rem/1 system-ui,sans-serif;color:#fff;background:var(--pc)}
+.prio.outline{border:1px solid #807e77;color:#15140f;background:none}
+.size{display:inline-block;padding:1px 4px;border:1px solid #dedad0;border-radius:4px;font:700 .68rem/1.1 system-ui,sans-serif}
+.item-pill{flex:none;font-size:.85rem}
+.section-title{margin:1.5rem 0 .5rem;font-size:1rem}
+.details{display:grid;gap:.35rem;margin:0}
+.details div{display:grid;grid-template-columns:7rem 1fr;align-items:center;gap:.75rem}
+.details dt{color:#6b6860}
+.details dd{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:0}
+.status{display:inline-flex;align-items:center;gap:6px;font-weight:500}
+.status::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--dot)}
+.risk{padding:1px 5px;border:1px solid #b05e00;border-radius:4px;font-size:.8rem;font-weight:600}
+.label{padding:2px 7px;border-radius:5px;font-size:.8rem;background:#f1efe9}
+.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;margin-top:1.25rem}
+.lanes section{display:flex;flex-direction:column;align-items:flex-start;gap:.4rem}
+.lanes h3{margin:0;font-size:.9rem}
+.lanes .count{font-weight:400}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}}
 `;
+
+/** A slim bar in the site's black and amber: Yoke's symbol and name, the project, and who is signed in. */
+const BANNER = `<div class="banner"><a class="brand" href="https://yoke.is" target="_blank" rel="noopener noreferrer"><svg viewBox="-72 -125 116 116" aria-hidden="true"><path d="M-63 -104.9C-45 -104.9 -22 -70.45 0 -70.45M-63 -85.9C-45 -85.9 -22 -68.68 0 -68.68M-63 -66.9H0M-63 -47.9C-45 -47.9 -22 -65.12 0 -65.12M-63 -28.9C-45 -28.9 -22 -63.35 0 -63.35" fill="none" stroke="#fff" stroke-width="6.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M.4 -66.9H32.5" stroke="#FFB200" stroke-width="13.2" stroke-linecap="round"/></svg>Yoke</a><span class="project"></span><span class="account" hidden></span></div>`;
 
 function nonce(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
@@ -65,7 +101,7 @@ function html(title: string, body: string, scripts: string, token: string): stri
 export function sharedItemPage(room: string, id: string, webApp: string): Response {
   if (!ID.test(room) || !ID.test(id)) return new Response(null, { status: 404 });
   const token = nonce();
-  const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><h1>Shared item</h1><nav aria-label="Open in Yoke"></nav></header>
+  const body = `${BANNER}<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><div class="title-row"><h1>Shared item</h1></div><nav aria-label="Open in Yoke"></nav></header>
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog>`;
@@ -148,7 +184,8 @@ window.addEventListener('load', async () => {
       const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
       status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
     });
-    channel.postMessage({ token });
+    const user = window.Clerk.user;
+    channel.postMessage({ token, name: user?.fullName || user?.firstName || user?.username || '' });
     status.textContent = 'Signed in. Opening the shared item…';
     late = setTimeout(() => {
       if (!answered) status.textContent = 'Signed in. Return to the shared item tab, or open the link again if you closed it.';
