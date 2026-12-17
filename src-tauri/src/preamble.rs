@@ -391,7 +391,10 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK), never a needs-you, needs-access or very-high task, and skips a task another
+/// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
+/// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
+/// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
+/// at once. It never claims a needs-you, needs-access or very-high task, and skips a task another
 /// agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -416,7 +419,11 @@ pub fn pull_next() -> String {
     );
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
-{ROOM_OK} || {{ echo 'No task was claimed: the room check did not pass.'; exit 0; }}; \
+w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
+while ! said=$({ROOM_OK}); do \
+case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
+if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
+printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; \
 t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
 tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
@@ -1678,10 +1685,22 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         ticket_fails: bool,
         busy: bool,
     ) -> (i32, String) {
-        let idle = if busy { "5.0%" } else { "90.0%" };
+        pull_busy_for(ready, taken, broken, ticket_fails, if busy { 3 } else { 0 })
+    }
+
+    /// `pull`, on a Mac whose CPU reads 95% busy for its first `busy_checks` room checks and
+    /// 10% after. The checks are `YOKE_ROOM_WAIT_S=0` apart.
+    fn pull_busy_for(
+        ready: &str,
+        taken: &str,
+        broken: &str,
+        ticket_fails: bool,
+        busy_checks: u32,
+    ) -> (i32, String) {
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
-top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
+top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
+for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
@@ -1691,11 +1710,15 @@ kitchen() {{ {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
         );
         let log = tempfile::NamedTempFile::new().unwrap();
+        let tops = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tops.path(), "0").unwrap();
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
             .env("KITCHEN_AGENT", "nova")
             .env("YOKE_SYNC_S", "1")
+            .env("YOKE_ROOM_WAIT_S", "0")
+            .env("TOP_N", tops.path())
             .env("BD_LOG", log.path())
             .output()
             .unwrap();
@@ -1830,13 +1853,64 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(!out.contains("<ticket>"));
     }
 
+    /// A busy reading is often a passing spike, so the pull checks the room again, up to three
+    /// checks in all, before giving up; it says each time why it waits.
+    #[test]
+    fn a_pull_waits_out_a_brief_spike_before_giving_up() {
+        let (code, out) = pull_busy_for(READY, "", "", false, 2);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.matches(
+                "No room: CPU 95.0% busy over 4 s, needs under 85%. Checking again in 0 s.\n"
+            )
+            .count(),
+            2,
+            "{out}"
+        );
+        assert!(out.contains("Claimed x-1"), "{out}");
+        let (code, out) = pull_busy_for(READY, "", "", false, 3);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.matches("Checking again").count(), 2, "{out}");
+        assert!(out.contains("no room in 3 checks"), "{out}");
+        assert!(!out.contains("--claim"), "{out}");
+    }
+
+    /// A reading the room check couldn't get won't come back on its own, so that refusal
+    /// gives up at once.
+    #[test]
+    fn a_pull_does_not_wait_on_a_room_check_it_cannot_read() {
+        let o = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; {}",
+                pull_next()
+            ))
+            .env("KITCHEN_AGENT", "nova")
+            .env("YOKE_ROOM_WAIT_S", "0")
+            .env("TOP_N", "/dev/null")
+            .output()
+            .unwrap();
+        let out = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+        assert_eq!(o.status.code(), Some(0), "{out}");
+        assert!(
+            out.contains("Couldn't tell whether this Mac has room"),
+            "{out}"
+        );
+        assert!(
+            out.contains("No task was claimed: the room check did not pass."),
+            "{out}"
+        );
+        assert_eq!(out.matches("top: ").count(), 1, "{out}");
+        assert!(!out.contains("Checking again"), "{out}");
+    }
+
     #[test]
     fn a_pull_claims_nothing_on_a_busy_mac_or_an_empty_order() {
         let (code, out) = pull(READY, "", "", false, true);
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(
-                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: the room check did not pass."
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: no room in 3 checks, 0 s apart."
             ),
             "{out}"
         );
@@ -1883,6 +1957,10 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     fn the_preamble_tells_the_lead_to_end_each_ticket_with_the_pull() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Pull, not push"));
+        assert!(
+            t.contains("so give it a 5-minute timeout.\n  `"),
+            "the step allows for the room check's retries"
+        );
         assert!(
             t.contains(&pull_next()),
             "the preamble carries the pull command"
