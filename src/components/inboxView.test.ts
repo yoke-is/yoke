@@ -484,3 +484,18 @@ it("says so when nobody you invited is waiting on your Approve", async () => {
   const { inboxView } = await import("./inboxView");
   expect(inboxView().querySelector("section[aria-label='Requests to your agents']")!.textContent).toContain("Nobody you invited is waiting on your Approve.");
 });
+
+it("a priority filter never hides a request waiting on your Approve; the project filter does", async () => {
+  app.state.projects = [...app.state.projects.slice(0, 1), { id: "q", name: "Site", chief: "AD", kitchen: { host: "local" } }];
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "hi" }, who: "Sam", admitted: true }];
+  const { inboxView } = await import("./inboxView");
+  const requests = () => inboxView().querySelectorAll("section[aria-label='Requests to your agents'] .inbox-request").length;
+  [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P0")!.click();
+  expect(requests()).toBe(1);
+  const pick = inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!;
+  pick.value = "q";
+  pick.dispatchEvent(new Event("change"));
+  expect(requests()).toBe(0);
+  [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+  room.held = [];
+});

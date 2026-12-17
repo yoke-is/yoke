@@ -263,7 +263,9 @@ function answerRequest(x: HeldRequest, approve: boolean) {
 }
 
 function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement {
-  const items = ordered(all, f, (x) => x.project.id, () => null).map((x) => x.item);
+  // A request has no priority to filter by and waits on the host's Approve, so only the project
+  // filter applies: a priority filter never hides one.
+  const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
   const title = "Requests to your agents";
   return h(
     "section",
