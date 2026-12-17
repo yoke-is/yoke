@@ -1,6 +1,6 @@
 # One reading for overlapping asks
 
-Status: proposal, for the host to agree. Nothing here is built yet.
+Status: agreed (the three questions below are decided). Nothing here is built yet.
 
 ## The problem
 
@@ -243,11 +243,11 @@ the host ticked.
    through piece 5. Files: `src/components/readingCard.ts`, `src/guest.ts`, `dev/mock.ts`. Done
    when the mock shows the question to both askers and the card settling when both answer.
 
-## Open questions for the host
+## Decisions
 
-1. Who settles a conflicting reading? Recommended: the host, or an Accountable person who isn't
-   one of the askers; Ask both when either wants the askers to agree between themselves.
-2. Should the Concierge combine asks that fit together without a card, telling the earlier asker?
-   Recommended: yes.
-3. When a conflict is flagged mid-build, should the agent pause, or only new work be held?
-   Recommended: pause at the next safe point, no PR or merge until agreed.
+1. **Who settles a conflicting reading:** the task's Accountable person, or the host. When the
+   Accountable person is one of the two askers, the host settles, or both askers agree through Ask
+   both, so no one picks their own ask over someone else's alone.
+2. **Asks that fit together** are combined without asking anyone, and the earlier asker is told.
+3. **An agent already building** when a conflict is flagged pauses at the next safe point, and
+   opens no PR and merges nothing for that task until a reading is agreed.
