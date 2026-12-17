@@ -4,8 +4,9 @@ import { X } from "lucide";
 import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
+import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
+import { type AgentNames, announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 import { iconButton } from "./icons";
@@ -87,7 +88,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const paused = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
   const usage = limitBanner(accounts, nowSec, switchAt, stopped);
   const key = lastMove ? moveKey(lastMove) : null;
-  const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec) : null;
+  const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec, { given: givenName, project: projectName }) : null;
   const back = moved && lastMove && key
     ? h("div", { class: "limit-moved" }, h("span", {}, moved), moveActions(lastMove, key))
     : null;
@@ -125,7 +126,7 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
     focusSettingsSection("Accounts");
   }, "btn limit-settings"), "limit-settings", "limit-chip");
   const reading = [b.reset, b.room].filter(Boolean).join(" · ");
-  const agents = b.moveFrom ? planLines(movePlan, b.moveFrom, agentName) : [];
+  const agents = b.moveFrom ? planLines(movePlan, b.moveFrom, planNames()) : [];
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
       h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
@@ -141,10 +142,17 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
   return [chip, details];
 }
 
-/** An agent by name, with its project's when the plan spans more than one project. */
-function agentName(p: PlannedAgent): string {
-  if (new Set(movePlan.map((x) => x.project)).size < 2) return p.cook;
-  return `${p.cook} in ${state.projects.find((x) => x.id === p.project)?.name ?? "another project"}`;
+/** A name the person gave the agent in Yoke; its kitchen name isn't one they know. */
+function givenName(p: { project: string; cook: string }): string | null {
+  return agents.aliases[p.project]?.[p.cook]?.trim() || null;
+}
+
+const projectName = (id: string) => state.projects.find((x) => x.id === id)?.name ?? "another project";
+
+/** Agents in the plan, with their project when the plan spans more than one. */
+function planNames(): AgentNames {
+  const several = new Set(movePlan.map((x) => x.project)).size > 1;
+  return { given: givenName, project: (id) => (several ? projectName(id) : null) };
 }
 
 let moving = false;

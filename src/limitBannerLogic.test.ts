@@ -155,13 +155,26 @@ describe("planLines", () => {
       agent("elsewhere", "in_place", "b"),
     ];
     expect(planLines(plan, "a")).toEqual([
-      "Switch in place, same conversation: app, qa.",
-      "A new agent takes over their tickets: api.",
-      "Wait for you after a Move back or a failed move: back.",
-      "Stay: the Concierge, cx (Codex), sam (someone else’s), old (not running).",
+      "Switch in place, same conversation: 2 agents.",
+      "A new agent takes over their tickets: an agent.",
+      "Wait for you after a Move back or a failed move: an agent.",
+      "Stay: the Concierge, an agent (Codex), an agent (someone else’s), an agent (not running).",
     ]);
     expect(planLines(plan, "z")).toEqual([]);
-    expect(planLines([agent("eng", "replaced")], "a", (p) => `${p.cook} in ${p.project}`)).toEqual(["A new agent takes over their tickets: eng in p."]);
+  });
+
+  it("names an agent only by the name the person gave it, and counts the rest by project", () => {
+    const plan = [agent("Dragon", "in_place"), agent("qa", "in_place"), agent("ops", "in_place", "a", "q"), agent("eng", "replaced", "a", "q")];
+    const names = {
+      given: (p: { cook: string }) => (p.cook === "qa" ? "Ada" : null),
+      project: (id: string) => ({ p: "Yoke", q: "Site" })[id] ?? null,
+    };
+    const lines = planLines(plan, "a", names);
+    expect(lines).toEqual([
+      "Switch in place, same conversation: Ada, an agent in Yoke, an agent in Site.",
+      "A new agent takes over their tickets: an agent in Site.",
+    ]);
+    expect(lines.join(" ")).not.toMatch(/Dragon|ops|eng/);
   });
 });
 
@@ -268,13 +281,15 @@ describe("pauseBanner", () => {
 describe("movedLine", () => {
   const last = { at: NOW - 600, project: "p", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
 
-  it("names the agent and both accounts for a day after the move", () => {
-    expect(movedLine(last, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit.");
+  it("names both accounts, and the agent only by a name the person gave it, for a day after the move", () => {
+    const names = { given: () => null, project: () => "Yoke" };
+    expect(movedLine(last, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit.");
+    expect(movedLine(last, NOW, { ...names, given: () => "Ada" })).toBe("Yoke moved Ada from “Main” to “Work” when “Main” hit its limit.");
     expect(movedLine({ ...last, at: NOW - 24 * HOUR - 1 }, NOW)).toBeNull();
     expect(movedLine(null, NOW)).toBeNull();
-    expect(movedLine({ ...last, renamed: "eng-moved" }, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit. It continues there as eng-moved.");
+    expect(movedLine({ ...last, renamed: "eng-moved" }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” hit its limit. A new agent continues its work there.");
     // A running agent moved at the switch threshold: its account hadn't hit the limit yet.
-    expect(movedLine({ ...last, at_percent: 91 }, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” reached 91% of its limit.");
+    expect(movedLine({ ...last, at_percent: 91 }, NOW, names)).toBe("Yoke moved an agent in Yoke from “Main” to “Work” when “Main” reached 91% of its limit.");
   });
 });
 

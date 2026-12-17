@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { beginAccountsRead } from "../accounts";
+import { agents } from "../agents";
 import { keepingFocus } from "../dom";
 
-const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; kitchen: { host: string; name: string } }[] }));
+const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; name?: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
 const setMode = vi.hoisted(() => vi.fn());
 const focusSettingsSection = vi.hoisted(() => vi.fn());
@@ -255,9 +256,12 @@ describe("limitBar", () => {
       expect(refreshed.querySelector(".limit-moved")).toBeNull();
       expect(live().textContent).not.toContain("Yoke moved");
 
+      // A later move shows, under the name the person gave that agent.
+      agents.aliases = { p2: { finch: "Ada" } };
       setLastMove({ ...move, cook: "finch" });
-      expect(limitBar(NOW * 1000)!.querySelector(".limit-moved")!.textContent).toContain("Yoke moved finch");
+      expect(limitBar(NOW * 1000)!.querySelector(".limit-moved")!.textContent).toContain("Yoke moved Ada from “Main”");
     } finally {
+      agents.aliases = {};
       localStorage.removeItem("yoke.dismissed-limit-move");
       setLastMove(null);
     }
@@ -270,10 +274,13 @@ describe("limitBar", () => {
     call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(50)] : cmd === "agent_move_plan" ? [] : { state: "moved" }));
     setLimitAccounts([reading(50)]);
     setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    state.projects = [{ id: "p1", name: "Yoke", kitchen: { host: "local", name: "k1" } }];
     const bar = limitBar(NOW * 1000)!;
     expect(bar.getAttribute("role")).toBeNull();
-    expect(bar.textContent).toContain("Yoke moved eng from “Main” to “Work”");
-    expect(live().textContent).toContain("Yoke moved eng from “Main” to “Work”");
+    // An agent with no name from the person goes by its project, never its kitchen name.
+    expect(bar.textContent).toContain("Yoke moved an agent in Yoke from “Main” to “Work”");
+    expect(bar.textContent).not.toContain("eng");
+    expect(live().textContent).toContain("Yoke moved an agent in Yoke from “Main” to “Work”");
     const back = [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!;
     back.click();
     back.click();
@@ -282,8 +289,9 @@ describe("limitBar", () => {
     setLimitAccounts([main]);
     const both = limitBar(NOW * 1000)!;
     expect(chip(both).classList.contains("limit-danger")).toBe(true);
-    expect(both.textContent).toContain("Yoke moved eng");
+    expect(both.textContent).toContain("Yoke moved an agent in Yoke");
     setLastMove(null);
+    state.projects = [];
     expect(limitBar(NOW * 1000)!.textContent).not.toContain("Yoke moved");
   });
 });
