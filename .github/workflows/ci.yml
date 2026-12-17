@@ -378,17 +378,6 @@ jobs:
         if: matrix.ui
         run: |
           export PATH="$RUNNER_TEMP/mac-bash:$PATH"
-          # TEMPORARY diagnostic: dump every thread's stack if the check-ui suite hangs.
-          python3 --version; which -a bash stat date ps timeout || true; sysctl -n hw.ncpu
-          t() { local s=$(python3 -c 'import time;print(time.time())'); "$@"; echo "TIMING $(python3 -c "import time;print(round(time.time()-$s,2))")s: $*"; }
-          t python3 -c 'pass'
-          t python3 -c 'import socket;print(socket.getfqdn("127.0.0.1"))'
-          t python3 -c 'import socket;print(socket.gethostname())'
-          t python3 -c 'import http.server;s=http.server.HTTPServer(("127.0.0.1",0),http.server.SimpleHTTPRequestHandler);print(s.server_name)'
-          t python3 -c 'import socketserver,http.server;s=socketserver.TCPServer(("127.0.0.1",0),http.server.SimpleHTTPRequestHandler);print(s.server_address)'
-          t ps -o lstart= -p $$
-          d=$(mktemp -d); t bash -c "echo | YOKE_SLOT_DIR=$d YOKE_SLOTS=1 bash scripts/slot.sh --hold"
-          python3 -B -X faulthandler -c "import faulthandler,sys,unittest; faulthandler.dump_traceback_later(40, exit=True); sys.argv=['u','discover','-s','scripts/tests','-p','test_check_ui.py','-v']; unittest.main(module=None)" || { ps -axo pid,ppid,pgid,etime,command | grep -vE 'Runner|actions' | tail -40; exit 1; }
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
