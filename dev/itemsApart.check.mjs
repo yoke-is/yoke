@@ -49,7 +49,7 @@ try {
     const text = await dialog.textContent();
     if (apart) {
       assert.equal(label, 'Only you');
-      assert.match(text, /Only you can open this item\. This project's members joined it on the test server/);
+      assert.match(text, /Only you can open this item\. This project's members joined it on another server/);
       assert.doesNotMatch(text, /Only signed-in project members/);
     } else {
       assert.equal(label, 'Project members');

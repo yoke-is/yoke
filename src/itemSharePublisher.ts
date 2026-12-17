@@ -73,7 +73,8 @@ export const itemSharePublisher = {
       try {
         const [link, membersApart] = await Promise.all([
           call<SecretShareLink | null>("item_share_get", item),
-          call<boolean>("item_share_members_apart", { id: project }),
+          // Only the wording depends on it: an unanswered check leaves the usual words.
+          call<boolean>("item_share_members_apart", { id: project }).catch(() => false),
         ]);
         if (!sameAccount() || !openingIsCurrent()) return false;
 

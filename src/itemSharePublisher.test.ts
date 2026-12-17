@@ -84,6 +84,13 @@ it("tells the dialog when the project's links live in a room only its owner is i
   expect(showDialog.mock.calls[0][0].membersApart).toBe(true);
 });
 
+it("opens with the usual words when the check of where links live fails", async () => {
+  apart.mockRejectedValue(new Error("unreadable"));
+  itemSharePublisher.open(selected, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  expect(showDialog.mock.calls[0][0]).toMatchObject({ link, membersApart: false });
+});
+
 it.each(["task", "epic"] as const)("offers the %s kind only its link, without text or header copies", async (kind) => {
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());

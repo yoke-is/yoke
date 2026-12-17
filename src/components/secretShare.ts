@@ -19,8 +19,8 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
-  /** The project's links live in a room only its owner is in (it was first shared on the test
-   *  server), so a members-only link opens for the owner alone. */
+  /** The project's links live in a room only its owner is in (its own room is on another relay,
+   *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
 };
 
@@ -204,7 +204,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         ? "Link visibility is unconfirmed. Choose it again or revoke the link."
         : visibility === "members"
           ? item.membersApart
-            ? "Only you can open this item. This project's members joined it on the test server, so they can't sign in to its links. To let them in, share the project again."
+            ? "Only you can open this item. This project's members joined it on another server, so they can't sign in to its links. To let them in, share the project again."
             : "Only signed-in project members can open this item."
           : "Viewers see only this item.";
     address.value = pending ? "" : link?.url ?? "";
