@@ -17,9 +17,13 @@ const kid = (id: string, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, 
 /** A host's board over a bead store that status writes change, as bd would. */
 const board = (all: Bead[], project = host, failFor: string[] = []) => {
   const store = all.map((b) => ({ ...b }));
+  const ctl = { failList: false, tellOk: true };
   const writes: { bead: string; kind: string; status?: string; text?: string }[] = [];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return store.map((b) => ({ ...b }));
+    if (cmd === "beads_list") {
+      if (ctl.failList) throw new Error("bd is out of reach");
+      return store.map((b) => ({ ...b }));
+    }
     if (cmd === "bead_write") {
       const w = args!.write as { kind: string; status?: string; text?: string };
       if (w.kind === "status" && failFor.includes(args!.bead as string)) throw new Error("bd is busy");
@@ -30,10 +34,10 @@ const board = (all: Bead[], project = host, failFor: string[] = []) => {
     }
     return null;
   });
-  const tell = vi.fn(async (_text: string) => true);
+  const tell = vi.fn(async (_text: string) => ctl.tellOk);
   const el = boardView(project, call as never, false, tell);
   document.body.append(el);
-  return { el, writes, tell, store };
+  return { el, writes, tell, store, ctl };
 };
 
 const ptr = (type: string, x: number, y = 0) => new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
@@ -80,21 +84,33 @@ describe("dragging an epic card between lanes", () => {
     await vi.waitFor(() => expect(tell).toHaveBeenCalledWith("Moved yoke-e1 “Search” back to Backlog on the board before any of its tasks started. Don't start its work."));
     expect(writes.slice(2)).toEqual([
       { bead: "yoke-e1", kind: "status", status: "open" },
-      { bead: "yoke-e1", kind: "comment", text: "Moved to Backlog by DROdio: start taken back" },
+      { bead: "yoke-e1", kind: "comment", text: "Moved to Backlog by DROdio: not started yet" },
     ]);
-    await vi.waitFor(() => expect(toast(el)).toContain("Took back the start of epic-e1."));
+    await vi.waitFor(() => expect(toast(el)).toContain("Moved epic-e1 back to Backlog."));
   });
 
   it("isn't asked to start twice, and a drag back before any task started takes the start back", async () => {
     const { el, writes, tell } = board([{ ...epic, status: "in_progress" }, kid("yoke-e1.1")]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
     drag(el, "in_progress");
-    await vi.waitFor(() => expect(toast(el)).toContain("Can't move epic-e1 to In progress: the Concierge was already asked to start it"));
+    await vi.waitFor(() => expect(toast(el)).toContain("Can't move epic-e1 to In progress: it's already marked started"));
     expect(writes).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
     drag(el, "backlog");
     await vi.waitFor(() => expect(writes).toContainEqual({ bead: "yoke-e1", kind: "status", status: "open" }));
-    await vi.waitFor(() => expect(toast(el)).toContain("Took back the start of epic-e1."));
+    await vi.waitFor(() => expect(toast(el)).toContain("Moved epic-e1 back to Backlog."));
+  });
+
+  it("leaves the start alone on Undo once one of its tasks has started", async () => {
+    const { el, writes, tell, store } = board([epic, kid("yoke-e1.1", { assignee: "eng1" })]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
+    drag(el, "in_progress");
+    await vi.waitFor(() => expect(el.querySelector(".board-toast button")).not.toBeNull());
+    store.find((b) => b.id === "yoke-e1.1")!.status = "in_progress";
+    el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(toast(el)).toContain("epic-e1 was left as it is: its work has started"));
+    expect(writes.filter((w) => w.kind === "status")).toEqual([{ bead: "yoke-e1", kind: "status", status: "in_progress" }]);
+    expect(tell).toHaveBeenCalledTimes(1);
   });
 
   it("back to Backlog: asks first, naming what stops, and Cancel stops nothing", async () => {
@@ -191,6 +207,33 @@ describe("dragging an epic card between lanes", () => {
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(toast(el)).toContain("Restarted 1 task on epic-e1. 1 changed since the stop and was left as it is."));
     expect(writes.filter((w) => w.kind === "status" && w.status === "in_progress")).toEqual([{ bead: "yoke-e1.1", kind: "status", status: "in_progress" }]);
+  });
+
+  it("stops nothing when the board can't be read again", async () => {
+    const { el, writes, tell, ctl } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    ctl.failList = true;
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toContain("Couldn't read the board, so nothing on epic-e1 was stopped."));
+    expect(writes).toEqual([]);
+    expect(tell).not.toHaveBeenCalled();
+  });
+
+  it("says when the Concierge couldn't be told, and Undo that restarts nothing leaves the epic's start off", async () => {
+    const { el, writes, store, ctl } = board([{ ...epic, status: "in_progress" }, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    ctl.tellOk = false;
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toContain("Stopped 1 task on epic-e1. Couldn't tell the Concierge."));
+    expect(writes).toContainEqual({ bead: "yoke-e1", kind: "status", status: "open" });
+    store.find((b) => b.id === "yoke-e1.1")!.status = "closed";
+    el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(toast(el)).toContain("Restarted nothing on epic-e1. 1 changed since the stop and was left as it is."));
+    expect(writes.filter((w) => w.status === "in_progress")).toEqual([]);
   });
 
   it("closes the question on Escape, stopping nothing", async () => {

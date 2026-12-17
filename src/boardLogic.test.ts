@@ -647,11 +647,14 @@ describe("dragging an epic between lanes", () => {
   it("goes from Backlog to In progress: the Concierge is asked to start it, and nothing stops", () => {
     expect(plan([kid("a"), kid("b")], "in_progress")).toEqual({ kind: "start", tasks: 2 });
     expect(plan([], "in_progress")).toEqual({ kind: "start", tasks: 0 });
+    // Only tasks waiting in Backlog count: a blocked one isn't picked up.
+    expect(plan([kid("a"), kid("b", { labels: ["blocked"] })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a"), bead("sub", { parent: "e", issue_type: "epic" })], "in_progress")).toEqual({ kind: "start", tasks: 1 });
   });
 
   it("isn't started twice: once asked, a second drag forward is refused", () => {
     expect(plan([kid("a")], "in_progress", { ...epic, status: "in_progress" })).toEqual({
-      kind: "refuse", why: "the Concierge was already asked to start it, and it shows In progress once one of its tasks starts",
+      kind: "refuse", why: "it's already marked started, and it shows In progress once one of its tasks starts",
     });
   });
 
@@ -715,7 +718,7 @@ describe("dragging an epic between lanes", () => {
 
   it("tells the Concierge to start or to stop, naming the tasks", () => {
     expect(epicStartTicket(epic, 2)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
-    expect(epicStartTicket(epic, 0)).toBe("Moved e “Ship it” to In progress on the board. Start its work: it has no tasks yet, so plan them first.");
+    expect(epicStartTicket(epic, 0)).toBe("Moved e “Ship it” to In progress on the board. Start its work: none of its tasks waits in Backlog, so plan what comes next.");
     expect(epicWithdrawTicket(epic)).toBe("Moved e “Ship it” back to Backlog on the board before any of its tasks started. Don't start its work.");
     expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
       "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",

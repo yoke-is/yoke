@@ -601,6 +601,7 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
 export type EpicDrop =
   | { kind: "none" }
   | { kind: "refuse"; why: string }
+  /** `tasks`: how many of its tasks wait in Backlog. */
   | { kind: "start"; tasks: number }
   /** Back to Backlog before any task started: the recorded start is taken back. */
   | { kind: "withdraw" }
@@ -614,8 +615,8 @@ export function epicDrop(epic: Bead, to: Column, all: Bead[], byId: Map<string, 
   if (from === "blocked" || from === "done") return { kind: "refuse", why: `its tasks hold it in ${columnTitle(from)}` };
   const kids = all.filter((k) => k.parent === epic.id && !isEpic(k));
   if (to === "in_progress") {
-    if (started) return { kind: "refuse", why: "the Concierge was already asked to start it, and it shows In progress once one of its tasks starts" };
-    return { kind: "start", tasks: kids.length };
+    if (started) return { kind: "refuse", why: "it's already marked started, and it shows In progress once one of its tasks starts" };
+    return { kind: "start", tasks: kids.filter((k) => columnOf(k, byId) === "backlog").length };
   }
   const tasks = kids.filter((k) => columnOf(k, byId) === "in_progress");
   if (!tasks.length) return { kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" };
@@ -645,7 +646,7 @@ export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): stri
 
 /** The Concierge's ticket when an epic is dragged to In progress. */
 export function epicStartTicket(epic: Bead, tasks: number): string {
-  return `Moved ${name(epic)} to In progress on the board. Start its work: ${tasks ? "pick up its tasks in Backlog." : "it has no tasks yet, so plan them first."}`;
+  return `Moved ${name(epic)} to In progress on the board. Start its work: ${tasks ? "pick up its tasks in Backlog." : "none of its tasks waits in Backlog, so plan what comes next."}`;
 }
 
 /** The Concierge's ticket when a start is taken back before any task started. */

@@ -1731,31 +1731,41 @@ class Board {
       this.render();
       return;
     }
-    if (drop.kind === "withdraw") return void (await this.withdrawStart(epic));
+    if (drop.kind === "withdraw") return void (await this.withdrawStart(epic.id));
     // Its own status records the start; the lane still follows its tasks (epicColumn).
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
     if (actor === null) return;
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
-    const undo = () => void this.withdrawStart({ ...epic, status: "in_progress" });
+    const undo = () => void this.withdrawStart(epic.id);
     this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but couldn't tell the Concierge.`, undo);
     await this.reread();
   }
 
-  /** Takes back an epic's start before any of its tasks started. */
-  private async withdrawStart(epic: Bead) {
+  /** Puts a started epic back in Backlog, only while none of its tasks has started: read again first. */
+  private async withdrawStart(id: string) {
+    const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so ${this.label(id)} was left as it is.`);
+    const epic = byId.get(id);
+    if (!epic || epicDrop(epic, "backlog", [...byId.values()], byId).kind !== "withdraw") {
+      return this.toast(`${this.label(id)} was left as it is: its work has started, or it changed meanwhile.`);
+    }
     const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
     if (actor === null) return;
-    await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "start taken back") });
+    await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
     const told = await this.tell(epicWithdrawTicket(epic));
-    this.toast(`Took back the start of ${this.label(epic)}.${told ? "" : " Couldn't tell the Concierge."}`);
+    this.toast(`Moved ${this.label(epic)} back to Backlog.${told ? "" : " Couldn't tell the Concierge."}`);
     await this.reread();
   }
 
-  /** The current copy of a bead, after a fresh read. */
-  private async fresh(): Promise<Map<string, Bead>> {
-    await this.reread();
-    return new Map((this.beads ?? []).map((x) => [x.id, x]));
+  /** The tasks as bd has them now, read past the poll's cache; null when the read failed. */
+  private async fresh(): Promise<Map<string, Bead> | null> {
+    try {
+      const { beads } = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: "" }), null);
+      return new Map(beads!.map((b) => [b.id, this.withPending(b)]));
+    } catch {
+      return null;
+    }
   }
 
   /** Each task still under way goes back to Backlog, the epic says so, and the Concierge tells their agents.
@@ -1763,6 +1773,7 @@ class Board {
    *  isn't stopped, and a changed list is asked about again. */
   private async stopEpic(asked: Bead, listed: Bead[]) {
     const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so nothing on ${this.label(asked)} was stopped. Try again.`);
     const epic = byId.get(asked.id);
     const now = epic ? epicDrop(epic, "backlog", [...byId.values()], byId) : null;
     if (!epic || now?.kind !== "stop") {
@@ -1797,6 +1808,7 @@ class Board {
   /** Undo of a stop: each stopped task still in Backlog with the same holder goes back to In progress. */
   private async restartEpic(epic: Bead, stopped: Bead[], wasStarted: boolean) {
     const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so nothing on ${this.label(epic)} was restarted.`);
     const back: Bead[] = [];
     for (const t of stopped) {
       const cur = byId.get(t.id);
@@ -1806,7 +1818,7 @@ class Board {
       back.push(t);
       await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
     }
-    if (wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    if (back.length && wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
     const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
     const left = stopped.length - back.length;
     this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${told ? "" : " Couldn't tell the Concierge."}`);
