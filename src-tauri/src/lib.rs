@@ -171,6 +171,7 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable",
     "project_accountable_set",
     "pull_request",
+    "pull_request_stage",
     "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -2735,6 +2736,26 @@ async fn pull_request(
             repo.as_deref(),
             number,
             destination_only.unwrap_or_default(),
+        )?)
+    })
+    .await
+}
+
+/// How far one PR has shipped: its state and, once merged, whether what the repository last
+/// released or deployed holds it.
+#[tauri::command]
+async fn pull_request_stage(
+    b: State<'_, Bridge>,
+    id: Option<String>,
+    repo: Option<String>,
+    number: u64,
+) -> R<pull_requests::Stage> {
+    blocking(&b, move |b| {
+        Ok(pull_requests::stage(
+            b,
+            id.as_deref(),
+            repo.as_deref(),
+            number,
         )?)
     })
     .await
@@ -6782,6 +6803,7 @@ pub fn run() {
             canvas_export,
             open_url,
             pull_request,
+            pull_request_stage,
             open_spoken_content,
             open_in_app,
             get_settings,

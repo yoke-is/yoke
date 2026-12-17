@@ -26,7 +26,9 @@ import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { taskShipping } from "./shipStage";
+import type { Shipping } from "./shipStageLogic";
 import {
   beadLabel,
   COLUMNS,
@@ -1353,6 +1355,24 @@ class Board {
   }
 
   /** The bottom line of an in-progress card: how long since the task last moved. */
+  /** How far a done task has shipped, from the pull requests its close reason names: nothing for
+   *  plain Done, filled in once GitHub answers. */
+  private shipping(b: Bead): HTMLElement | null {
+    const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
+    if (!now && !next) return null;
+    const el = h("p", { class: "card-ship" });
+    const show = (s: Shipping | null) => {
+      el.hidden = !s;
+      if (!s) return el.replaceChildren();
+      el.dataset.stage = s.key;
+      el.title = s.title;
+      el.replaceChildren(icon(s.key === "pr_open" ? GitPullRequest : s.key === "merged" ? GitMerge : Rocket, 12), s.words);
+    };
+    show(now);
+    void next?.then((s) => { if (s) show(s); });
+    return el;
+  }
+
   private age(b: Bead): HTMLElement | null {
     const moved = this.readingAges() ? null : this.moved(b);
     if (moved === null) return null;
@@ -1676,6 +1696,7 @@ class Board {
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "done" && !this.room ? this.shipping(b) : null,
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));

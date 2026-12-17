@@ -137,6 +137,21 @@ fn repo_in_project(
     pick(reference, &project.folder, &inside).ok_or(none)
 }
 
+fn repo_for(
+    bridge: &KitchenBridge,
+    id: Option<&str>,
+    repo: Option<&str>,
+    number: u64,
+) -> Result<String, BridgeError> {
+    if number == 0 {
+        return Err(BridgeError::Invalid("Invalid pull request number".into()));
+    }
+    match repo {
+        Some(full) if full.contains('/') => resolve_repo(Some(full), None),
+        short => repo_in_project(bridge, id, short),
+    }
+}
+
 pub fn read(
     bridge: &KitchenBridge,
     id: Option<&str>,
@@ -144,14 +159,166 @@ pub fn read(
     number: u64,
     destination_only: bool,
 ) -> Result<PullRequest, BridgeError> {
-    if number == 0 {
-        return Err(BridgeError::Invalid("Invalid pull request number".into()));
-    }
-    let repo = match repo {
-        Some(full) if full.contains('/') => resolve_repo(Some(full), None)?,
-        short => repo_in_project(bridge, id, short)?,
-    };
+    let repo = repo_for(bridge, id, repo, number)?;
     Ok(lookup(repo, number, destination_only, gh_state))
+}
+
+/// How far a pull request has shipped: its GitHub state and, once merged, where it is live.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Stage {
+    pub repo: String,
+    pub url: String,
+    /// open, merged or closed; none when GitHub couldn't be read.
+    pub state: Option<String>,
+    /// Where a merged pull request is live, such as "release v0.1.12". None unless GitHub shows
+    /// its merge commit inside what the repository last shipped.
+    pub live: Option<String>,
+}
+
+/// Runs `gh` with these arguments and gives its output, or none when it fails.
+type Gh<'a> = &'a dyn Fn(&[String]) -> Option<String>;
+
+pub fn stage(
+    bridge: &KitchenBridge,
+    id: Option<&str>,
+    repo: Option<&str>,
+    number: u64,
+) -> Result<Stage, BridgeError> {
+    let repo = repo_for(bridge, id, repo, number)?;
+    Ok(stage_with(repo, number, &gh, &|repo, gh| {
+        cached_point(repo, || shipped_point(repo, gh))
+    }))
+}
+
+/// What a repository shipped last, kept a minute so a Board of merged tasks asks GitHub once.
+fn cached_point(repo: &str, read: impl FnOnce() -> Option<Point>) -> Option<Point> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Read = (Instant, Option<Point>);
+    static POINTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    if let Some((at, point)) = POINTS.lock().ok()?.get_or_insert_default().get(repo) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return point.clone();
+        }
+    }
+    let point = read();
+    if let Ok(mut points) = POINTS.lock() {
+        points
+            .get_or_insert_default()
+            .insert(repo.into(), (Instant::now(), point.clone()));
+    }
+    point
+}
+
+/// The commit or tag a repository has in production, and how to say so.
+#[derive(Debug, Clone, PartialEq)]
+struct Point {
+    at: String,
+    words: String,
+}
+
+fn api(endpoint: String, jq: &str) -> Vec<String> {
+    ["api", "--hostname", "github.com", &endpoint, "--jq", jq]
+        .map(String::from)
+        .to_vec()
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The latest production deployment when the repository records deployments, else its latest
+/// published release. Recent deployments with no production one among them, or a production one
+/// that didn't succeed, leave it unknown: the release says nothing of what is deployed.
+fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
+    let latest = gh(&api(
+        format!("repos/{repo}/deployments?per_page=30"),
+        r#"if length == 0 then null else ([.[] | select(.environment | ascii_downcase == "production")][0] | if . then {sha, id} else {} end) end"#,
+    ))?;
+    let latest: serde_json::Value = serde_json::from_str(latest.trim()).ok()?;
+    if let (Some(sha), Some(id)) = (latest["sha"].as_str(), latest["id"].as_u64()) {
+        let state = gh(&api(
+            format!("repos/{repo}/deployments/{id}/statuses?per_page=1"),
+            ".[0].state",
+        ))?;
+        return (is_sha(sha) && state.trim() == "success").then(|| Point {
+            at: sha.into(),
+            words: "the latest production deployment".into(),
+        });
+    }
+    if !latest.is_null() {
+        return None;
+    }
+    let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
+    let tag = tag.trim();
+    let plain = !tag.is_empty()
+        && !tag.starts_with(['-', '.'])
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    plain.then(|| Point {
+        at: tag.into(),
+        words: format!("release {tag}"),
+    })
+}
+
+fn stage_with(
+    repo: String,
+    number: u64,
+    gh: Gh,
+    point: &dyn Fn(&str, Gh) -> Option<Point>,
+) -> Stage {
+    let url = format!("https://github.com/{repo}/pull/{number}");
+    let view = gh(&[
+        "pr".into(),
+        "view".into(),
+        number.to_string(),
+        "--repo".into(),
+        format!("github.com/{repo}"),
+        "--json".into(),
+        "state,mergeCommit".into(),
+    ]);
+    let value: Option<serde_json::Value> = view.and_then(|v| serde_json::from_str(&v).ok());
+    let state = value.as_ref().and_then(|v| match v["state"].as_str() {
+        Some("OPEN") => Some("open"),
+        Some("MERGED") => Some("merged"),
+        Some("CLOSED") => Some("closed"),
+        _ => None,
+    });
+    let merge = value
+        .as_ref()
+        .and_then(|v| v["mergeCommit"]["oid"].as_str())
+        .filter(|sha| is_sha(sha));
+    let live = match (state, merge) {
+        (Some("merged"), Some(sha)) => point(&repo, gh).filter(|p| {
+            // "behind" or "identical": the merge commit is in what shipped.
+            gh(&api(
+                format!("repos/{repo}/compare/{}...{sha}", p.at),
+                ".status",
+            ))
+            .is_some_and(|s| matches!(s.trim(), "behind" | "identical"))
+        }),
+        _ => None,
+    };
+    Stage {
+        repo,
+        url,
+        state: state.map(String::from),
+        live: live.map(|p| p.words),
+    }
+}
+
+fn gh(args: &[String]) -> Option<String> {
+    let output = exec::run(Spec {
+        program: "gh",
+        args,
+        cwd: Path::new("/"),
+        path: &exec::path_for(&[]),
+        stdin: None,
+        timeout: Duration::from_secs(15),
+    });
+    output.ok().filter(|o| o.success()).map(|o| o.stdout)
 }
 
 fn lookup(
@@ -169,7 +336,7 @@ fn lookup(
 }
 
 fn gh_state(repo: &str, number: u64) -> Option<String> {
-    let args = vec![
+    gh(&[
         "pr".into(),
         "view".into(),
         number.to_string(),
@@ -177,16 +344,7 @@ fn gh_state(repo: &str, number: u64) -> Option<String> {
         format!("github.com/{repo}"),
         "--json".into(),
         "state".into(),
-    ];
-    let output = exec::run(Spec {
-        program: "gh",
-        args: &args,
-        cwd: Path::new("/"),
-        path: &exec::path_for(&[]),
-        stdin: None,
-        timeout: Duration::from_secs(15),
-    });
-    output.ok().filter(|o| o.success()).map(|o| o.stdout)
+    ])
 }
 
 fn with_state(repo: String, number: u64, json: Option<&str>) -> PullRequest {
@@ -349,6 +507,142 @@ mod tests {
         }
         for bad in ["null", "{}", r#"{"state":"unknown"}"#, "invalid"] {
             assert!(from_json("team/app".into(), 1, bad).is_err());
+        }
+    }
+
+    /// A GitHub that answers each request whose arguments contain a key with its value, and
+    /// fails every other one.
+    fn github<'a>(answers: &'a [(&'a str, &'a str)]) -> impl Fn(&[String]) -> Option<String> + 'a {
+        move |args: &[String]| {
+            let asked = args.join(" ");
+            answers
+                .iter()
+                .find(|(key, _)| asked.contains(key))
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    fn staged(answers: &[(&str, &str)]) -> Stage {
+        let gh = github(answers);
+        stage_with("team/app".into(), 7, &gh, &shipped_point)
+    }
+
+    const MERGED: (&str, &str) = (
+        "pr view 7",
+        r#"{"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}"#,
+    );
+    const NO_DEPLOYS: (&str, &str) = ("deployments?per_page", "null");
+
+    #[test]
+    fn a_merged_pr_inside_the_latest_release_is_live_there() {
+        for status in ["behind", "identical"] {
+            let s = staged(&[
+                MERGED,
+                NO_DEPLOYS,
+                ("releases/latest", "v0.1.12\n"),
+                (
+                    "compare/v0.1.12...1111111111111111111111111111111111111111",
+                    status,
+                ),
+            ]);
+            assert_eq!(s.state.as_deref(), Some("merged"));
+            assert_eq!(s.live.as_deref(), Some("release v0.1.12"), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_merged_pr_after_the_latest_release_is_only_merged() {
+        for status in ["ahead", "diverged"] {
+            let s = staged(&[
+                MERGED,
+                NO_DEPLOYS,
+                ("releases/latest", "v0.1.12"),
+                ("compare/", status),
+            ]);
+            assert_eq!(s.state.as_deref(), Some("merged"));
+            assert_eq!(s.live, None);
+        }
+    }
+
+    #[test]
+    fn without_a_release_or_deployment_nothing_is_live() {
+        // No release answers: GitHub's 404 for a repository that never published one.
+        let s = staged(&[MERGED, NO_DEPLOYS, ("compare/", "behind")]);
+        assert_eq!(s.state.as_deref(), Some("merged"));
+        assert_eq!(s.live, None);
+    }
+
+    #[test]
+    fn a_production_deployment_wins_over_the_release_only_when_it_succeeded() {
+        let deployment = (
+            "deployments?per_page",
+            r#"{"sha":"2222222222222222222222222222222222222222","id":5}"#,
+        );
+        let release = ("releases/latest", "v0.1.12");
+        let compare = (
+            "compare/2222222222222222222222222222222222222222...1111111111111111111111111111111111111111",
+            "behind",
+        );
+        // Deployments, none of them to production: neither they nor the release say it is live.
+        let elsewhere = staged(&[
+            MERGED,
+            ("deployments?per_page", "{}"),
+            release,
+            ("compare/", "behind"),
+        ]);
+        assert_eq!(elsewhere.live, None);
+        let ok = staged(&[
+            MERGED,
+            deployment,
+            ("deployments/5/statuses", "success"),
+            release,
+            compare,
+        ]);
+        assert_eq!(ok.live.as_deref(), Some("the latest production deployment"));
+        // Production is somewhere GitHub can't say; the release says nothing about it.
+        for state in ["failure", "in_progress", ""] {
+            let s = staged(&[
+                MERGED,
+                deployment,
+                ("deployments/5/statuses", state),
+                release,
+                ("compare/", "behind"),
+            ]);
+            assert_eq!(s.live, None, "{state}");
+        }
+    }
+
+    #[test]
+    fn only_a_merged_pr_is_asked_where_it_shipped() {
+        for (raw, state) in [("OPEN", "open"), ("CLOSED", "closed")] {
+            let view = format!(r#"{{"state":"{raw}","mergeCommit":null}}"#);
+            let s = staged(&[
+                ("pr view 7", &view),
+                NO_DEPLOYS,
+                ("releases/latest", "v1"),
+                ("compare/", "behind"),
+            ]);
+            assert_eq!((s.state.as_deref(), s.live), (Some(state), None));
+        }
+        let unread = staged(&[
+            NO_DEPLOYS,
+            ("releases/latest", "v1"),
+            ("compare/", "behind"),
+        ]);
+        assert_eq!((unread.state, unread.live), (None, None));
+        assert_eq!(unread.url, "https://github.com/team/app/pull/7");
+    }
+
+    #[test]
+    fn a_tag_that_could_bend_the_api_path_is_not_used() {
+        for tag in ["../x", "a/b", "-x", "v1?x=1", ""] {
+            let s = staged(&[
+                MERGED,
+                NO_DEPLOYS,
+                ("releases/latest", tag),
+                ("compare/", "behind"),
+            ]);
+            assert_eq!(s.live, None, "{tag:?}");
         }
     }
 }
