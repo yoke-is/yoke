@@ -1793,6 +1793,34 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Move every file still in each `(slot, message)` reply slot into `shown/`, with the note
+    /// naming the message it answers, for messages that have ended and won't be polled again.
+    /// The names moved.
+    pub(crate) fn sweep_replies(
+        &self,
+        project: &Project,
+        slots: &[(String, String)],
+    ) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        for (slot, message) in slots {
+            check_id(slot)?;
+            check_id(message)?;
+            args.push(format!("{slot}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{SWEEP_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving replies left behind: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out.stdout.lines().map(str::to_string).collect())
+    }
+
     /// Finished files in the project's outbox on the sous's machine, by name.
     pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
         check_id(&project.id)?;
@@ -2403,6 +2431,23 @@ for n; do
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
 exit "$missing"
+"#;
+
+/// Each argument is `<slot>:<message id>`: every reply file in the slot moves to `shown/`, with
+/// a `<file>.msg` naming the message. Prints each name moved.
+const SWEEP_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+[ -d "$d" ] || exit 0
+for pair; do
+  slot=${pair%%:*}; id=${pair#*:}
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    [ -f "$f" ] || continue
+    n=${f##*/}
+    mkdir -p "$d/shown" || exit 1
+    mv -f "$f" "$d/shown/$n" || exit 1
+    printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
+    printf '%s\n' "$n"
+  done
+done
 "#;
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the

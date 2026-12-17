@@ -618,6 +618,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each thread's ended front-desk messages were last swept for reply files left behind.
+    desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
     /// Bytes read from thread files, for the poll cost tests.
@@ -640,6 +642,7 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
@@ -1470,6 +1473,11 @@ impl Threads {
         }
         if let Err(e) = self.check_picked_up(bridge, thread, &unanswered, now_ms()) {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
+        }
+        if self.desk_sweep_due(thread) {
+            if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
+                eprintln!("yoke: moving reply files left behind in {thread}: {e}");
+            }
         }
         self.snapshot(thread, since, errors)
     }
