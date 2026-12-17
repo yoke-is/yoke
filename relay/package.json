@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "check:bundle": "wrangler deploy --dry-run --env=\"\" --outdir dist && wrangler deploy --dry-run --env=production --outdir dist-prod && node scripts/check-bundle.mjs dist/index.js dist-prod/index.js",
     "deploy:staging": "wrangler deploy --env=\"\"",
-    "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'This Mac can deploy the production relay.'"
+    "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable from here (deployments list read).'"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",
