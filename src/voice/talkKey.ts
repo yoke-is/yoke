@@ -47,8 +47,10 @@ export function isTalkKey(e: { code?: string }, key = talkKey()): boolean {
   return e.code === key;
 }
 
-/** The composers in Push to talk now. Fn is kept from macOS only while one is, so in Send or
- *  Speak, or with no composer, Fn opens the emoji picker or dictation as macOS set it. */
+/** The composers on the page in Push to talk now. Fn is kept from macOS only while one is, so in
+ *  Send or Speak, or with no composer, Fn opens the emoji picker or dictation as macOS set it.
+ *  Yoke has one window, so the Rust side's one flag is this window's; a reload says it again at
+ *  the first composer's first draw. */
 const holding = new Set<object>();
 let told: boolean | null = null;
 
@@ -56,10 +58,10 @@ let told: boolean | null = null;
 function tellNative() {
   const on = talkKey() === "Fn" && holding.size > 0;
   if (on === told) return;
+  // Kept even when the call fails, so a build without voice asks once per change, not per redraw.
   told = on;
   invoke("voice_talk_key", { fnKey: on }).catch(() => {
     // a build without voice: there is no Push to talk to hold Fn for
-    told = null;
   });
 }
 

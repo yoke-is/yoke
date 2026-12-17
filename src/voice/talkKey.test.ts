@@ -70,6 +70,18 @@ describe("the talk key", () => {
     expect(tauri.invoke).toHaveBeenLastCalledWith("voice_talk_key", { fnKey: false });
   });
 
+  it("a build without voice is asked once per change, not at every redraw", async () => {
+    tauri.invoke.mockRejectedValue(new Error("command voice_talk_key not found"));
+    const composer = {};
+    for (let i = 0; i < 5; i++) {
+      holdFnFor(composer, true);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(tauri.invoke.mock.calls.filter(([cmd]) => cmd === "voice_talk_key")).toHaveLength(1);
+    holdFnFor(composer, false);
+    tauri.invoke.mockResolvedValue(null);
+  });
+
   it("Fn in the terminal drawer is never Push to talk", async () => {
     const log: string[] = [];
     const unbind = hold(log);
@@ -92,6 +104,9 @@ describe("the talk key", () => {
     const composer = {};
     holdFnFor(composer, true);
     const section = talkKeySection(call);
+    // A change before Settings puts the section on the page still shows once it is there.
+    setTalkKey("MetaRight");
+    setTalkKey("Fn");
     document.body.append(section);
     await vi.waitFor(() => expect(section.hidden).toBe(false));
     const select = section.querySelector("select")!;

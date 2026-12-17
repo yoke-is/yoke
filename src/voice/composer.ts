@@ -244,7 +244,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   function publishSpeakMode(v: VoiceView) {
     setSpeakPolicy(controller, speakPolicy);
     setSpeakMode(v.mode === "speak", controller);
-    holdFnFor(controller, v.mode === "ptt");
+    holdFnFor(controller, v.mode === "ptt" && root.isConnected);
   }
   const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });

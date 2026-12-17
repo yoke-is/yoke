@@ -20,11 +20,13 @@ export function talkKeySection(call: Call): HTMLElement {
   }
   select.value = talkKey();
   select.onchange = () => setTalkKey(select.value as TalkKey);
-  // Built once while Settings is open; a choice made elsewhere still shows here. A section
-  // Settings has dropped stops listening at the next change.
+  // Built once while Settings is open; a choice made elsewhere still shows here. A section that
+  // was on the page and has left it stops listening at the next change.
+  let shown = false;
   const sync = () => {
-    if (select.isConnected) select.value = talkKey();
-    else document.removeEventListener(TALK_KEY_CHANGED, sync);
+    select.value = talkKey();
+    if (select.isConnected) shown = true;
+    else if (shown) document.removeEventListener(TALK_KEY_CHANGED, sync);
   };
   document.addEventListener(TALK_KEY_CHANGED, sync);
   const field = document.createElement("label");
