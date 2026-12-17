@@ -49,6 +49,20 @@ describe("a task's comments and audit log", () => {
     ]);
     expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["Samantha: Changed their name from Sam", "DROdio: Made Sam Accountable"]);
   });
+
+  it("tells apart two people who share a name when Accountable moves from one to the other", () => {
+    const at = Date.parse("2026-12-16T04:00:00Z");
+    const changes = [
+      { at, by: "DROdio", before: "Sam", after: "Sam", before_id: "user_2a1111", after_id: "user_2b2222" },
+      { at: at + 1, by: "DROdio", before: "Sam", after: null, before_id: "user_2b2222" },
+    ];
+    expect(auditLog([], changes).map((e) => e.text)).toEqual([
+      "Put Accountable back to the default (was Sam)",
+      "Made Sam (…2222) Accountable (was Sam (…1111))",
+    ]);
+    const role = (id: string) => (id === "user_2a1111" ? "Owner" : "Collaborator");
+    expect(auditLog([], changes, role)[1].text).toBe("Made Sam (Collaborator) Accountable (was Sam (Owner))");
+  });
 });
 
 describe("the task page's audit log", () => {
