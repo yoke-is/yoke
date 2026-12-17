@@ -80,6 +80,12 @@ it("the close button and a press outside the card answer no; a drag out of the c
   expect(dialog()?.open).toBe(true);
 
   dialog()!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog()!.querySelector("p")!.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  dialog()!.click();
+  expect(dialog()?.open, "a press outside released over the card").toBe(true);
+
+  dialog()!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog()!.dispatchEvent(new Event("pointerup", { bubbles: true }));
   dialog()!.click();
   expect(dialog()).toBeNull();
   expect(act).not.toHaveBeenCalled();
