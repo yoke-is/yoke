@@ -23,8 +23,8 @@ cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
 keep="grep -v -e '^index ' -e '^@@'"
-changes() { git diff -U0 "$1" "$2" | grep -v -e '^index ' -e '^@@'; }
-compare() { echo "diff <(git diff -U0 $main HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
+changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
+compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
@@ -33,6 +33,7 @@ merge() {
   if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
   printf '%s\n' "$out"
   echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then echo "a merge is still in progress: git merge --abort undoes it"; fi
   exit 2
 }
 
