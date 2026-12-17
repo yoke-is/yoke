@@ -41,5 +41,6 @@ describe("audit log rows", () => {
   it("says where the log stops checking out", () => {
     expect(brokenText({ broken_at: null, entries: [] })).toBeNull();
     expect(brokenText({ broken_at: 2, entries: [entry({}), entry({}), entry({})] })).toMatch(/from entry 3 of 3/);
+    expect(brokenText({ broken_at: 2, entries: [entry({}), entry({})] })).toMatch(/after its last entry/);
   });
 });

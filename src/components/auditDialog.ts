@@ -20,7 +20,7 @@ export function auditForm(p: Project): HTMLElement {
     const rows = auditRows(log);
     const broken = brokenText(log);
     root.replaceChildren(
-      h("p", { class: "help" }, "What happened in this project, kept on this Mac. Each entry carries a fingerprint of the one before it, so a change made later shows here."),
+      h("p", { class: "help" }, "What happened in this project, kept on this Mac. Each entry carries a fingerprint of the one before it, so an earlier entry changed or removed later shows here. Removing the latest entries doesn't."),
       ...(broken ? [h("p", { class: "error", role: "alert" }, broken)] : []),
       rows.length
         ? h("ol", { class: "audit-rows" }, ...rows.map((r) => h(

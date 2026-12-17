@@ -11,7 +11,16 @@
 //!
 //! The file is only ever appended to. Each line carries the SHA-256 of the
 //! line before it, so a line changed or taken out after the fact breaks the
-//! chain, and `read` says where.
+//! chain at the line after it, and `read` says where. The chain has no anchor
+//! outside the file: cutting off the latest lines, or writing every hash again
+//! from a change onward, doesn't show.
+//!
+//! The hashes are plain SHA-256, so a short or common message ("yes") can be
+//! found from its hash by guessing; they keep the words out of the file, not
+//! out of reach of someone who can guess them.
+//!
+//! A project's log stays when the project is removed: it is the record of what
+//! happened in it.
 
 use crate::chat::{Author, Event, Role};
 use crate::owners;
@@ -184,12 +193,25 @@ pub fn hash(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn path(app_dir: &Path, project: &str) -> PathBuf {
-    app_dir.join("audit").join(format!("{project}.jsonl"))
+/// The log's file. A project id is letters and digits only, as a thread's is, so no id can
+/// name a file outside `audit/`.
+fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
+    if project.is_empty() || !project.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bad project id: {project:?}"),
+        ));
+    }
+    Ok(app_dir.join("audit").join(format!("{project}.jsonl")))
 }
 
-/// The last whole line of `f`, without its newline; empty for an empty file.
-fn last_line(f: &mut fs::File) -> io::Result<String> {
+/// `sha256:<hex>` of a line's bytes as they are in the file, valid UTF-8 or not.
+fn hash_line(line: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(line))
+}
+
+/// The bytes of the last line of `f`, without its newline; empty for an empty file.
+fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
     let len = f.metadata()?.len();
     let mut back = 4096u64;
     loop {
@@ -197,13 +219,13 @@ fn last_line(f: &mut fs::File) -> io::Result<String> {
         f.seek(SeekFrom::Start(start))?;
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)?;
-        let text = String::from_utf8_lossy(&buf);
-        let trimmed = text.trim_end_matches('\n');
-        if let Some(i) = trimmed.rfind('\n') {
-            return Ok(trimmed[i + 1..].to_string());
+        let end = buf.iter().rposition(|&b| b != b'\n').map_or(0, |i| i + 1);
+        let trimmed = &buf[..end];
+        if let Some(i) = trimmed.iter().rposition(|&b| b == b'\n') {
+            return Ok(trimmed[i + 1..].to_vec());
         }
         if start == 0 {
-            return Ok(trimmed.to_string());
+            return Ok(trimmed.to_vec());
         }
         back *= 4;
     }
@@ -216,9 +238,12 @@ fn host_name(app_dir: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn owner_of(app_dir: &Path, project: &str, agent: &str) -> Option<owners::Who> {
-    let o: owners::Owners = read_json(&app_dir.join("owners.json")).ok().flatten()?;
-    o.projects.get(project)?.get(agent).map(|o| o.who.clone())
+fn owners(app_dir: &Path) -> Option<owners::Owners> {
+    read_json(&app_dir.join("owners.json")).ok().flatten()
+}
+
+fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<owners::Who> {
+    o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
 /// Enter `facts` in `project`'s log, in order.
@@ -226,9 +251,10 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
+    let file = path(app_dir, project)?;
     let accountable = host_name(app_dir);
+    let owners = owners(app_dir);
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let file = path(app_dir, project);
     fs::create_dir_all(file.parent().expect("audit/ has a parent"))?;
     let mut f = OpenOptions::new()
         .create(true)
@@ -239,10 +265,19 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
     let mut prev = if last.is_empty() {
         String::new()
     } else {
-        hash(&last)
+        hash_line(&last)
     };
     let mut buf = String::new();
     for fact in facts {
+        let agent_owner = fact
+            .agent
+            .as_deref()
+            .and_then(|a| owner_of(owners.as_ref(), project, a));
+        // Asking an agent someone else owns needs their approval, which the gate enters.
+        let approval = match (&fact.approval, &agent_owner) {
+            (Some(Approval::NotRequired), Some(o)) if o.name != fact.actor.name => None,
+            (a, _) => a.clone(),
+        };
         let e = Entry {
             id: ulid::Ulid::new().to_string(),
             at: fact.at,
@@ -251,14 +286,11 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
             kind: fact.kind.clone(),
             action: fact.action.clone(),
             actor: fact.actor.clone(),
-            agent_owner: fact
-                .agent
-                .as_deref()
-                .and_then(|a| owner_of(app_dir, project, a)),
+            agent_owner,
             agent: fact.agent.clone(),
             accountable: accountable.clone(),
             requester: fact.requester.clone(),
-            approval: fact.approval.clone(),
+            approval,
             credential: fact.credential,
             link: fact.link.clone(),
             input: fact.input.clone(),
@@ -267,7 +299,7 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
             prev,
         };
         let line = serde_json::to_string(&e).map_err(io::Error::other)?;
-        prev = hash(&line);
+        prev = hash_line(line.as_bytes());
         buf.push_str(&line);
         buf.push('\n');
     }
@@ -285,28 +317,40 @@ pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
 
 /// `project`'s log, oldest first, and where its chain first breaks.
 pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
-    let text = match fs::read_to_string(path(app_dir, project)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
+    let file = path(app_dir, project)?;
+    // Not while an append is half written: its last line would read as torn.
+    let bytes = {
+        let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        match fs::read(file) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        }
     };
     let mut entries = Vec::new();
     let mut broken_at = None;
     let mut prev = String::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<Entry>(line) {
-            Ok(e) => {
+    let lines = bytes
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
+    for line in lines {
+        // A line that isn't UTF-8 (a crash cut a character in two) is no entry: a break.
+        match std::str::from_utf8(line)
+            .ok()
+            .and_then(|l| serde_json::from_str::<Entry>(l).ok())
+        {
+            Some(e) => {
                 if broken_at.is_none() && e.prev != prev {
                     broken_at = Some(entries.len());
                 }
                 entries.push(e);
             }
             // A line that isn't an entry was changed or cut short: the chain breaks here.
-            Err(_) => {
+            None => {
                 broken_at.get_or_insert(entries.len());
             }
         }
-        prev = hash(line);
+        prev = hash_line(line);
     }
     Ok(Log { entries, broken_at })
 }
@@ -341,7 +385,9 @@ pub fn from_event(e: &Event) -> Fact {
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
             f.link = Some(format!("message:{id}"));
-            f.input = Some(hash(&format!("{}{text}", context.as_deref().unwrap_or(""))));
+            // The context's length first, so no other split of the same characters hashes alike.
+            let context = context.as_deref().unwrap_or("");
+            f.input = Some(hash(&format!("{}:{context}{text}", context.len())));
             f
         }
         Event::Reply {
@@ -676,7 +722,7 @@ mod tests {
         assert_eq!(request.credential, Credential::Subscription);
         assert_eq!(request.workspace.as_deref(), Some("kitchen-1"));
         // No words are kept, only their hash.
-        let raw = fs::read_to_string(path(d.path(), "p")).unwrap();
+        let raw = fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
         assert!(!raw.contains("Ship it") && !raw.contains("Draft the launch post"));
     }
 
@@ -688,7 +734,7 @@ mod tests {
             .collect();
         record(d.path(), "p", &facts).unwrap();
         assert_eq!(read(d.path(), "p").unwrap().broken_at, None);
-        let file = path(d.path(), "p");
+        let file = path(d.path(), "p").unwrap();
         let lines: Vec<String> = fs::read_to_string(&file)
             .unwrap()
             .lines()
@@ -730,7 +776,7 @@ mod tests {
         assert_eq!(read(d.path(), "p").unwrap().broken_at, None);
         // A crash mid-write leaves a torn line: the next entry starts on its own line, and the
         // torn one is where the chain shows a break.
-        let file = path(d.path(), "p");
+        let file = path(d.path(), "p").unwrap();
         let mut f = OpenOptions::new().append(true).open(&file).unwrap();
         f.write_all(b"{\"id\":\"torn").unwrap();
         record(
@@ -792,5 +838,125 @@ mod tests {
         let f = from_event(&e);
         assert_eq!((f.agent.as_deref(), f.approval), (Some("Concierge"), None));
         assert_eq!(f.requester.as_deref(), Some("Megan"));
+    }
+
+    #[test]
+    fn a_line_torn_inside_a_character_is_a_break_not_an_unreadable_log() {
+        let d = dir();
+        record(
+            d.path(),
+            "p",
+            &[Fact::new(
+                1,
+                "message",
+                "Zoë wrote".into(),
+                Actor::agent("a"),
+            )],
+        )
+        .unwrap();
+        let file = path(d.path(), "p").unwrap();
+        let mut f = OpenOptions::new().append(true).open(&file).unwrap();
+        // The first byte of "ë" alone: what a crash mid-write can leave.
+        f.write_all(b"{\"action\":\"Zo\xc3").unwrap();
+        record(
+            d.path(),
+            "p",
+            &[Fact::new(2, "message", "after".into(), Actor::agent("a"))],
+        )
+        .unwrap();
+        let log = read(d.path(), "p").unwrap();
+        assert_eq!(log.entries.iter().map(|e| e.at).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(log.broken_at, Some(1));
+        // The entry after the torn line chains from it, byte for byte.
+        let raw = fs::read(&file).unwrap();
+        let torn = raw.split(|&b| b == b'\n').nth(1).unwrap();
+        assert_eq!(log.entries[1].prev, hash_line(torn));
+    }
+
+    #[test]
+    fn a_project_id_that_could_name_another_file_is_refused() {
+        let d = dir();
+        for bad in ["../config", "a/b", "", ".."] {
+            let f = Fact::new(1, "message", "x".into(), Actor::agent("a"));
+            assert_eq!(
+                record(d.path(), bad, &[f]).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad:?}"
+            );
+            assert_eq!(
+                read(d.path(), bad).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad:?}"
+            );
+        }
+        assert!(!d.path().join("config.jsonl").exists());
+    }
+
+    #[test]
+    fn the_host_asking_an_agent_someone_else_owns_is_left_for_the_gate() {
+        let d = dir();
+        let mut o: owners::Owners = read_json(&d.path().join("owners.json")).unwrap().unwrap();
+        o.projects.entry("p".into()).or_default().insert(
+            "otter".into(),
+            owners::Owner {
+                who: owners::Who {
+                    name: "Megan".into(),
+                    user_id: None,
+                },
+                how: owners::How::Hired,
+                since: 1,
+            },
+        );
+        write_json(&d.path().join("owners.json"), &o).unwrap();
+        let sent = |cook: &str| Event::Sent {
+            id: "m".into(),
+            at: 1,
+            text: "hi".into(),
+            to: "p".into(),
+            label: "Yoke".into(),
+            cook: Some(cook.into()),
+            context: None,
+            author: Author {
+                name: "DROdio".into(),
+                role: Role::Host,
+                ..Author::default()
+            },
+            ticket: None,
+            group_id: None,
+        };
+        record(
+            d.path(),
+            "p",
+            &[from_event(&sent("dragon")), from_event(&sent("otter"))],
+        )
+        .unwrap();
+        let log = read(d.path(), "p").unwrap();
+        assert_eq!(
+            log.entries
+                .iter()
+                .map(|e| e.approval.clone())
+                .collect::<Vec<_>>(),
+            [Some(Approval::NotRequired), None]
+        );
+    }
+
+    #[test]
+    fn the_context_and_the_words_hash_apart_however_they_split() {
+        let sent = |context: Option<&str>, text: &str| {
+            from_event(&Event::Sent {
+                id: "m".into(),
+                at: 1,
+                text: text.into(),
+                to: "p".into(),
+                label: "Yoke".into(),
+                cook: None,
+                context: context.map(String::from),
+                author: megan(),
+                ticket: None,
+                group_id: None,
+            })
+            .input
+        };
+        assert_ne!(sent(Some("ab"), "c"), sent(Some("a"), "bc"));
     }
 }

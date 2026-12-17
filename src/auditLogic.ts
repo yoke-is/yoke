@@ -93,5 +93,8 @@ export function auditRows(log: AuditLog): AuditRow[] {
 /** What to say when the log doesn't check out, or null when it does. */
 export function brokenText(log: AuditLog): string | null {
   if (log.broken_at === null) return null;
-  return `This log doesn't check out from entry ${log.broken_at + 1} of ${log.entries.length}: a line was changed or removed after it was written, or cut short when Yoke stopped.`;
+  const why = "a line was changed or removed after it was written, or cut short when Yoke stopped.";
+  // A break past the last entry is a line that isn't one: cut short, or written over.
+  if (log.broken_at >= log.entries.length) return `This log doesn't check out after its last entry: ${why}`;
+  return `This log doesn't check out from entry ${log.broken_at + 1} of ${log.entries.length}: ${why}`;
 }
