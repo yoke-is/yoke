@@ -418,12 +418,12 @@ impl Threads {
 }
 
 /// The answer below a helper's reply line, when the file opens with the line for this dispatch
-/// and has something under it. An editor's byte order mark or blank lines before the line are
-/// skipped.
+/// and has something under it. An editor's byte order mark, blank lines before the line and
+/// spaces after it are skipped.
 fn helper_body<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let (header, body) = text.split_once('\n')?;
-    if header.trim_end_matches('\r') != marker {
+    if header.trim_end() != marker {
         return None;
     }
     let text = crate::reply_review::without_attention_markers(body);
@@ -468,7 +468,12 @@ mod tests {
             helper_body("<!-- yoke:helper-reply R1 -->\n  ", marker),
             None
         );
+        assert_eq!(
+            helper_body("<!-- yoke:helper-reply R1 --> \t\nDone.", marker),
+            Some("Done.")
+        );
     }
+
     #[test]
     fn simulated_pickup_is_under_ten_seconds_with_forty_lead_reports_pending() {
         let r = rig();
