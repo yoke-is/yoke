@@ -130,7 +130,7 @@ function label(text: string): HTMLElement {
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
 function libraryRow(navigate: Navigate): HTMLElement | null {
   const p = selectedProject();
-  if (!p) return null;
+  if (!p || !featuresIn(p.id).library) return null;
   const row = button([icon(Library), label("Library")], () => navigate(() => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");

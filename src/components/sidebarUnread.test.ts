@@ -59,6 +59,7 @@ it("gives a guest Mac the People row only where it is an admitted Owner", () => 
   const rows = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button")].map((el) => el.textContent);
   const st = app.state as typeof app.state & { joined?: unknown };
   app.state.role = "guest";
+  app.state.selected = "q";
   try {
     st.joined = { room: "q", access: "collaborator", admitted: true, removed: false };
     expect(rows()).not.toContain("People");

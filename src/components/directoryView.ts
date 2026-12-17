@@ -14,10 +14,12 @@ import { ownPhoto } from "../profile";
 import { openAgent, openPerson } from "./directoryOpen";
 import { shippingSection } from "./shippingStats";
 import { featuresIn, isGuestIn } from "../role";
-import type { Project } from "../logic";
+import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
+/** Why the host's app couldn't list a joined project's people, by project. */
+const failed = new Map<string, string>();
 let hostName: string | null = null;
 /** The project whose room was read last, so picking another reads that one's. */
 let readFor: string | null = null;
@@ -32,8 +34,14 @@ async function readPeople() {
     if (shown && isGuestIn(shown.id)) {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
       hostName = state.joined?.host?.name.trim() ?? "";
-      const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" }).catch(() => null);
-      members.set(shown.id, Array.isArray(list) ? list : []);
+      try {
+        const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" });
+        members.set(shown.id, Array.isArray(list) ? list : []);
+        failed.delete(shown.id);
+      } catch (e) {
+        members.delete(shown.id);
+        failed.set(shown.id, (e as UiError).message ?? String(e));
+      }
     } else {
       const [host, room] = await Promise.all([
         call<string>("host_name").catch(() => ""),
@@ -154,9 +162,12 @@ export function directoryView(): HTMLElement {
       h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
       h("p", {}, button("All people", () => setMode({ kind: "people" }), "btn")));
   }
+  const why = failed.get(p.id);
   return h(
     "main",
     { class: "form-view directory", "aria-label": `People in ${p.name}` },
+    // Without the room's list only the host and their agents show: say so rather than look complete.
+    why ? h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => { leaveDirectory(); render(); }, "link")) : null,
     ...people.map((x) => personCard(x, p.id)),
   );
 }

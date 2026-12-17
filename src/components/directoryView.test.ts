@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 
+const membersFail = vi.hoisted(() => ({ on: false }));
 const app = vi.hoisted(() => ({
   state: {
     role: "host",
@@ -12,6 +13,7 @@ const app = vi.hoisted(() => ({
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
+    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
     if (cmd === "guest_members") return [
       { id: "u1", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -136,6 +138,27 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     expect([...el.querySelectorAll('section[aria-label="Kim"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["moss"]);
     expect(app.call).toHaveBeenCalledWith("guest_members", { id: "q", act: "list" });
   } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("says when the host's app couldn't list the people, and asks again on Try again", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  membersFail.on = true;
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(directoryView().querySelector(".dir-failed")).not.toBeNull());
+    const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
+    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    membersFail.on = false;
+    note.querySelector("button")!.click();
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+    expect(directoryView().querySelector(".dir-failed")).toBeNull();
+  } finally {
+    membersFail.on = false;
     app.state.joined = null;
     app.state.selected = "p";
   }

@@ -135,7 +135,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   const account = (id: string, name: string): Person => {
     let p = byId.get(id);
     if (!p) {
-      p = add(name || "Unknown person", false, null, id);
+      p = add(name || "Unknown person", id === joined?.member, null, id);
       byId.set(id, p);
     }
     if (name) {
@@ -176,11 +176,11 @@ export function directory(host: string, viewer: string | null, projects: readonl
       const id = o?.user_id;
       // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
       // account's name, or the host's name, only while nobody is signed in.
-      // For an invited person: the host's account, no owner recorded, or an owner with neither an
-      // account nor a Mac account (an older record) under the host's name; a Mac account's name is
-      // its own, as above.
+      // For an invited person: the host's account (by name until the relay names the host), no
+      // owner recorded, or an owner with neither an account nor a Mac account (an older record)
+      // under the host's name; a Mac account's name is its own, as above.
       const mine = joined
-        ? id ? id === joined.hostId : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
+        ? id ? (joined.hostId ? id === joined.hostId : folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
         : id ? id === viewer : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
@@ -208,8 +208,6 @@ export function directory(host: string, viewer: string | null, projects: readonl
       who.roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
     }
   }
-  const you = joined ? byId.get(joined.member) : undefined;
-  if (you) Object.assign(you, { you: true, key: personKey({ you: true, name: you.name }) });
   const [first, ...rest] = people;
   return [first, ...rest.sort((a, b) => a.name.localeCompare(b.name) || Number(a.mac !== null) - Number(b.mac !== null))];
 }
