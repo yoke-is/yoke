@@ -2945,7 +2945,7 @@ fn project_accountable_view(
     id: &str,
 ) -> bridge::Result<serde_json::Value> {
     let host = b.host_author().name;
-    let members = rooms.view(id).map(|v| v.members).unwrap_or_default();
+    let members = rooms.members(id);
     let view = accountable::project_view(b.store().dir(), id, &host, &members)?;
     serde_json::to_value(view).map_err(|e| bridge::BridgeError::Failed(e.to_string()))
 }
@@ -2965,7 +2965,7 @@ async fn project_accountable_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let choices = accountable::choices(&host, &members);
         let before = accountable::project_accountable(
             &accountable::saved(b.store().dir(), &id)?,
