@@ -104,6 +104,14 @@ describe("In progress, not updated in", () => {
     expect(shown(el)).toEqual(["t-4h"]);
   });
 
+  it("leaves an epic its tasks put in In progress: it has no age of its own", async () => {
+    localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "day" }));
+    const epic: Bead = { ...beads[0], id: "e-1", title: "e-1", issue_type: "epic", status: "open", updated_at: ago(HOUR) };
+    const { el } = host([epic, task("t-hour", { parent: "e-1", updated_at: ago(HOUR) }), task("t-stuck", { parent: "e-1", updated_at: ago(2 * 86_400_000) })]);
+    await vi.waitFor(() => expect(shown(el)).toEqual(["e-1", "t-stuck"]));
+    expect(el.querySelector(".lane-in_progress .more")?.textContent, "only the task counts as hidden").toBe("1 hidden by the filter");
+  });
+
   it("says how many it hides, rather than that the lane is empty", async () => {
     localStorage.setItem("yoke.board.stale.p-age", JSON.stringify({ key: "day" }));
     const { el } = host([task("t-hour", { updated_at: ago(HOUR) })]);
