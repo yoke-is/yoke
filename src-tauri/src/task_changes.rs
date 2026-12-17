@@ -60,7 +60,7 @@ pub struct Picks {
     /// The host's name.
     host: String,
     /// Bead id → who was chosen as Accountable for it.
-    chosen: BTreeMap<String, String>,
+    chosen: BTreeMap<String, Entry>,
     lists: BTreeMap<String, Lists>,
 }
 

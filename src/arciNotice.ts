@@ -46,7 +46,7 @@ export function changesBetween(before: readonly Bead[], after: readonly Bead[]):
 export function hostHears(
   b: Bead,
   byId: ReadonlyMap<string, Bead>,
-  chosen: Readonly<Record<string, string>>,
+  chosen: Readonly<Record<string, ArciEntry>>,
   lists: Readonly<Record<string, ArciLists>>,
   host: string,
   members: readonly Member[],

@@ -129,3 +129,22 @@ describe("text contrast", () => {
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);
   });
 });
+
+// A status mark is an icon or a dot, not text: WCAG 1.4.11 asks 3:1 on the surfaces it sits on.
+describe("status mark contrast", () => {
+  const reference = readFileSync(new URL("components/agentReference.css", import.meta.url), "utf8");
+  it("the amber agent mark and the amber agent pill use --warn-mark", () => {
+    expect(css).toMatch(/\.agent\.mark-amber \.kind[^{]*\{ color: var\(--warn-mark\); \}/);
+    expect(reference).toMatch(/\.agent-pill\.mark-amber \{ --agent-status: var\(--warn-mark\); \}/);
+  });
+  for (const surface of ["--white", "--side", "--side-hover", "--side-sel", BUBBLE]) {
+    const bg = surface.startsWith("--") ? `var(${surface})` : surface;
+    it(`--warn-mark on ${surface} is at least 3:1`, () => {
+      expect(contrast("var(--warn-mark)", bg)).toBeGreaterThanOrEqual(3);
+    });
+  }
+  it("the amber project square's white letter is at least 4.5:1", () => {
+    expect(css).toMatch(/\.proj \.mono\.amber \{ background: var\(--warn-mark\); \}/);
+    expect(contrast("#ffffff", "var(--warn-mark)")).toBeGreaterThanOrEqual(4.5);
+  });
+});

@@ -72,7 +72,7 @@ beforeEach(() => {
     }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
-    const looking = url.searchParams.get("user_id") ?? "";
+    const looking = url.searchParams.get("user_id") ?? url.pathname.match(/^\/v1\/users\/(user_\w+)$/)?.[1] ?? "";
     clerk.onLookup?.(looking);
     if (clerk.gate && (!clerk.gateFor || clerk.gateFor === looking)) await clerk.gate;
     if (clerk.down) throw new TypeError("network down");
@@ -2620,6 +2620,26 @@ describe("project invitations with an organization owner", () => {
       const socket = await connect(r.room); socket.send({ type: "auth", token: jwt });
       expect(await socket.closed).toBe(4004);
     }
+  });
+  it("forgets a waiting guest who leaves while Clerk is still answering for them", async () => {
+    const r = await project(), id = seat(newOrg(), "Guest"), jwt = await token(id);
+    expect((await redeem(r.room, await invite(r), jwt)).status).toBe(201);
+    await ageCache(r.room, id);
+    const release = holdClerk(id);
+    const asked = lookupOf(id);
+    const socket = await connect(r.room);
+    try {
+      socket.send({ type: "auth", token: jwt });
+      await asked;
+      expect((await call(`/api/rooms/${r.room}/leave`, { token: jwt })).status).toBe(204);
+    } finally {
+      release();
+    }
+    await socket.closed;
+    const people = await runInDurableObject(stub(r.room), (_: Room, state) =>
+      state.storage.sql.exec("SELECT id FROM people WHERE id = ?", id).toArray(),
+    );
+    expect(people).toEqual([]);
   });
   it("fails closed on stale guest profiles while Clerk is unavailable", async () => {
     const r = await project(), jwt = await token(seat(newOrg(), "Guest")), secret = await invite(r);

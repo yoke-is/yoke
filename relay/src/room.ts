@@ -321,12 +321,15 @@ export class Room extends DurableObject<RoomEnv> {
    *  whose user ids are its own. Throws ClerkUnavailable. */
   private async person(user: string, issuer: string | undefined): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
-    if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
+    const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
+    if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
     if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return row;
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
+    // Read again: a guest who left or was removed while Clerk answered must not be written back.
+    if (gone()) return null;
     if (this.remember(user, p)) await this.announce(user);
     return p;
   }
