@@ -70,7 +70,7 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
 }
 
 /** Sign-in runs in a tab opened without an opener. Only its session token crosses to the item tab. */
-export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string }, channel: string, complete: boolean): Response {
+export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string }, channel: string, complete: boolean, webApp = ""): Response {
   if (!ID.test(channel)) return new Response(null, { status: 404 });
   const origin = env.DEPLOY_LOGIN_ORIGIN;
   if (!origin) return new Response("Sign-in is unavailable.", { status: 503, headers: { "cache-control": "no-store" } });
@@ -85,7 +85,13 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
   if (!policy || !token) return login;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const publishable = env.CLERK_PUBLISHABLE_KEY!;
-  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p></main>';
+  const body = '<main><h1>Sign in to Yoke</h1><p role="status">Finishing sign-in…</p><nav aria-label="Open in Yoke"></nav></main>';
+  // The item tab answers with what it now offers. Only these two destinations are drawn here.
+  const target = "room=[0-9a-f]{32}&kind=(message|task|epic)&id=[A-Za-z0-9_.%-]{1,400}";
+  const destinations = JSON.stringify([
+    { label: "Open in Yoke for Mac", href: `^yoke://shared-item\\?${target}$` },
+    ...(webApp ? [{ label: "Open in browser", href: `^${webApp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/#${target}$` }] : []),
+  ]).replace(/</g, "\\u003c");
   const scripts = `<script nonce="${token}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
 <script type="module" nonce="${token}">window.addEventListener('load', async () => {
   const status = document.querySelector('[role="status"]');
@@ -94,9 +100,32 @@ export function sharedItemSignIn(env: SignInEnv & { DEPLOY_LOGIN_ORIGIN?: string
     const token = await window.Clerk.session?.getToken();
     if (!token) throw new Error();
     const channel = new BroadcastChannel('yoke-item-share:${channel}');
+    const answered = new Promise((resolve) => {
+      channel.addEventListener('message', (event) => { if (event.data?.done) resolve(event.data.done); });
+      setTimeout(() => resolve(null), 15000);
+    });
     channel.postMessage({ token });
+    status.textContent = 'Signed in. Opening the shared item…';
+    const done = await answered;
     channel.close();
-    status.textContent = 'Signed in. Return to the shared item tab.';
+    if (!done) {
+      status.textContent = 'Signed in. Return to the shared item tab, or open the link again if you closed it.';
+      return;
+    }
+    document.querySelector('h1').textContent = 'Signed in';
+    const nav = document.querySelector('nav');
+    const allowed = ${destinations};
+    for (const link of Array.isArray(done.links) ? done.links.slice(0, 4) : []) {
+      const kind = allowed.find((d) => d.label === link?.label);
+      if (!kind || typeof link.href !== 'string' || !new RegExp(kind.href).test(link.href)) continue;
+      const a = document.createElement('a');
+      a.href = link.href;
+      a.rel = 'noopener noreferrer';
+      a.textContent = kind.label;
+      nav.append(a);
+    }
+    const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
+    status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
   } catch {
     status.textContent = 'Sign-in did not finish. Return to the shared item tab and try again.';
   }

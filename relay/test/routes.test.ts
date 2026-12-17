@@ -131,4 +131,19 @@ describe("shared item page routing", () => {
     expect(html).toContain(`${origin}/s/auth/${id}/token`);
     expect(html).not.toContain("http://relay.yoke.test");
   });
+
+  it("finishes sign-in by offering where the item tab can open it, limited to Yoke's own destinations", async () => {
+    const token = (WEB_JOIN_RELAY: string) =>
+      worker.fetch(new Request(`${origin}/s/auth/${id}/token`), { ...configured, WEB_JOIN_RELAY }).then((page) => page.text());
+    const production = await token(origin);
+    expect(production).toContain('<nav aria-label="Open in Yoke"></nav>');
+    expect(production).toContain("postMessage({ token })");
+    expect(production).toContain("event.data?.done");
+    expect(production).toContain('"label":"Open in Yoke for Mac","href":"^yoke://shared-item\\\\?room=');
+    expect(production).toContain('"label":"Open in browser","href":"^https://app\\\\.yoke\\\\.is/#room=');
+    expect(production).not.toContain("Signed in. Return to the shared item tab.");
+    const other = await token("https://other.example");
+    expect(other).toContain("Open in Yoke for Mac");
+    expect(other).not.toContain('"label":"Open in browser"');
+  });
 });
