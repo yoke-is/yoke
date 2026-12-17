@@ -181,6 +181,12 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   return pill;
 }
 
+/** The pill of the project's agent named by `written` (its @name), or null when no agent has it. */
+function agentMentionPill(p: Project, written: string): HTMLElement | null {
+  const [run] = agentRuns(p, [written]);
+  return run instanceof HTMLElement && run.dataset.said === written ? run : null;
+}
+
 type TurnGroup = [Turn, ...Turn[]];
 
 /** Page and draw one authored message at a time, while every recipient keeps its own turn. */
@@ -728,7 +734,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         const written = handles[Number(part)];
         const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
         const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
-        return [person ? personMentionPill(p, person, written) : h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
+        if (person) return [personMentionPill(p, person, written)];
+        // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
+        const agent = group ? undefined : agentMentionPill(p, written);
+        return [agent ?? h("span", { class: "mention", ...(group ? { title: group.label } : {}) }, written)];
       }
       return agentRuns(p, unwrapPills(beadRuns(p, part)));
     }));

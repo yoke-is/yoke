@@ -37,6 +37,8 @@ const app = {
   },
 };
 vi.mock("../app", () => app);
+const openLive = vi.hoisted(() => vi.fn());
+vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -98,7 +100,7 @@ describe("@-mentioning the project's people", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
   });
 
-  it("shows a person's mention as a person pill with their face, and an agent's as before", async () => {
+  it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
@@ -110,11 +112,11 @@ describe("@-mentioning the project's people", () => {
       draw();
       await settle();
     }
-    const pills = [...document.querySelectorAll(".msg .bubble .mention")];
-    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention")])).toEqual([
-      ["AL@Ana-Lee", true],
-      ["MS@mark", true],
-      ["@marble", false],
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana-Lee", true, false],
+      ["MS@mark", true, false],
+      ["@marble", false, true],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
     // Each person's pill opens their page in People: a room member by their id, the host as themself.
@@ -122,7 +124,10 @@ describe("@-mentioning the project's people", () => {
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
     (pills[0] as HTMLElement).click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
-    expect(pills[2].tagName).toBe("SPAN");
+    // The agent's pill opens that agent.
+    expect(pills[2].tagName).toBe("BUTTON");
+    (pills[2] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
   });
 
   it("offers and draws a person typed without their name's accents, or with them", async () => {
