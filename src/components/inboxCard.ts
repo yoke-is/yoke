@@ -86,21 +86,25 @@ export async function approve(source: CardSource): Promise<boolean> {
   problem = "";
   render();
   let ok = false;
+  /** The approval reached the agent: sent to it, or posted on the task with the Concierge told. */
+  let reached = false;
   let note = "";
   try {
     if (source.kind === "ask") {
-      ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
+      reached = ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const actor = await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } });
       ok = true;
-      if (!(await tellConcierge(p, commentTicket(bead, actor, APPROVED)))) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
+      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED));
+      if (!reached) note = "Approved on the task, but the Concierge wasn't told. Discuss it on the Board so its agent sees it.";
     }
   } catch {
     note = "The approval wasn't saved. Try again.";
   }
   posting = null;
-  if (ok) source.approved?.();
+  // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
+  if (reached) source.approved?.();
   // A card closed or replaced meanwhile keeps its own state.
   if (at === opening) {
     problem = note;
@@ -146,7 +150,7 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (key !== drawn) {
     drawn = key;
     const approveButton = card?.approve && !done
-      ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
+      ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
     const discuss = button("Discuss", () => { closeInboxCard(); source.discuss(); });
     // A redraw replaces the button that had focus; focus stays in the card, so Escape still closes it.

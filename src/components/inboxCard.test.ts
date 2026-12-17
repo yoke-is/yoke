@@ -58,7 +58,7 @@ it("Approve on a question sends the approval to the agent that asked; Discuss op
   buttonNamed(el, "Approve")!.focus();
   buttonNamed(el, "Approve")!.click();
   await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
-  expect(chat.sendMessage.mock.calls[0][1]).toBe("@vale Approved: merge it. Go ahead.");
+  expect(chat.sendMessage.mock.calls[0][1]).toBe('@vale Approved your recommendation: "merge it". Go ahead.');
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("Approved. Sent to vale."));
   el = await shown();
   // The redraw replaced the focused button; focus stays in the card, so Escape still reaches it.
@@ -101,7 +101,7 @@ it("an approval that finishes after its card was closed doesn't mark the card op
 
 it("a card is forgotten once the Inbox is left, and a task that can't be read says so", async () => {
   const { openInboxCard, inboxCardOverlay } = await import("./inboxCard");
-  app.call.mockRejectedValue(new Error("bd timed out"));
+  app.call.mockRejectedValueOnce(new Error("bd timed out"));
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
   await vi.waitFor(() => expect(inboxCardOverlay()!.textContent).toContain("This task couldn't be read."));
   expect(buttonNamed(inboxCardOverlay()!, "Approve")).toBeUndefined();
@@ -109,4 +109,18 @@ it("a card is forgotten once the Inbox is left, and a task that can't be read sa
   expect(inboxCardOverlay()).toBeNull();
   app.state.mode = { kind: "inbox" };
   expect(inboxCardOverlay()).toBeNull();
+});
+
+it("a task approved but not passed on to the Concierge stays listed", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
+  chat.tellConcierge.mockResolvedValueOnce(false);
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const approved = vi.fn();
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn(), approved };
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  expect(await approve(source)).toBe(true);
+  expect(approved).not.toHaveBeenCalled();
+  expect((await shown()).textContent).toContain("the Concierge wasn't told");
+  closeInboxCard();
 });

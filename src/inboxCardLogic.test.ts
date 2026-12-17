@@ -50,7 +50,9 @@ it("builds a blocked task's card from its Unblock plan", () => {
 
 it("approves to the agent that asked, or to the Concierge, naming the recommendation approved", () => {
   const choice = askCard(`${NEEDS_ANSWER_MARKER}\nWhich account should own the key? I recommend the team account.`);
-  expect(approvalMessage("vale", choice)).toBe("@vale Approved: the team account. Go ahead.");
+  expect(approvalMessage("vale", choice)).toBe('@vale Approved your recommendation: "I recommend the team account". Go ahead.');
+  const against = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge?\nRecommendation: I recommend against merging until @fern reviews`);
+  expect(approvalMessage(undefined, against)).toBe('Approved your recommendation: "I recommend against merging until fern reviews". Go ahead.');
   const yesNo = askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge now?`);
   expect(yesNo.approve).toBe(true);
   expect(approvalMessage(undefined, yesNo)).toBe("Approved. Go ahead.");
