@@ -1958,8 +1958,8 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Pull, not push"));
         assert!(
-            t.contains("so give it a 5-minute timeout.\n  `"),
-            "the step allows for the room check's retries"
+            t.contains("a 10-minute timeout or run it in the background, and let it finish"),
+            "the step allows for the room check's retries and a slow tracker"
         );
         assert!(
             t.contains(&pull_next()),
