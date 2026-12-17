@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
@@ -12,9 +12,41 @@ setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.ro
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest");
-const { resetClosedBanners } = await import("./components/bannerClose");
-const { encodeReply } = await import("./replyLogic");
+type Guest = typeof import("./guest");
+let addOrJoin: Guest["addOrJoin"], browserMacBanner: Guest["browserMacBanner"], guestAddProject: Guest["guestAddProject"];
+let guestBanner: Guest["guestBanner"], pendingTurns: Guest["pendingTurns"], welcome: Guest["welcome"];
+let resetClosedBanners: typeof import("./components/bannerClose")["resetClosedBanners"];
+let encodeReply: typeof import("./replyLogic")["encodeReply"];
+
+// guest.ts and the modules it uses keep state in module variables (a host setup under way, closed
+// banners), so each test loads them anew with an empty store and the app's starting state.
+beforeEach(async () => {
+  vi.useRealTimers();
+  vi.resetModules();
+  document.body.replaceChildren();
+  stored.clear();
+  platform.browser = false;
+  setup.roleAtSetup = "";
+  for (const key of Object.keys(app.state)) delete (app.state as Record<string, unknown>)[key];
+  Object.assign(app.state, { role: "guest", joined: null, selected: null, projects: [], status: new Map(), beads: new Map(), relayUp: true });
+  for (const mock of [app.call, app.render, app.setMode, app.select]) mock.mockReset();
+  ({ addOrJoin, browserMacBanner, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest"));
+  ({ resetClosedBanners } = await import("./components/bannerClose"));
+  ({ encodeReply } = await import("./replyLogic"));
+});
+
+// A watcher an earlier test's module added to the window would still answer its events.
+const added: [EventTarget, string, EventListenerOrEventListenerObject | null, unknown][] = [];
+for (const target of [window, document] as EventTarget[]) {
+  const add = target.addEventListener.bind(target);
+  target.addEventListener = (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
+    added.push([target, type, listener, options]);
+    add(type, listener, options);
+  };
+}
+afterEach(() => {
+  for (const [target, type, listener, options] of added.splice(0)) target.removeEventListener(type, listener, options as never);
+});
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
@@ -401,7 +433,7 @@ describe("tasks that concern the guest", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     }
   };
-  beforeAll(async () => {
+  beforeEach(async () => {
     const { listen } = await import("@tauri-apps/api/event");
     const { watchGuest } = await import("./guest");
     vi.mocked(listen).mockImplementation(async (event, handler) => {
@@ -409,8 +441,6 @@ describe("tasks that concern the guest", () => {
       return () => {};
     });
     watchGuest();
-  });
-  beforeEach(() => {
     vi.useFakeTimers();
     stored.clear();
     Object.assign(app.state, { projects: [], mode: { kind: "view" }, joined: view({ admitted: true }) });
