@@ -1,0 +1,62 @@
+// python3 scripts/check-ui.py -- node dev/sidebarCollapse.check.mjs OUT_DIR
+// Folds the sidebar to its icons and opens it again in the mock app: folded, it is the rail's width,
+// shows the Inbox as a bell with its count, a project's initial for each project and no resize
+// handle; the choice survives a reload; opening it restores the width it had.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const output = process.argv[2];
+assert.ok(output && process.env.YOKE_MOCK_URL, 'Use check-ui.py and pass a screenshot directory.');
+await mkdir(output, { recursive: true });
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const ready = () => page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  // With a question waiting, the Inbox has a count to show.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?asks`);
+  await ready();
+  const side = page.locator('nav.side');
+  const width = async () => Math.round((await side.boundingBox()).width);
+  const open = await width();
+  await page.screenshot({ path: join(output, `sidebar-open${tag}.png`) });
+
+  await page.getByRole('button', { name: 'Collapse the sidebar' }).click();
+  await page.locator('nav.side.collapsed').waitFor();
+  assert.ok(await page.evaluate(() => document.activeElement?.matches('nav.side .side-toggle')), 'focus stays on the fold button');
+  const rail = await page.evaluate(() => parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side-w'), 10));
+  assert.equal(await width(), rail, 'folded to the rail');
+  assert.ok(rail < 80, `the rail is narrow (${rail}px)`);
+  assert.equal(await page.locator('.pane-handle.for-side').count(), 0, 'no resize handle while folded');
+  const inbox = page.locator('nav.side > button', { hasText: 'Inbox' });
+  assert.equal(await inbox.getAttribute('title'), 'Inbox');
+  const count = await inbox.locator('.inbox-badge').textContent();
+  assert.match(count, /^[1-9][0-9]*$/, 'the bell carries the Inbox count');
+  assert.equal(await page.locator('nav.side .proj .mono').count(), await page.locator('nav.side .proj').count());
+  // Each folded row keeps its words as its tooltip.
+  for (const name of ['People', 'Library', 'Search', 'Hands']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
+  await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
+  // The account menu opens whole beside the rail.
+  await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();
+  const menu = page.locator('.account-menu');
+  await menu.waitFor();
+  const box = await menu.boundingBox();
+  const view = page.viewportSize();
+  assert.ok(box.x >= 0 && box.x + box.width <= view.width && box.y >= 0, 'the account menu is on screen');
+  await page.screenshot({ path: join(output, `sidebar-collapsed-account${tag}.png`) });
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+
+  await page.reload();
+  await ready();
+  await page.locator('nav.side.collapsed').waitFor();
+  await page.getByRole('button', { name: 'Open the sidebar' }).click();
+  await page.locator('nav.side:not(.collapsed)').waitFor();
+  assert.equal(await width(), open, 'opening restores the width');
+  console.log(`PASS sidebar folds to ${rail}px with the Inbox bell${count ? ` (${count})` : ''}, stays folded across a reload, and opens to ${open}px.`);
+} finally {
+  await browser.close();
+}
