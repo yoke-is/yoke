@@ -57,10 +57,14 @@ run "$d"; check plusplus '[ $code -eq 1 ] && grep -q "in its content" <<<"$out"'
 # A list saved with Windows line endings must still match. The list lives outside the scanned
 # repo, so only a.txt can match.
 mkdir -p "$tmp/crlfbin"; cp "$script" "$tmp/crlfbin/"
-printf '  # indented comment\r\n%s\r\n' "$(grep -v '^#' "$root/scripts/ci/forbidden-names.txt" | grep -m1 .)" >"$tmp/crlfbin/forbidden-names.txt"
+printf '  # hooli\r\n%s\r\n' "$(grep -v '^#' "$root/scripts/ci/forbidden-names.txt" | grep -m1 .)" >"$tmp/crlfbin/forbidden-names.txt"
 d=$(repo crlf); git -C "$d" checkout -q -b pr; echo "$name" >"$d/a.txt"; commit "$d" "crlf"
 out=$(cd "$d" && bash "$tmp/crlfbin/forbidden-names.sh" main HEAD 2>&1); code=$?
-check crlf '[ $code -eq 1 ]' "a list with CRLF line endings still matches"
+check crlf '[ $code -eq 1 ] && [ $(grep -c "adds a forbidden name" <<<"$out") -eq 1 ]' "a list with CRLF line endings still matches"
+# Its indented comment would read as the name "#hooli" if it weren't skipped; the branch adds that.
+d=$(repo comment); git -C "$d" checkout -q -b pr; echo "#hooli" >"$d/b.txt"; commit "$d" "fiction"
+out=$(cd "$d" && bash "$tmp/crlfbin/forbidden-names.sh" main HEAD 2>&1); code=$?
+check comment '[ $code -eq 0 ]' "an indented comment in the list is not a name"
 
 # A shallow clone has no common history to compare: exit 2, never a pass on a cut range.
 d=$(repo deep); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; commit "$d" "one"; echo y >"$d/a.txt"; commit "$d" "two"
@@ -79,7 +83,7 @@ check tipmerge '[ $code -eq 2 ] && grep -q "history is cut" <<<"$out"' "a shallo
 
 d=$(repo author); git -C "$d" checkout -q -b pr; echo x >"$d/a.txt"; git -C "$d" add -A
 git -C "$d" -c user.email="dev@$name.example" -c user.name=T commit -q -m "plain"
-run "$d"; check author '[ $code -eq 1 ] && grep -q "message or author" <<<"$out"' "author and committer fields are checked"
+run "$d"; check author '[ $code -eq 1 ] && grep -q "in its author" <<<"$out" && ! grep -q "message" <<<"$out"' "author and committer fields are checked"
 
 d=$(repo badrange); out=$(cd "$d" && bash "$script" main nosuchref 2>&1); code=$?
 check badrange '[ $code -eq 2 ]' "an unreadable range exits 2, not 0"
