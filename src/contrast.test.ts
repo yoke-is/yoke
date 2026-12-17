@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { PRIORITIES } from "./boardLogic";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
-const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css"]
+const css = ["styles.css", "board.css", "agents.css", "deploy.css", "voice/voice.css", "canvas/canvas.css"]
   .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
   .join("\n");
 
@@ -48,6 +48,7 @@ const PAIRS: [string, string[]][] = [
   ["--b-faint", ["--white", "--side"]],
   ["--vc-muted", ["--white"]],
   ["--mention-text", ["--white", "--side", "--side-hover", "--side-sel"]],
+  ["--ok-text", ["--white", "--side", "--side-hover", "--side-sel", BUBBLE]],
 ];
 
 describe("text contrast", () => {
@@ -68,6 +69,14 @@ describe("text contrast", () => {
       });
     }
   }
+
+  it("draws only agent marks in the status green --ok; words use --ok-text", () => {
+    const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{[^}]*(?:^|[;\s{])color:\s*var\(--ok\)/gm)].map((m) => m[1].trim());
+    expect(rules.length).toBeGreaterThan(0);
+    for (const selector of rules) {
+      for (const one of selector.split(",")) expect(one.trim()).toMatch(/\.kind$/);
+    }
+  });
 
   // ARCI letter squares in chat: each letter on its square, white unless the square sets a colour.
   for (const letter of ["a", "r", "c", "i"]) {
