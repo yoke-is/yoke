@@ -1003,8 +1003,10 @@ fn session(
                             changed();
                         }
                         Ok(f) if f.kind == "member" => {
-                            lock().on_frame(f, sous, members);
+                            // Someone a live link lets in hears about the messages it released.
+                            let replies = lock().on_frame(f, sous, members);
                             changed();
+                            out.add(replies);
                         }
                         Ok(f) => {
                             // An ask for the room key has no answer before Admit, but whoever sent
@@ -1546,6 +1548,9 @@ mod tests {
         acks_wanted: usize,
     ) -> Vec<Frame> {
         let (tcp, _) = l.accept().unwrap();
+        // An ack that never comes fails the test instead of hanging it.
+        tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut ws = tungstenite::accept(tcp).unwrap();
         let auth: serde_json::Value =
             serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
@@ -1567,9 +1572,20 @@ mod tests {
         ws.flush().unwrap();
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
-            if let Ok(Message::Text(t)) = ws.read() {
-                got.push(serde_json::from_str(&t).unwrap());
+            match ws.read() {
+                Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) && Instant::now() < deadline => {}
+                Err(e) => panic!("{acks_wanted} acks wanted, got {got:?}: {e}"),
             }
+            assert!(
+                Instant::now() < deadline,
+                "{acks_wanted} acks wanted, got {got:?}"
+            );
         }
         got
     }
@@ -1924,6 +1940,71 @@ mod tests {
         });
         let seen = seen.into_inner().unwrap();
         assert!(seen.contains(&(1, false)), "{seen:?}");
+    }
+
+    #[test]
+    fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
+        use crate::room::tests::FakeLinks;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let member = |seq: u64, admitted: bool| {
+            serde_json::from_value::<Frame>(serde_json::json!({
+                "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
+                "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+            }))
+            .unwrap()
+        };
+        // Waiting for Admit when they send; then the relay lets them in by the live link.
+        let frames = [
+            member(100, false),
+            send(&h, 101, "m1", "c1", serde_json::json!({"text": "hi"})),
+            member(102, true),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let served = s.spawn(|| {
+                // Stopped even when the stand-in fails, so the host loop ends too.
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&l, "host-1", 0, &frames, 2)
+                }));
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &relay,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            served
+                .join()
+                .unwrap()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        let h = room.lock().unwrap();
+        assert_eq!(
+            acks(&h, &got),
+            [
+                Ack::Waiting,
+                Ack::Sent {
+                    message: "T0".into()
+                }
+            ]
+        );
     }
 
     #[test]
