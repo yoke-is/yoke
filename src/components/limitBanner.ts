@@ -91,7 +91,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const stopped = Boolean(stop.state?.stopped);
   const pausedNow = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
   // Seen clear only once every project's agents are read: a reload starts with none paused.
-  if (!pausedNow && state.loaded && state.projects.every((p) => { const st = state.status.get(p.id); return typeof st === "object" && "agents" in st; })) forgetBanner(PAUSED);
+  if (!pausedNow && state.loaded && state.projects.every((p) => { const st = state.status.get(p.id); return !!st && typeof st === "object" && "agents" in st; })) forgetBanner(PAUSED);
   // A closed paused banner keeps its Move button, which is offered nowhere else.
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;
