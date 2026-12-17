@@ -272,7 +272,8 @@ const inScript = (script: RegExp | null, c: string) => (script ? script.test(c) 
 
 /** `word` up to where its letters change script, without a trailing "." or "-". Chinese and
  *  Japanese put no space after a name and Korean adds particles to it, so "@AP帮我看看" is AP,
- *  "@chefさん" chef and "@AP에게" AP. */
+ *  "@chefさん" chef and "@AP에게" AP. A "." or "-" may join runs in different scripts
+ *  ("@田中-さくら", "@李-Lei"), as whole-name handles do. */
 function oneScript(word: string): string {
   let script: RegExp | null | undefined;
   let at = 0;
@@ -283,7 +284,8 @@ function oneScript(word: string): string {
       else if (!inScript(script, c)) break;
     }
     at += c.length;
-    if (c !== "." && c !== "-") end = at;
+    if (c === "." || c === "-") script = undefined;
+    else end = at;
   }
   return word.slice(0, end);
 }
@@ -345,10 +347,10 @@ type CooksFor = (project: Project) => readonly Cook[];
 /** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
 export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
   const known: RecipientMention[] = mentionables(projects, here);
-  const seen = new Set(known.map(({ handle }) => handle.toLowerCase()));
+  const seen = new Set(known.map(({ handle }) => mentionKey(handle)));
   for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
     for (const cook of cooksFor(project)) {
-      const key = cook.name.toLowerCase();
+      const key = mentionKey(cook.name);
       if (seen.has(key)) continue;
       seen.add(key);
       known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
