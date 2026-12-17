@@ -96,8 +96,8 @@ describe("@ a cook", () => {
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
-    // Then the room's people, here only the guest themself.
-    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "Sam"]);
+    // Then the groups, and the room's people, here only the guest themself.
+    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
   });
 
   it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {
