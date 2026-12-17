@@ -1,4 +1,4 @@
-// Headless check of Add agent's CLAUDE.md pointer: offered for a Claude agent in a project whose
+// Headless check of Add agents → CLAUDE.md pointer: offered for a Claude agent in a project whose
 // folder has only AGENTS.md, written on press, then shown with Undo in the project's chat.
 //   python3 scripts/check-ui.py -- node dev/claudePointer.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';

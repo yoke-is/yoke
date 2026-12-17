@@ -1,4 +1,4 @@
-// Headless check of Add agent's model and effort: offered per runtime, sent with the hire,
+// Headless check of Add agents → model and effort: offered per runtime, sent with the hire,
 // remembered for the project's next agent, and shown in the agent's row.
 //   python3 scripts/check-ui.py -- node dev/modelChoice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
