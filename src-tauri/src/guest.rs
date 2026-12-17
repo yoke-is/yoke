@@ -7053,6 +7053,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 "choices": ["Dan", {"id": "m1", "name": "Sam"}],
                 "chosen": {"demo-1": "Sam"},
                 "chosen_ids": {"demo-1": "m1"},
+                "project": {"name": "Dan", "chosen": false},
             }))
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
@@ -7112,6 +7113,51 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(
             g.accountable().unwrap()["defaults"],
             serde_json::json!({"demo-2": {"name": "Sam", "from": "message"}})
+        );
+    }
+
+    #[test]
+    fn a_guest_is_told_who_answers_for_the_project() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let mut send = |h: &mut HostRoom, g: &mut GuestRoom| {
+            let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+                .filter(|f| f.kind == "beads")
+                .collect();
+            g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+            g.accountable().unwrap()["project"].clone()
+        };
+        assert_eq!(
+            send(&mut h, &mut g),
+            serde_json::json!({"name": "Dan", "chosen": false})
+        );
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        crate::accountable::set_project(
+            &picks,
+            "P",
+            "Sam",
+            Some("m1"),
+            "Dan",
+            None,
+            "Dan",
+            &choices,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            send(&mut h, &mut g),
+            serde_json::json!({"name": "Sam", "id": "m1", "chosen": true})
         );
     }
 

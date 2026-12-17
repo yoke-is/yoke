@@ -480,6 +480,24 @@ impl Rooms {
         })
     }
 
+    /// The project's room members: the open room's, or before it connects the saved room's, so
+    /// who was picked from among them still reads as picked. Empty for a closed room.
+    pub fn members(&self, project: &str) -> Vec<Member> {
+        match self.live(project) {
+            Some((room, _, _)) => {
+                let h = room.lock().unwrap_or_else(|e| e.into_inner());
+                if h.is_closed() {
+                    Vec::new()
+                } else {
+                    h.room.members.clone()
+                }
+            }
+            None => (HostRoom::load(&self.dir, project).ok().flatten())
+                .map(|h| h.room.members)
+                .unwrap_or_default(),
+        }
+    }
+
     /// The project's own room when it is on another relay, so its new links go elsewhere.
     /// Links made there earlier still work: they are refreshed and revoked there too.
     pub(crate) fn earlier_item_share_room(&self, project: &str) -> Option<(room::Room, Api)> {
@@ -1234,6 +1252,24 @@ mod tests {
         let (live, _, _) = r.live("local-project").unwrap();
         live.lock().unwrap().cut_off();
         assert_eq!(r.project_for_shared_item(ROOM), None);
+    }
+
+    #[test]
+    fn a_saved_rooms_members_are_read_before_it_connects() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        assert!(r.members("p").is_empty());
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.members.push(Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        HostRoom::new(d.path(), room).unwrap();
+        assert!(r.view("p").is_none());
+        let names: Vec<_> = r.members("p").into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Sam"]);
     }
 
     #[test]
