@@ -3,12 +3,9 @@ import { reviewNotice, type Review } from "../thread";
 
 export function reviewBadge(text: string, review?: Review): HTMLElement | null {
   if (review) {
-    // Focusable, so the note and the original words are reachable without a pointer too.
-    return h("span", {
-      class: "review-badge reviewed",
-      tabindex: "0",
-      title: `Reviewer’s note: ${review.note}\n\nOriginal reply:\n${review.original}`,
-    }, "Reviewed");
+    const about = `Reviewer’s note: ${review.note}\n\nOriginal reply:\n${review.original}`;
+    // A tooltip shows on hover only; the description gives a screen reader the same words.
+    return h("span", { class: "review-badge reviewed", tabindex: "0", title: about, "aria-description": about }, "Reviewed");
   }
   const notice = reviewNotice(text);
   if (!notice) return null;
