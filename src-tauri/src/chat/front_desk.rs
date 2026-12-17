@@ -444,14 +444,19 @@ fn helper_answer(text: &str, marker: &str) -> Option<String> {
     if let Some(line) = text.strip_prefix(REPLY_LINE) {
         // A reply line for another dispatch is a replay. This dispatch's line, but not on a line
         // of its own, still carries the answer after it.
-        let id = line.split(|c: char| c.is_whitespace() || c == '-').next();
-        let ours = marker
-            .strip_prefix(REPLY_LINE)
-            .and_then(|m| m.split(' ').next());
-        if id != ours {
+        // Read the same way on both sides: reply ids are letters and digits.
+        let reply_id = |line: &str| -> String {
+            let line = line.trim_start();
+            line.chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect()
+        };
+        let id = reply_id(line);
+        if Some(&id) != marker.strip_prefix(REPLY_LINE).map(reply_id).as_ref() {
             return None;
         }
-        text = line[id.unwrap_or_default().len()..]
+        let line = line.trim_start();
+        text = line[id.len()..]
             .trim_start()
             .trim_start_matches("-->")
             .trim_start();
@@ -573,6 +578,7 @@ mod tests {
             "<!-- yoke:helper-reply R1 --> Done.",
             "<!-- yoke:helper-reply R1-->\nDone.",
             "<!-- yoke:helper-reply R1  -->Done.",
+            "<!-- yoke:helper-reply  R1 -->\nDone.",
         ] {
             assert_eq!(
                 helper_answer(text, marker),
