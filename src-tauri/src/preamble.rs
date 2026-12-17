@@ -1461,6 +1461,22 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
     }
 
     #[test]
+    fn an_ask_that_open_work_covers_is_answered_with_that_work_and_its_epic() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "When someone asks for a feature or change that open work already covers, tell them so in your reply: name that work, and its epic when it is one of an epic's tasks"
+        ));
+        // Their own message, as rendered, and a comment people see, not one filed in the audit log.
+        assert!(one_line.contains(
+            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
+        ));
+        assert!(one_line.contains(
+            "comments to what you ask the user, your answers, and a feature ask that open work already covers"
+        ));
+    }
+
+    #[test]
     fn guidelines_go_inside_the_preamble_and_are_not_expanded() {
         let g = "  Lead with what needs me.\n\nNo {{id}} tables.\n";
         let t = render_with("01J", &scope("P"), &host("Pat"), g, "hi", 0);
