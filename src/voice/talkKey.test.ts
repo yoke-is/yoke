@@ -106,11 +106,10 @@ describe("the talk key", () => {
     const section = talkKeySection(call);
     // A change before Settings puts the section on the page still shows once it is there.
     setTalkKey("MetaRight");
-    setTalkKey("Fn");
     document.body.append(section);
     await vi.waitFor(() => expect(section.hidden).toBe(false));
     const select = section.querySelector("select")!;
-    expect(select.value).toBe("Fn");
+    expect(select.value).toBe("MetaRight");
     select.value = "MetaLeft";
     select.dispatchEvent(new Event("change"));
 

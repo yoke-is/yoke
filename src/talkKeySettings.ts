@@ -3,7 +3,18 @@ import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { setTalkKey, talkKey, TALK_KEY_CHANGED, TALK_KEYS, type TalkKey } from "./voice/talkKey";
 
+/** The latest section's select. Settings builds the section once each time it opens; one listener
+ *  keeps the newest select on a choice made elsewhere, and an older one is left to be freed. */
+let current: HTMLSelectElement | null = null;
+let listening = false;
+
 export function talkKeySection(call: Call): HTMLElement {
+  if (!listening) {
+    listening = true;
+    document.addEventListener(TALK_KEY_CHANGED, () => {
+      if (current) current.value = talkKey();
+    });
+  }
   const el = document.createElement("section");
   el.setAttribute("aria-label", "Push to talk");
   el.hidden = true;
@@ -20,15 +31,7 @@ export function talkKeySection(call: Call): HTMLElement {
   }
   select.value = talkKey();
   select.onchange = () => setTalkKey(select.value as TalkKey);
-  // Built once while Settings is open; a choice made elsewhere still shows here. A section that
-  // was on the page and has left it stops listening at the next change.
-  let shown = false;
-  const sync = () => {
-    select.value = talkKey();
-    if (select.isConnected) shown = true;
-    else if (shown) document.removeEventListener(TALK_KEY_CHANGED, sync);
-  };
-  document.addEventListener(TALK_KEY_CHANGED, sync);
+  current = select;
   const field = document.createElement("label");
   field.className = "field";
   field.append("Key to hold", select);
