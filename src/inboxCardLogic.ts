@@ -53,7 +53,7 @@ export function askCard(text: string): InboxCard {
     if (label && WHY.test(label[1].trim())) { why ||= plain(label[2]); continue; }
     if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); recommends++; continue; }
     // Without paired bold marks, so a bold question still ends in "?" and "src/**/*.ts" stays whole.
-    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/(^|[\s(])\*\*(?=\S)(.+?)(?<=\S)\*\*(?=$|[\s.,;:!?)])/g, "$1$2")));
+    prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "").replace(/(^|[\s("'“‘[])\*\*(?=\S)(.+?)(?<=\S)\*\*(?=$|[\s.,;:!?)"'”’»\]])/g, "$1$2")));
   }
   const recommending = prose.filter((s) => /\brecommend/i.test(s));
   recommends += recommending.length;

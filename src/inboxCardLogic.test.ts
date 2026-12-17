@@ -134,6 +134,7 @@ it("reads ordinary lines as prose, quoted questions as questions, and globs whol
   expect(glob.needs).toBe("Shall I lint src/**/*.ts too?");
   expect(glob.approve).toBe(true);
   expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I lint src/**/*.ts and lib/**/*.ts? I recommend linting both.`).needs).toBe("Shall I lint src/**/*.ts and lib/**/*.ts?");
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nHe asked "**Shall I ship it?**" I recommend shipping tonight.`).approve).toBe(true);
   expect(askCard(`${NEEDS_ANSWER_MARKER}\na, b and c are fine. Shall I ship it? I recommend shipping tonight.`).approve).toBe(true);
   expect(askCard(`${NEEDS_ANSWER_MARKER}\nWhich banner?\n__A, a thin bar__\n__B, a card__`).needs).toMatch(/More than one answer/);
 });
