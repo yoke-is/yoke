@@ -122,11 +122,36 @@ const STAYS: Partial<Record<PlanHow, string>> = {
   not_running: "not running",
 };
 
+/** How the banner names agents: by a name the person gave one, or else counted by project, since an
+ * agent's kitchen name isn't one people set up or know. `project` is null when only one is involved. */
+export interface AgentNames {
+  given: (p: { project: string; cook: string }) => string | null;
+  project: (id: string) => string | null;
+}
+
+const UNNAMED: AgentNames = { given: () => null, project: () => null };
+
+/** "Ada, 2 agents in Yoke, an agent in Site": the named ones, then the rest counted per project. */
+function whoOf(list: PlannedAgent[], names: AgentNames): string {
+  const named: string[] = [];
+  const counts = new Map<string | null, number>();
+  for (const p of list) {
+    const given = names.given(p);
+    if (given) named.push(given);
+    else {
+      const where = names.project(p.project);
+      counts.set(where, (counts.get(where) ?? 0) + 1);
+    }
+  }
+  const rest = [...counts].map(([where, n]) => `${n === 1 ? "an agent" : `${n} agents`}${where ? ` in ${where}` : ""}`);
+  return [...named, ...rest].join(", ");
+}
+
 /** The banner's lines about the agents on `account`: which switch in place, which a new agent
- * replaces, which wait for the person, and which stay and why. `name` labels an agent. */
-export function planLines(plan: PlannedAgent[], account: string, name: (p: PlannedAgent) => string = (p) => p.cook): string[] {
+ * replaces, which wait for the person, and which stay and why. */
+export function planLines(plan: PlannedAgent[], account: string, names: AgentNames = UNNAMED): string[] {
   const here = plan.filter((p) => p.account === account);
-  const of = (how: PlanHow) => here.filter((p) => p.how === how).map(name).join(", ");
+  const of = (how: PlanHow) => whoOf(here.filter((p) => p.how === how), names);
   const lines: string[] = [];
   const inPlace = of("in_place");
   if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
@@ -135,7 +160,11 @@ export function planLines(plan: PlannedAgent[], account: string, name: (p: Plann
   const held = of("held");
   if (held) lines.push(`Wait for you after a Move back or a failed move: ${held}.`);
   // The swarm's own name for the Concierge isn't the one people see, so it goes by its role.
-  const stays = here.filter((p) => STAYS[p.how]).map((p) => (p.how === "concierge" ? "the Concierge" : `${name(p)} (${STAYS[p.how]})`)).join(", ");
+  const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
+    const list = here.filter((p) => p.how === how);
+    if (!list.length) return [];
+    return how === "concierge" ? ["the Concierge"] : [`${of(how)} (${STAYS[how]})`];
+  }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
   return lines;
 }
@@ -278,12 +307,15 @@ export interface LastMove {
 /** How long after a move the banner offers Move back. */
 const MOVED_FOR_SEC = 24 * 3600;
 
-/** The line above Move back, for a day after the move; null when there is none to offer. */
-export function movedLine(last: LastMove | null, nowSec: number): string | null {
+/** The line above Move back, for a day after the move; null when there is none to offer. The agent
+ * goes by the name the person gave it, else as an agent in its project. */
+export function movedLine(last: LastMove | null, nowSec: number, names: AgentNames = UNNAMED): string | null {
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const why = last.at_percent ? `reached ${last.at_percent}% of its limit` : "hit its limit";
-  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
-  return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
+  const where = names.project(last.project);
+  const who = names.given(last) ?? `an agent${where ? ` in ${where}` : ""}`;
+  const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
+  return last.renamed ? `${moved} A new agent continues its work there.` : moved;
 }
 
 const MOVE_FAILED = "Yoke couldn't move the agent";
