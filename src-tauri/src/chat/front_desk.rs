@@ -102,6 +102,29 @@ pub(super) fn lock_route(b: &KitchenBridge, id: &str) -> Result<Option<File>> {
     }
 }
 
+/// The note saying `desk` has left the swarm and the lead takes its messages, or None when the
+/// thread already says so and `desk` hasn't taken a message since.
+pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Event> {
+    let prefix = format!("front-desk-away-{desk}-");
+    let told = events.iter().rev().find_map(|e| match e {
+        Event::Sent { cook: Some(c), .. } if c == desk => Some(false),
+        Event::Posted { file, .. } if file.starts_with(&prefix) => Some(true),
+        _ => None,
+    });
+    if told == Some(true) {
+        return None;
+    }
+    let id = crate::store::new_id();
+    Some(Event::Posted {
+        file: format!("{prefix}{id}.md"),
+        id,
+        at: now_ms(),
+        text: format!(
+            "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
+        ),
+    })
+}
+
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
     events.iter().any(|e| {
         matches!(
@@ -863,6 +886,62 @@ mod tests {
                 .filter(|e| matches!(e, Event::Sent { .. }))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn the_thread_says_once_that_a_departed_front_desk_s_messages_go_to_the_lead() {
+        let r = rig();
+        let p = r.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let away = r.dir.path().join("desk-away");
+        let fails = r.dir.path().join("ticket-fails");
+        // While `desk-away` exists, kitchen has no cook called desk.
+        fs::write(
+            r.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = desk ] && [ -e '{0}' ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous.' > '{1}'; else rm -f '{1}'; fi\n",
+                away.display(),
+                fails.display()
+            ),
+        )
+        .unwrap();
+        let notes = || {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Posted { file, text, .. } if file.starts_with("front-desk-away-") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        fs::write(&away, "").unwrap();
+        t.send(&r.bridge, &p.id, &p, "First question").unwrap();
+        assert_eq!(
+            notes(),
+            ["desk, the front desk, has left this project's swarm. Messages go to the project lead until desk is back or another front desk is chosen in Agents."]
+        );
+        let last = t.load(&p.id).unwrap();
+        assert!(
+            matches!(&last[last.len() - 2], Event::Sent { text, .. } if text == "First question"),
+            "the note follows the message it explains"
+        );
+        t.send(&r.bridge, &p.id, &p, "Second question").unwrap();
+        assert_eq!(notes().len(), 1, "said once, not on every message");
+
+        fs::remove_file(&away).unwrap();
+        t.send(&r.bridge, &p.id, &p, "Desk is back").unwrap();
+        fs::write(&away, "").unwrap();
+        t.send(&r.bridge, &p.id, &p, "Gone again").unwrap();
+        assert_eq!(
+            notes().len(),
+            2,
+            "a desk that came back and left again is reported again"
         );
     }
 }
