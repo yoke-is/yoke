@@ -34,3 +34,23 @@ it("the notifier looks up who wrote a message in that project's own thread", () 
   expect(lookup("01BEN")).toBeNull();
   expect(lookup("01NONE")).toBeNull();
 });
+
+it("a task list whose read started before the newest one is ignored when it lands last", async () => {
+  const { beadsRead } = await import("./beadsReads");
+  const older = beadsRead();
+  const newer = beadsRead();
+  const blocked = [{ ...task, id: "t-9", status: "blocked" }];
+  const stale = [{ ...task, id: "t-9", status: "in_progress" }];
+  noteBeads("r", blocked, newer);
+  tellArci.mockClear();
+  noteTaskNews.mockClear();
+  // The older read lands after the newer one: it neither prunes the Inbox nor tells of a change.
+  expect(noteBeads("r", stale, older)).toBe(false);
+  expect(noteTaskNews).not.toHaveBeenCalled();
+  expect(tellArci).not.toHaveBeenCalled();
+  // A read started after it is taken as before.
+  const later = [{ ...task, id: "t-9", status: "closed" }];
+  noteBeads("r", later, beadsRead());
+  expect(noteTaskNews).toHaveBeenCalledWith("r", later);
+  expect(tellArci).toHaveBeenCalledWith("r", blocked, later, expect.any(Function));
+});
