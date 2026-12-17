@@ -1075,9 +1075,7 @@ pub fn classify(
                 .clone()
                 .unwrap_or_else(|| accounts::default_id(backend));
             let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-            let how = if p.lead_waits {
-                PlanHow::LeadNotReady
-            } else if p.concierge {
+            let how = if p.concierge {
                 PlanHow::Concierge
             } else if backend != "claude" {
                 PlanHow::Codex
@@ -1085,6 +1083,9 @@ pub fn classify(
                 PlanHow::NotYours
             } else if !saved.contains(&account) {
                 PlanHow::Unsaved
+            } else if p.lead_waits {
+                // Only a lead that could otherwise move is told it switches later.
+                PlanHow::LeadNotReady
             } else if !c.running && !limit_paused {
                 PlanHow::NotRunning
             } else if held.contains(&(c.project.clone(), c.name.clone())) {
@@ -1970,17 +1971,18 @@ mod tests {
             "this Kitchen can't cut the lead over"
         );
 
-        let plan = |lead: &str, lead_free| {
+        let plan_by = |lead: &str, lead_free, owner: &Who| {
             let mut a = status(lead).agents.remove(0);
             a.owner = Some(crate::owners::OwnerView {
-                name: me().name,
-                user_id: me().user_id,
+                name: owner.name.clone(),
+                user_id: owner.user_id.clone(),
                 this_mac: false,
             });
             let input = plan_input("p", a, false, lead_free);
             let saved = ["team".to_string(), "claude-default".to_string()].into();
             classify(&[input], &saved, Some(&me()), &BTreeSet::new(), true)[0].how
         };
+        let plan = |lead: &str, lead_free| plan_by(lead, lead_free, &me());
         assert_eq!(plan("", true), PlanHow::Concierge);
         // Busy, on a Kitchen without `kitchen move`, it still keeps its conversation.
         assert_eq!(plan(ready, true), PlanHow::InPlace);
@@ -1989,6 +1991,12 @@ mod tests {
         assert_eq!(plan(ready, false), PlanHow::LeadNotReady);
         let moving = r#","lead_cutover":{"account":"office","moving":true}"#;
         assert_eq!(plan(moving, true), PlanHow::LeadNotReady);
+        // A lead that never moves for a lasting reason isn't promised a later switch.
+        let sam = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        assert_eq!(plan_by(moving, true, &sam), PlanHow::NotYours);
     }
 
     #[test]

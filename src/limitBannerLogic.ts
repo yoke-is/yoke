@@ -173,7 +173,10 @@ export function planLines(plan: PlannedAgent[], account: string, names: AgentNam
     if (!here.some((p) => p.how === how)) return [];
     if (how === "concierge") return ["the Concierge"];
     // A lead that can switch but isn't ready yet moves on a later check, unlike the Concierge.
-    if (how === "lead_not_ready") return [`the lead agent (${STAYS[how]})`];
+    if (how === "lead_not_ready") {
+      const n = here.filter((p) => p.how === how).length;
+      return [n === 1 ? `the lead agent (${STAYS[how]})` : `${n} lead agents (until they’re ready to switch)`];
+    }
     return of(how).map((who) => `${who} (${STAYS[how]})`);
   }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
