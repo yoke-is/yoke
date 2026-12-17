@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
 const DONE_MAX: usize = 500;
@@ -237,12 +239,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             return None;
         }
     };
-    let me = host
-        .name()
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+    let me = host.name().trim().to_string();
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -276,15 +273,42 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
     Some(Look { me, projects })
 }
 
-/// Whether `text` @-mentions `me` as a whole name (`@dan`, not `@danielle`).
-fn mentions(text: &str, me: &str) -> bool {
+/// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
+/// name (`@dan`, not `@danielle`).
+fn mentions(text: &str, name: &str) -> bool {
     let text = text.to_lowercase();
-    let tag = format!("@{me}");
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.match_indices(&tag).any(|(i, _)| {
-        !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + tag.len()..].chars().next().is_some_and(part)
+    handles(name).iter().any(|h| {
+        let tag = format!("@{h}");
+        text.match_indices(&tag).any(|(i, _)| {
+            !text[..i].chars().next_back().is_some_and(part)
+                && !text[i + tag.len()..].chars().next().is_some_and(part)
+        })
     })
+}
+
+/// The handles `personMentions` (src/peopleMentionLogic.ts) gives `name`, lowercased: the whole
+/// name with accents gone and hyphens between its words ("Zoë Smith" is `zoe-smith`), and the
+/// first name up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+fn handles(name: &str) -> Vec<String> {
+    let bare: String = name
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    let mut out = vec![words.join("-")];
+    if words.first().is_some_and(|w| w.len() > 1) && words.len() > 1 {
+        out.push(words[0].to_string());
+    }
+    out.retain(|h| !h.is_empty());
+    out
 }
 
 /// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
@@ -3321,11 +3345,27 @@ mod tests {
 
     #[test]
     fn a_mention_is_the_whole_name() {
-        assert!(mentions("@Dan can you look?", "dan"));
-        assert!(mentions("thanks, @dan.", "dan"));
-        assert!(!mentions("@danielle can you look?", "dan"));
-        assert!(!mentions("mail me at x@dan.com", "dan"));
-        assert!(!mentions("@dan_bot status", "dan"));
+        assert!(mentions("@Dan can you look?", "Dan Rodio"));
+        assert!(mentions("thanks, @dan.", "Dan Rodio"));
+        assert!(!mentions("@danielle can you look?", "Dan Rodio"));
+        assert!(!mentions("mail me at x@dan.com", "Dan Rodio"));
+        assert!(!mentions("@dan_bot status", "Dan Rodio"));
+    }
+
+    #[test]
+    fn a_mention_is_the_handle_the_app_inserts() {
+        // Accents go and the first name stops at its first mark, in either case.
+        assert!(mentions("@Zoe can you look?", "Zoë Smith"));
+        assert!(mentions("@Zoe-Smith can you look?", "Zoë Smith"));
+        assert!(mentions("@Jean can you look?", "Jean-Luc Picard"));
+        assert!(mentions(
+            "@jean-luc-picard can you look?",
+            "Jean-Luc Picard"
+        ));
+        assert!(!mentions("@Jean-Luc can you look?", "Jean-Luc Picard"));
+        // A first name that leaves one letter is no handle: the whole name is.
+        assert!(!mentions("@O can you look?", "O'Brien"));
+        assert!(mentions("@O-Brien can you look?", "O'Brien"));
     }
 
     #[test]
