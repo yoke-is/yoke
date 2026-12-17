@@ -314,6 +314,10 @@ pub struct Room {
     /// admits them.
     #[serde(default)]
     key_asks: BTreeMap<String, KeyAsk>,
+    /// The person each invite made by Admit on a request to join was for, by invite id. Their own
+    /// ask for the room key under it admits them with no second press; anyone else's waits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    join_invites: BTreeMap<String, String>,
     /// The room's keys after its first, one per key change, newest last: the newest seals.
     /// `key` stays the first one, epoch 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -584,6 +588,44 @@ pub trait Sous {
     }
 }
 
+/// Where someone's request to join stands: waiting on the host, dismissed, or answered with an
+/// invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JoinStatus {
+    Open,
+    Dismissed,
+    Invited,
+}
+
+/// Someone signed in who asked, from one of the project's shared items, to join it, as the
+/// relay lists them: their Clerk id, name, email and photo, and the shared item they asked from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JoinRequest {
+    pub member: String,
+    pub name: String,
+    pub email: String,
+    #[serde(default)]
+    pub photo: Option<String>,
+    pub share: String,
+    pub status: JoinStatus,
+    pub created: u64,
+    /// The host removed them before.
+    #[serde(default)]
+    pub returning: bool,
+}
+
+/// The invite Admit on a request to join made, not sent yet.
+#[derive(Debug)]
+pub struct RequesterInvite {
+    pub id: String,
+    pub link: String,
+    /// Who asked to join: where the invite goes.
+    pub email: String,
+    /// The relay said it can email this invite.
+    pub emails: bool,
+}
+
 /// The relay's host-only routes. Removing a member or invite that is already
 /// gone succeeds.
 pub trait Members {
@@ -595,6 +637,14 @@ pub trait Members {
     fn drop_invite(&self, invite: &str) -> Result<bool, String>;
     /// A new single-use invite for `role`: its id and secret.
     fn invite(&self, role: RoomRole) -> Result<(String, String), String>;
+    /// The requests to join from shared items, oldest first; none from a relay without them.
+    fn join_requests(&self) -> Result<Vec<JoinRequest>, String> {
+        Ok(Vec::new())
+    }
+    /// Set where `member`'s request to join stands.
+    fn set_join_request(&self, _member: &str, _status: JoinStatus) -> Result<(), String> {
+        Err(NO_JOIN_REQUESTS.into())
+    }
     /// The same relay's secret-link routes, where it has them.
     fn links(&self) -> Option<&dyn Links> {
         None
@@ -751,6 +801,13 @@ pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
+/// A relay that keeps no requests to join, asked to change one.
+pub const NO_JOIN_REQUESTS: &str = "This sharing service doesn't take requests to join yet.";
+/// A request to join that the relay no longer has: they joined, or it is over 30 days old.
+pub const NO_REQUEST: &str = "That request to join is gone: they may have joined already.";
+/// Undo of Admit on a request to join, after they used the invite.
+pub const INVITE_USED: &str = "They already used the invite. Remove takes them out.";
+
 pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
@@ -813,6 +870,8 @@ pub struct HostRoom {
     me: Option<String>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
+    /// The requests to join from shared items, as the relay last listed them. Never kept.
+    requests: Vec<JoinRequest>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -870,6 +929,7 @@ impl HostRoom {
             library_budget: std::collections::HashMap::new(),
             me: None,
             dm_relay: false,
+            requests: Vec::new(),
         })
     }
 
@@ -1004,8 +1064,13 @@ impl HostRoom {
     /// again after leaving, or for a second Mac), and uses up the token. The room key goes to it
     /// only when the host presses Admit after that, so someone already let in waits for Admit
     /// again: a relay that has seen an invite's link (as one it emails) could ask in their name.
-    /// The same ask later, from a guest who missed the answer, is answered again.
-    fn on_key_ask(&mut self, member: &str, ask: ([u8; 32], [u8; 32])) -> Vec<Frame> {
+    /// The same ask later, from a guest who missed the answer, is answered again. Also the invite
+    /// whose token this ask used up, if it used one.
+    fn on_key_ask(
+        &mut self,
+        member: &str,
+        ask: ([u8; 32], [u8; 32]),
+    ) -> (Vec<Frame>, Option<String>) {
         let room = self.room.room.clone();
         let pk = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, ask.0);
         let proves = |token: &str| crate::keywrap::ask_from(token, &ask, &room, member);
@@ -1013,14 +1078,14 @@ impl HostRoom {
         if pinned.is_some_and(|k| k.pk == pk && proves(&k.token)) {
             let admitted = self.member(member).is_some_and(|m| m.admitted);
             let key = if admitted { self.key_for(member) } else { None };
-            return key.into_iter().collect();
+            return (key.into_iter().collect(), None);
         }
         let proved = self.room.key_tokens.iter().find_map(|(id, token)| {
             (self.room.invites.contains(id) && proves(token)).then(|| id.clone())
         });
         let Some(id) = proved else {
             eprintln!("yoke: refused a key ask from room member {member:?} that no invite made");
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let token = self.room.key_tokens.remove(&id).expect("just found");
         self.room
@@ -1030,7 +1095,7 @@ impl HostRoom {
             m.asked_again |= m.admitted;
             m.admitted = false;
         }
-        Vec::new()
+        (Vec::new(), Some(id))
     }
 
     /// A single-use invite's link, after the relay made the invite `id` with `secret`: the room
@@ -1235,12 +1300,21 @@ impl HostRoom {
                 // the host's Admit can hand them the key once a later read confirms the return.
                 // It sends nothing and lets no one in; an ask from before the removal proves no
                 // token, since each is spent on its first ask.
-                self.on_key_ask(member, ask);
+                let (_, spent) = self.on_key_ask(member, ask);
+                // A removed person's return waits for the host's own Admit, request or not.
+                if let Some(id) = spent {
+                    self.room.join_invites.remove(&id);
+                    self.persist();
+                }
                 return Vec::new();
             }
         }
         if let Some(ask) = ask {
-            return self.on_key_ask(member, ask);
+            let (frames, spent) = self.on_key_ask(member, ask);
+            return match spent {
+                Some(id) => self.admit_requester(member, &id, frames, sous, members),
+                None => frames,
+            };
         }
         let (id, plain) = match self.key.open(Sender::Guest, "send", &self.room.room, body) {
             Ok(x) => x,
@@ -2327,9 +2401,10 @@ impl HostRoom {
         self.room
             .invites
             .retain(|id| !gone.iter().any(|l| &l.id == id));
-        let makers = self.room.invited_by.len();
+        let makers = self.room.invited_by.len() + self.room.join_invites.len();
         self.room.invited_by.retain(|id, _| held(id));
-        if !gone.is_empty() || self.room.invited_by.len() != makers {
+        self.room.join_invites.retain(|id, _| held(id));
+        if !gone.is_empty() || self.room.invited_by.len() + self.room.join_invites.len() != makers {
             for l in &gone {
                 self.keep_revoked(l, None, None);
             }
@@ -2391,6 +2466,7 @@ impl HostRoom {
         }
         members.drop_invite(id)?;
         self.room.invites.retain(|x| x != id);
+        self.room.join_invites.remove(id);
         let used = self.room.key_tokens.remove(id).is_none();
         self.persist();
         Ok(Some(used))
@@ -2629,6 +2705,145 @@ impl HostRoom {
         // A guest who joined by a key-less link gets the room key first, to open the rest.
         let key = self.key_for(member);
         (key.into_iter().chain(frames).collect(), result)
+    }
+
+    /// The invite `id` was used up by `member`'s ask for the room key. When the host made it by
+    /// pressing Admit on that same person's request to join, they are admitted now; the invite
+    /// is no one's to admit by after that. A returnee still waits for the host's own Admit.
+    fn admit_requester(
+        &mut self,
+        member: &str,
+        id: &str,
+        mut frames: Vec<Frame>,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        let Some(asker) = self.room.join_invites.remove(id) else {
+            return frames;
+        };
+        self.persist();
+        if asker != member || self.room.returned.iter().any(|r| r == member) {
+            eprintln!("yoke: an invite made for a request to join was used by someone else");
+            return frames;
+        }
+        let (more, done) = self.admit(member, sous, members);
+        let error = done.as_ref().err().cloned();
+        if let Err(e) = &done {
+            eprintln!("yoke: admitting {member:?}, who asked to join: {e}");
+        }
+        if let Some(dir) = self.path.parent().and_then(Path::parent) {
+            crate::rooms::log_request(
+                dir,
+                &self.room.project,
+                &crate::rooms::RequestLine {
+                    action: "admitted",
+                    member,
+                    invite: Some(id),
+                    undo: "Remove them",
+                    error: error.as_deref(),
+                },
+            );
+        }
+        frames.extend(more);
+        frames
+    }
+
+    /// The requests to join, as last read.
+    pub fn requests(&self) -> &[JoinRequest] {
+        &self.requests
+    }
+
+    /// Take in a fresh read of the requests to join; true when it changed what the host sees.
+    pub fn set_requests(&mut self, list: Vec<JoinRequest>) -> bool {
+        if self.requests == list {
+            return false;
+        }
+        self.requests = list;
+        true
+    }
+
+    /// Admit on `member`'s request to join: `make` a single-use invite, as Viewer, that admits
+    /// them with no second press once their own ask for the room key proves it, and mark the
+    /// request invited on the relay. The invite is withdrawn when that mark fails. Its link,
+    /// naming the project `name`, and the address to send it to.
+    pub fn invite_requester(
+        &mut self,
+        member: &str,
+        name: &str,
+        members: &dyn Members,
+        make: impl FnOnce() -> Result<(String, String, bool), String>,
+    ) -> Result<RequesterInvite, String> {
+        let request = self
+            .requests
+            .iter()
+            .find(|r| r.member == member)
+            .ok_or(NO_REQUEST)?;
+        if request.status == JoinStatus::Invited || self.requester_invite(member).is_some() {
+            return Err("They're invited already.".into());
+        }
+        let email = request.email.clone();
+        let (id, secret, emails) = make()?;
+        let link = invite_link_named(
+            invite_link_role(self.keyless_invite(&id, &secret), RoomRole::Viewer),
+            name,
+        );
+        self.room.join_invites.insert(id.clone(), member.into());
+        self.persist();
+        if let Err(e) = members.set_join_request(member, JoinStatus::Invited) {
+            if let Err(w) = self.withdraw(&id, members) {
+                eprintln!("yoke: couldn't withdraw an invite for a request to join: {w}");
+            }
+            return Err(e);
+        }
+        self.mark_request(member, JoinStatus::Invited);
+        Ok(RequesterInvite {
+            id,
+            link,
+            email,
+            emails,
+        })
+    }
+
+    /// Undo Admit on `member`'s request to join: withdraw its invite and open the request again.
+    /// Refused once they used the invite: Remove takes them out then.
+    pub fn uninvite_requester(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+    ) -> Result<(), String> {
+        if let Some(id) = self.requester_invite(member) {
+            if self.withdraw(&id, members)? == Some(true) {
+                return Err(INVITE_USED.into());
+            }
+        }
+        self.answer_request(member, JoinStatus::Open, members)
+    }
+
+    /// Set where `member`'s request to join stands, on the relay and here.
+    pub fn answer_request(
+        &mut self,
+        member: &str,
+        status: JoinStatus,
+        members: &dyn Members,
+    ) -> Result<(), String> {
+        members.set_join_request(member, status)?;
+        self.mark_request(member, status);
+        Ok(())
+    }
+
+    fn mark_request(&mut self, member: &str, status: JoinStatus) {
+        if let Some(r) = self.requests.iter_mut().find(|r| r.member == member) {
+            r.status = status;
+        }
+    }
+
+    /// The invite made by Admit on `member`'s request that hasn't been used yet, if any.
+    pub fn requester_invite(&self, member: &str) -> Option<String> {
+        self.room
+            .join_invites
+            .iter()
+            .find(|(_, m)| *m == member)
+            .map(|(id, _)| id.clone())
     }
 
     /// Mark a member admitted; their waiting messages go on, or to Hold.
@@ -3501,6 +3716,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         invited_by: BTreeMap::new(),
         key_tokens: BTreeMap::new(),
         key_asks: BTreeMap::new(),
+        join_invites: BTreeMap::new(),
         keys: Vec::new(),
         announcement: None,
         epoch_told: BTreeMap::new(),
@@ -7085,5 +7301,226 @@ pub(crate) mod tests {
             .map(|m| (m.id.as_str(), m.admitted))
             .collect();
         assert_eq!(admitted, [("m1", false)]);
+    }
+
+    /// A relay with requests to join: who asked, and every change the host's app asked of them.
+    #[derive(Default)]
+    pub(crate) struct Asking {
+        pub members: Vec<Member>,
+        pub requests: Vec<JoinRequest>,
+        pub marked: RefCell<Vec<(String, JoinStatus)>>,
+        pub dropped: RefCell<Vec<String>>,
+        pub refuse_marks: bool,
+    }
+
+    impl Members for Asking {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(self.members.clone())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
+            self.dropped.borrow_mut().push(id.into());
+            Ok(false)
+        }
+        fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+            Ok(("req-inv".into(), "req-secret".into()))
+        }
+        fn join_requests(&self) -> Result<Vec<JoinRequest>, String> {
+            Ok(self.requests.clone())
+        }
+        fn set_join_request(&self, member: &str, status: JoinStatus) -> Result<(), String> {
+            if self.refuse_marks {
+                return Err("relay error".into());
+            }
+            self.marked.borrow_mut().push((member.into(), status));
+            Ok(())
+        }
+    }
+
+    pub(crate) fn request(member: &str) -> JoinRequest {
+        serde_json::from_value(serde_json::json!({
+            "member": member, "name": "Ada", "email": "ada@example.com", "photo": null,
+            "share": "0123456789abcdef0123456789abcdef", "status": "open", "created": 5,
+            "returning": false,
+        }))
+        .unwrap()
+    }
+
+    fn asking(listed: &[&str]) -> Asking {
+        Asking {
+            members: listed
+                .iter()
+                .map(|id| Member {
+                    id: (*id).into(),
+                    name: "Ada".into(),
+                    role: RoomRole::Viewer,
+                    ..Default::default()
+                })
+                .collect(),
+            requests: vec![request("m1")],
+            ..Default::default()
+        }
+    }
+
+    /// Admit on m1's request, as the host's app does it: the invite's link.
+    fn admit_request(h: &mut HostRoom, relay: &Asking) -> String {
+        h.set_requests(relay.join_requests().unwrap());
+        let made = h
+            .invite_requester("m1", "Proj", relay, || {
+                relay.invite(RoomRole::Viewer).map(|(i, s)| (i, s, true))
+            })
+            .unwrap();
+        assert_eq!(made.email, "ada@example.com");
+        made.link
+    }
+
+    fn request_log(dir: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.join(crate::rooms::REQUEST_LOG))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn admit_on_a_request_emails_a_viewer_invite_that_lets_that_person_in_on_their_own_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let link = admit_request(&mut h, &relay);
+        assert_eq!(
+            *relay.marked.borrow(),
+            [("m1".to_string(), JoinStatus::Invited)]
+        );
+        assert_eq!(h.requests()[0].status, JoinStatus::Invited);
+        let again = h.invite_requester("m1", "Proj", &relay, || unreachable!("no second invite"));
+        assert!(again.is_err());
+        let parsed = crate::guest::parse_link(&link, "").unwrap();
+        assert!(link.contains("viewer"), "{link}");
+        // The app quits and opens again before they use the link.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let token = parsed.token.unwrap();
+        let (secret, ask) = key_ask(&h, 1, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(
+            h.member("m1").is_some_and(|m| m.admitted),
+            "no second press"
+        );
+        assert!(hands_key(&h, &out, &secret, &token));
+        let log = request_log(d.path());
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["action"], "admitted");
+        assert_eq!(log[0]["member"], "m1");
+        assert_eq!(log[0]["invite"], "req-inv");
+        assert!(log[0]["error"].is_null());
+        assert!(!log[0].to_string().contains("ada@"), "never the address");
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.join_invites.is_empty(), "used up");
+    }
+
+    #[test]
+    fn someone_else_who_uses_a_requesters_invite_waits_for_the_hosts_admit() {
+        // Whoever read the emailed link on the way could redeem it first.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = asking(&["m1", "m2"]);
+        let mut h = linked_room(d.path());
+        let link = admit_request(&mut h, &relay);
+        let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+        let (_, ask) = key_ask(&h, 1, "m2", &token);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        assert!(!h.member("m2").is_some_and(|m| m.admitted));
+        assert!(h.requester_invite("m1").is_none(), "the invite is spent");
+        assert!(request_log(d.path()).is_empty());
+        // An ordinary invite used by its own guest isn't admitted by itself either.
+        let plain = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 2, "m1", &plain);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn a_returnee_who_asked_to_join_still_waits_for_the_hosts_own_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let link = admit_request(&mut h, &relay);
+        h.room.returned.push("m1".into());
+        let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn an_invite_the_relay_wont_mark_as_answering_the_request_is_withdrawn() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = Asking {
+            refuse_marks: true,
+            ..asking(&["m1"])
+        };
+        let mut h = linked_room(d.path());
+        h.set_requests(relay.join_requests().unwrap());
+        let made = h.invite_requester("m1", "Proj", &relay, || {
+            relay.invite(RoomRole::Viewer).map(|(i, s)| (i, s, true))
+        });
+        assert!(made.is_err());
+        assert_eq!(*relay.dropped.borrow(), ["req-inv"]);
+        assert!(h.room.invites.is_empty() && h.requester_invite("m1").is_none());
+        assert_eq!(h.requests()[0].status, JoinStatus::Open);
+    }
+
+    #[test]
+    fn undoing_admit_withdraws_the_invite_and_opens_the_request_until_it_is_used() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        admit_request(&mut h, &relay);
+        h.uninvite_requester("m1", &relay).unwrap();
+        assert_eq!(*relay.dropped.borrow(), ["req-inv"]);
+        assert_eq!(relay.marked.borrow().last().unwrap().1, JoinStatus::Open);
+        assert_eq!(h.requests()[0].status, JoinStatus::Open);
+        assert!(h.requester_invite("m1").is_none());
+        // Admit again, and they use it: Undo can't take them out, Remove does.
+        h.room.key_tokens.clear();
+        let link = admit_request(&mut h, &relay);
+        let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+        let (_, ask) = key_ask(&h, 1, "m2", &token);
+        h.on_frame(ask, &sous, &relay);
+        h.room.join_invites.insert("req-inv".into(), "m1".into());
+        assert_eq!(h.uninvite_requester("m1", &relay), Err(INVITE_USED.into()));
+        // Dismiss and its undo.
+        h.answer_request("m1", JoinStatus::Dismissed, &relay)
+            .unwrap();
+        assert_eq!(h.requests()[0].status, JoinStatus::Dismissed);
+        h.answer_request("m1", JoinStatus::Open, &relay).unwrap();
+        assert_eq!(h.requests()[0].status, JoinStatus::Open);
+    }
+
+    #[test]
+    fn the_relays_requests_to_join_read_as_listed_and_a_new_read_says_whether_it_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let listed: Vec<JoinRequest> = serde_json::from_value(serde_json::json!([
+            {"member": "user_a", "name": "Ada", "email": "a@x.test", "photo": "https://img.clerk.com/a",
+             "share": "s1", "status": "dismissed", "created": 1, "returning": true},
+            {"member": "user_b", "name": "Bo", "email": "b@x.test", "photo": null,
+             "share": "s2", "status": "invited", "created": 2}
+        ]))
+        .unwrap();
+        assert_eq!(listed[0].status, JoinStatus::Dismissed);
+        assert!(listed[0].returning && !listed[1].returning);
+        assert_eq!(listed[1].photo, None);
+        assert!(h.set_requests(listed.clone()));
+        assert!(!h.set_requests(listed));
+        assert!(h.set_requests(Vec::new()));
     }
 }

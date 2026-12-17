@@ -290,6 +290,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invite",
     "room_invite_email",
     "room_invites",
+    "room_join_request",
     "room_link",
     "room_link_revoke",
     "room_owned",
@@ -5320,6 +5321,52 @@ async fn room_invite_email(
     })
 }
 
+/// Answer someone's request to join project `id` from a shared item: `admit` emails them a
+/// single-use Viewer invite (through the relay when it can, otherwise from the host's own mail
+/// app) that lets them in once they use it; `dismiss`, `reopen`, or `uninvite` to undo Admit.
+/// How an Admit's invite went out; nothing for the others.
+#[tauri::command]
+async fn room_join_request(
+    r: RoomsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    member: String,
+    act: String,
+    name: String,
+) -> R<Option<InviteOut>> {
+    let stop = Arc::clone(&s);
+    let out = on_rooms(r, move |r| {
+        if act != "admit" {
+            return r.answer_request(&id, &member, &act).map(|()| None);
+        }
+        let stopped = || stop.is_stopped();
+        let (made, email) = r.admit_request(&id, &member, &name, stopped)?;
+        if !made.sent {
+            let opened = if stopped() {
+                Err("Everything is stopped.".to_string())
+            } else {
+                let (subject, body) = room::invite_mail(&name, room::RoomRole::Viewer, &made.link);
+                links::open_mail(&email, &subject, &body)
+                    .map_err(|_| "Couldn't open your mail app, so no invite went.".to_string())
+            };
+            // An invite that went nowhere is withdrawn and the request opened again.
+            if let Err(e) = opened {
+                if let Err(w) = r.answer_request(&id, &member, "uninvite") {
+                    eprintln!("yoke: couldn't withdraw an invite that went nowhere: {w}");
+                }
+                return Err(e);
+            }
+        }
+        Ok(Some(InviteOut {
+            how: if made.sent { "emailed" } else { "mail_app" },
+            invite: made.id,
+        }))
+    })
+    .await
+    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))?;
+    Ok(out)
+}
+
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
 /// `.excalidraw` scene (`scene`), written where the person picks in the save panel,
 /// which opens here so only their choice names the file. None when they cancel.
@@ -6653,6 +6700,7 @@ pub fn run() {
             room_delete,
             room_invite,
             room_invite_email,
+            room_join_request,
             room_link,
             room_invites,
             room_link_revoke,

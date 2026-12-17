@@ -35,6 +35,8 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
+/// How often the host's app reads the requests to join, while the room is connected.
+const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 
@@ -719,6 +721,54 @@ impl Members for Api {
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         Api::invite(self, role)
     }
+    fn join_requests(&self) -> Result<Vec<crate::room::JoinRequest>, String> {
+        #[derive(serde::Deserialize)]
+        struct List {
+            requests: Vec<crate::room::JoinRequest>,
+        }
+        let r = agent()
+            .get(&format!("{}/join-requests", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .call();
+        // A relay from before requests to join has none to list.
+        if let Err(ureq::Error::Status(404 | 405, _)) = r {
+            return Ok(Vec::new());
+        }
+        let r: List = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(r.requests)
+    }
+    fn set_join_request(
+        &self,
+        member: &str,
+        status: crate::room::JoinStatus,
+    ) -> Result<(), String> {
+        let member = member_segment(member)?;
+        let r = agent()
+            .request("PATCH", &format!("{}/join-requests/{member}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "status": status }));
+        match r {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(404, resp)) => {
+                let code = resp
+                    .into_json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(str::to_string));
+                Err(match code.as_deref() {
+                    Some("no_request") => crate::room::NO_REQUEST,
+                    _ => crate::room::NO_JOIN_REQUESTS,
+                }
+                .into())
+            }
+            Err(ureq::Error::Status(429, _)) => {
+                Err("50 requests to join are already waiting: answer some first.".into())
+            }
+            Err(e) => Err(identity(e)),
+        }
+    }
 }
 
 pub fn socket_url(room: &Room) -> String {
@@ -835,6 +885,23 @@ pub fn run(
     }
 }
 
+/// Read the requests to join, without the room locked as it can be slow, and tell the window when
+/// that changed what it shows. A failed read keeps the last one.
+pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, changed: &dyn Fn()) {
+    match members.join_requests() {
+        Ok(list) => {
+            if room
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_requests(list)
+            {
+                changed();
+            }
+        }
+        Err(e) => eprintln!("yoke: reading the requests to join: {e}"),
+    }
+}
+
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
@@ -923,6 +990,7 @@ fn session(
     let mut present = Instant::now();
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
+    let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -940,6 +1008,10 @@ fn session(
             if let Err(e) = ws.send(presence()) {
                 return end(greeted, Err(e.to_string()));
             }
+        }
+        if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
+            polled = Instant::now();
+            poll_requests(room, members, changed);
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1091,6 +1163,52 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn the_poll_reads_requests_to_join_and_tells_the_window_only_when_they_changed() {
+        use crate::room::tests::{request, Asking};
+        struct Down;
+        impl Members for Down {
+            fn list(&self) -> Result<Vec<Member>, String> {
+                Ok(Vec::new())
+            }
+            fn admit(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn revoke(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn drop_invite(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn invite(&self, _: crate::room::RoomRole) -> Result<(String, String), String> {
+                Err("down".into())
+            }
+            fn join_requests(&self) -> Result<Vec<crate::room::JoinRequest>, String> {
+                Err("down".into())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let room = Mutex::new(host_room(d.path()));
+        let told = std::cell::Cell::new(0);
+        let changed = || told.set(told.get() + 1);
+        let relay = Asking {
+            requests: vec![request("user_a")],
+            ..Default::default()
+        };
+        poll_requests(&room, &relay, &changed);
+        assert_eq!(told.get(), 1);
+        assert_eq!(room.lock().unwrap().requests()[0].member, "user_a");
+        poll_requests(&room, &relay, &changed);
+        assert_eq!(told.get(), 1, "the same list again");
+        // A failed read keeps what the host last saw.
+        poll_requests(&room, &Down, &changed);
+        assert_eq!(told.get(), 1);
+        assert_eq!(room.lock().unwrap().requests().len(), 1);
+        poll_requests(&room, &Asking::default(), &changed);
+        assert_eq!(told.get(), 2);
+        assert!(room.lock().unwrap().requests().is_empty());
+    }
 
     #[test]
     fn a_secret_link_is_kept_only_when_the_relay_made_a_reusable_one_of_the_role() {

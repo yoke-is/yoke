@@ -49,6 +49,37 @@ pub fn log_link(
     }
 }
 
+/// Every answer the host gave a request to join, and each Admit that went through by itself when
+/// the person who asked used the invite, one JSON line each, with its undo. Never an address
+/// or a link.
+pub const REQUEST_LOG: &str = "room-join-requests.jsonl";
+
+/// One line of `room-join-requests.jsonl`: `member` is who asked, `invite` the invite Admit made.
+pub struct RequestLine<'a> {
+    pub action: &'a str,
+    pub member: &'a str,
+    pub invite: Option<&'a str>,
+    pub undo: &'a str,
+    pub error: Option<&'a str>,
+}
+
+/// Write one such line in `dir`.
+pub fn log_request(dir: &Path, project: &str, l: &RequestLine) {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(), "project": project, "action": l.action,
+        "member": l.member, "invite": l.invite, "undo": l.undo, "error": l.error,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(REQUEST_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a request to join for {project}: {e}");
+    }
+}
+
 /// Saved rooms to connect (their project exists) and to close (it was
 /// removed). If the project list can't be read, neither: nothing is closed on
 /// a bad read. A live project's room on a relay other than `relay` and Yoke's
@@ -160,6 +191,16 @@ pub struct RoomView {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
     pub held: Vec<Held>,
+    /// Requests to join from shared items that wait on the host or were answered with an invite.
+    pub requests: Vec<RequestView>,
+}
+
+/// A request to join, and the item whose shared link they asked from, when this Mac has it.
+#[derive(Serialize)]
+pub struct RequestView {
+    #[serde(flatten)]
+    pub request: room::JoinRequest,
+    pub item: Option<crate::item_shares::Target>,
 }
 
 /// One of the host's project rooms on the relay, and the project on this Mac it serves, if any.
@@ -544,6 +585,15 @@ impl Rooms {
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             held: h.room.held.clone(),
+            requests: h
+                .requests()
+                .iter()
+                .filter(|r| r.status != room::JoinStatus::Dismissed)
+                .map(|r| RequestView {
+                    item: crate::item_shares::shared_item(&self.dir, &r.share),
+                    request: r.clone(),
+                })
+                .collect(),
         })
     }
 
@@ -716,6 +766,93 @@ impl Rooms {
             );
         }
         Ok(withdrew == Some(true))
+    }
+
+    /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
+    /// relay when it says it can and nothing was `stopped` by then. Their ask for the room key
+    /// under it admits them. The invite, and the address to send it to when the relay didn't.
+    pub fn admit_request(
+        &self,
+        project: &str,
+        member: &str,
+        name: &str,
+        stopped: impl Fn() -> bool,
+    ) -> Result<(EmailInvite, String), String> {
+        let (made, mailer) = self.with(project, |h, _, api| {
+            let role = room::RoomRole::Viewer;
+            let made = h.invite_requester(member, name, api, || api.new_invite(role));
+            let made = made.map(|i| {
+                let mailer = i.emails.then(|| api.clone());
+                (i, mailer)
+            });
+            (made, Vec::new())
+        })?;
+        self.log_request(project, "admit", member, Some(&made.id), None);
+        let mut sent = false;
+        if let Some(api) = mailer.filter(|_| !stopped()) {
+            // Off the room's lock, which a slow send would hold.
+            sent = api.email_invite(&made.email, &made.link, name);
+            let done = if sent { "email" } else { "email_unconfirmed" };
+            let role = Some(room::RoomRole::Viewer);
+            self.log_link(project, done, &made.id, role, "withdraw the invite");
+        }
+        let invite = EmailInvite {
+            id: made.id,
+            link: made.link,
+            sent,
+        };
+        Ok((invite, made.email))
+    }
+
+    /// Dismiss `member`'s request to join, open it again, or undo Admit on it (`act` is
+    /// `dismiss`, `reopen` or `uninvite`), and log it, with the invite Undo withdrew.
+    pub fn answer_request(&self, project: &str, member: &str, act: &str) -> Result<(), String> {
+        let (done, withdrew) = self.with(project, |h, _, api| {
+            let invite = h.requester_invite(member);
+            let done = match act {
+                "dismiss" => h.answer_request(member, room::JoinStatus::Dismissed, api),
+                "reopen" => h.answer_request(member, room::JoinStatus::Open, api),
+                "uninvite" => h.uninvite_requester(member, api),
+                other => {
+                    return (
+                        Err(format!("unknown answer to a request to join {other:?}")),
+                        Vec::new(),
+                    )
+                }
+            };
+            let withdrew = invite.filter(|_| h.requester_invite(member).is_none());
+            (Ok((done, withdrew)), Vec::new())
+        })?;
+        if let Some(id) = &withdrew {
+            self.log_link(project, "withdraw", id, None, "invite them again");
+        }
+        let error = done.as_ref().err().map(String::as_str);
+        self.log_request(project, act, member, withdrew.as_deref(), error);
+        done
+    }
+
+    fn log_request(
+        &self,
+        project: &str,
+        action: &str,
+        member: &str,
+        invite: Option<&str>,
+        error: Option<&str>,
+    ) {
+        let undo = match action {
+            "admit" => "withdraw the invite and reopen the request",
+            "dismiss" => "reopen the request",
+            "uninvite" => "admit them again",
+            _ => "dismiss the request",
+        };
+        let l = RequestLine {
+            action,
+            member,
+            invite,
+            undo,
+            error,
+        };
+        log_request(&self.dir, project, &l);
     }
 
     fn log_link(

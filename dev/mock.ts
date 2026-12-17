@@ -105,6 +105,7 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
+//   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -218,6 +219,11 @@ if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], 
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+if (params.has("members") && params.has("requests"))
+  (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
+    { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
+    { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
+  ];
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
@@ -1817,8 +1823,11 @@ mockIPC(async (cmd, args) => {
       setTimeout(() => location.replace(next), 300);
       return null;
     }
-    case "room_view":
-      return rooms.get(a.id) ?? null;
+    case "room_view": {
+      // The app leaves dismissed requests out of the view.
+      const r = rooms.get(a.id) as { requests?: { status: string }[] } | undefined;
+      return r ? { ...r, requests: r.requests?.filter((q) => q.status !== "dismissed") } : null;
+    }
     // Direct messages: the host is host-me, a guest user_sam (dm.rs keeps them per project).
     case "dm_conversations":
     case "dm_conversation":
@@ -1977,6 +1986,16 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
+    case "room_join_request": {
+      // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
+      const r = rooms.get(a.id) as { requests?: { member: string; status: string }[] } | undefined;
+      const x = r?.requests?.find((q) => q.member === a.member);
+      if (!r || !x) throw { kind: "failed", message: "That request to join is gone: they may have joined already." };
+      if (a.act === "admit") x.status = "invited";
+      if (a.act === "reopen" || a.act === "uninvite") x.status = "open";
+      if (a.act === "dismiss") x.status = "dismissed";
+      return a.act === "admit" ? { how: "emailed", invite: "inv-mock" } : null;
+    }
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
       // Admit lets a waiting member in; Remove takes them out.

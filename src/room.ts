@@ -14,6 +14,7 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
+import { beadLabel } from "./boardLogic";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
@@ -42,6 +43,19 @@ export interface Held {
   context?: string;
   cook?: string;
 }
+/** Someone signed in who asked, from one of the project's shared items, to join it. */
+export interface JoinRequest {
+  member: string;
+  name: string;
+  email: string;
+  photo?: string | null;
+  /** `open` waits on the host; `invited` was answered with an invite they haven't used yet. */
+  status: "open" | "invited";
+  /** The host removed them before. */
+  returning?: boolean;
+  /** The shared item they asked from, when this Mac has its link. */
+  item?: { kind: "message" | "task" | "epic"; id: string } | null;
+}
 export interface RoomView {
   online: boolean;
   /** The host is no longer in the room's organization: it stays offline until Yoke starts again. */
@@ -49,6 +63,7 @@ export interface RoomView {
   hold: boolean;
   members: Member[];
   held: Held[];
+  requests?: JoinRequest[];
 }
 
 /** Each project's room; null when it has none. */
@@ -149,6 +164,50 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     if (act === "close") void import("./canvas/live").then((m) => m.hostClosed(p.id));
     return v;
   });
+
+/** Requests the host just dismissed, by project, for the note's Undo until the next answer. */
+const dismissed = new Map<string, JoinRequest>();
+
+/** Admit, Dismiss, or undo either, on `x`'s request to join `p`. */
+const answer = (p: Project, x: JoinRequest, act: "admit" | "dismiss" | "reopen" | "uninvite") =>
+  runSignedIn(p, async () => {
+    dismissed.delete(p.id);
+    const out = await call<{ how: "emailed" | "mail_app" } | null>("room_join_request", { id: p.id, member: x.member, act, name: p.name });
+    if (act === "dismiss") dismissed.set(p.id, x);
+    if (out?.how === "mail_app") notes.set(p.id, `Your mail app has the invite to ${x.email}: send it from there.`);
+    return call<RoomView | null>("room_view", { id: p.id });
+  });
+
+/** The People rows for requests to join: open ones with Admit and Dismiss, answered ones with Undo. */
+function requestRows(p: Project, r: RoomView): HTMLElement[] {
+  const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
+  return (r.requests ?? []).map((x) =>
+    h(
+      "div",
+      { class: "share-person request" },
+      memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+      h("span", { class: "share-person-name" }, x.name, h("span", { class: "share-person-email" }, x.email)),
+      h("span", { class: "share-person-role" }, requestFrom(x)),
+      x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
+      ...(x.status === "open"
+        ? [
+            tag(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "link"), `Send ${x.name} a Viewer invite; they're let in when they use it`),
+            tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${x.name}'s request to join`),
+          ]
+        : [
+            h("span", { class: "share-person-role" }, "Invite sent"),
+            tag(button("Undo", () => answer(p, x, "uninvite"), "link"), `Withdraw the invite to ${x.name} and keep their request open`),
+          ]),
+    ),
+  );
+}
+
+/** Where someone asked to join from: the shared item, by its kind and id. */
+function requestFrom(x: JoinRequest): string {
+  if (!x.item) return "Asked from a shared link";
+  if (x.item.kind === "message") return `Asked from msg-${x.item.id}`;
+  return `Asked from ${beadLabel(x.item.id, x.item.kind === "epic")}`;
+}
 
 /** The role the next email invite for each project carries; Collaborator until the host picks another. */
 const inviteRoles = new Map<string, RoomRole>();
@@ -596,10 +655,12 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
-    r.members.length || emailed.get(p.id)?.length
+    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id)
       ? section(
           Users,
           "People",
+          ...requestRows(p, r),
+          dismissedNote(p),
           ...r.members.map((m) =>
             h(
               "div",
@@ -656,6 +717,13 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   return root;
 }
 
+/** After Dismiss: who was dismissed, with Undo. */
+function dismissedNote(p: Project): HTMLElement | null {
+  const x = dismissed.get(p.id);
+  if (!x) return null;
+  return h("div", { class: "room-note" }, `Dismissed ${x.name}'s request to join. `, button("Undo", () => answer(p, x, "reopen"), "link"));
+}
+
 /** When each project's header last tried to read its room and failed. */
 const peekFailed = new Map<string, number>();
 /** How long the header waits before reading a room again after a failed read. */
@@ -695,9 +763,24 @@ export function waitingToJoin(p: Project): Member[] {
   return r?.members.filter((m) => !m.admitted) ?? [];
 }
 
-/** One card at the end of the host's chat for each person waiting to join, with the Share dialog's actions. */
+/** One card at the end of the host's chat for each person waiting to join, with the Share dialog's
+ *  actions, and for each open request to join from a shared item, with Admit and Dismiss. */
 export function waitingCards(p: Project): HTMLElement[] {
-  return waitingToJoin(p).map((m) =>
+  const asks = (rooms.get(p.id)?.requests ?? []).filter((x) => x.status === "open").map((x) =>
+    h(
+      "section",
+      { class: "agent-prompt", "aria-label": `${x.name} asked to join` },
+      h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${x.name} asked to join`),
+      h("p", { class: "question" }, `${x.email}. ${requestFrom(x)}. Admit sends them a Viewer invite. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      h(
+        "div",
+        { class: "options" },
+        withContext(button(`Admit ${x.name}`, () => answer(p, x, "admit"), "btn primary"), controlContext(`Send ${x.name} a Viewer invite to ${p.name}`, p)),
+        withContext(button("Dismiss", () => answer(p, x, "dismiss"), "btn"), controlContext(`Dismiss ${x.name}'s request to join ${p.name}`, p)),
+      ),
+    ),
+  );
+  return [...asks, ...waitingToJoin(p).map((m) =>
     h(
       "section",
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
@@ -711,7 +794,7 @@ export function waitingCards(p: Project): HTMLElement[] {
         withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
       ),
     ),
-  );
+  )];
 }
 
 /** The people the host admitted to the project's room, as last read; none when it has no room. */
