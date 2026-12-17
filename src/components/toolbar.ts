@@ -15,7 +15,7 @@ import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
-import { admittedOwner, guestHere } from "../role";
+import { admittedOwner, featuresIn, guestHere } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
@@ -42,10 +42,9 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
-  if (!guest || owner) {
-    toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
-    toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
-  }
+  const can = featuresIn(p.id);
+  if (can.deploy) toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
+  if (can.shipped) toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
 
   const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
     const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
@@ -73,10 +72,10 @@ export function toolbar(): HTMLElement {
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
-    !guest || owner ? h("span", { class: "bar-acts" },
+    can.invite ? h("span", { class: "bar-acts" },
       state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
         browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
-      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", can.addAgents ? undefined : "The project host adds agents in Yoke for Mac."),
     ) : null,
     browserGuest ? null : withStop(),
   );

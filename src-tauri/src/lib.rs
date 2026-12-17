@@ -243,6 +243,7 @@ const HOST_ONLY: &[&str] = &[
     "arci_list_set",
     "arci_lists",
     "bd_init",
+    "bead_activity",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -298,7 +299,7 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "session_connect",
     "session_disconnect",
-    "session_helper_path",
+    "session_launch",
     "session_members",
     "set_agent_alias",
     "set_bot_alias",
@@ -2776,6 +2777,24 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
     .await
 }
 
+/// Bead id → when it last had a comment, for the named tasks that have one: the Board's
+/// "Last update" counts these as well as bd's `updated_at`, which comments leave alone.
+#[tauri::command]
+async fn bead_activity(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<std::collections::BTreeMap<String, String>> {
+    blocking(&b, move |b| {
+        Ok(beads::last_comments(
+            b,
+            &b.store().get_project(&id)?,
+            &beads,
+        )?)
+    })
+    .await
+}
+
 /// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
@@ -4679,16 +4698,36 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
     blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
 }
 
-/// The session helper ships beside the running executable, including in a moved app bundle.
+/// The command that starts session `name` of `project` as a stdio MCP server on this Mac. The
+/// helper ships beside the running executable, including in a moved app bundle; for a project on
+/// another Mac it runs there, over ssh.
 #[tauri::command]
-async fn session_helper_path(b: State<'_, Bridge>, project: String) -> R<String> {
+async fn session_launch(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    name: String,
+) -> R<String> {
+    let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        b.store().get_project(&project)?;
-        std::env::current_exe()?
-            .with_file_name("yoke-session")
-            .into_os_string()
-            .into_string()
-            .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))
+        let p = b.store().get_project(&project)?;
+        // Only a project here runs the helper beside this executable.
+        let helper = if p.kitchen.host == store::LOCAL {
+            std::env::current_exe()?
+                .with_file_name("yoke-session")
+                .into_os_string()
+                .into_string()
+                .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))?
+        } else {
+            String::new()
+        };
+        Ok(session_members::launch(
+            b,
+            &p,
+            &name,
+            &helper,
+            s.is_stopped(),
+        )?)
     })
     .await
 }
@@ -6558,6 +6597,7 @@ pub fn run() {
             chat_agent_action,
             beads_list,
             bead_show,
+            bead_activity,
             bead_set_priority,
             bead_write,
             accountable_list,
@@ -6674,7 +6714,7 @@ pub fn run() {
             agent_aliases,
             set_agent_alias,
             session_members,
-            session_helper_path,
+            session_launch,
             session_connect,
             session_disconnect,
             agent_peek,
@@ -7613,11 +7653,11 @@ mod tests {
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
         }
         assert_eq!(
-            refused(&g, "session_helper_path", json!({ "project": "mine" })),
+            refused(&g, "session_launch", json!({ "project": "mine" })),
             None
         );
         assert_eq!(
-            refused(&g, "session_helper_path", json!({ "project": room })),
+            refused(&g, "session_launch", json!({ "project": room })),
             no
         );
         // Named as where a message goes, or as a key in the agent split.
