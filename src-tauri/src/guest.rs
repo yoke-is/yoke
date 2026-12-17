@@ -371,6 +371,9 @@ pub struct Moving {
     secret: String,
 }
 
+/// How long a connection to the old room lasts while a move waits to be followed.
+const FOLLOW_AGAIN: Duration = Duration::from_secs(60);
+
 /// What the window says when the move to the host's new room can't be followed.
 pub const MOVE_FAILED: &str =
     "The host moved this project, and Yoke couldn't follow it. Ask the host for a new link.";
@@ -1407,8 +1410,11 @@ impl GuestRoom {
         self.j.moving = None;
         if let Err(e) = self.save() {
             self.j = was;
+            // Left under the new id, it comes along when the move goes through.
             if carried {
-                let _ = std::fs::rename(&to, &from);
+                if let Err(back) = std::fs::rename(&to, &from) {
+                    eprintln!("yoke: moving direct messages back after a failed move: {back}");
+                }
             }
             return Err(e);
         }
@@ -2032,6 +2038,7 @@ fn session(
     }
     lock().tcp = crate::relay::tcp_of(&ws);
     let (mut greeted, mut heard, mut pinged) = (false, Instant::now(), Instant::now());
+    let connected = Instant::now();
     // Sent on this connection; a new one sends every unacked message again.
     let mut sent: HashSet<String> = HashSet::new();
     let mut shown = false;
@@ -2129,7 +2136,10 @@ fn session(
             shown = online;
             changed();
         }
-        if lock().take_rejoin() {
+        // A move not followed yet (its relay couldn't be reached) is tried again before long.
+        if lock().take_rejoin()
+            || (lock().j.moving.is_some() && connected.elapsed() >= FOLLOW_AGAIN)
+        {
             let _ = ws.close(None);
             return greeted;
         }
@@ -7690,7 +7700,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             people,
             vec![("m1".into(), crate::room::RoomRole::Collaborator)]
         );
-        let notices = h2.moved_notices(&people, &links, 5).unwrap();
+        let notices = h2.moved_notices(&people, &links).unwrap();
         let notices = relayed(notices, "host-me", &mut seq);
         (h2, g, notices)
     }

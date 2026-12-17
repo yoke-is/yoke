@@ -2468,12 +2468,11 @@ impl HostRoom {
     /// there, routed to that person alone and holding only their own role's reusable link, made
     /// here when there is none yet. Someone whose role has no link (it couldn't be made) is left
     /// for the next pass.
-    /// Each is noted as told at `now`; the caller sends them.
+    /// The caller sends them, then notes who was told (`told`).
     pub fn moved_notices(
         &mut self,
         people: &[(String, RoomRole)],
         links: &dyn Links,
-        now: u64,
     ) -> Result<Vec<Frame>, String> {
         let Some(from) = self.room.moved_from.clone() else {
             return Ok(Vec::new());
@@ -2497,12 +2496,20 @@ impl HostRoom {
                 &from.room,
                 &notice,
             ));
-            if let Some(f) = &mut self.room.moved_from {
-                f.told.insert(id.clone(), now);
-            }
+        }
+        Ok(out)
+    }
+
+    /// The relay has the notices for `people`, sent at `now`: they aren't sent again for
+    /// `MOVED_RESEND_MS`.
+    pub fn told(&mut self, people: &[(String, RoomRole)], now: u64) {
+        let Some(f) = &mut self.room.moved_from else {
+            return;
+        };
+        for (id, _) in people {
+            f.told.insert(id.clone(), now);
         }
         self.persist();
-        Ok(out)
     }
 
     /// The host's reusable links, with how many joined through each.
@@ -7769,7 +7776,7 @@ pub(crate) mod tests {
             ("user_a".to_string(), RoomRole::Owner),
             ("user_v".to_string(), RoomRole::Viewer),
         ];
-        let frames = h.moved_notices(&people, &links, 5).unwrap();
+        let frames = h.moved_notices(&people, &links).unwrap();
         assert_eq!(
             h.room.links.len(),
             2,
@@ -7811,7 +7818,7 @@ pub(crate) mod tests {
             assert_eq!(got, secret(*role));
         }
         // The same links serve the next pass: none made again.
-        h.moved_notices(&people, &links, 6).unwrap();
+        h.moved_notices(&people, &links).unwrap();
         assert_eq!(h.room.links.len(), 2);
     }
 
@@ -7862,8 +7869,10 @@ pub(crate) mod tests {
         let old = [listed("user_a", RoomRole::Owner, true)];
         let people = h.to_forward(&old, &[], 1_000);
         assert_eq!(people.len(), 1);
-        h.moved_notices(&people, &FakeLinks::default(), 1_000)
-            .unwrap();
+        h.moved_notices(&people, &FakeLinks::default()).unwrap();
+        // Made but not sent (the relay couldn't be reached): the next pass sends it.
+        assert_eq!(h.to_forward(&old, &[], 1_001).len(), 1);
+        h.told(&people, 1_000);
         assert!(h
             .to_forward(&old, &[], 1_000 + MOVED_RESEND_MS - 1)
             .is_empty());

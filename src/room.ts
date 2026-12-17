@@ -615,7 +615,12 @@ const confirmingMove = new Set<string>();
  *  asks once more since a move can't be undone. */
 function moveCard(p: Project): HTMLElement {
   const busy = moving.has(p.id);
-  const ask = () => (confirmingMove.add(p.id), render());
+  // The second press stays offered only briefly, so a later visit never finds it armed.
+  const ask = () => {
+    confirmingMove.add(p.id);
+    setTimeout(() => confirmingMove.delete(p.id) && render(), 10_000);
+    render();
+  };
   const go = () => (confirmingMove.delete(p.id), moveRoom(p));
   const controls = confirmingMove.has(p.id) && !busy
     ? h(

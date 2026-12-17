@@ -2422,10 +2422,7 @@ mod tests {
 
     /// A relay stand-in for one short connection: answers the auth with hello, then each text
     /// frame with `refuse` when given, and keeps what it got until the client closes.
-    fn one_shot_relay(
-        refuse: Option<&'static str>,
-        hello: bool,
-    ) -> (String, mpsc::Receiver<Vec<Frame>>) {
+    fn one_shot_relay(refuse: Option<&'static str>) -> (String, mpsc::Receiver<Vec<Frame>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -2439,10 +2436,8 @@ mod tests {
                 Some(REPLAY_NOTHING),
                 "nothing replayed"
             );
-            if hello {
-                ws.send(Message::text(r#"{"v":1,"type":"hello","seq":5}"#))
-                    .unwrap();
-            }
+            ws.send(Message::text(r#"{"v":1,"type":"hello","seq":5}"#))
+                .unwrap();
             let mut got = Vec::new();
             loop {
                 match ws.read() {
@@ -2474,7 +2469,7 @@ mod tests {
 
     #[test]
     fn a_one_shot_post_sends_every_frame_and_returns_once_the_relay_has_them() {
-        let (base, got) = one_shot_relay(None, true);
+        let (base, got) = one_shot_relay(None);
         let frames = [notice("user_a"), notice("user_b")];
         post_frames(
             &base,
@@ -2489,7 +2484,7 @@ mod tests {
 
     #[test]
     fn a_one_shot_post_the_relay_refuses_says_so() {
-        let (base, _got) = one_shot_relay(Some("bad_dm"), true);
+        let (base, _got) = one_shot_relay(Some("bad_dm"));
         let e = post_frames(
             &base,
             "0123456789abcdef0123456789abcdef",
@@ -2502,15 +2497,12 @@ mod tests {
 
     #[test]
     fn a_one_shot_post_with_no_sign_in_sends_nothing() {
-        let (base, got) = one_shot_relay(None, true);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
         let none: Token = std::sync::Arc::new(|| Err("not signed in".into()));
-        assert!(post_frames(
-            &base,
-            "0123456789abcdef0123456789abcdef",
-            &none,
-            &[notice("user_a")]
-        )
-        .is_err());
-        drop(got);
+        let room = "0123456789abcdef0123456789abcdef";
+        assert!(post_frames(&base, room, &none, &[notice("user_a")]).is_err());
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err(), "no connection was made");
     }
 }

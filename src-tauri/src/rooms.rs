@@ -1121,9 +1121,9 @@ impl Rooms {
         if old_gone.is_err() && !removed {
             return old_gone.and(items);
         }
-        self.close_project_room(project, removed)
-            .and(old_gone)
-            .and(items)
+        // A removed project's record goes with it, so nothing can try its old room again: that
+        // stays logged, not promised.
+        self.close_project_room(project, removed).and(items)
     }
 
     fn close_project_room(&self, project: &str, removed: bool) -> Result<(), String> {
@@ -1283,19 +1283,21 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     let old = Api::at(&from.relay, &from.room, token.clone()).list()?;
     let api = Api::with_token(&here, token.clone());
     let new = api.list()?;
-    let frames = {
+    let now = crate::chat::now_ms();
+    let (people, frames) = {
         let mut h = lock();
         if h.is_closed() {
             return Ok(0);
         }
-        let now = crate::chat::now_ms();
         let people = h.to_forward(&old, &new, now);
-        h.moved_notices(&people, &api, now)?
+        let frames = h.moved_notices(&people, &api)?;
+        (people, frames)
     };
     if frames.is_empty() {
         return Ok(0);
     }
     relay::post_frames(&from.relay, &from.room, token, &frames)?;
+    lock().told(&people, now);
     Ok(frames.len())
 }
 
