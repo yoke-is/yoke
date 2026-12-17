@@ -3,6 +3,8 @@ import { chat } from "../chat";
 import { prompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
+import { Hand } from "lucide";
+import { icon } from "./icons";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
@@ -69,7 +71,8 @@ export function closeHands() { open = false; shown = null; drawn = ""; render();
 export function handsButton(): HTMLElement | null {
   if (state.role !== "host") return null;
   void refreshHands();
-  return button(`Hands${pendingCount() ? ` ${pendingCount()}` : ""}`, openHands, "add");
+  const n = pendingCount();
+  return button([icon(Hand), h("span", { class: "label" }, "Hands"), n ? h("span", { class: "hands-count" }, ` ${n}`) : null], openHands, "add");
 }
 async function setDone(item: HandsItem) {
   if (saving) return;

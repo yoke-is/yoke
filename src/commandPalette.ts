@@ -4,6 +4,8 @@ import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { h, button } from "./dom";
+import { Search } from "lucide";
+import { icon } from "./components/icons";
 import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { showInChat } from "./components/chatView";
@@ -196,5 +198,5 @@ export function installCommandPalette(beforeActivate?: () => void) {
   }, true);
 }
 export function commandPaletteButton(beforeActivate?: () => void) {
-  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(beforeActivate), "add command-launch");
+  return button([icon(Search), h("span", { class: "label" }, "Search"), h("kbd", {}, "⌘K")], () => openCommandPalette(beforeActivate), "add command-launch");
 }

@@ -48,7 +48,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle, showPanel } from "./components/panes";
+import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
@@ -224,7 +224,7 @@ function draw(top: HTMLElement[]) {
     // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
-  }, dismissGuestProjects) : sidebar();
+  }, dismissGuestProjects, false) : sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = side ? null : panel;
@@ -251,7 +251,7 @@ function draw(top: HTMLElement[]) {
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
-    compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
+    compact || sideCollapsed() ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
