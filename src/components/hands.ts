@@ -16,6 +16,12 @@ interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [], last_shown: null };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, open = false, error = "", markedDay = "", loadedDay = "";
 let shown: HTMLElement | null = null, drawn = "";
+/** Whether a read has said which day the list was last shown: until then it doesn't open itself. */
+let read = false;
+/** The day whose showing is being saved or was saved; a failed save is tried again from
+ *  `seenRetryAt`, not on every redraw. */
+let savingDay = "", seenRetryAt = 0, seenError = "";
+const SEEN_RETRY_MS = 60_000;
 let opener: HTMLElement | null = null;
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
@@ -32,9 +38,9 @@ export async function refreshHands(force = false) {
   try {
     const next = await call<Snapshot>("hands_list");
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
-    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
+    if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; read = true; }
   }
-  catch { error = "Your checklist couldn't be fully checked. Try again shortly."; }
+  catch { if (requestedAt === version) error = "Your checklist couldn't be fully checked. Try again shortly."; }
   finally {
     loading = false;
     const changed = before !== JSON.stringify(snapshot);
@@ -53,9 +59,9 @@ export async function refreshHands(force = false) {
       }
       if (scanVersion !== version) return;
       const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
-      snapshot = checked; error = checked.problem ?? "";
+      snapshot = checked; error = checked.problem ?? ""; read = true;
       if (open || changed) render();
-    }).catch(() => { if (open) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
+    }).catch(() => { if (open && scanVersion === version) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
   }
 }
 export function openHands() { opener = document.activeElement instanceof HTMLElement ? document.activeElement : null; open = true; void refreshHands(true); render(); }
@@ -81,7 +87,7 @@ export function handsOverlay(): HTMLElement | null {
   if (state.role !== "host") return null;
   const day = localDay();
   const typing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
-  if (!open && !document.querySelector('[role="dialog"]') && pendingCount() && snapshot.last_shown !== day && markedDay !== day && document.visibilityState === "visible" && connectionsRunning() && !typing && state.mode.kind === "view") open = true;
+  if (!open && read && !document.querySelector('[role="dialog"]') && pendingCount() && snapshot.last_shown !== day && markedDay !== day && document.visibilityState === "visible" && connectionsRunning() && !typing && state.mode.kind === "view") open = true;
   if (!open) return null;
   if (!shown) {
     const body = h("div", { class: "hands-body" });
@@ -92,7 +98,7 @@ export function handsOverlay(): HTMLElement | null {
     const element = shown;
     requestAnimationFrame(() => element.isConnected && element.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true }));
   }
-  const key = JSON.stringify([snapshot.items, error, saving, state.projects.map(p => [p.id, p.name]), [...prompts.open], [...prompts.sending], [...prompts.note]]);
+  const key = JSON.stringify([snapshot.items, error, seenError, saving, state.projects.map(p => [p.id, p.name]), [...prompts.open], [...prompts.sending], [...prompts.note]]);
   if (key !== drawn) {
     drawn = key;
     const rows = snapshot.items.filter(i => i.active).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
@@ -103,14 +109,22 @@ export function handsOverlay(): HTMLElement | null {
       return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
     });
     const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) ? [h("section", {}, h("h3", {}, p.name), ...promptCards(p, () => { closeHands(); select(p.id); setView("chat"); }))] : []);
-    shown.querySelector(".hands-body")!.replaceChildren(...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...live, ...(!rows.length && !live.length ? [h("p", {}, "No items collected.")] : []));
+    shown.querySelector(".hands-body")!.replaceChildren(...[error, seenError].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...live, ...(!rows.length && !live.length ? [h("p", {}, "No items collected.")] : []));
   }
-  if (snapshot.last_shown !== day && markedDay !== day) {
+  if (snapshot.last_shown !== day && savingDay !== day && Date.now() >= seenRetryAt) {
     const element = shown;
     requestAnimationFrame(() => {
-      if (!element.isConnected || document.visibilityState !== "visible") return;
-      markedDay = day;
-      void call<Snapshot>("hands_seen", { day }).then(next => { snapshot.last_shown = next.last_shown; }).catch(() => { error = "The daily reminder couldn't be saved."; render(); });
+      // Frames asked for before a save failed still run after it: each checks the wait again.
+      if (!element.isConnected || document.visibilityState !== "visible" || savingDay === day || Date.now() < seenRetryAt) return;
+      markedDay = savingDay = day;
+      void call<Snapshot>("hands_seen", { day }).then(next => { snapshot.last_shown = next.last_shown; if (seenError) { seenError = ""; render(); } }).catch(() => {
+        savingDay = "";
+        seenRetryAt = Date.now() + SEEN_RETRY_MS;
+        seenError = "The daily reminder couldn't be saved.";
+        render();
+        // A list left open with nothing else to redraw it still tries again.
+        setTimeout(render, SEEN_RETRY_MS);
+      });
     });
   }
   return shown;

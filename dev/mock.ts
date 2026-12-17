@@ -39,6 +39,7 @@
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
 //   hands               the Hands list has items
+//   handsfail           saving that the Hands list was shown today fails once, to show the retry
 //   hire=signedout|missing|error  Add agent's Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -2117,6 +2118,10 @@ mockIPC(async (cmd, args) => {
       return next;
     }
     case "hands_seen": {
+      if (params.has("handsfail") && !sessionStorage.getItem("yoke-mock-hands-failed")) {
+        sessionStorage.setItem("yoke-mock-hands-failed", "1");
+        throw { kind: "failed", message: "disk full" };
+      }
       const next = hands(); next.last_shown = String(a.day);
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;

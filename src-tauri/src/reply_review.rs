@@ -146,6 +146,9 @@ fn parsed(text: &str) -> Option<Verdict> {
         })
     })
 }
+/// Ends a reviewed task whose human-only item couldn't be kept on the Hands list.
+pub(crate) const CHECKLIST_NOT_UPDATED: &str = "_Your checklist couldn't be updated._";
+
 fn held() -> BridgeError {
     BridgeError::Invalid("Reply review: Checking this reply".into())
 }
@@ -1509,7 +1512,7 @@ pub(crate) fn reviewed_text(
     if let Some(need) = verdict.human_only {
         if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
             return Ok(Some(format!(
-                "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n_Your checklist couldn't be updated._"
+                "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
             )));
         }
     }
