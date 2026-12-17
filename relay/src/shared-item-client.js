@@ -232,6 +232,7 @@ async function post(key) {
     }
     const error = await response.json().then(body => body?.error, () => undefined);
     if (response.status === 404) return showUnavailable();
+    if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
     if (error === 'bad_reply') return replyNote(TOO_LONG);
     if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
     if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');

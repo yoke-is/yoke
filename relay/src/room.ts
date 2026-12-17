@@ -507,6 +507,8 @@ export class Room extends DurableObject<RoomEnv> {
       const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
       if (role === "viewer") return error("viewer", 403);
     }
+    // A room only for a project's links, which the host's app never opens, would keep it unread.
+    if (!this.meta("host_app")) return error("no_host_app", 409);
     this.forward({ v: 1, from: actor.user, type: SHARE_REPLY, body: JSON.stringify({ share: id, id: reply, sealed }) });
     return json({ status: "sent" }, 202);
   }
@@ -1140,6 +1142,8 @@ export class Room extends DurableObject<RoomEnv> {
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);
+      // A room the host's app has read: a reply from a shared item's page here will reach it.
+      if (att.role === "host" && !this.meta("host_app")) this.setMeta("host_app", "1");
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();

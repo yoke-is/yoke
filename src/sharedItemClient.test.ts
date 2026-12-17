@@ -273,3 +273,14 @@ it("a reply edited while signing in again waits for Post instead of going by its
   expect(sent()).toEqual([]);
   expect(replyBox().value).toBe("Second thoughts");
 });
+
+it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open the item in Yoke", async () => {
+  await signedInMember();
+  replyBox().value = "Only for links";
+  answers = [() => new Response(JSON.stringify({ error: "no_host_app" }), { status: 409 })];
+  postButton().click();
+  await vi.waitFor(() => expect(document.querySelector("#reply-note")?.textContent).toBe("Your draft is kept here to copy. To post it, open this item in Yoke."));
+  expect(replyBox().value).toBe("Only for links");
+  expect(sent()).toEqual([]);
+  expect(link("Open in app")).toBeDefined();
+});

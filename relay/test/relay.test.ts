@@ -3520,6 +3520,25 @@ describe("replying from a shared item page", () => {
     });
   });
 
+  it("is refused in a room the host's app has never opened, such as one kept only for links", async () => {
+    const r = await shared();
+    const ada = await guest(r);
+    const refused = await reply(r, ada.token);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: "no_host_app" });
+    expect((await reply(r, r.hostToken)).status).toBe(409);
+    // The host's phone isn't the host's app: it can't post a reply in the chat.
+    const phone = await connect(r.room);
+    phone.send({ type: "auth", token: r.hostToken, device: "remote" });
+    expect((await phone.next()).type).toBe("hello");
+    expect((await reply(r, ada.token)).status).toBe(409);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.type') = 'share-reply'").one()).toEqual({ n: 0 });
+    });
+    await live(r, r.hostToken);
+    expect((await reply(r, ada.token)).status).toBe(202);
+  });
+
   it("can't be sent over a socket, by a member or the host, so only the checked route makes one", async () => {
     const r = await shared();
     const ada = await guest(r);
