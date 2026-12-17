@@ -354,70 +354,123 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
-/// Per host, project folder and task, the comment count last read and the newest comment's time.
-type CommentTimes = std::collections::HashMap<(String, String, String), (u64, Option<String>)>;
+/// One project's comment times: per task, the comment count last read and the newest comment's
+/// time. Saved in `comment-times/<project id>.json`, so a launch reads only the tasks whose count
+/// moved. They count for the host and folder they were read from, and nowhere else.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct CommentTimes {
+    host: String,
+    folder: String,
+    tasks: std::collections::BTreeMap<String, (u64, Option<String>)>,
+}
+
+/// Each project's comment times since launch, by project id.
+static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, CommentTimes>>> =
+    std::sync::Mutex::new(None);
+
+/// How many tasks' comments are read at once.
+const COMMENT_READS: usize = 4;
+
+fn comment_times_file(b: &KitchenBridge, project: &Project) -> Option<std::path::PathBuf> {
+    let id = &project.id;
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    .then(|| {
+        b.store()
+            .dir()
+            .join("comment-times")
+            .join(format!("{id}.json"))
+    })
+}
 
 /// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
 /// a comment leaves `updated_at` as it was. A task is read again only once its comment count
-/// changes. One that can't be read is left out, so it shows its `updated_at` alone.
+/// changes, a few at once. One that can't be read is left out, so it shows its `updated_at` alone.
 pub fn last_comments(
     b: &KitchenBridge,
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    static KNOWN: std::sync::OnceLock<std::sync::Mutex<CommentTimes>> = std::sync::OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
     let counts: std::collections::HashMap<String, u64> = list(b, project)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
-    let here = |host: &str, folder: &str| host == project.kitchen.host && folder == project.folder;
-    // Tasks gone from the list, or without comments now, are forgotten.
-    known
+    let file = comment_times_file(b, project);
+    let mut times = KNOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|(host, folder, id), _| {
-            !here(host, folder) || counts.get(id).is_some_and(|&n| n > 0)
+        .get_or_insert_default()
+        .remove(&project.id)
+        .or_else(|| {
+            let path = file.as_ref()?;
+            crate::store::read_json::<CommentTimes>(path).ok().flatten()
+        })
+        .filter(|t| t.host == project.kitchen.host && t.folder == project.folder)
+        .unwrap_or_else(|| CommentTimes {
+            host: project.kitchen.host.clone(),
+            folder: project.folder.clone(),
+            ..Default::default()
         });
-    let mut out = std::collections::BTreeMap::new();
-    for id in ids {
-        let Some(&count) = counts.get(id) else {
-            continue;
-        };
-        if count == 0 || check_bead_id(id).is_err() {
-            continue;
-        }
-        let key = (
-            project.kitchen.host.clone(),
-            project.folder.clone(),
-            id.clone(),
-        );
-        let held = known
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .filter(|(seen, _)| *seen == count)
-            .map(|(_, at)| at.clone());
-        let at = match held {
-            Some(at) => at,
-            None => {
-                let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
-                    .and_then(|out| parse_comments(&out))
-                else {
-                    continue;
-                };
+    let before = times.tasks.len();
+    // Tasks gone from the list, or without comments now, are forgotten.
+    times
+        .tasks
+        .retain(|id, _| counts.get(id).is_some_and(|&n| n > 0));
+    let mut changed = times.tasks.len() != before;
+    let wanted: Vec<(&String, u64)> = ids
+        .iter()
+        .filter_map(|id| Some((id, *counts.get(id)?)))
+        .filter(|(id, count)| *count > 0 && check_bead_id(id).is_ok())
+        .collect();
+    let due: Vec<(&String, u64)> = wanted
+        .iter()
+        .copied()
+        .filter(|(id, count)| times.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut got = Vec::new();
+        while let Some(&(id, count)) =
+            due.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            if let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
+                .and_then(|out| parse_comments(&out))
+            {
                 let at = comments.into_iter().filter_map(|c| c.created_at).max();
-                known
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key, (count, at.clone()));
-                at
+                got.push((id.clone(), (count, at)));
             }
-        };
-        if let Some(at) = at {
-            out.insert(id.clone(), at);
+        }
+        got
+    };
+    // one-shot: at most COMMENT_READS readers, each ending once no task is left to read.
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..COMMENT_READS.min(due.len()))
+            .map(|_| scope.spawn(read))
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_default())
+            .collect()
+    });
+    changed |= !read.is_empty();
+    times.tasks.extend(read);
+    let out = wanted
+        .iter()
+        .filter_map(|(id, _)| Some(((*id).clone(), times.tasks.get(*id)?.1.clone()?)))
+        .collect();
+    if changed {
+        if let Some(path) = &file {
+            // Unsaved, the times still hold until Yoke quits.
+            let _ = crate::store::write_json(path, &times);
         }
     }
+    KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .insert(project.id.clone(), times);
     Ok(out)
 }
 
@@ -1019,6 +1072,97 @@ mod tests {
         list(3);
         last_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(reads(), 3);
+    }
+
+    /// As after a relaunch: nothing read this run is held in memory.
+    fn forget_comment_times() {
+        KNOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    #[test]
+    fn last_comments_after_a_launch_reads_only_tasks_whose_comments_changed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("relaunch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids: Vec<String> = (0..60).map(|n| format!("p-{n}")).collect();
+        let list = |bumped: usize| {
+            let rows: Vec<String> = (0..60)
+                .map(|n| {
+                    let count = if n == bumped { 3 } else { 2 };
+                    format!(r#"{{"id":"p-{n}","status":"in_progress","issue_type":"task","comment_count":{count}}}"#)
+                })
+                .collect();
+            std::fs::write(root.join("list.json"), format!("[{}]", rows.join(","))).unwrap();
+        };
+        for n in 0..60 {
+            std::fs::write(
+                root.join(format!("comments-p-{n}.json")),
+                format!(r#"[{{"author":"a","text":"x","created_at":"2026-12-17T10:{n:02}:00Z"}}]"#),
+            )
+            .unwrap();
+        }
+        // Read in parallel, so counted from the stand-in's own one-line log.
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        list(usize::MAX);
+        let first = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(first.len(), 60);
+        assert_eq!(reads(), 60);
+
+        forget_comment_times();
+        let warm = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(warm, first, "the saved times stand in for the reads");
+        assert_eq!(reads(), 60, "a warm start reads no task's comments");
+
+        forget_comment_times();
+        list(7);
+        std::fs::write(
+            root.join("comments-p-7.json"),
+            r#"[{"author":"a","text":"y","created_at":"2026-12-17T15:00:00Z"}]"#,
+        )
+        .unwrap();
+        let moved = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(moved["p-7"], "2026-12-17T15:00:00Z");
+        assert_eq!(
+            reads(),
+            61,
+            "only the task with a new comment is read again"
+        );
+
+        // Saved for another folder, the times don't count here.
+        forget_comment_times();
+        let elsewhere = rig.project(crate::store::LOCAL, "chef", root.to_str().unwrap());
+        let mut moved_project = elsewhere.clone();
+        moved_project.id = p.id.clone();
+        last_comments(&rig.bridge, &moved_project, &ids).unwrap();
+        assert_eq!(reads(), 121);
+    }
+
+    #[test]
+    fn last_comments_reads_several_tasks_at_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("together");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        std::fs::write(
+            root.join("list.json"),
+            r#"[{"id":"t-a","status":"in_progress","issue_type":"task","comment_count":1},
+                {"id":"t-b","status":"in_progress","issue_type":"task","comment_count":1}]"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("comments-together"), "").unwrap();
+        last_comments(&rig.bridge, &p, &["t-a".into(), "t-b".into()]).unwrap();
+        assert!(
+            !root.join("comments-alone").exists(),
+            "each task's comments were read while another's were"
+        );
     }
 
     fn task(id: &str, status: &str) -> Bead {
