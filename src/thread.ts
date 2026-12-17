@@ -329,7 +329,9 @@ export function authoredMentions(text: string): string[] {
 }
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
+/** `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
+ *  one a person answers to is theirs. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
   const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
   const first = known.get(lead);
@@ -340,11 +342,11 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   const targets: Target[] = [];
   const seen = new Set<string>();
-  // @all and @all-agents, unless an agent answers to that name, reach this project's Concierge and each of its agents.
+  // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
   const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
   for (const handle of authoredMentions(text)) {
     const recipient = known.get(handle);
-    const reached = recipient ? [recipient] : ALL_AGENTS.includes(handle) ? everyAgent : [];
+    const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
     for (const { project, cook, label } of reached) {
       const key = JSON.stringify([project, cook]);
       if (seen.has(key)) continue;

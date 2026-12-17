@@ -104,6 +104,12 @@ describe("@all, @all-people and @all-agents", () => {
       const { knownMentions } = await import("./chatView");
       const { isGroupMention } = await import("../groupMentionLogic");
       expect(knownMentions(p as never).filter(isGroupMention).map((m) => m.handle)).toEqual(["all-people", "all-agents"]);
+      // So @all is a mention of that person, sent to the Concierge as written, not to every agent.
+      const { chat, sendMessage } = await import("../chat");
+      chat.threads.set("p", []);
+      call.mockClear();
+      expect(await sendMessage(p as never, "@all can you check the launch copy?")).toBe(true);
+      expect(call.mock.calls.filter(([cmd]) => cmd === "chat_send").map(([, a]) => (a as { cook?: string }).cook ?? "Concierge")).toEqual(["Concierge"]);
     } finally {
       call.mockReset();
     }

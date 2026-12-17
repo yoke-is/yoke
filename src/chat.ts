@@ -288,6 +288,13 @@ export async function loadThreads(projects: Project[]) {
   render(SOON);
 }
 
+let agentGroups: (p: Project) => readonly string[] = () => ALL_AGENTS;
+/** How to find the group handles that reach every agent in a project, leaving out one a person
+ *  answers to: the chat, which knows the project's people, says when it loads. */
+export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
+  agentGroups = f;
+}
+
 /** Who `text` goes to from `p`'s thread. In a project this Mac joined that is one of its agents or
  *  its Concierge: this Mac's other projects and Plow chats aren't in it. */
 const routeIn = (p: Project, text: string) =>
@@ -316,12 +323,12 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   if (helpText !== text) {
     const mentioned = new Set(authoredMentions(recipientText));
-    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase())) && !ALL_AGENTS.some((h) => mentioned.has(h))) {
+    if (!recipientMentions(p, ownProjects(), projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase())) && !agentGroups(p).some((h) => mentioned.has(h))) {
       return sendTo(p, p.id, helpText, context, undefined, false, sketches);
     }
   }
   const select = () => {
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks);
+    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, agentGroups(p));
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
     return targets[0].kind === "bot" || targets[0].kind === "setup"
       ? [routeIn(p, text)]
