@@ -78,6 +78,8 @@ pub mod report;
 pub mod risk;
 pub mod room;
 pub mod rooms;
+#[cfg(any(test, feature = "dev-tools"))]
+pub mod roundtrip;
 pub mod rule_check;
 pub mod said;
 pub mod seal;

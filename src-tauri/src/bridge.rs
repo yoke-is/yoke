@@ -316,8 +316,8 @@ impl KitchenBridge {
         }
     }
 
-    #[cfg(test)]
-    fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
+    #[cfg(any(test, feature = "dev-tools"))]
+    pub(crate) fn with_config(store: Store, config: Config, control_dir: PathBuf) -> Self {
         let b = Self::build(store, config, control_dir, true);
         b.resolve_tools();
         b
