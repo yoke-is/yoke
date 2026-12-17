@@ -151,6 +151,11 @@ pub struct Member {
     /// waiting for Admit. Never kept with the room.
     #[serde(default, skip_serializing)]
     pub returning: bool,
+    /// Let in before, then asked for the room key again (they left and were invited again, or
+    /// joined from another Mac) and waiting for Admit. The host's own record, set when their
+    /// new ask takes Admit away and cleared by Admit: no relay frame or list sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_again: bool,
 }
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
@@ -962,6 +967,7 @@ impl HostRoom {
             .key_asks
             .insert(member.to_string(), KeyAsk { pk, token });
         if let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) {
+            m.asked_again |= m.admitted;
             m.admitted = false;
         }
         Vec::new()
@@ -2274,6 +2280,7 @@ impl HostRoom {
                 admitted: false,
                 role,
                 returning: false,
+                asked_again: false,
             }),
         }
         if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
@@ -2386,6 +2393,7 @@ impl HostRoom {
             return (Vec::new(), Err("not a member of this room".into()));
         };
         m.admitted = true;
+        m.asked_again = false;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
@@ -5098,6 +5106,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             returning: true,
+            asked_again: false,
             ..Default::default()
         }])
     }
@@ -5253,6 +5262,7 @@ pub(crate) mod tests {
             name: "Sam".into(),
             role: RoomRole::Owner,
             returning: true,
+            asked_again: false,
             ..Default::default()
         }]);
         h.on_frame(
@@ -5326,6 +5336,7 @@ pub(crate) mod tests {
             name: "Sam".into(),
             role: RoomRole::Owner,
             returning: true,
+            asked_again: false,
             ..Default::default()
         }]);
         h.refresh(&owner).unwrap();
@@ -6546,6 +6557,41 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
         assert!(!hands_key(&h, &frames, &one, &first));
+    }
+
+    #[test]
+    fn someone_already_in_who_asks_again_is_marked_until_the_hosts_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        let first = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &first);
+        h.on_frame(ask, &sous, &sam());
+        assert!(
+            !h.member("m1").is_some_and(|m| m.asked_again),
+            "a first ask is an ordinary join"
+        );
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let second = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 2, "m1", &second);
+        h.on_frame(ask, &sous, &sam());
+        assert!(h.room.members[0].asked_again);
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(
+            saved.room.members[0].asked_again,
+            "kept on the host's record"
+        );
+        // The relay's own list can't set or clear it.
+        let listed: Vec<Member> = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Ada", "role": "collaborator", "admitted": false, "asked_again": false},
+            {"id": "m2", "name": "Bo", "role": "collaborator", "admitted": false, "asked_again": true},
+        ]))
+        .unwrap();
+        h.merge_read(listed, h.removals);
+        assert!(h.room.members[0].asked_again);
+        assert!(!h.member("m2").unwrap().asked_again);
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        assert!(!h.room.members[0].asked_again, "Admit clears it");
     }
 
     #[test]

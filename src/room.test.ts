@@ -221,6 +221,16 @@ it("someone waiting to join is a card in the host's chat with Admit and Remove, 
   expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });
 });
 
+it("someone already let in who asks again says so on their card, before Admit", async () => {
+  const p = { id: "asked-again", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? null : { online: true, hold: false, held: [], members: [{ id: "u2", name: "Wren Ito", admitted: false, role: "collaborator", asked_again: true }] }));
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
+  expect(cards[0].getAttribute("aria-label")).toBe("Wren Ito asked to join again");
+  expect(cards[0].querySelector(".question")?.textContent).toContain("They were in before. Check with them that it's them before you admit them.");
+});
+
 it("a Viewer's card says only the role: a Viewer has no messages to wait", async () => {
   const p = { id: "waiting-viewer", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
   app.call.mockReset();
