@@ -439,10 +439,11 @@ if (params.has("epics")) {
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
-// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar. Hooli's fixture is
-// shared, so its list gets them where it is returned instead.
-const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
-  { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", labels: ["needs-you"] }
+// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
+// priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
+// is returned instead.
+const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: string; priority?: number; labels: string[] }[] = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
+  { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", priority: [3, 0, 4, 1, 2][n % 5], labels: ["needs-you"] }
 ));
 // `?merge=N`: one more needs-you task, whose agent asks to merge PR #N; left out, PR #49, which
 // the mock shows open (it draws N % 3 == 1 as open).

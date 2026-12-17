@@ -13,16 +13,22 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
-const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
-vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>(), beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined) }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>() }));
+vi.mock("../chat", () => ({
+  chat,
+  savedThread: (id: string) => chat.threads.get(id),
+  writableAgents: () => new Set<string>(),
+  beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
+  beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
+}));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[] }));
 vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
   return s;
 } }));
-const needs = vi.hoisted(() => ({ ids: [] as string[] }));
-vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : []) }));
+const needs = vi.hoisted(() => ({ ids: [] as string[], q: [] as string[] }));
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : p === "q" ? needs.q : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
 const handles = vi.hoisted(() => ({ own: [] as string[] }));
 const showAnswerInChat = vi.hoisted(() => vi.fn());
@@ -44,7 +50,11 @@ beforeEach(() => {
   hands.count = 0;
   hands.tasks = [];
   needs.ids = [];
+  needs.q = [];
+  app.state.projects = app.state.projects.slice(0, 1);
   chat.threads = new Map([["p", events]]);
+  chat.beadIds = new Map();
+  chat.priorities = new Map();
   app.state.mode = { kind: "inbox" };
   app.select.mockReset();
   app.setMode.mockReset();
@@ -204,8 +214,8 @@ it("a task you're Accountable or Informed for that was blocked or done waits und
   const { inboxView, inboxBadge } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el).Tasks).toEqual([
-    "YokeBlockedSign the Mac build. You're Accountable for it.just now",
-    "YokeDoneShip docs. You're on its Informed list.just now",
+    "P–YokeBlockedSign the Mac build. You're Accountable for it.just now",
+    "P–YokeDoneShip docs. You're on its Informed list.just now",
   ]);
   expect(inboxBadge()).toBe(3);
   app.state.view = "chat";
@@ -311,7 +321,7 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   expect(order.slice(0, 3)).toEqual(["Needs your answer", "Only you can do", "Tasks that need you"]);
   const rows = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")];
   // A task whose title isn't loaded yet shows its id.
-  expect(rows.map((b) => [b.textContent, b.title])).toEqual([["YokeNeeds youApprove the release", "Open in Yoke's Board"], ["YokeNeeds yout-2", "Open in Yoke's Board"]]);
+  expect(rows.map((b) => [b.textContent, b.title])).toEqual([["P–YokeNeeds youApprove the release", "Open in Yoke's Board"], ["P–YokeNeeds yout-2", "Open in Yoke's Board"]]);
   // The question waiting on an answer, two tasks and two things only the person can do.
   expect(inboxBadge()).toBe(5);
   rows[0].click();
@@ -333,7 +343,7 @@ it("counts a task once when a Hands item already stands for it, listing it there
   hands.tasks = ["t-1"];
   const { inboxView, inboxBadge } = await import("./inboxView");
   const rows = [...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-item")].map((b) => b.textContent);
-  expect(rows).toEqual(["YokeNeeds yout-2"]);
+  expect(rows).toEqual(["P–YokeNeeds yout-2"]);
   // The question waiting on an answer, the Hands item and t-2: as many as the Board's two tasks plus the question.
   expect(inboxBadge()).toBe(3);
 });
@@ -347,4 +357,46 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toHaveLength(1);
   source.approved();
   expect(sections(inboxView()).Tasks).toEqual([]);
+});
+
+it("each row has a priority icon, P0 first down to P4, and the Inbox filters by priority and by project", async () => {
+  app.state.projects = [...app.state.projects.slice(0, 1), { id: "q", name: "Site", chief: "AD", kitchen: { host: "local" } }];
+  needs.ids = ["t-3", "t-0", "t-n", "t-4"];
+  needs.q = ["q-1"];
+  for (const [k, v] of [["p/t-3", 3], ["p/t-0", 0], ["p/t-n", null], ["p/t-4", 4], ["q/q-1", 1]] as const) chat.priorities.set(k, v);
+  // A question that names a P1 task takes the task's priority.
+  chat.beadIds.set("p", new Set(["t-1"]));
+  chat.priorities.set("p/t-1", 1);
+  chat.threads = new Map([["p", [...events, { type: "posted", id: "q2", at: 40, file: "h", text: `${NEEDS_ANSWER_MARKER}\nCan t-1 ship today?` } as ChatEvent]]]);
+  const { inboxView } = await import("./inboxView");
+  const rows = (el: HTMLElement, section: string) =>
+    [...el.querySelectorAll(`section[aria-label='${section}'] .inbox-item`)].map((b) => `${b.querySelector(".inbox-prio")!.textContent} ${b.querySelector(".inbox-text")!.textContent}`);
+  let el = inboxView();
+  // Unrated (P–) sorts after P2 and ahead of P3 and P4.
+  expect(rows(el, "Tasks that need you")).toEqual(["P0 t-0", "P1 q-1", "P– t-n", "P3 t-3", "P4 t-4"]);
+  expect(rows(el, "Needs your answer")).toEqual(["P1 Can t-1 ship today?", "P– Deploy now?"]);
+  expect(el.querySelector("section[aria-label='Tasks that need you'] .inbox-prio")!.getAttribute("aria-label")).toBe("Priority P0 Urgent");
+  const chip = (name: string) => [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === name)!;
+  chip("P0").click();
+  el = inboxView();
+  expect(rows(el, "Tasks that need you")).toEqual(["P0 t-0"]);
+  expect(rows(el, "Needs your answer")).toEqual([]);
+  // What the filter hid isn't called nothing waiting, and the count is what's shown.
+  expect(el.querySelector("section[aria-label='Needs your answer']")!.textContent).toBe("Needs your answerNothing here matches the filter.");
+  expect(el.querySelector("section[aria-label='Tasks that need you'] .inbox-count")!.textContent).toBe("1");
+  expect(chip("P0").getAttribute("aria-pressed")).toBe("true");
+  chip("None").click();
+  expect(rows(inboxView(), "Tasks that need you")).toEqual(["P0 t-0", "P– t-n"]);
+  // Both chips off again: every priority. Then one project only.
+  chip("P0").click();
+  chip("None").click();
+  const pick = inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!;
+  pick.value = "q";
+  pick.dispatchEvent(new Event("change"));
+  el = inboxView();
+  expect(rows(el, "Tasks that need you")).toEqual(["P1 q-1"]);
+  expect(rows(el, "Needs your answer")).toEqual([]);
+  // The pick stays picked.
+  expect(el.querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("q");
+  expect(JSON.parse(localStorage.getItem("yoke.inbox.filter")!)).toEqual({ priorities: [], project: "q" });
 });

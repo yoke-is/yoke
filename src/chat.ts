@@ -139,6 +139,11 @@ export function beadTitle(projectId: string, id: string): string | undefined {
   return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.title;
 }
 
+/** A task's priority as the project's Board last read it: null for none, undefined when not read. */
+export function beadPriority(projectId: string, id: string): number | null | undefined {
+  return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.priority;
+}
+
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
