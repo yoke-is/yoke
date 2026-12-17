@@ -18,7 +18,7 @@ After verifying a permitted choice, the Concierge records it on the task and pos
 
 The post explains the choice and what changed. **Change decision** drafts a correction with a link to that message. It preserves existing draft text; the person edits and sends it. Changing Autonomy controls future reviews.
 
-A dependency that is still open stays a dependency. The Concierge removes an obsolete `needs-you` label only after verifying that no human decision remains. It does not describe a suggestion or unfinished attempt as an unblock.
+A dependency that is still open stays a dependency. The Concierge removes an obsolete `needs-you` label only after verifying that no human decision remains. It judges each `needs-you` task afresh by whether it still needs something only the person can do (spending money, a sign-in, a device in their hands, acting as them with outside people, or work the Autonomy policy says to ask about), rather than restating its last request. It does not describe a suggestion or unfinished attempt as an unblock.
 
 Ordinary reviews check for changed work each minute, with a five-minute minimum between changed-work reviews. Unchanged requests back off from one hour to eight hours. A policy change takes effect on the next check and replaces stale pending review requests.
 

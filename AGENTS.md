@@ -52,6 +52,8 @@ A task is not done until you have run the checks for what you touched and pasted
 
 For PR merges, the risk rule above determines when to ask. For reversible deployments and other actions, follow the current Autonomy policy in the preamble; unrecoverable loss and irreversible commitments always ask. Other irreversible actions still ask: direct pushes to main, force-pushing, deleting data or branches, running migrations, publishing a release, sending anything off this machine other than authorized PR work, spending money, changing the license. Opening and pushing a PR for authorized work needs no separate approval.
 
+`needs-you` is for five things only: spending money, a sign-in, password or 2FA code, a device in the host's hands, acting as the host with outside people, or work at or above the asking threshold above. A tool refusal (an auto-mode classifier or sandbox declining a push, `gh api` or a commit) is not the host's decision: report it as BLOCKED on tooling, naming the tool and command, without `needs-you`. A risk label is not a reason to ask, and a choice with a recommended reversible default is step 3. A sweep re-judges each `needs-you` bead against these five rather than re-posting its ask.
+
 ## Product invariants (the five promises are code, not copy)
 - Merges at or above the configured approval threshold and other irreversible actions ask; lower-risk PR merges follow the rule above.
 - Every question to a person arrives with context, a recommendation, and a one-key answer.
