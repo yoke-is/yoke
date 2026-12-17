@@ -402,3 +402,15 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
 }
 .board-view .board-stale input { width: 56px; }
+.board-view .board-kinds {
+  display: flex; align-items: center; gap: 12px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-kinds label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); cursor: pointer; }
+.board-view .board-kinds label:has(input:disabled) { cursor: default; color: var(--b-muted); }
+/* An epic in a lane is a dark card, apart from the tasks around it; its pills keep their white. */
+.board-view .card.epic-card { background: var(--ink, #15140f); color: #fff; box-shadow: none; }
+.board-view .card.epic-card:hover { box-shadow: 0 0 0 1px #4a4840; }
+.board-view .card.epic-card .t { color: #fff; }
+.board-view .card.epic-card .line { color: rgba(255, 255, 255, 0.72); }
+.board-view .card.epic-card .why { color: rgba(255, 255, 255, 0.88); }
+.board-view .card.epic-card .why.needs-you { color: #ff9b8f; }
