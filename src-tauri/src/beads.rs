@@ -45,6 +45,10 @@ pub struct Bead {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// How many comments bd's list counted; comments don't change `updated_at`. Stays on this
+    /// Mac: nothing serializes it.
+    #[serde(default, skip_serializing)]
+    pub comment_count: Option<u64>,
     /// Who created it, as bd recorded them: a person or an agent.
     #[serde(default)]
     pub created_by: Option<String>,

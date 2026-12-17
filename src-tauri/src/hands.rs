@@ -419,6 +419,17 @@ done"#,
     Ok(())
 }
 
+/// Whose task a settled review is: the checklist's file, the project and the task.
+type SettledKey = (std::path::PathBuf, String, String);
+
+/// A task's settled review: what its list entry and the policy were, and what the review found.
+#[derive(Clone)]
+struct Settled {
+    seen: (String, u64, String),
+    hash: String,
+    urgent: bool,
+}
+
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
 pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
@@ -465,6 +476,11 @@ fn sync_tasks_at(
     }
     checked.insert(path(bridge), now);
     drop(checked);
+    // Each task's last settled review, by what its list entry showed then. A task whose entry
+    // and the review policy are unchanged keeps that outcome without reading it again (over SSH
+    // for a remote project). Comments don't change `updated_at`, so their count is part of it.
+    static SETTLED: OnceLock<Mutex<BTreeMap<SettledKey, Settled>>> = OnceLock::new();
+    let settled_tasks = SETTLED.get_or_init(Default::default);
     // A failed cleanup leaves held-reply items active; it never blocks task intake.
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
@@ -501,6 +517,34 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
+            let seen = (task.updated_at.as_ref())
+                .zip(task.comment_count)
+                .map(|(updated, comments)| (updated.clone(), comments, policy.clone()));
+            let remembered = (path(bridge), project.id.clone(), task.id.clone());
+            let kept = settled_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&remembered)
+                .filter(|s| seen.as_ref() == Some(&s.seen))
+                .cloned();
+            // Reading the review record also keeps it from aging out of `reply-reviews`; one
+            // that is gone or can't be read sends the task through a full read again.
+            let kept = kept
+                .filter(|kept| crate::reply_review::decided(bridge, &kept.hash).unwrap_or(false));
+            if let Some(kept) = kept {
+                if kept.urgent {
+                    warnings.push((
+                        kept.hash.clone(),
+                        TaskWarning {
+                            project: project.id.clone(),
+                            title: task.title.clone(),
+                            body: "Needs you soon. It's on the Board.".into(),
+                        },
+                    ));
+                }
+                wanted.insert(kept.hash);
+                continue;
+            }
             let detail = crate::beads::show_checked(bridge, &project, &task.id, || {
                 if stopped() {
                     return Err(BridgeError::NotDelivered(
@@ -521,12 +565,15 @@ fn sync_tasks_at(
                 }
             };
             let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
+            let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
+            // Asked before the review is read: a verdict, once written, stays, so this outcome
+            // is the verdict's even if a late one lands while the review is read.
+            let decided = crate::reply_review::decided(bridge, &hash).unwrap_or(false);
             let reviewed =
                 crate::reply_review::reviewed_text(bridge, &threads, &project, &source, &candidate);
             if stopped() {
                 return read(bridge);
             }
-            let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             let not_kept = reviewed.as_ref().is_ok_and(|text| {
                 text.as_deref()
                     .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
@@ -538,9 +585,10 @@ fn sync_tasks_at(
                 incomplete = true;
                 unknown.insert(source);
             } else {
-                if reviewed.is_ok_and(|text| {
+                let urgent = reviewed.is_ok_and(|text| {
                     text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
-                }) {
+                });
+                if urgent {
                     // The reviewed text contains task comments. Only the task title goes to attention.
                     warnings.push((
                         hash.clone(),
@@ -550,6 +598,12 @@ fn sync_tasks_at(
                             body: "Needs you soon. It's on the Board.".into(),
                         },
                     ));
+                }
+                // Only a verdict is final: a review that ran out of time can still get a late one.
+                if let (Some(seen), true) = (seen, decided) {
+                    let hash = hash.clone();
+                    let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
+                    settled.insert(remembered, Settled { seen, hash, urgent });
                 }
                 wanted.insert(hash);
             }
@@ -822,6 +876,107 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn an_unchanged_reviewed_task_is_not_read_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let list = |updated: &str, comments: u64| {
+            let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":updated,"comment_count":comments});
+            fs::write(
+                rig.dir.path().join("list.json"),
+                serde_json::json!([task]).to_string(),
+            )
+            .unwrap();
+        };
+        let reads = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call.first().is_some_and(|arg| arg == "show"))
+                .count()
+        };
+        list("2026-12-16T00:00:00Z", 1);
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+        );
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(reads(), 2, "read until its review settled");
+
+        // The verdict came in while that sweep read the review, so it is kept from the next one.
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(reads(), 3);
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(183)).unwrap();
+        assert_eq!(reads(), 3, "an unchanged task isn't read again");
+        assert!(swept.problem.is_none());
+        assert!(swept.items.len() == 1 && swept.items[0].active);
+
+        let reviews = rig.bridge.store().dir().join("reply-reviews");
+        let records: Vec<_> = fs::read_dir(&reviews)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        let kept: Vec<_> = records.iter().map(|r| fs::read(r).unwrap()).collect();
+        for record in &records {
+            fs::remove_file(record).unwrap();
+        }
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(244)).unwrap();
+        assert_eq!(
+            reads(),
+            4,
+            "a task whose review record is gone is read again"
+        );
+        for (record, bytes) in records.iter().zip(&kept) {
+            fs::write(record, bytes).unwrap();
+        }
+
+        list("2026-12-16T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(305)).unwrap();
+        assert_eq!(reads(), 5, "a new comment is read");
+        list("2026-12-17T00:00:00Z", 2);
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
+        assert_eq!(reads(), 6, "a changed task is read");
+    }
+
+    #[test]
+    fn a_late_verdict_on_a_review_that_ran_out_of_time_reaches_the_list() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":1});
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!([task]).to_string(),
+        )
+        .unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        let record = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut review: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+        // Out of time, with its one retry spent: settled, with no verdict.
+        review["at"] = 1.into();
+        review["retried"] = true.into();
+        review["sent"] = true.into();
+        fs::write(&record, review.to_string()).unwrap();
+        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert!(read(&rig.bridge).unwrap().items.is_empty());
+
+        let hash = record.file_stem().unwrap().to_str().unwrap();
+        review["verdict"] = serde_json::json!({"review_id":review["id"],"candidate_hash":hash,"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}});
+        fs::write(&record, review.to_string()).unwrap();
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert!(
+            swept.items.len() == 1 && swept.items[0].active,
+            "a verdict that lands late still puts the task on the list"
+        );
     }
 
     #[test]
