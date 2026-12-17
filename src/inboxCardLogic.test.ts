@@ -63,3 +63,27 @@ it("approves to the agent that asked, or to the Concierge, naming the recommenda
   expect(yesNo.approve).toBe(true);
   expect(approvalMessage(undefined, yesNo)).toBe("Approved. Go ahead.");
 });
+
+it("offers no Approve for a morning brief of several numbered asks", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nGood morning. Two things need you today.\n\n1. **Cloudflare plan:** the staging relay hit its free quota. Move the account to Workers Paid at $5/month? I recommend yes.\n2. **Release:** v0.4 is ready. Publish it today?`);
+  expect(card.approve).toBe(false);
+  expect(card.recommended).toBe(false);
+  expect(card.needs).not.toMatch(/Good morning/);
+  expect(card.needs).toMatch(/More than one answer/);
+});
+
+it("offers no Approve for lettered options, shown as pictures the card leaves out", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich hero should the site use?\nA) Calm\n![A](a.png)\nB) Bold\n![B](b.png)\nI recommend B.`);
+  expect(card.approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nWhich banner?\n**A:** a thin bar\n**B:** a card\nI recommend B.`).approve).toBe(false);
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I ship it? Here is the plan: ![plan](p.png)`).approve).toBe(false);
+});
+
+it("offers no Approve when the message asks two questions", () => {
+  expect(askCard(`${NEEDS_ANSWER_MARKER}\nShall I merge now? And shall I deploy after?`).approve).toBe(false);
+});
+
+it("quotes a recommendation without its markdown", () => {
+  const card = askCard(`${NEEDS_ANSWER_MARKER}\nWhich one?\n**I recommend the _team_ account:** it outlives \`anyone\`.`);
+  expect(approvalMessage(undefined, card)).toBe(`Approved your recommendation: "I recommend the _team_ account: it outlives anyone". Go ahead.`);
+});

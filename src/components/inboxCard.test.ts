@@ -123,5 +123,13 @@ it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("ou
   expect(await approve(source)).toBe(true);
   expect(approved).not.toHaveBeenCalled();
   expect((await shown()).textContent).toContain("the Concierge wasn't told");
+  // Approving again only tells the Concierge: the task already has its approval.
+  closeInboxCard();
+  openInboxCard(source);
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  expect(await approve(source)).toBe(true);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "bead_write")).toHaveLength(1);
+  expect(chat.tellConcierge.mock.calls.at(-1)![1]).toContain("Approved. Go ahead.");
+  expect(approved).toHaveBeenCalledOnce();
   closeInboxCard();
 });

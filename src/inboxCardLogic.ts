@@ -18,6 +18,9 @@ const LABEL = /^[ \t>*_-]*(?:\*\*)?([A-Za-z][A-Za-z ']{1,30}?)(?:\*\*)?[ \t]*:(?
 const WHY = /^(?:why|the blocker|blocker|blocked|blocked because|because|context|reason)$/i;
 const RECOMMEND = /^(?:recommendation|recommended|my recommendation|i recommend|proposed fix|suggestion|suggested)$/i;
 const ASKS_APPROVAL = /\b(?:approve|approval|go ahead|ok to|okay to|shall i|should i|can i|may i|green light)\b/i;
+/** A numbered or lettered item ("1.", "2)", "A)", "(b)", "**C:**", "Option D"): the message asks more than one thing. */
+const LIST_ITEM = /^(?:[-*>]\s*)*(?:\*\*|__)?(?:\(?(?:\d{1,2}|[A-Za-z])[.):]|option\s+[A-Za-z0-9]\b)/i;
+const IMAGE = /!\[[^\]]*\]\([^)]*\)|<img\b/i;
 
 /** Sentences of a line of prose: a stop ends one only before a space, so "v1.2" and "a.json" stay whole. */
 function sentences(text: string): string[] {
@@ -31,18 +34,35 @@ const plain = (s: string) => s.replace(/\s+/g, " ").trim();
  *  recommends is the recommendation. */
 export function askCard(text: string): InboxCard {
   const body = text.replace(NEEDS_ANSWER_MARKER, "").replace(/```[\s\S]*?```/g, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "");
-  let why = "", recommend = "";
+  let why = "", recommend = "", recommends = 0, list = false;
   const prose: string[] = [];
   for (const raw of body.split(/\n/)) {
     const line = raw.trim();
     if (!line || /^#+\s/.test(line)) continue;
+    list ||= LIST_ITEM.test(line);
     const label = LABEL.exec(line);
     if (label && WHY.test(label[1].trim())) { why ||= plain(label[2]); continue; }
-    if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); continue; }
+    if (label && RECOMMEND.test(label[1].trim())) { recommend ||= plain(label[2]); recommends++; continue; }
     prose.push(...sentences(line.replace(/^[-*>]\s+|^\d+[.)]\s+/, "")));
   }
-  if (!recommend) recommend = prose.find((s) => /\brecommend/i.test(s)) ?? "";
+  const recommending = prose.filter((s) => /\brecommend/i.test(s));
+  recommends += recommending.length;
+  if (!recommend) recommend = recommending[0] ?? "";
   const rest = prose.filter((s) => s !== recommend);
+  const questions = prose.filter((s) => s.endsWith("?")).length;
+  // Approve answers one ask the card shows in full: never a list of asks, more than one question or
+  // recommendation, or options in pictures the card leaves out.
+  const single = !list && !IMAGE.test(text) && questions <= 1 && recommends <= 1;
+  if (!single) {
+    // One line of several asks would misstate what's needed: the whole message says it.
+    return {
+      needs: "More than one answer. Discuss it to read the whole message.",
+      why: why || "The agent can't go on without your answers.",
+      recommend: "Discuss it to decide each one.",
+      approve: false,
+      recommended: false,
+    };
+  }
   const needs = rest.find((s) => s.endsWith("?")) ?? rest[0] ?? "";
   if (!why) why = rest.find((s) => s !== needs && !s.endsWith("?")) ?? "";
   return {
@@ -71,7 +91,7 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
 export function approvalMessage(asker: string | undefined, card: Pick<InboxCard, "recommend" | "recommended">): string {
   // Quoted as the agent wrote it, without its @-names, which would reach other agents: only an @
   // between two letters or digits, as in an email address, stays.
-  const quoted = card.recommend.replace(/(?<![\p{L}\p{N}_])@|@(?![\p{L}\p{N}_])/gu, "").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
+  const quoted = card.recommend.replace(/(?<![\p{L}\p{N}_])@|@(?![\p{L}\p{N}_])/gu, "").replace(/\*\*|__|`/g, "").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
   const text = card.recommended ? `Approved your recommendation: "${quoted}". Go ahead.` : APPROVED;
   return asker ? `@${asker} ${text}` : text;
 }
