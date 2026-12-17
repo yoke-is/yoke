@@ -19,7 +19,8 @@ const HOST: &str = "isolated-roundtrip";
 const MARKER: &str = "<!-- yoke:agent-chat -->";
 
 /// Run the three exchanges, saying each step to `say`. `Err` names the step that failed. The
-/// throwaway folder is removed afterwards unless `keep` is set. With `own_process`, this process's
+/// throwaway folder is removed afterwards unless `keep` is set, or the run failed with `own_process`
+/// (the CLI), which keeps it for a look. With `own_process`, this process's
 /// own HOME is pointed at the throwaway folder too, so code that runs here rather than through the
 /// stand-in `ssh` can't reach the real `~/.yoke` either; only a process with no other threads may
 /// set it.
@@ -38,7 +39,7 @@ pub fn isolated(keep: bool, own_process: bool, say: &mut dyn FnMut(&str)) -> Res
         std::env::set_var("HOME", &home);
     }
     let result = run(&home, &real, say);
-    if keep {
+    if keep || (own_process && result.is_err()) {
         say(&format!("kept {} for a look", home.display()));
         let _ = dir.keep();
     }
