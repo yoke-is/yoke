@@ -1116,7 +1116,7 @@ mod tests {
         assert!(t.contains("needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
         assert!(t.contains("Nothing else gets needs-you"));
         // A safety classifier or sandbox refusing a push is not a decision of the person's.
-        assert!(t.contains("A tool or permission refusal"));
+        assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
         let instructions = include_str!("../../AGENTS.md")
