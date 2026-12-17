@@ -1401,6 +1401,8 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    gc.send(ask);
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
     const again = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: {} })).json()) as Msg;
     expect((await redeem(r.room, again.secret, g.token)).status).toBe(201);
     // Through another invite: the host hears which, for its invite history; nothing else moved.
@@ -1590,7 +1592,9 @@ describe("sockets", () => {
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
       state.storage.sql.exec("UPDATE frames SET ts = ?", Date.now() - BACKLOG_MS - 1000);
     });
-    gc.send({ type: "send", body: "a day later" });
+    // A new socket: the refused one remembers the cap until a day after the oldest message.
+    const later = await authed(room, g.token);
+    later.send({ type: "send", body: "a day later" });
     expect((await host.next()).body).toBe("a day later");
   });
 
