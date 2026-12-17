@@ -241,14 +241,15 @@ function showItem(item) {
   if (parent) row('Epic', beadPill(parent));
   const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
   if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
-  content.before(el('h2', 'section-title', 'Details'), rows, item.text ? el('h2', 'section-title', 'Description') : null);
+  content.before(el('h2', 'section-title', 'Details'), rows);
+  if (item.text) content.before(el('h2', 'section-title', 'Description'));
   const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
   const counts = item.task_counts && typeof item.task_counts === 'object' ? item.task_counts : {};
   const lanes = el('div', 'lanes');
   for (const [key, name] of COLUMNS) {
     const here = children.filter(child => (child.status ?? 'backlog') === key);
     // Every task counts, also the ones a long epic's snapshot leaves out.
-    const count = Math.max(here.length, Number.isSafeInteger(counts[key]) ? counts[key] : 0);
+    const count = Math.max(here.length, Number.isSafeInteger(counts[key]) ? Math.min(counts[key], 100000) : 0);
     if (!count) continue;
     const more = count - here.length;
     lanes.append(el('section', null, el('h3', null, name + ' ', el('span', 'count', String(count))), ...here.map(child => beadPill(child)),

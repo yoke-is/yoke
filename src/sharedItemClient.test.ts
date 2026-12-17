@@ -553,6 +553,7 @@ it("shows no Description heading over no words, and forgets the project when the
   await open();
   await vi.waitFor(() => expect(document.querySelector(".details")).not.toBeNull());
   expect([...document.querySelectorAll(".section-title")].map((h) => h.textContent)).toEqual(["Details"]);
+  expect(document.querySelector("main")!.textContent).not.toMatch(/null|undefined/);
   expect(document.querySelector(".banner .project")!.textContent).toBe("Yoke");
   // A later sign-in finds the link revoked.
   answers = [() => new Response(null, { status: 404 })];

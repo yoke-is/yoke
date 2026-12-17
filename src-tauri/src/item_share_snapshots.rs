@@ -232,6 +232,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     for task in &tasks {
         *task_counts.entry(task.status).or_default() += 1;
     }
+    // The Board's attention order: someone must act, then waiting, then moving, then idle.
     let urgency = |r: &Ref| match (r.status, r.needs_you) {
         ("blocked", true) => 0,
         ("blocked", false) => 1,
@@ -245,7 +246,7 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     shown.sort_unstable();
     let children: Vec<String> = shown.iter().map(|&i| tasks[i].id.clone()).collect();
     refs.extend(shown.into_iter().map(|i| tasks[i].clone()));
-    if text.contains('-') {
+    if !text.is_empty() {
         for other in beads {
             if refs.len() >= MAX_REFS {
                 break;
