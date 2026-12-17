@@ -63,6 +63,7 @@ export function shippingSection(p: Project): HTMLElement | null {
 
 const shipped = (n: number) => `${n} shipped`;
 const QUIET = "closed without naming a merge";
+const tally = (p: PersonShipped) => `${shipped(p.total)} in the last year${p.closedTotal ? `, and ${p.closedTotal} more ${QUIET}` : ""}`;
 const longDay = (key: string) => {
   const [y, m, d] = key.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
@@ -84,7 +85,7 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
   });
   return h("div", { class: "ship-graph", style: `--weeks: ${weeks.length}` },
     h("div", { class: "ship-months", "aria-hidden": "true" }, ...months),
-    h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${shipped(person.total)} in the last year` }, ...cells));
+    h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${tally(person)}` }, ...cells));
 }
 
 /** Kept apart from loading so each state renders without a backend. */
@@ -110,7 +111,7 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head, stale,
     rows.some((r) => r.total || r.closedTotal) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
-      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, `${shipped(r.total)} in the last year${r.closedTotal ? `, and ${r.closedTotal} more ${QUIET}` : ""}`)),
+      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, tally(r))),
       graph(r, weeks, today)))),
     legend);
 }

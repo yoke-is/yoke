@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayKey, level, shippedBy, shippedWork, weeksEnding } from "./shippingStatsLogic";
+import { closing, dayKey, level, shippedBy, shippedWork, weeksEnding } from "./shippingStatsLogic";
 
 const task = (id: string, close_reason: string | null, closed_at: string | null = "2026-12-14T10:00:00", extra = {}) =>
   ({ id, status: "closed", issue_type: "task", closed_at, close_reason, ...extra });
@@ -51,6 +51,24 @@ describe("shippedWork", () => {
     expect(shippedWork(task("a", "Merged in #1", "2026-12-14T10:00:00", { status: "open" }))).toBe(false);
     expect(shippedWork(task("a", "Merged in #1", null))).toBe(false);
     expect(shippedWork(task("a", "Merged in #1", "2026-12-14T10:00:00", { issue_type: "epic" }))).toBe(false);
+  });
+});
+
+describe("closing", () => {
+  it("calls a closing quiet only when it names no merge and doesn't say the task was given up", () => {
+    for (const reason of ["Closed", "", null, "Done", "Lesson recorded", "Babysat the PR through review"]) expect(closing(task("a", reason)), String(reason)).toBe("quiet");
+    for (const reason of [
+      "Closed as duplicate of x", "Closed: won't do", "Cancelled", "Rejected by the host", "Abandoned", "Invalid",
+      "Cannot reproduce", "Already done in x", "No longer needed", "superseded by x",
+      "Merged into memory foo", "Not merged: the PR was closed",
+    ]) expect(closing(task("a", reason)), reason).toBeNull();
+    expect(closing(task("a", "Merged in #1"))).toBe("shipped");
+  });
+
+  it("needs the task closed, dated and not an epic", () => {
+    expect(closing({ ...task("a", "Closed"), status: "open" })).toBeNull();
+    expect(closing(task("a", "Closed", null))).toBeNull();
+    expect(closing({ ...task("a", "Closed"), issue_type: "epic" })).toBeNull();
   });
 });
 

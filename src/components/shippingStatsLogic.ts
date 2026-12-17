@@ -14,9 +14,8 @@ const SHIPPED = /\b(merged|landed|shipped|released|published|deployed|went live|
  *  obsolete task, work that didn't go out ("not yet merged", "wasn't deployed"), or work that
  *  went out before ("already landed"), or a lesson merged into a memory whose name may itself
  *  say "merged". */
-const DROPPED = String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`;
 const NOT_SHIPPED = new RegExp([
-  DROPPED,
+  String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`,
   String.raw`\b(not|never|isn'?t|wasn'?t|hasn'?t|haven'?t|aren'?t|weren'?t|didn'?t)(\s+yet)?(\s+been)?(\s+get)?\s+(merged|shipped|shipping|deployed|released|published|live)\b`,
   String.raw`\bunmerged\b`,
   String.raw`\b(merged|folded) into\b[^.;]*\bmemor(y|ies)\b`,
@@ -26,20 +25,22 @@ const NOT_SHIPPED = new RegExp([
  *  which on its own ships nothing. */
 const MERGED_ELSEWHERE = /\b(merged|folded)\s+into\b(?!\s+(main|master)(?![a-z]))/gi;
 
-/** A closed task, not an epic, whose closing says it went out. */
-export function shippedWork(b: ClosedTask): boolean {
-  if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
+/** Words anywhere in a closing that say the task was given up rather than done. */
+const DROPPED = /\b(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|(not|no longer) needed|dropped|cancell?ed|rejected|abandoned|invalid|can(not|'?t) reproduce|already (done|fixed))\b/i;
+
+/** How a closed task, not an epic, ended: "shipped" when its closing says it went out; "quiet"
+ *  when it names no merge, release or deploy at all (often a bare "Closed") and wasn't given up,
+ *  so it may have shipped but the closing can't tell; otherwise null, as for anything not closed. */
+export function closing(b: ClosedTask): "shipped" | "quiet" | null {
+  if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return null;
   const why = b.close_reason ?? "";
-  return SHIPPED.test(why.replace(MERGED_ELSEWHERE, " ")) && !NOT_SHIPPED.test(why);
+  if (SHIPPED.test(why.replace(MERGED_ELSEWHERE, " ")) && !NOT_SHIPPED.test(why)) return "shipped";
+  // A closing that names a merge, even one elsewhere or one that didn't happen, says what became of it.
+  return SHIPPED.test(why) || DROPPED.test(why) ? null : "quiet";
 }
 
-/** A closed task, not an epic, whose closing names no merge, release or deploy at all, often a
- *  bare "Closed", and doesn't say it was dropped: it may have shipped, but the closing can't tell. */
-export function closedQuietly(b: ClosedTask): boolean {
-  if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
-  const why = b.close_reason ?? "";
-  return !SHIPPED.test(why) && !new RegExp(DROPPED, "i").test(why);
-}
+/** A closed task, not an epic, whose closing says it went out. */
+export const shippedWork = (b: ClosedTask) => closing(b) === "shipped";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A date's local day, as YYYY-MM-DD. */
@@ -81,14 +82,14 @@ export function shippedBy<T extends ClosedTask>(
   };
   for (const name of people) of(name);
   for (const b of beads) {
-    const shipped = shippedWork(b);
-    if (!shipped && !closedQuietly(b)) continue;
+    const how = closing(b);
+    if (!how) continue;
     const at = new Date(b.closed_at!);
     if (Number.isNaN(at.getTime())) continue;
     const day = dayKey(at);
     if (!shown.has(day)) continue;
     const p = of(accountable(b));
-    if (!shipped) {
+    if (how === "quiet") {
       p.closed.set(day, (p.closed.get(day) ?? 0) + 1);
       p.closedTotal += 1;
       continue;

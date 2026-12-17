@@ -56,6 +56,7 @@ it("outlines days with tasks that closed without naming a merge, release or depl
   expect(both.className).toBe("ship-day ship-l4");
   expect(both.getAttribute("title")).toMatch(/^1 shipped; 1 closed without naming a merge on /);
   expect(row.querySelector('[data-day="2026-12-10"]')!.className).toBe("ship-day ship-l0");
+  expect(row.querySelector(".ship-days")?.getAttribute("aria-label")).toBe("Me: 1 shipped in the last year, and 3 more closed without naming a merge");
   expect(view.querySelector(".ship-legend")?.textContent).toContain("Closed without naming a merge");
   expect(view.textContent).not.toContain("Nothing shipped in the last year yet.");
 });
