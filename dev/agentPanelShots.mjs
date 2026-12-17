@@ -14,9 +14,6 @@ try {
     await page.locator('html[data-mock-ready]').waitFor();
     const panel = page.locator('aside.panel');
     await panel.locator('.agent').first().waitFor();
-    // The update prompt, which comes late, would sit over the panel's top.
-    await page.addStyleTag({ content: '.update-prompt { display: none !important; }' });
-    await page.waitForTimeout(300);
     await page.screenshot({ path: `${out}/closed-${width}.png` });
     // Where the line under the Chat/Board bar is, and the panel's, if it has one.
     const lines = await page.evaluate(() => {
