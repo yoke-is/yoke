@@ -1473,6 +1473,8 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "if the two asks fit together (one adds to the other, nothing contradicts), go ahead, record the combined reading with bd comment ID \"Reading: <the combined reading>\", and tell the earlier asker with [I];",
             // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
+            // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
+            "label each of its open tasks the conflict touches as well",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
             "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
@@ -1488,6 +1490,9 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
+            "If a person objects to a reading once the hold is off, put it back: bd update ID --add-label one-reading."
+        ));
+        assert!(one_line.contains(
             "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and take the hold off in the same step: bd update ID --remove-label one-reading. Then ticket the work and tell both askers with [I]."
         ));
     }
@@ -1496,11 +1501,14 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
     #[test]
     fn the_work_order_leaves_out_tasks_held_for_one_reading() {
         assert!(WORK_ORDER.contains("--exclude-label retro,one-reading --limit 0"));
-        assert_eq!(
-            pull_next().matches("one-reading").count(),
-            1,
-            "{}",
-            pull_next()
+        let pull = pull_next();
+        assert!(
+            pull.contains(&format!("--exclude-label {PULL_SKIPS} --limit 0")),
+            "{pull}"
+        );
+        assert!(
+            !pull.contains("--exclude-label retro,one-reading"),
+            "{pull}"
         );
     }
 
