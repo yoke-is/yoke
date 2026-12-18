@@ -2375,8 +2375,10 @@ async fn chat_send(
                 )
                 .into());
             }
-            // A channel that holds only some agents takes a message only to one of them.
-            if let Some(why) = channels::refusal(b.store().dir(), &id, c, cook.as_deref())? {
+            // A channel that holds only some agents takes a message only to one of them: an
+            // agent of this project, not one of another project's of the same name.
+            let named = cook.as_deref().filter(|_| to.id == id);
+            if let Some(why) = channels::refusal(b.store().dir(), &id, c, named)? {
                 return Err(BridgeError::Invalid(why).into());
             }
         }

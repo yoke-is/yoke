@@ -108,6 +108,16 @@ describe("the Channels panel", () => {
     const app_ = document.querySelector<HTMLInputElement>('.channel-agent[value="app"]')!;
     app_.checked = true;
     app_.dispatchEvent(new Event("change"));
+    // Letting every agent in and then choosing again keeps the ticks.
+    every.checked = true;
+    every.dispatchEvent(new Event("change"));
+    drawWith();
+    expect(document.querySelectorAll(".channel-agent")).toHaveLength(0);
+    const again = document.querySelector<HTMLInputElement>(".channel-every")!;
+    again.checked = false;
+    again.dispatchEvent(new Event("change"));
+    drawWith();
+    expect(document.querySelector<HTMLInputElement>('.channel-agent[value="app"]')!.checked).toBe(true);
     const input = document.querySelector<HTMLInputElement>(".channel-input")!;
     input.value = "marks";
     input.dispatchEvent(new Event("input"));
