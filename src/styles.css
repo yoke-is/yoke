@@ -427,6 +427,10 @@ input, select { font: inherit; color: inherit; }
 .channel-undo { font-size: 12px; padding: 0 4px; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
+.channel-agents { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; }
+.channel-agents-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
+.channel-agents-choice legend { padding: 0; color: var(--faint); }
+.channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }

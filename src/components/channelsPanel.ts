@@ -3,7 +3,7 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -13,8 +13,11 @@ const asked = new Map<string, number>();
 const RETRY_MS = 30_000;
 /** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
 const added = new Map<string, string>();
-/** The project whose add form is open, its draft and why the last add was refused. */
-let adding: { project: string; draft: string; error?: string } | null = null;
+/** The project whose add form is open, its draft, the agents chosen (null for every agent) and
+ *  why the last add was refused. */
+let adding: { project: string; draft: string; agents: string[] | null; error?: string } | null = null;
+/** A project's agents (not the Concierge), as the agents panel names them. */
+type Cooks = readonly { name: string; label: string }[];
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
 
@@ -98,14 +101,15 @@ async function add(project: string) {
     return;
   }
   try {
-    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name });
+    const agents = adding.agents;
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}) });
     const view = readChannels(r.view);
     if (view) views.set(project, view);
     added.set(project, r.channel.id);
     chosen.set(project, r.channel.id);
     adding = null;
   } catch (e) {
-    adding = { project, draft: adding?.draft ?? name, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
+    adding = { project, draft: adding?.draft ?? name, agents: adding?.agents ?? null, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
   }
   render();
 }
@@ -123,28 +127,31 @@ async function undo(project: string, channel: string) {
 }
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
- *  mark each channel that holds one, so none of them is out of sight. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>): HTMLElement {
+ *  mark each channel that holds one, so none of them is out of sight. `cooks` are the agents a new
+ *  channel can hold. */
+export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = []): HTMLElement {
   const view = channelsOf(p.id);
   const current = currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const used = new Set(Object.values(view.placed));
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
+    const only = channelAgentsLine(c, cooks);
     const row = button(
-      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null],
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null],
       () => choose(p.id, c.id),
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
+    if (only) row.title = `Only ${only} can be asked here`;
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
     return h("li", {}, row, undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null);
   });
   const open = adding?.project === p.id;
-  const form = open ? addForm(p) : null;
+  const form = open ? addForm(p, cooks) : null;
   const plus = button("+", () => {
-    adding = open ? null : { project: p.id, draft: "" };
+    adding = open ? null : { project: p.id, draft: "", agents: null };
     render();
   }, "channel-add");
   plus.title = "Add a channel";
@@ -158,7 +165,29 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   );
 }
 
-function addForm(p: Project): HTMLElement {
+/** Every agent, or only the ones ticked. */
+function agentChoice(cooks: Cooks): HTMLElement | null {
+  if (!adding || !cooks.length) return null;
+  const every = h("input", { type: "checkbox", class: "channel-every" }) as HTMLInputElement;
+  every.checked = adding.agents === null;
+  every.addEventListener("change", () => {
+    if (!adding) return;
+    adding.agents = every.checked ? null : [];
+    render();
+  });
+  const picks = adding.agents === null ? [] : cooks.map((c) => {
+    const box = h("input", { type: "checkbox", class: "channel-agent", value: c.name }) as HTMLInputElement;
+    box.checked = adding!.agents!.includes(c.name);
+    box.addEventListener("change", () => {
+      if (!adding?.agents) return;
+      adding.agents = box.checked ? [...adding.agents.filter((a) => a !== c.name), c.name] : adding.agents.filter((a) => a !== c.name);
+    });
+    return h("label", { class: "channel-pick" }, box, c.label);
+  });
+  return h("fieldset", { class: "channel-agents-choice" }, h("legend", {}, "Agents in it"), h("label", { class: "channel-pick" }, every, "Every agent"), ...picks);
+}
+
+function addForm(p: Project, cooks: Cooks): HTMLElement {
   const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;
   input.value = adding?.draft ?? "";
   input.addEventListener("input", () => {
@@ -170,7 +199,7 @@ function addForm(p: Project): HTMLElement {
       render();
     }
   });
-  const form = h("form", { class: "channel-form" }, input, button("Add", () => void add(p.id), "btn primary"),
+  const form = h("form", { class: "channel-form" }, input, agentChoice(cooks), button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
     e.preventDefault();

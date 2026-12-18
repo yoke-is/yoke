@@ -8,7 +8,7 @@ const app = {
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
     if (cmd === "channels_list") return saved;
     if (cmd === "channel_add") {
-      const channel = { id: "c-new", name: String(a!.name), at: 3 };
+      const channel = { id: `c-${String(a!.name)}`, name: String(a!.name), at: 3, ...(a!.agents ? { agents: a!.agents as string[] } : {}) };
       saved = { ...saved, channels: [...saved.channels, channel] };
       return { channel, view: saved };
     }
@@ -86,10 +86,39 @@ describe("the Channels panel", () => {
     input.form!.requestSubmit();
     await flush();
     draw();
-    expect(panel.currentChannel("p")).toBe("c-new");
+    expect(panel.currentChannel("p")).toBe("c-design");
     expect(document.querySelector(".channel-undo")).not.toBeNull();
-    panel.sendingIn("p", "c-new");
+    panel.sendingIn("p", "c-design");
     draw();
     expect(document.querySelector(".channel-undo")).toBeNull();
+  });
+
+  it("adds a channel holding only the agents ticked, and says so on its row", async () => {
+    const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), cooks));
+    drawWith();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith();
+    expect(document.querySelectorAll(".channel-agent")).toHaveLength(0);
+    const every = document.querySelector<HTMLInputElement>(".channel-every")!;
+    expect(every.checked).toBe(true);
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    drawWith();
+    const app_ = document.querySelector<HTMLInputElement>('.channel-agent[value="app"]')!;
+    app_.checked = true;
+    app_.dispatchEvent(new Event("change"));
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "marks";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_add", { id: "p", name: "marks", agents: ["app"] });
+    drawWith();
+    const row = document.querySelector<HTMLElement>('.channel-row[data-channel="c-marks"]')!;
+    expect(row.querySelector(".channel-agents")?.textContent).toBe("App");
+    expect(row.title).toBe("Only App can be asked here");
+    // A channel for every agent says nothing of them.
+    expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
   });
 });
