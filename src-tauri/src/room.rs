@@ -84,6 +84,10 @@ pub struct Frame {
     /// A relay `member` frame: the id of the invite or link they redeemed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
+    /// A relay `member` frame: the relay removed them, since they no longer have a verified
+    /// address at this domain, through which they joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_domain: Option<String>,
 }
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
@@ -343,6 +347,61 @@ pub struct Room {
     /// are sent here from there (`Rooms::move_room`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<MovedFrom>,
+    /// The domains the project is shared with: each a reusable invite with no room key in its
+    /// link, which the relay redeems only for someone with a verified address at the domain.
+    /// Each is also in `invites`, and its token in `key_tokens`, never used up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<SharingDomain>,
+    /// Who the relay said joined through a domain's invite, admitted, by member id: their ask for
+    /// the room key under that invite's token is answered without the host's Admit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    domain_joins: BTreeMap<String, String>,
+}
+
+/// One domain a project is shared with, as `Room::domains` keeps it.
+// No Debug: it holds the invite's secret.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharingDomain {
+    pub id: String,
+    /// As the relay stored it: lowercase, an internationalized name in its `xn--` form.
+    pub domain: String,
+    pub role: RoomRole,
+    secret: String,
+    /// Milliseconds since the epoch.
+    pub created: u64,
+}
+
+/// A sharing domain as the Share dialog shows it.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct DomainView {
+    pub id: String,
+    pub domain: String,
+    pub role: RoomRole,
+    /// The domain's link: no room key, only its invite's secret and token.
+    pub url: String,
+    pub created: u64,
+    /// How many people are in the project through it, when the relay could say.
+    pub joined: Option<u32>,
+}
+
+// By hand, so the link never reaches a log.
+impl std::fmt::Debug for DomainView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainView")
+            .field("id", &self.id)
+            .field("domain", &self.domain)
+            .field("role", &self.role)
+            .field("joined", &self.joined)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DomainView {
+    /// The view with the project's display name in its link, for the join page to show.
+    pub fn named(mut self, project: &str) -> DomainView {
+        self.url = invite_link_named(self.url, project);
+        self
+    }
 }
 
 /// Where a moved project's room was, and whose app moved it.
@@ -393,6 +452,8 @@ impl Room {
         r.key_tokens.clear();
         r.key_asks.clear();
         r.join_invites.clear();
+        r.domains.clear();
+        r.domain_joins.clear();
         r.revoked_links.clear();
         r.snapshots.clear();
         r.epoch_told.clear();
@@ -509,6 +570,9 @@ pub struct RelayInvite {
     /// A single-use invite someone has opened.
     #[serde(default)]
     pub used: bool,
+    /// The domain a sharing domain's invite is for.
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 /// A member of the room and the invite they last joined through, as the relay lists them.
@@ -525,6 +589,10 @@ pub struct InviteList {
     /// Empty from a relay from before the invite history.
     #[serde(default)]
     pub people: Vec<Joiner>,
+    /// The room can be shared with a domain: its guests are scoped to the project, and the relay
+    /// knows domains. False from a relay from before them.
+    #[serde(default)]
+    pub domains: bool,
 }
 
 /// The relay's routes for reusable secret links.
@@ -533,7 +601,25 @@ pub trait Links {
     fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String>;
     /// Every invite the relay still holds for the room, with who joined through each.
     fn invites(&self) -> Result<InviteList, String>;
+    /// A new sharing domain's invite for `role`: its id, secret, the domain as the relay stored
+    /// it, and its creation time.
+    fn create_domain(
+        &self,
+        role: RoomRole,
+        domain: &str,
+    ) -> Result<(String, String, String, u64), String> {
+        let _ = (role, domain);
+        Err(NO_DOMAINS.into())
+    }
+    /// Remove a sharing domain's invite, and with it the members who joined through it: their ids.
+    fn drop_domain(&self, id: &str) -> Result<Vec<String>, String> {
+        let _ = id;
+        Err(NO_DOMAINS.into())
+    }
 }
+
+/// From a relay that can't share a project with a domain.
+pub const NO_DOMAINS: &str = "This project's sharing service can't share with a domain yet.";
 
 /// Where an invite stands, for the invite history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -572,6 +658,10 @@ pub struct InviteView {
 pub struct SharingView {
     pub links: Vec<LinkView>,
     pub history: Vec<InviteView>,
+    /// The domains the project is shared with.
+    pub domains: Vec<DomainView>,
+    /// Whether the project can be shared with a domain (the Domain row shows only then).
+    pub domains_allowed: bool,
 }
 
 /// What a room needs from the app: the room project's sous and its state.
@@ -1160,7 +1250,13 @@ impl HostRoom {
             eprintln!("yoke: refused a key ask from room member {member:?} that no invite made");
             return (Vec::new(), None);
         };
-        let token = self.room.key_tokens.remove(&id).expect("just found");
+        // A domain's token stays: everyone at the domain asks under it.
+        let token = if self.room.domains.iter().any(|d| d.id == id) {
+            self.room.key_tokens.get(&id).cloned()
+        } else {
+            self.room.key_tokens.remove(&id)
+        }
+        .expect("just found");
         self.room
             .key_asks
             .insert(member.to_string(), KeyAsk { pk, token });
@@ -1281,6 +1377,10 @@ impl HostRoom {
                 self.on_share_reply(from, f.body.as_deref().unwrap_or(""), sous, members)
             }
             "member" if from == RELAY => match (&f.member, &f.name) {
+                (Some(id), _) if f.left_domain.is_some() => {
+                    self.left_domain(id, f.left_domain.as_deref().unwrap_or_default());
+                    Vec::new()
+                }
                 (Some(id), _) if f.left == Some(true) => {
                     self.left(id);
                     Vec::new()
@@ -1328,7 +1428,20 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    if f.admitted == Some(true) && self.link_admits(role) {
+                    let domain = f
+                        .invite
+                        .as_deref()
+                        .filter(|i| self.room.domains.iter().any(|d| d.id == *i));
+                    if let Some(invite) = domain {
+                        // The relay checked their verified address at the domain. The room key
+                        // still waits for their own ask, under the domain's token.
+                        if f.admitted == Some(true) {
+                            self.room
+                                .domain_joins
+                                .insert(id.clone(), invite.to_string());
+                        }
+                        Vec::new()
+                    } else if f.admitted == Some(true) && self.link_admits(role) {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
                         self.admitted_now(id, sous).0
@@ -1496,6 +1609,9 @@ impl HostRoom {
         if let Some(ask) = ask {
             let (frames, spent) = self.on_key_ask(member, ask);
             return match spent {
+                Some(id) if self.room.domains.iter().any(|d| d.id == id) => {
+                    self.admit_domain(member, &id, frames, sous, members)
+                }
                 Some(id) => self.admit_requester(member, &id, frames, sous, members),
                 None => frames,
             };
@@ -2675,10 +2791,27 @@ impl HostRoom {
         self.room
             .invites
             .retain(|id| !gone.iter().any(|l| &l.id == id));
+        let domains = self.room.domains.len();
+        let gone_domains: Vec<String> = self
+            .room
+            .domains
+            .iter()
+            .filter(|d| !held(&d.id))
+            .map(|d| d.id.clone())
+            .collect();
+        for id in &gone_domains {
+            self.room.domains.retain(|d| &d.id != id);
+            self.room.invites.retain(|x| x != id);
+            self.room.key_tokens.remove(id);
+            self.room.domain_joins.retain(|_, i| i != id);
+        }
         let makers = self.room.invited_by.len() + self.room.join_invites.len();
         self.room.invited_by.retain(|id, _| held(id));
         self.room.join_invites.retain(|id, _| held(id));
-        if !gone.is_empty() || self.room.invited_by.len() + self.room.join_invites.len() != makers {
+        if !gone.is_empty()
+            || self.room.domains.len() != domains
+            || self.room.invited_by.len() + self.room.join_invites.len() != makers
+        {
             for l in &gone {
                 self.keep_revoked(l, None, None);
             }
@@ -2693,6 +2826,13 @@ impl HostRoom {
                 .map(|l| self.link_view(l, joined(&l.id)))
                 .collect(),
             history: self.history_of(&list, now),
+            domains: self
+                .room
+                .domains
+                .iter()
+                .map(|d| self.domain_view(d, joined(&d.id)))
+                .collect(),
+            domains_allowed: list.domains,
         })
     }
 
@@ -2735,6 +2875,11 @@ impl HostRoom {
     /// it (their ask for the room key uses up its token), or None when this room has no invite by
     /// that id, as after it was withdrawn.
     pub fn withdraw(&mut self, id: &str, members: &dyn Members) -> Result<Option<bool>, String> {
+        if self.room.domains.iter().any(|d| d.id == id) {
+            return Err(
+                "That's a domain the project is shared with: remove the domain instead.".into(),
+            );
+        }
         if !self.room.invites.iter().any(|x| x == id) {
             return Ok(None);
         }
@@ -2784,9 +2929,11 @@ impl HostRoom {
                 .or_else(|| self.room.invited_by.get(id))
                 .cloned()
         };
+        // A domain's invite shows in the Domain row instead.
         let mut all: Vec<InviteView> = list
             .invites
             .iter()
+            .filter(|i| i.domain.is_none())
             .map(|i| InviteView {
                 id: i.id.clone(),
                 role: i.role,
@@ -3256,6 +3403,14 @@ impl HostRoom {
     /// Remove a member: the relay closes their sockets; their held messages go.
     pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
         members.revoke(member)?;
+        self.forget_member(member);
+        self.persist();
+        Ok(())
+    }
+
+    /// The relay removed `member` (Remove, or a domain they no longer have an address at): mark
+    /// them removed here, with nothing of theirs kept.
+    fn forget_member(&mut self, member: &str) {
         self.removals += 1;
         self.room.revoked.push(member.into());
         self.room.returned.retain(|r| r != member);
@@ -3263,8 +3418,144 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.room.domain_joins.remove(member);
+    }
+
+    /// The relay removed `member`, who no longer has a verified address at `domain`, through
+    /// which they joined. Logged, with Admit as the way back.
+    fn left_domain(&mut self, member: &str, domain: &str) {
+        if self.member(member).is_none() {
+            return;
+        }
+        self.forget_member(member);
+        let role = self
+            .room
+            .domains
+            .iter()
+            .find(|d| d.domain == domain)
+            .map(|d| d.role);
+        if let Some(dir) = self.path.parent().and_then(Path::parent) {
+            crate::rooms::log_domain(
+                dir,
+                &self.room.project,
+                &crate::rooms::DomainLine {
+                    action: "domain_left",
+                    domain,
+                    role,
+                    member: Some(member),
+                    undo: "invite them again",
+                },
+            );
+        }
+    }
+
+    /// `member`'s ask for the room key proved the token of the sharing domain `id`. When the relay
+    /// said they joined through that same domain, admitted (it checked their verified address
+    /// there), the key goes to them now: the host chose to let in everyone at the domain. Someone
+    /// the host removed waits for the host's own Admit.
+    fn admit_domain(
+        &mut self,
+        member: &str,
+        id: &str,
+        mut frames: Vec<Frame>,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        let joined = self.room.domain_joins.get(member).is_some_and(|i| i == id);
+        let removed = |r: &String| r == member;
+        if !joined
+            || self.room.returned.iter().any(removed)
+            || self.room.revoked.iter().any(removed)
+        {
+            return frames;
+        }
+        let (more, done) = self.admit(member, sous, members);
+        if let Err(e) = &done {
+            eprintln!("yoke: letting in {member:?}, who joined through a sharing domain: {e}");
+        }
+        let d = self.room.domains.iter().find(|d| d.id == id);
+        if let (Some(d), Some(dir)) = (d, self.path.parent().and_then(Path::parent)) {
+            crate::rooms::log_domain(
+                dir,
+                &self.room.project,
+                &crate::rooms::DomainLine {
+                    action: "domain_admitted",
+                    domain: &d.domain,
+                    role: Some(d.role),
+                    member: Some(member),
+                    undo: "Remove them",
+                },
+            );
+        }
+        frames.extend(more);
+        frames
+    }
+
+    /// Share the project with everyone at `domain` (as the host typed it), at `role`: the relay
+    /// makes a reusable invite for it and checks each joiner's verified address there. Its link
+    /// carries no room key, only a token their ask for the key proves.
+    pub fn add_domain(
+        &mut self,
+        domain: &str,
+        role: RoomRole,
+        links: &dyn Links,
+    ) -> Result<DomainView, String> {
+        let (id, secret, domain, created) = links.create_domain(role, domain)?;
+        self.room.invites.push(id.clone());
+        self.room
+            .key_tokens
+            .insert(id.clone(), crate::keywrap::new_token());
+        let d = SharingDomain {
+            id,
+            domain,
+            role,
+            secret,
+            created,
+        };
+        let view = self.domain_view(&d, Some(0));
+        self.room.domains.push(d);
+        // One save: the invite, its token and its domain are on disk together or not at all.
         self.persist();
-        Ok(())
+        Ok(view)
+    }
+
+    /// Stop sharing with the domain `id`: its link lets no one else in, and the relay removes the
+    /// people who joined through it. The domain and who went, or None when it was already gone here.
+    pub fn remove_domain(
+        &mut self,
+        id: &str,
+        links: &dyn Links,
+    ) -> Result<Option<(SharingDomain, Vec<String>)>, String> {
+        let Some(d) = self.room.domains.iter().find(|d| d.id == id).cloned() else {
+            return Ok(None);
+        };
+        let removed = links.drop_domain(id)?;
+        self.room.domains.retain(|x| x.id != id);
+        self.room.invites.retain(|x| x != id);
+        self.room.key_tokens.remove(id);
+        for m in &removed {
+            self.forget_member(m);
+        }
+        self.room.domain_joins.retain(|_, i| i != id);
+        self.persist();
+        Ok(Some((d, removed)))
+    }
+
+    fn domain_view(&self, d: &SharingDomain, joined: Option<u32>) -> DomainView {
+        let token = self.room.key_tokens.get(&d.id).map_or("", String::as_str);
+        DomainView {
+            id: d.id.clone(),
+            domain: d.domain.clone(),
+            role: d.role,
+            url: invite_link_role(invite_link(&self.room, &d.secret, token), d.role),
+            created: d.created,
+            joined,
+        }
+    }
+
+    /// The domains the project is shared with, for §11's pre-fill: no relay read.
+    pub fn domain_names(&self) -> Vec<String> {
+        self.room.domains.iter().map(|d| d.domain.clone()).collect()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -3296,6 +3587,7 @@ impl HostRoom {
                     self.room.invites.retain(|x| *x != i);
                     self.room.key_tokens.remove(&i);
                     self.room.links.retain(|l| l.id != i);
+                    self.room.domains.retain(|d| d.id != i);
                 }
                 Err(e) => drop(first.get_or_insert(e)),
             }
@@ -4009,6 +4301,8 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         announcement: None,
         epoch_told: BTreeMap::new(),
         moved_from: None,
+        domains: Vec::new(),
+        domain_joins: BTreeMap::new(),
     }
 }
 
@@ -7379,6 +7673,7 @@ pub(crate) mod tests {
                 reusable: true,
                 expires: None,
                 used: false,
+                domain: None,
             });
             Ok((format!("l{n}"), format!("secret{n}"), 100 + u64::from(n)))
         }
@@ -7386,7 +7681,43 @@ pub(crate) mod tests {
             Ok(InviteList {
                 invites: self.held.borrow().clone(),
                 people: self.people.borrow().clone(),
+                domains: true,
             })
+        }
+        fn create_domain(
+            &self,
+            role: RoomRole,
+            domain: &str,
+        ) -> Result<(String, String, String, u64), String> {
+            let n = *self.made.borrow();
+            *self.made.borrow_mut() += 1;
+            let domain = domain.trim().to_ascii_lowercase();
+            self.held.borrow_mut().push(RelayInvite {
+                id: format!("d{n}"),
+                joined: 0,
+                role,
+                created: Some(100 + u64::from(n)),
+                reusable: true,
+                expires: None,
+                used: false,
+                domain: Some(domain.clone()),
+            });
+            Ok((
+                format!("d{n}"),
+                format!("dsecret{n}"),
+                domain,
+                100 + u64::from(n),
+            ))
+        }
+        fn drop_domain(&self, id: &str) -> Result<Vec<String>, String> {
+            self.held.borrow_mut().retain(|i| i.id != id);
+            self.dropped.borrow_mut().push(id.into());
+            let people = self.people.borrow();
+            Ok(people
+                .iter()
+                .filter(|j| j.invite == id)
+                .map(|j| j.id.clone())
+                .collect())
         }
     }
 
@@ -7399,6 +7730,7 @@ pub(crate) mod tests {
             reusable: false,
             expires: Some(expires),
             used,
+            domain: None,
         }
     }
 
@@ -7599,6 +7931,7 @@ pub(crate) mod tests {
             reusable: false,
             expires: Some(10),
             used: false,
+            domain: None,
         });
         assert_eq!(h.sharing(&relay, 0).unwrap().history[0].created, None);
     }
@@ -7956,6 +8289,180 @@ pub(crate) mod tests {
             .map(|m| (m.id.as_str(), m.admitted))
             .collect();
         assert_eq!(admitted, [("m1", false)]);
+    }
+
+    /// The relay's word that `member` joined, as a Collaborator, through the invite `invite`.
+    fn domain_joined(seq: u64, member: &str, invite: &str, admitted: bool) -> Frame {
+        relay_frame(&format!(
+            r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{member}","name":"Ada","role":"collaborator","invite":"{invite}","admitted":{admitted}}}"#
+        ))
+    }
+
+    fn domain_lines(dir: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.join(crate::rooms::LINK_LOG))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn someone_the_relay_let_in_by_domain_gets_the_room_key_with_no_admit_and_none_is_in_the_link()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1", "m2"]);
+        let mut h = linked_room(d.path());
+        let v = h
+            .add_domain(" IBM.com", RoomRole::Collaborator, &links)
+            .unwrap();
+        assert_eq!(
+            (v.domain.as_str(), v.role),
+            ("ibm.com", RoomRole::Collaborator)
+        );
+        assert!(
+            !v.url.contains(&h.room.key) && !v.url.contains("k="),
+            "{}",
+            v.url
+        );
+        let parsed = crate::guest::parse_link(&v.url, "").unwrap();
+        assert!(parsed.key.is_none());
+        let token = parsed.token.unwrap();
+        // Kept through a restart.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        assert!(
+            !h.member("m1").unwrap().admitted,
+            "not before their own ask"
+        );
+        let (secret, ask) = key_ask(&h, 2, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m1").is_some_and(|m| m.admitted), "no Admit press");
+        assert!(hands_key(&h, &out, &secret, &token));
+        // The token isn't used up: the next person at the domain gets in the same way.
+        h.on_frame(domain_joined(3, "m2", &v.id, true), &sous, &relay);
+        let (_, ask) = key_ask(&h, 4, "m2", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m2").is_some_and(|m| m.admitted));
+        let lines = domain_lines(d.path());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["action"], "domain_admitted");
+        assert_eq!(lines[0]["domain"], "ibm.com");
+        assert_eq!(lines[0]["member"], "m1");
+        assert_eq!(lines[0]["undo"], "Remove them");
+        assert!(!lines[0].to_string().contains(&token), "never the link");
+    }
+
+    #[test]
+    fn a_domain_ask_the_relay_didnt_vouch_for_or_from_someone_removed_waits_for_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        // Joined through something else, then asks under the domain's token.
+        h.on_frame(domain_joined(1, "m1", "other", true), &sous, &relay);
+        let (secret, ask) = key_ask(&h, 2, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").unwrap().admitted);
+        assert!(!hands_key(&h, &out, &secret, &token));
+        // The relay vouched, but the host had removed them and they came back: Admit decides.
+        h.on_frame(domain_joined(3, "m1", &v.id, true), &sous, &relay);
+        h.room.returned.push("m1".into());
+        let (secret, ask) = key_ask(&h, 4, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").unwrap().admitted);
+        assert!(!hands_key(&h, &out, &secret, &token));
+        // Joined through the domain, but the relay didn't let them in.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, false), &sous, &relay);
+        let (_, ask) = key_ask(&h, 2, "m1", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").unwrap().admitted);
+    }
+
+    #[test]
+    fn removing_a_domain_takes_out_who_joined_through_it_and_its_link_stops_working() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1", "m2"]);
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let other = h.link(RoomRole::Owner, &links).unwrap().0;
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        h.on_frame(domain_joined(2, "m2", &other.id, true), &sous, &relay);
+        links.people.borrow_mut().extend([
+            Joiner {
+                id: "m1".into(),
+                invite: v.id.clone(),
+            },
+            Joiner {
+                id: "m2".into(),
+                invite: other.id.clone(),
+            },
+        ]);
+        for i in links.held.borrow_mut().iter_mut() {
+            i.joined = 1;
+        }
+        let view = h.sharing(&links, 0).unwrap();
+        assert!(view.domains_allowed);
+        assert_eq!(view.domains.len(), 1);
+        assert_eq!(view.domains[0].joined, Some(1));
+        assert!(
+            view.history.iter().all(|i| i.id != v.id),
+            "shown as a domain, not a link"
+        );
+        assert!(
+            h.withdraw(&v.id, &relay).is_err(),
+            "removed as a domain only"
+        );
+        let (gone, removed) = h.remove_domain(&v.id, &links).unwrap().unwrap();
+        assert_eq!(gone.domain, "ibm.com");
+        assert_eq!(removed, ["m1"]);
+        assert!(h.member("m1").is_none() && h.room.revoked.contains(&"m1".to_string()));
+        assert!(h.member("m2").is_some(), "in through another link");
+        assert!(h.room.invites.iter().all(|i| *i != v.id));
+        assert!(h.sharing(&links, 0).unwrap().domains.is_empty());
+        assert!(h.domain_names().is_empty());
+        assert_eq!(h.remove_domain(&v.id, &links).unwrap().map(|x| x.1), None);
+        // Its token proves nothing now.
+        let (secret, ask) = key_ask(&h, 3, "m3", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(!hands_key(&h, &out, &secret, &token));
+        assert!(!h.room.key_asks.contains_key("m3"));
+    }
+
+    #[test]
+    fn a_member_the_relay_removed_for_leaving_the_domain_is_gone_here_and_logged() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        let left = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","left_domain":"ibm.com"}"#;
+        h.on_frame(relay_frame(left), &sous, &relay);
+        assert!(h.member("m1").is_none());
+        assert!(h.room.revoked.contains(&"m1".to_string()));
+        let line = domain_lines(d.path()).pop().unwrap();
+        assert_eq!(line["action"], "domain_left");
+        assert_eq!(line["domain"], "ibm.com");
+        assert_eq!(line["undo"], "invite them again");
+        // A guest can't send that frame.
+        let mut h = linked_room(tempfile::tempdir().unwrap().path());
+        h.on_frame(domain_joined(1, "m1", "x", false), &sous, &relay);
+        let forged = r#"{"v":1,"seq":2,"from":"m2","type":"member","body":"","member":"m1","left_domain":"ibm.com"}"#;
+        h.on_frame(relay_frame(forged), &sous, &relay);
+        assert!(h.member("m1").is_some());
     }
 
     /// A relay with requests to join: who asked, and every change the host's app asked of them.

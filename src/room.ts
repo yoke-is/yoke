@@ -12,10 +12,11 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, domainRemoved, domainRemoveTitle, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type DomainView, type InviteView, type LinkView } from "./shareLogic";
+import { confirmDialog } from "./components/confirmDialog";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
-import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
+import { Building2, Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -219,6 +220,11 @@ const askedAbout = new Set<string>();
 
 /** Each project's secret links, once read. */
 const links = new Map<string, LinkView[]>();
+/** Each project's sharing domains, from the same read. */
+const domainsOf = new Map<string, DomainView[]>();
+/** Projects that can be shared with a domain: their guests are scoped to the project, on a
+ *  relay that checks domains. The Domain row shows only for these. */
+const domainsAllowed = new Set<string>();
 /** Each project's invite history, from the same read: every invite made, newest first. */
 const history = new Map<string, InviteView[]>();
 const loadingInvites = new Set<string>();
@@ -241,10 +247,13 @@ async function loadInvites(p: Project) {
   loadingInvites.add(p.id);
   const at = linkEdits.get(p.id) ?? 0;
   try {
-    const got = await call<{ links: LinkView[]; history: InviteView[] } | null>("room_invites", { id: p.id, name: p.name });
+    const got = await call<{ links: LinkView[]; history: InviteView[]; domains?: DomainView[]; domains_allowed?: boolean } | null>("room_invites", { id: p.id, name: p.name });
     if ((linkEdits.get(p.id) ?? 0) === at) {
       links.set(p.id, got?.links ?? []);
       history.set(p.id, got?.history ?? []);
+      domainsOf.set(p.id, got?.domains ?? []);
+      if (got?.domains_allowed) domainsAllowed.add(p.id);
+      else domainsAllowed.delete(p.id);
       inviteErrors.delete(p.id);
     }
   } catch (e) {
@@ -453,6 +462,97 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
     open ? focusKeyed(iconButton(X, `Close ${card.label} link details`, toggle, "dialog-x"), `${roleKey}-close`, roleKey) : null,
     h("div", { class: "share-role-can" }, card.can),
     ...body,
+  );
+}
+
+/** What the host has typed in each project's domain box, so a redraw keeps it. */
+const domainDrafts = new Map<string, string>();
+/** The role the next domain for each project gives; Viewer until the host picks another. */
+const domainRoles = new Map<string, RoomRole>();
+/** The domain whose link was just copied, per project, until COPIED_MS passes. */
+const copiedDomain = new Map<string, string>();
+
+function addDomain(p: Project) {
+  const domain = (domainDrafts.get(p.id) ?? "").trim();
+  if (!domain) return;
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      const d = await call<DomainView>("room_domain_add", { id: p.id, domain, role: domainRoles.get(p.id) ?? "viewer", name: p.name });
+      edited(p.id);
+      domainsOf.set(p.id, [...(domainsOf.get(p.id) ?? []).filter((x) => x.id !== d.id), d]);
+      domainDrafts.delete(p.id);
+      void loadInvites(p);
+      notes.set(p.id, `Shared with ${d.domain}. Post its link where people there will see it.`);
+    }),
+  );
+}
+
+/** Ask first, saying how many people go with it, then remove the domain. */
+function removeDomain(p: Project, d: DomainView, from: HTMLElement) {
+  confirmDialog({
+    title: domainRemoveTitle(d),
+    detail: "No one else can join with its link. To share with it again, add it again: that makes a new link.",
+    yes: "Remove domain",
+    from,
+    act: () =>
+      signedIn(sharing(p), () =>
+        void runSignedIn(p, async () => {
+          const removed = await call<number>("room_domain_remove", { id: p.id, domain: d.id });
+          edited(p.id);
+          domainsOf.set(p.id, (domainsOf.get(p.id) ?? []).filter((x) => x.id !== d.id));
+          void loadInvites(p);
+          notes.set(p.id, domainRemoved(d.domain, removed));
+          return (await call<RoomView | null>("room_view", { id: p.id })) ?? undefined;
+        }),
+      ),
+  });
+}
+
+function copyDomain(p: Project, d: DomainView) {
+  writeNow(d.url).then(
+    () => {
+      copiedDomain.set(p.id, d.id);
+      setTimeout(() => (copiedDomain.get(p.id) === d.id && copiedDomain.delete(p.id), render()), COPIED_MS);
+      render();
+    },
+    () => copyFailed(p),
+  );
+}
+
+/** Share with everyone at a domain: a box for the domain, its role, and a row per domain. */
+function domainCard(p: Project): HTMLElement {
+  const box = h("input", { class: "room-domain", placeholder: "example.com", "aria-label": "Domain to share with", autocapitalize: "off", spellcheck: "false" }) as HTMLInputElement;
+  box.value = domainDrafts.get(p.id) ?? "";
+  box.addEventListener("input", () => domainDrafts.set(p.id, box.value));
+  const role = h("select", { class: "room-domain-role", "aria-label": "Join as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
+  role.value = domainRoles.get(p.id) ?? "viewer";
+  role.addEventListener("change", () => domainRoles.set(p.id, role.value as RoomRole));
+  const add = h("button", { type: "submit", class: "btn primary" }, "Add domain");
+  const form = h("form", { class: "share-domain-add" }, box, " ", role, " ", add) as HTMLFormElement;
+  form.addEventListener("submit", (e) => (e.preventDefault(), addDomain(p)));
+  const row = (d: DomainView) => {
+    const label = `Link for anyone at ${d.domain}`;
+    const remove: HTMLElement = button("Remove", () => removeDomain(p, d, remove), "link");
+    return h(
+      "div",
+      { class: "share-domain" },
+      h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, `For anyone at ${d.domain}`), h("span", { class: "share-person-role" }, roleLabel(d.role))),
+      h(
+        "div",
+        { class: "share-link" },
+        h("input", { class: "share-url", readonly: "", value: d.url, "aria-label": label }),
+        copiedDomain.get(p.id) === d.id ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied") : iconButton(Link, `Copy ${label}`, () => copyDomain(p, d), "share-copy"),
+      ),
+      h("div", { class: "share-link-acts" }, d.joined === null ? null : h("span", { class: "share-joined" }, joinedText(d.joined)), remove),
+    );
+  };
+  return h(
+    "section",
+    { class: "share-card share-domains" },
+    h("h3", {}, icon(Building2), "Share with a domain"),
+    h("div", { class: "share-joined" }, "Anyone who can sign in with a verified email at the domain joins at the role you pick. Its link holds no room key: post it where they'll see it."),
+    withContext(form, controlContext("Share this project with everyone at a domain", p)),
+    ...(domainsOf.get(p.id) ?? []).map(row),
   );
 }
 
@@ -756,6 +856,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
+    domainsAllowed.has(p.id) ? domainCard(p) : null,
     r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id)
       ? section(
           Users,

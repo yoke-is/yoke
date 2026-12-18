@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, domainRemoved, domainRemoveTitle, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the three roles, most access first", () => {
@@ -53,5 +53,13 @@ describe("share logic", () => {
       expect(waitingTitle({ name: "Ada" })).toBe("Ada is waiting to join");
       expect(ASKED_AGAIN_CHECK).toBe("They were in before. Check with them that it's them before you admit them.");
     });
+  });
+  it("says how many people go with a domain before and after it is removed", () => {
+    expect(domainRemoveTitle({ domain: "ibm.com", joined: 4 })).toBe("Remove ibm.com and the 4 people who joined through it?");
+    expect(domainRemoveTitle({ domain: "ibm.com", joined: 1 })).toBe("Remove ibm.com and the 1 person who joined through it?");
+    expect(domainRemoveTitle({ domain: "ibm.com", joined: 0 })).toBe("Remove ibm.com?");
+    expect(domainRemoveTitle({ domain: "ibm.com", joined: null })).toBe("Remove ibm.com and the people who joined through it?");
+    expect(domainRemoved("ibm.com", 0)).toBe("ibm.com removed. No one else can join with its link.");
+    expect(domainRemoved("ibm.com", 2)).toBe("ibm.com removed. No one else can join with its link. 2 people who joined through it were removed.");
   });
 });

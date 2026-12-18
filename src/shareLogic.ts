@@ -95,3 +95,28 @@ export const personOutcome = (p: { admitted: boolean; asked_again?: boolean }) =
 /** The heading of the card for someone waiting to join. */
 export const waitingTitle = (m: { name: string; asked_again?: boolean }) =>
   m.asked_again ? `${m.name} asked to join again` : `${m.name} is waiting to join`;
+
+/** A domain the project is shared with, as `room_domain_add` and `room_invites` return it. Its
+ *  `url` holds no room key. */
+export interface DomainView {
+  id: string;
+  domain: string;
+  role: RoomRole;
+  url: string;
+  created: number;
+  /** How many people are in the project through it; null when the relay couldn't say. */
+  joined: number | null;
+}
+
+/** The question before removing a domain, which also removes who joined through it. */
+export function domainRemoveTitle(d: Pick<DomainView, "domain" | "joined">): string {
+  if (d.joined === 0) return `Remove ${d.domain}?`;
+  if (d.joined === null) return `Remove ${d.domain} and the people who joined through it?`;
+  return `Remove ${d.domain} and the ${d.joined === 1 ? "1 person" : `${d.joined} people`} who joined through it?`;
+}
+
+/** What the host is told once a domain is removed. */
+export function domainRemoved(domain: string, removed: number): string {
+  const who = removed === 0 ? "" : removed === 1 ? " 1 person who joined through it was removed." : ` ${removed} people who joined through it were removed.`;
+  return `${domain} removed. No one else can join with its link.${who}`;
+}

@@ -32,6 +32,7 @@
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
 //   deploy=1            mounts the deploy-tab mock instead of the app
+//   domains=ibm|none    the first project is shared with ibm.com (4 joined), or its room can't take domains
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
 //                       With mode=guest, the host wrote Sam one instead
@@ -191,6 +192,12 @@ function linksOf(product: string) {
   if (!productLinks.has(product)) productLinks.set(product, some);
   return productLinks.get(product)!;
 }
+/** Each project's sharing domains, as `room_invites` lists them. `?domains=ibm`: the first
+ *  project is shared with ibm.com, which 4 people joined through; `?domains=none`: its room isn't
+ *  project-scoped, so it can't be shared with a domain. */
+const mockDomains = new Map<string, { id: string; domain: string; role: string; url: string; created: number; joined: number }[]>(
+  params.get("domains") === "ibm" ? [["01SEEDLOCAL", [{ id: "d0000000000000001", domain: "ibm.com", role: "viewer", url: "https://yoke.is/join/mock#i=mock-domain&w=mock&r=viewer", created: Date.now() - 86_400_000, joined: 4 }]]] : [],
+);
 /** Each project's secret links, as `room_invites` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
@@ -2001,7 +2008,25 @@ mockIPC(async (cmd, args) => {
             { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
           ]
         : [];
-      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created) };
+      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created), domains: mockDomains.get(a.id) ?? [], domains_allowed: params.get("domains") !== "none" };
+    }
+    // Sharing domains, refused as the relay refuses them.
+    case "room_domain_add": {
+      const domain = String(a.domain).trim().toLowerCase().replace(/\.$/, "");
+      const list = mockDomains.get(a.id) ?? [];
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw { kind: "failed", message: "That isn't a domain. Type one like example.com." };
+      if (["gmail.com", "outlook.com", "yahoo.com", "icloud.com"].includes(domain)) throw { kind: "failed", message: "Free email domains like gmail.com can't be added. Invite people by email instead." };
+      if (list.some((d) => d.domain === domain)) throw { kind: "failed", message: "This project is already shared with that domain." };
+      if (list.length >= 10) throw { kind: "failed", message: "A project can be shared with at most 10 domains." };
+      const id = Math.random().toString(16).slice(2, 18).padEnd(16, "0");
+      const made = { id, domain, role: a.role, url: `https://yoke.is/join/mock#i=mock-domain-${id.slice(0, 6)}&w=mock&r=${a.role}`, created: Date.now(), joined: 0 };
+      mockDomains.set(a.id, [...list, made]);
+      return made;
+    }
+    case "room_domain_remove": {
+      const gone = (mockDomains.get(a.id) ?? []).find((d) => d.id === a.domain);
+      mockDomains.set(a.id, (mockDomains.get(a.id) ?? []).filter((d) => d.id !== a.domain));
+      return gone?.joined ?? 0;
     }
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));

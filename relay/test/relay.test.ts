@@ -872,7 +872,7 @@ describe("invites", () => {
     expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
     expect((await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     const listed = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(listed).toEqual({ invites: [], people: [{ id: ada, invite: link.id }] });
+    expect(listed).toEqual({ invites: [], people: [{ id: ada, invite: link.id }], domains: false });
   });
 
   it("a guest waiting for Admit is let in at once by opening a reusable link", async () => {
@@ -3646,6 +3646,7 @@ describe("sharing a project with everyone at a domain", () => {
     expect((await members(r)).find((m) => m.id === dee.user)).toMatchObject({ role: "collaborator", admitted: true });
     const listed = ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
     expect(listed.find((i) => i.id === link.id)).toMatchObject({ domain: "ibm.com", joined: 1 });
+    expect(await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()).toMatchObject({ domains: true });
   });
 
   it("refuses anyone without a verified, mailbox-proven address at exactly that domain", async () => {
@@ -3663,7 +3664,7 @@ describe("sharing a project with everyone at a domain", () => {
     for (const [why, addresses] of cases) {
       const res = await redeem(r.room, link.secret, (await person(addresses)).token);
       expect(res.status, why).toBe(403);
-      expect(await res.json(), why).toMatchObject({ error: "not_at_domain" });
+      expect(await res.json(), why).toEqual({ error: "not_at_domain", domain: "ibm.com" });
     }
     // Google vouches for addresses of a Google-run domain, and an upper-case address still matches.
     expect((await redeem(r.room, link.secret, (await person([verified("G@IBM.COM", "from_oauth_google")])).token)).status).toBe(201);
@@ -3705,6 +3706,7 @@ describe("sharing a project with everyone at a domain", () => {
     const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, domain: "ibm.com" } });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: "domain_needs_project_scope" });
+    expect(await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()).toMatchObject({ domains: false });
   });
 
   it("leaves a member's role and invite alone when they open the domain's link too", async () => {
