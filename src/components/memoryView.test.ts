@@ -26,7 +26,7 @@ vi.mock("../board", () => ({ openBead }));
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
-    if (cmd === "memory_read") return structuredClone(memory);
+    if (cmd === "memory_read" || cmd === "room_memory") return structuredClone(memory);
     if (cmd === "allow_memory_agents") {
       if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
       memory = { ...(memory as object), ask_agents: false };
@@ -97,6 +97,28 @@ afterEach(async () => {
 });
 
 describe("the Memory view", () => {
+  it("never sends an invited Owner to a Settings switch that is the host's", async () => {
+    const { state } = await import("../app");
+    (state as { role: string }).role = "guest";
+    try {
+      for (const shown of [
+        { state: "off" },
+        { state: "ready", moments: [], notice: "AI Enabled is off on this Mac." },
+        { state: "error", message: "The host hasn't turned on Memory for this project." },
+      ]) {
+        resetMemory();
+        memory = shown;
+        const el = await drawn();
+        expect(calls.some(([cmd]) => cmd === "room_memory"), shown.state).toBe(true);
+        const note = el.querySelector(".mem-notice")?.textContent ?? "";
+        expect(note, shown.state).not.toContain("Settings");
+        expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
+        if (shown.state === "off") expect(note).toContain("Only the host can turn it on");
+      }
+    } finally {
+      (state as { role: string }).role = "host";
+    }
+  });
   it("shows the credit pause while keeping previously found moments", async () => {
     memory = { state: "ready", moments: [moment("kept-credit", "memory", "Kept while paused", "person:Pat", 1000, "Pat")], notice: "AI Enabled is off on this Mac." };
     const el = await drawn();
