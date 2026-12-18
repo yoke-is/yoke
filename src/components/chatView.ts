@@ -22,7 +22,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -980,13 +980,17 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const ahead = isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now()) : null;
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
   const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
+  // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
+  const confirmed = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
   const lead = ahead
     ? `Queued behind ${authorName(ahead.author)}'s message`
-    : !sous || doubted
-      ? `Waiting for ${name}`
-      : sous.state === "busy"
-        ? `${name} is working on it`
-        : `Waiting for ${name} to pick it up`;
+    : confirmed
+      ? `${name} is working on it`
+      : !sous || doubted
+        ? `Waiting for ${name}`
+        : sous.state === "busy"
+          ? `Waiting for ${name}, who is busy`
+          : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }

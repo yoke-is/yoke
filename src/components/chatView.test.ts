@@ -180,8 +180,9 @@ describe("a message Yoke says wasn't picked up", () => {
     const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
     const note = { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge isn't working on your message." } as const;
     const wait = () => chatView(p as never).querySelector(".working")!.textContent;
+    // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
     chat.threads.set("p", [sent]);
-    expect(wait()).toMatch(/^Concierge is working on it, /);
+    expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
     chat.threads.set("p", [sent, note]);
     expect(wait()).toMatch(/^Waiting for Concierge, /);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;

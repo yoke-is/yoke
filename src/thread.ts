@@ -114,15 +114,20 @@ export function authorPlace(a: Author): string {
 }
 
 /**
- * The message `mine` waits behind: the earliest unanswered one someone else
- * sent before it (the sous takes tickets in order). Older than a day doesn't count.
+ * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
+ * line (an agent takes its tickets in order): the earliest one someone else sent that agent
+ * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * slow, or one the agent moved past by answering a later message. A message whose agent isn't
+ * known yet (`to` unset, as one still in the outbox) waits behind nobody Yoke can name.
  */
-export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
-  for (const t of all) {
-    if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
-  }
-  return null;
+export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number): Turn | null {
+  if (mine.to === undefined) return null;
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
+  return before.find((t, i) =>
+    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
+  ) ?? null;
 }
 
 /** After this long with no answer the thread says so and offers "Ask again". */
@@ -655,6 +660,14 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
+
+/** Whether its agent is known to be on message `id`: the latest word on it is a progress reply,
+ *  or Yoke's line that the agent picked it up. */
+export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id && !e.file)).at(-1);
+  if (last?.type === "reply") return !last.text.startsWith("<!-- yoke:front-desk-receipt -->");
+  return last?.type === "agent_chat" && last.id.startsWith("picked-up-");
+}
 
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
