@@ -3691,6 +3691,11 @@ describe("sharing a project with everyone at a domain", () => {
     const r = await project();
     const both = await Promise.all([addDomain(r, "ibm.com"), addDomain(r, "ibm.com")]);
     expect(both.map((b) => b.status).sort()).toEqual([201, 409]);
+    for (let i = 0; i < 8; i++) await domainLink(r, `co${i}.test`);
+    const last = await Promise.all([addDomain(r, "tenth.test"), addDomain(r, "eleventh.test")]);
+    expect(last.map((b) => b.status).sort()).toEqual([201, 409]);
+    const listed = ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
+    expect(listed.filter((i) => i.domain).length).toBe(10);
   });
 
   it("is offered only in a project-scoped room", async () => {
