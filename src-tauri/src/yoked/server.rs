@@ -7,10 +7,11 @@ use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -34,6 +35,8 @@ pub struct Server {
     started: Instant,
     status: Option<Value>,
     kitchen_version: Option<String>,
+    /// Connections that sent a request id again while it ran: each gets its final response.
+    waiting: HashMap<String, Vec<Sender<Message>>>,
 }
 
 /// What a request needs.
@@ -51,6 +54,8 @@ pub enum Step {
     /// A request with an effect, taken and saved as running: run it without the server held,
     /// then [`Server::finish`] it.
     Run { id: String, method: String },
+    /// A request id sent again while it still runs: [`Server::wait`] for its final response.
+    Wait { id: String },
 }
 
 fn response(e: &Entry) -> Message {
@@ -90,6 +95,7 @@ impl Server {
             started: Instant::now(),
             status: None,
             kitchen_version,
+            waiting: HashMap::new(),
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -299,6 +305,9 @@ impl Server {
         // A seen id gets what it got, stopped or not: resending never runs it twice.
         if EFFECTS.contains(&method) {
             if let Some(e) = self.done.get(id) {
+                if e.state == State::Running {
+                    return Ok(Step::Wait { id: id.into() });
+                }
                 return reply(response(e));
             }
         }
@@ -338,9 +347,30 @@ impl Server {
         }
     }
 
-    /// Record how a request ended; its response.
+    /// Record how a request ended; its response, which also goes to each connection waiting
+    /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
-        Ok(response(&self.done.finish(id, state, text)?))
+        let m = response(&self.done.finish(id, state, text)?);
+        for tx in self.waiting.remove(id).unwrap_or_default() {
+            let _ = tx.send(m.clone());
+        }
+        Ok(m)
+    }
+
+    /// After [`Step::Wait`]: `None` while `id` still runs, and its final response goes to `tx`
+    /// when it ends; else its response now.
+    pub fn wait(&mut self, id: &str, tx: Sender<Message>) -> Option<Message> {
+        match self.done.get(id) {
+            Some(e) if e.state == State::Running => {
+                self.waiting.entry(id.to_string()).or_default().push(tx);
+                None
+            }
+            Some(e) => Some(response(e)),
+            None => Some(Message::error(
+                id,
+                "This Mac's Yoke node has no request by that id.",
+            )),
+        }
     }
 }
 

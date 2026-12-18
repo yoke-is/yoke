@@ -134,7 +134,8 @@ export function revealChannel(project: string, key: string, jump: object): boole
   return true;
 }
 
-function choose(project: string, channel: string) {
+/** Show `channel` in the project's chat. */
+export function choose(project: string, channel: string) {
   chosen.set(project, channel);
   // The People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;

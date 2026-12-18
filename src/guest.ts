@@ -95,6 +95,18 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
+    const v = state.joined;
+    // On a Mac an invite to a project that shut this guest out can let them back in at once.
+    if (!browserGuest && v && !v.deleted && (shutOut(v) || v.other_account || v.not_let_in)) {
+      confirmDialog({
+        title: `Rejoin ${joinedName()}?`,
+        detail: "It isn't letting you in right now. This invite asks to join it again.",
+        yes: "Rejoin",
+        from: null,
+        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+      });
+      return;
+    }
     const gone = state.joined?.deleted || state.joined?.left_org;
     // The relay lets a removed person back in through a reusable link (it carries the room key,
     // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
@@ -444,6 +456,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
       ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      : v.not_let_in
+      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected

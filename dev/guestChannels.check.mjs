@@ -44,6 +44,15 @@ try {
   await panel.locator('[data-channel="c-launch"]').click();
   await said.waitFor();
 
+  // A narrow window has the channels above the thread, which still scrolls and fills it.
+  await page.setViewportSize({ width: 400, height: 800 });
+  await page.locator(".window.compact-guest").waitFor();
+  const [strip, thread] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
+  assert.ok(strip.y + strip.height <= thread.y + 1 && thread.width > 350, `beside each other: ${JSON.stringify([strip, thread])}`);
+  await said.waitFor();
+  await shot(page, "guest-narrow");
+  await page.setViewportSize({ width: 1280, height: 800 });
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   assert.equal(await panel.count(), 0, "an older host shares no channels");

@@ -1020,9 +1020,16 @@ async fn auth_available() -> bool {
 async fn auth_sign_in(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
     prepare_organization: Option<bool>,
 ) -> R<auth::Person> {
-    let person = on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await?;
+    let g = Arc::clone(g.inner());
+    let person = on_auth(move || {
+        let person = auth::sign_in(prepare_organization.unwrap_or(false))?;
+        g.signed_in();
+        Ok(person)
+    })
+    .await?;
     preview_cleanup::start(Arc::clone(b.inner()), Arc::clone(s.inner()));
     Ok(person)
 }
