@@ -1227,17 +1227,41 @@ pub(crate) mod tests {
     #[test]
     fn a_sign_in_retries_its_profile_read_too() {
         let (cfg, port) = unreachable_clerk();
-        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
-        auth.access = Some(Access {
-            token: "at".into(),
-            renew_at: SystemTime::now() + Duration::from_secs(600),
+        // Clerk takes the code, then can't be reached until the first wait.
+        let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            drop(l);
+            let (mut got, mut buf) = (String::new(), [0; 1024]);
+            while !got.contains("code_verifier=v-1") {
+                let n = c.read(&mut buf).unwrap();
+                got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+            }
+            let (code, out) = clerk_ok_answers()("/oauth/token", &got);
+            let len = out.len();
+            write!(c, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{out}").unwrap();
         });
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let s = seen.clone();
         auth.pause = Box::new(move |_| {
             let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            serve_clerk(l, clerk_ok_answers());
+            *s.lock().unwrap() = Some(serve_clerk(l, clerk_ok_answers()));
         });
-        let person = auth.read_person(&CLERK_RETRY_WAITS).unwrap().unwrap();
-        assert_eq!(person.user_id, "user_1");
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        assert_eq!(auth.exchange(grant).unwrap().user_id, "user_1");
+        let seen = seen.lock().unwrap().clone().expect("one wait");
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(paths, ["/oauth/userinfo"]);
     }
 
     #[test]
