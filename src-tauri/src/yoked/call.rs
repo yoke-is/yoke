@@ -2,8 +2,9 @@
 //! processes are served), and `yoked call`, which carries one exchange over SSH. A connection
 //! carries one JSON message per line ([`Message`]). It opens with `connect`; after `attach` the
 //! node sends the events the client missed and then each new one as it happens. Each side pings
-//! every 15 s and closes a connection silent for 45 s. A client that closes its side gets the
-//! answers to what it sent, and the events up to now after an `attach`, then the node closes.
+//! every 15 s and closes a connection silent for 45 s; the node also drops a client that stops
+//! reading, once a send to it has waited 45 s. A client that closes its side gets the answers to
+//! what it sent, and the events up to now after an `attach`, then the node closes.
 
 use super::contract::{self, Message};
 use super::server::Step;
@@ -96,6 +97,9 @@ struct Connection<'a> {
 impl<'a> Connection<'a> {
     fn new(conn: UnixStream, shared: &'a Arc<Shared>, timing: Timing) -> io::Result<Self> {
         conn.set_read_timeout(Some(TICK))?;
+        // A client that stops reading fills the socket's buffer and blocks a send; after this
+        // long the send fails and the connection is dropped, as a silent one is.
+        conn.set_write_timeout(Some(timing.offline))?;
         let (done_tx, done_rx) = mpsc::channel();
         Ok(Connection {
             out: conn.try_clone()?,
@@ -111,7 +115,7 @@ impl<'a> Connection<'a> {
     }
 
     fn send(&mut self, m: &Message) -> io::Result<()> {
-        writeln!(self.out, "{}", m.to_line())
+        write_line(&mut self.out, m)
     }
 
     fn run(mut self) -> io::Result<()> {
@@ -201,6 +205,16 @@ impl<'a> Connection<'a> {
         }
         let step = self.shared.lock().handle(&id, &method, &params);
         match step {
+            Ok(Step::Wait { id }) => {
+                // Taken under the lock, so a request that ends meanwhile is answered now.
+                match self.shared.lock().wait(&id, self.done_tx.clone()) {
+                    Some(m) => self.send(&m),
+                    None => {
+                        self.running += 1;
+                        Ok(())
+                    }
+                }
+            }
             Err(e) => self.send(&Message::error(
                 &id,
                 &format!("This Mac's Yoke node couldn't write its files: {e}"),
@@ -239,6 +253,13 @@ impl<'a> Connection<'a> {
     }
 }
 
+/// `m` and its newline in one `write_all`, so no write ever leaves half a line between two.
+fn write_line(w: &mut dyn Write, m: &Message) -> io::Result<()> {
+    let mut line = m.to_line();
+    line.push('\n');
+    w.write_all(line.as_bytes())
+}
+
 /// The `yoked call` command: `input`'s lines to the node listening in `dir`, its lines to `out`,
 /// until it closes. The exit code.
 pub fn client(dir: &Path, input: &mut dyn Read, out: &mut dyn Write) -> i32 {
@@ -274,4 +295,33 @@ pub fn client(dir: &Path, input: &mut dyn Read, out: &mut dyn Write) -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Records each `write` call it gets.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.push(b.to_vec());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_goes_out_in_one_write() {
+        let mut w = Writes::default();
+        let m = Message::ok("r1", json!({"text": "x".repeat(10_000)}));
+        write_line(&mut w, &m).unwrap();
+        assert_eq!(w.0.len(), 1, "the line took {} writes", w.0.len());
+        assert_eq!(w.0[0], format!("{}\n", m.to_line()).into_bytes());
+    }
 }
