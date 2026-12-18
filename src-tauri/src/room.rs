@@ -602,10 +602,9 @@ pub trait Sous {
         None
     }
     /// For each of `tasks`, the chat messages its plain comments cite (`task_changes::asked_in`).
-    /// A task whose comments can't be read is left out.
+    /// A task whose comments can't be read is left out, so it is read again at the next look.
     fn asks(&self, tasks: &[String]) -> BTreeMap<String, Vec<String>> {
-        let _ = tasks;
-        BTreeMap::new()
+        (tasks.iter()).map(|id| (id.clone(), Vec::new())).collect()
     }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
@@ -3592,6 +3591,9 @@ impl Gathered {
     }
 }
 
+/// The most tasks whose comments one look reads.
+const ASKS_PER_LOOK: usize = 8;
+
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
 pub fn gather(
     sous: &dyn Sous,
@@ -3609,7 +3611,9 @@ pub fn gather(
     if snapshots {
         let beads = sous.beads();
         if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
-            let tasks = list.map(|list| due(&list)).unwrap_or_default();
+            let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
+            // Each is a bd call: after a bulk close, the rest are read at the next looks.
+            tasks.truncate(ASKS_PER_LOOK);
             if !tasks.is_empty() {
                 asks = sous.asks(&tasks);
             }
@@ -4327,11 +4331,9 @@ pub(crate) mod tests {
             self.asked.borrow_mut().push(tasks.to_vec());
             let comments = self.comments.borrow();
             (tasks.iter())
-                .filter_map(|id| {
-                    Some((
-                        id.clone(),
-                        asked_in(comments.get(id)?.iter().map(String::as_str)),
-                    ))
+                .map(|id| {
+                    let said = comments.get(id).into_iter().flatten();
+                    (id.clone(), asked_in(said.map(String::as_str)))
                 })
                 .collect()
         }

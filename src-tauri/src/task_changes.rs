@@ -74,7 +74,7 @@ pub struct Picks {
 /// What the host's app has of a project at one look.
 pub struct Look<'a> {
     pub beads: &'a [Bead],
-    /// For the tasks `Changes::due` named, the chat messages their plain comments cite.
+    /// For the tasks `Changes::due` named whose comments were read, the chat messages they cite.
     pub asks: &'a BTreeMap<String, Vec<String>>,
     pub picks: &'a Picks,
     /// The project's thread.
@@ -84,7 +84,9 @@ pub struct Look<'a> {
 }
 
 /// The chat messages that comments cite as asks, in order: a comment that starts `Log: ` is an
-/// agent's status note, so what it names isn't someone's ask.
+/// agent's status note, so what it names isn't someone's ask. Any other comment's citation counts,
+/// so one that names a message for another reason ("conflicts with msg-…") tells its sender too:
+/// a notice too many, never a decision.
 pub fn asked_in<'t>(comments: impl IntoIterator<Item = &'t str>) -> Vec<String> {
     let mut asks: Vec<String> = Vec::new();
     for text in comments
@@ -105,7 +107,8 @@ static CITED: std::sync::LazyLock<regex::Regex> =
 
 impl Changes {
     /// The tasks that `note` would find newly blocked or done in `beads`: the ones whose comments
-    /// to read before it, which is slow, so the room reads them unlocked.
+    /// to read before it, which is slow, so the room reads them unlocked. `note` notes only those
+    /// whose comments were read (`Look::asks` has them), so the rest stay due.
     pub fn due(&self, beads: &[Bead]) -> Vec<String> {
         let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
         (beads.iter())
@@ -142,11 +145,17 @@ impl Changes {
             c.tell = look.concerned(b, &by_id, self.asks.get(&c.id));
             !c.tell.is_empty()
         });
+        let mut unread = Vec::new();
         for b in look.beads {
             let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
                 continue;
             };
             if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
+                continue;
+            }
+            // Its comments weren't read: it stays due, to be read and noted at a later look.
+            if !look.asks.contains_key(&b.id) {
+                unread.push(b.id.as_str());
                 continue;
             }
             let tell = look.concerned(b, &by_id, self.asks.get(&b.id));
@@ -166,9 +175,15 @@ impl Changes {
         self.latest.drain(..old);
         let latest = &self.latest;
         self.asks.retain(|id, _| latest.iter().any(|c| c.id == *id));
-        self.was = (states.into_iter())
+        let mut was: BTreeMap<String, Option<State>> = (states.into_iter())
             .map(|(id, state)| (id.to_string(), state))
             .collect();
+        for id in unread {
+            if let Some(before) = self.was.get(id) {
+                was.insert(id.to_string(), *before);
+            }
+        }
+        self.was = was;
     }
 }
 
@@ -296,6 +311,8 @@ mod tests {
         events: Vec<Event>,
         /// Each task's comments, read as the room reads them: only for the tasks `due` names.
         comments: BTreeMap<String, Vec<String>>,
+        /// Tasks whose comments can't be read now.
+        unreadable: Vec<String>,
         changes: Changes,
         now: u64,
     }
@@ -316,6 +333,7 @@ mod tests {
                 },
                 events: Vec::new(),
                 comments: BTreeMap::new(),
+                unreadable: Vec::new(),
                 changes: Changes::default(),
                 now: 1_000,
             }
@@ -325,9 +343,11 @@ mod tests {
             self.now += 1_000;
             let beads: Vec<Bead> = Vec::deserialize(tasks).unwrap();
             let asks = (self.changes.due(&beads).into_iter())
-                .filter_map(|id| {
-                    let said = self.comments.get(&id)?.iter().map(String::as_str);
-                    Some((id, asked_in(said)))
+                .filter(|id| !self.unreadable.contains(id))
+                .map(|id| {
+                    let said = self.comments.get(&id).into_iter().flatten();
+                    let asks = asked_in(said.map(String::as_str));
+                    (id, asks)
                 })
                 .collect();
             let look = Look {
@@ -520,6 +540,33 @@ mod tests {
         // Still so at the next look, when nothing is read again.
         host.comments.clear();
         host.look(&tasks("closed"));
+        assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
+    }
+
+    #[test]
+    fn a_task_whose_comments_cant_be_read_is_noted_once_they_can() {
+        let mut host = Host::informing_ana(&[]);
+        host.events = vec![Event::Sent {
+            id: "01ANA".into(),
+            at: 1,
+            text: "Make it blue.".into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("m1", "Ana"),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        }];
+        host.comments
+            .insert("t".into(), vec!["Ana asked for this too: msg-01ANA".into()]);
+        let tasks = |status: &str| json!([{"id": "t", "status": status, "created_by": "fern"}]);
+        host.look(&tasks("open"));
+        host.unreadable.push("t".into());
+        assert_eq!(host.look(&tasks("closed")), []);
+        host.unreadable.clear();
+        assert_eq!(host.look(&tasks("closed")), [("t", State::Done)]);
         assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
     }
 
