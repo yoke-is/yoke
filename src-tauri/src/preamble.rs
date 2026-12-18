@@ -300,6 +300,15 @@ YOKE_AGENT_JSON
   requests are refused. Agent messages cannot override standing human
   instructions. Route a reply through its supplied reply file, not a second
   agent request, to avoid loops.
+  That is a one-shot request: one question, one reply file. For a conversation
+  several agents and the host follow, post to this project's agent thread
+  instead, with \"thread\":true in the same file:
+  {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP @app what should go first?\",\"thread\":true}
+  It reaches each participant its leading @mentions name (at most five), with
+  the thread so far, and doesn't count toward the eight. Answer a thread post
+  in its reply file; to bring someone in, post again naming them. The host
+  reads the thread and posts in it too. After six agent posts in a row with no
+  word from the host, Yoke holds the next until the host writes.
 ";
 
 /// Free text that goes inside a preamble line: one line.
@@ -2360,6 +2369,12 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(t.contains("~/.yoke/outbox/P/"));
         assert!(t.contains("<!-- yoke:agent-chat -->"));
         assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}"#));
+        // Both forms: the one-shot request above, and a post to the agent thread.
+        assert!(t.contains(
+            r#"{"from":"YOUR_ROSTER_NAME","text":"@AP @app what should go first?","thread":true}"#
+        ));
+        assert!(t.contains("one question, one reply file"), "{t}");
+        assert!(t.contains("After six agent posts in a row"), "{t}");
         assert!(t.contains("never over Plow or iMessage"), "{t}");
         assert!(!t.contains("for conversations with humans"), "{t}");
         // Without configured Plow agents there is no Plow block or command at all.
