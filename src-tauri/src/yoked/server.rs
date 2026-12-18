@@ -41,8 +41,13 @@ pub struct Server {
 pub enum Step {
     /// This response, now.
     Reply(Message),
-    /// This response, then the events after `from`, then every new one.
-    Attach { response: Message, from: u64 },
+    /// This response, then `unsettled` (on a full reattach), then the events after `from`,
+    /// then every new one.
+    Attach {
+        response: Message,
+        unsettled: Vec<Message>,
+        from: u64,
+    },
     /// A request with an effect, taken and saved as running: run it without the server held,
     /// then [`Server::finish`] it.
     Run { id: String, method: String },
@@ -73,10 +78,7 @@ impl Server {
         let log = Log::open(&dir.join("log"))?;
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
-        let stopped = fs::read(dir.join("stopped.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .is_some_and(|v| v["stopped"] == true);
+        let stopped = dir.join("stopped.json").exists();
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -112,9 +114,11 @@ impl Server {
         self.stopped
     }
 
-    /// Log every new reply and outbox file; how many there were.
+    /// Log every new reply and outbox file; how many there were. Old log days and request ids
+    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids.
     pub fn scan(&mut self) -> io::Result<usize> {
         self.log.rotate(now_secs() / 86_400)?;
+        self.done.prune(now_secs())?;
         let mut n = 0;
         for f in watch::scan(&self.yoke)? {
             let k = f.key();
@@ -152,14 +156,9 @@ impl Server {
             .collect())
     }
 
-    /// A new status snapshot, logged as a `status` event when it differs from the last.
-    pub fn log_status(&mut self, s: Value) -> io::Result<bool> {
-        if self.status.as_ref() == Some(&s) {
-            return Ok(false);
-        }
-        self.status = Some(s.clone());
-        self.log.append(json!({"kind": "status", "kitchens": s}))?;
-        Ok(true)
+    /// The latest status read, kept in memory only and served by `node.status`.
+    pub fn set_status(&mut self, s: Value) {
+        self.status = Some(s);
     }
 
     fn status_body(&self) -> Value {
@@ -226,23 +225,50 @@ impl Server {
             full,
             stopped: self.stopped,
         };
+        // A full reattach still gets the reply and outbox events not yet settled, so an ack
+        // through `last` can't file a reply the client never saw.
+        let unsettled = if full {
+            self.events_after(0)?
+                .into_iter()
+                .filter(|m| match m {
+                    Message::Event { body, .. } => {
+                        self.seen.contains(&event_key(&Value::Object(body.clone())))
+                    }
+                    _ => false,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Step::Attach {
             response: Message::ok(id, serde_json::to_value(r).expect("serializable")),
+            unsettled,
             from: if full { last } else { a.since },
         })
     }
 
+    /// Stopped while `stopped.json` exists: Stop writes it, Resume deletes it.
     fn set_stopped(&mut self, on: bool) -> io::Result<()> {
-        let tmp = self.dir.join("stopped.json.tmp");
-        fs::write(&tmp, json!({"stopped": on, "at": now_secs()}).to_string())?;
-        fs::File::open(&tmp)?.sync_all()?;
-        fs::rename(tmp, self.dir.join("stopped.json"))?;
+        let file = self.dir.join("stopped.json");
+        if on {
+            let tmp = self.dir.join("stopped.json.tmp");
+            fs::write(&tmp, json!({"stopped": true, "at": now_secs()}).to_string())?;
+            fs::File::open(&tmp)?.sync_all()?;
+            fs::rename(tmp, file)?;
+        } else if let Err(e) = fs::remove_file(file) {
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+        fs::File::open(&self.dir)?.sync_all()?;
         self.stopped = on;
         Ok(())
     }
 
     /// Settle every reply and outbox file through `through`, as the app's acks do.
     fn ack(&mut self, through: u64) -> io::Result<()> {
+        // An ack can't reach past what was sent, so a future event is never settled unseen.
+        let through = through.min(self.log.last());
         if through <= self.acked {
             return Ok(());
         }
@@ -363,15 +389,20 @@ pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
     }
 }
 
-/// Each running kitchen's `kitchen status --full`, by kitchen name; parsed when it is JSON.
+/// Each running kitchen's agents, by kitchen name: each agent's name and state.
 pub fn read_status(kitchen: &dyn Kitchen) -> Value {
     let Ok(all) = kitchen.list() else {
         return Value::Null;
     };
     let mut out = serde_json::Map::new();
     for k in all.into_iter().filter(|k| k.running) {
-        let v = match kitchen.status(&k.id) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        let v = match kitchen
+            .status(&k.id)
+            .and_then(|s| crate::bridge::parse_status(&s).map_err(|e| e.to_string()))
+        {
+            Ok(st) => json!({"agents": st.agents.iter()
+                .map(|a| json!({"name": a.name, "state": a.state}))
+                .collect::<Vec<_>>()}),
             Err(e) => json!({"error": e}),
         };
         out.insert(k.name, v);

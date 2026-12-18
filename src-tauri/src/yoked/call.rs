@@ -121,7 +121,13 @@ impl<'a> Connection<'a> {
         let mut open = true;
         loop {
             if open {
-                match self.input.read_until(b'\n', &mut line) {
+                let read = self.input.read_until(b'\n', &mut line);
+                // Checked before a line is handled, whole or not: the newline doesn't count.
+                if line.strip_suffix(b"\n").unwrap_or(&line).len() > contract::MAX_LINE {
+                    let why = "A line was over the 1 MiB the node reads; closing.";
+                    return self.send(&Message::error("-", why));
+                }
+                match read {
                     Ok(0) => open = false,
                     Ok(_) if line.ends_with(b"\n") => {
                         heard = Instant::now();
@@ -138,9 +144,6 @@ impl<'a> Connection<'a> {
                             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                         ) => {}
                     Err(e) => return Err(e),
-                }
-                if line.len() > contract::MAX_LINE {
-                    return Ok(());
                 }
                 if heard.elapsed() >= self.timing.offline {
                     return Ok(());
@@ -203,8 +206,15 @@ impl<'a> Connection<'a> {
                 &format!("This Mac's Yoke node couldn't write its files: {e}"),
             )),
             Ok(Step::Reply(m)) => self.send(&m),
-            Ok(Step::Attach { response, from }) => {
+            Ok(Step::Attach {
+                response,
+                unsettled,
+                from,
+            }) => {
                 self.send(&response)?;
+                for e in &unsettled {
+                    self.send(e)?;
+                }
                 self.attached = Some(from);
                 self.stream()
             }
@@ -233,11 +243,7 @@ impl<'a> Connection<'a> {
 /// until it closes. The exit code.
 pub fn client(dir: &Path, input: &mut dyn Read, out: &mut dyn Write) -> i32 {
     let mut sent = Vec::new();
-    if input
-        .take(contract::MAX_LINE as u64 * 4)
-        .read_to_end(&mut sent)
-        .is_err()
-    {
+    if input.read_to_end(&mut sent).is_err() {
         eprintln!("yoked call: can't read stdin");
         return 1;
     }

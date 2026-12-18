@@ -11,7 +11,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub trait Kitchen: Send + Sync {
     /// This Mac's kitchens (`kitchen ls`).
     fn list(&self) -> Result<Vec<KitchenInfo>, String>;
-    /// One kitchen's `kitchen status --full` output.
+    /// One kitchen's `kitchen status` output.
     fn status(&self, id: &str) -> Result<String, String>;
     /// `kitchen suspend`: stops it, keeping its agents' work for a resume.
     fn suspend(&self, id: &str) -> Result<(), String>;
@@ -48,7 +48,7 @@ impl Kitchen for Local {
     }
 
     fn status(&self, id: &str) -> Result<String, String> {
-        self.call(&["status", "--kitchen", id, "--full"], CALL_TIMEOUT)
+        self.call(&["status", "--kitchen", id], CALL_TIMEOUT)
     }
 
     fn suspend(&self, id: &str) -> Result<(), String> {

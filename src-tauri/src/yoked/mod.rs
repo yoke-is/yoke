@@ -49,18 +49,30 @@ pub fn watch_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
     }
 }
 
-/// Read the kitchens' status every `every`, and log a `status` event when it changed.
+/// Read the kitchens' status every `every`, for `node.status`.
 pub fn status_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
     while !quit.load(Ordering::Relaxed) {
         let s = server::read_status(shared.kitchen.as_ref());
-        if let Err(e) = shared.lock().log_status(s) {
-            eprintln!("yoked: logging the kitchens' status: {e}");
-        }
+        shared.lock().set_status(s);
         let until = Instant::now() + every;
         while Instant::now() < until && !quit.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// Hold `dir/lock` for as long as the returned file is open: `None` when another `yoked`
+/// already holds it.
+pub fn lock(dir: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))?;
+    // SAFETY: flock on a descriptor this function owns.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    Ok((r == 0).then_some(f))
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ pub struct Done {
 }
 
 impl Done {
-    /// Read the list, drop entries older than 7 days, and mark what was running `unknown`.
+    /// Read the list, drop entries older than 14 days, and mark what was running `unknown`.
     pub fn open(path: &Path) -> io::Result<Done> {
         let mut by_id = HashMap::new();
         if let Ok(f) = File::open(path) {
@@ -46,20 +46,33 @@ impl Done {
                 }
             }
         }
-        let cutoff = now_secs().saturating_sub(KEEP_SECS);
-        by_id.retain(|_, e| e.at >= cutoff);
         for e in by_id.values_mut() {
             if e.state == State::Running {
                 e.state = State::Unknown;
                 e.at = now_secs();
             }
         }
-        let done = Done {
+        let mut done = Done {
             path: path.to_path_buf(),
             by_id,
         };
+        done.prune(now_secs())?;
         done.rewrite()?;
         Ok(done)
+    }
+
+    /// Forget ids older than 14 days at `now`, and rewrite the file when any went. One still
+    /// running stays, however old.
+    pub fn prune(&mut self, now: u64) -> io::Result<usize> {
+        let cutoff = now.saturating_sub(KEEP_SECS);
+        let before = self.by_id.len();
+        self.by_id
+            .retain(|_, e| e.at >= cutoff || e.state == State::Running);
+        let gone = before - self.by_id.len();
+        if gone > 0 {
+            self.rewrite()?;
+        }
+        Ok(gone)
     }
 
     fn rewrite(&self) -> io::Result<()> {
@@ -134,6 +147,20 @@ mod tests {
         let done = Done::open(&p).unwrap();
         assert!(done.get("young").is_some());
         assert!(done.get("old").is_none());
+    }
+
+    #[test]
+    fn a_running_node_forgets_old_ids_on_disk_too() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("done.jsonl");
+        let mut done = Done::open(&p).unwrap();
+        done.begin("a").unwrap();
+        done.finish("a", State::Done, "ok".into()).unwrap();
+        done.begin("b").unwrap();
+        let later = now_secs() + 15 * 86_400;
+        assert_eq!(done.prune(later).unwrap(), 1, "only the finished id goes");
+        assert!(done.get("a").is_none() && done.get("b").is_some());
+        assert!(!fs::read_to_string(&p).unwrap().contains("\"a\""));
     }
 
     #[test]
