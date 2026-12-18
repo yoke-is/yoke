@@ -414,14 +414,14 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
 /// Whether a Claude account's own folder login still works, as `claude auth status --json`
 /// reports it: a folder that still names its email after the sign-in expired reads as signed in
 /// to [`list`], and an agent started there stops at once with 'Login expired'. A signed-in answer
-/// is reused for 5 minutes, a signed-out one for 30 seconds, so a fresh sign-in counts soon;
-/// `None` when it can't be told (a token Yoke filed, no `claude` on
-/// this Mac, or an answer it doesn't recognize).
-pub fn claude_signed_in(acc: &Account) -> Option<bool> {
+/// is reused for 5 minutes; a signed-out or unchecked one for 30 seconds, so a fresh sign-in or a
+/// quieter Mac counts soon. `None` when there is nothing to ask: a token Yoke filed, or no
+/// `claude` on this Mac.
+pub fn claude_signed_in(acc: &Account) -> Option<SignIn> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     /// Per account id: when it was asked, and the answer.
-    type Seen = Mutex<HashMap<String, (i64, Option<bool>)>>;
+    type Seen = Mutex<HashMap<String, (i64, Option<SignIn>)>>;
     static SEEN: OnceLock<Seen> = OnceLock::new();
     if acc.provider != "claude" || acc.keychain {
         return None;
@@ -429,7 +429,13 @@ pub fn claude_signed_in(acc: &Account) -> Option<bool> {
     let seen = SEEN.get_or_init(Mutex::default);
     let now = now_secs();
     if let Some((at, v)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&acc.id) {
-        if now - at < if *v == Some(false) { 30 } else { 300 } {
+        if now - at
+            < if v.is_some_and(|s| s != SignIn::In) {
+                30
+            } else {
+                300
+            }
+        {
             return *v;
         }
     }
@@ -440,7 +446,16 @@ pub fn claude_signed_in(acc: &Account) -> Option<bool> {
     v
 }
 
-fn ask_auth_status(acc: &Account) -> Option<bool> {
+/// What `claude auth status` said about a folder login.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignIn {
+    In,
+    Out,
+    /// It didn't answer in time, didn't start, or said something unrecognized.
+    Unchecked,
+}
+
+fn ask_auth_status(acc: &Account) -> Option<SignIn> {
     use std::process::{Command, Stdio};
     let path = std::env::var("PATH").unwrap_or_default();
     let exe = crate::account_signin::resolve("claude", &path)?;
@@ -448,32 +463,52 @@ fn ask_auth_status(acc: &Account) -> Option<bool> {
     if !acc.dir.is_empty() {
         extra.push(("CLAUDE_CONFIG_DIR".to_string(), acc.dir.clone()));
     }
-    let mut child = Command::new(exe)
+    let child = Command::new(exe)
         .args(["auth", "status", "--json"])
         .env_clear()
         .envs(crate::account_signin::signin_env(std::env::vars(), extra))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .spawn();
+    let Ok(mut child) = child else {
+        return Some(SignIn::Unchecked);
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while child.try_wait().ok()?.is_none() {
-        if std::time::Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() <= deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(SignIn::Unchecked);
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    auth_status_signed_in(&out)
+    if child
+        .stdout
+        .take()
+        .is_none_or(|mut s| s.read_to_string(&mut out).is_err())
+    {
+        return Some(SignIn::Unchecked);
+    }
+    Some(auth_status_signed_in(&out))
 }
 
-/// `loggedIn` of `claude auth status --json`; `None` for any other shape.
-pub fn auth_status_signed_in(stdout: &str) -> Option<bool> {
-    serde_json::from_str::<Value>(stdout).ok()?["loggedIn"].as_bool()
+/// `loggedIn` of `claude auth status --json`; [`SignIn::Unchecked`] for any other shape.
+pub fn auth_status_signed_in(stdout: &str) -> SignIn {
+    match serde_json::from_str::<Value>(stdout)
+        .ok()
+        .and_then(|v| v["loggedIn"].as_bool())
+    {
+        Some(true) => SignIn::In,
+        Some(false) => SignIn::Out,
+        None => SignIn::Unchecked,
+    }
 }
 
 /// Every account with what its folder says now, and for Claude the usage its kitchen cooks
@@ -993,11 +1028,15 @@ mod tests {
     fn reads_whether_claude_auth_status_says_signed_in() {
         assert_eq!(
             auth_status_signed_in(r#"{"loggedIn": false, "authMethod": "none"}"#),
-            Some(false)
+            SignIn::Out
         );
-        assert_eq!(auth_status_signed_in(r#"{"loggedIn": true}"#), Some(true));
-        assert_eq!(auth_status_signed_in("Not logged in"), None);
-        assert_eq!(auth_status_signed_in(r#"{"loggedIn": "yes"}"#), None);
+        assert_eq!(auth_status_signed_in(r#"{"loggedIn": true}"#), SignIn::In);
+        assert_eq!(auth_status_signed_in("Not logged in"), SignIn::Unchecked);
+        assert_eq!(
+            auth_status_signed_in(r#"{"loggedIn": "yes"}"#),
+            SignIn::Unchecked
+        );
+        assert_eq!(auth_status_signed_in(""), SignIn::Unchecked);
     }
 
     #[test]

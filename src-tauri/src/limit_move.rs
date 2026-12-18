@@ -8,7 +8,7 @@
 //! Only Claude agents move: a Codex agent's conversation lives in its own
 //! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
 
-use crate::accounts::{self, AccountView};
+use crate::accounts::{self, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
 use crate::owners::Who;
 use crate::spend::Listed;
@@ -28,6 +28,8 @@ static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// A watcher pass that left an agent where it was because the account it would go to has no live
 /// sign-in.
 const REFUSED: &str = "refused";
+/// The `detail` of a refused line whose account's sign-in couldn't be checked.
+const UNCHECKED: &str = "unchecked";
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
@@ -254,12 +256,13 @@ pub trait Mover {
     fn log_failure(&self, m: &Move, _error: &BridgeError) -> Result<()> {
         self.log(m, "failed")
     }
-    /// Whether `to`'s sign-in still works; `None` when Yoke can't tell, which doesn't stop a move.
-    fn signed_in(&self, _to: &AccountView) -> Option<bool> {
+    /// Whether `to`'s sign-in still works; `None` when there is nothing to ask (a token Yoke
+    /// filed, or no `claude` on this Mac), which doesn't stop a move.
+    fn signed_in(&self, _to: &AccountView) -> Option<SignIn> {
         None
     }
-    /// Record that `m` wasn't made because its account's sign-in has expired.
-    fn log_refused(&self, m: &Move) -> Result<()> {
+    /// Record that `m` wasn't made because its account's sign-in has expired or couldn't be checked.
+    fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
     }
 }
@@ -295,7 +298,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     }
     let switch_at = if how == "auto" { m.switch_at() } else { None };
     // An account whose sign-in has expired takes no agent: one started there stops at once
-    // with 'Login expired'. Say so and try the next account.
+    // with 'Login expired'. Nor does one whose check failed (a loaded Mac can time it out).
+    // Say so and try the next account.
     let mut accts = accts;
     let mv = loop {
         let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
@@ -304,12 +308,13 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         let Some(to) = accts.iter_mut().find(|a| a.view.account.id == mv.to) else {
             break mv;
         };
-        if m.signed_in(&to.view) != Some(false) {
-            break mv;
-        }
+        let why = match m.signed_in(&to.view) {
+            None | Some(SignIn::In) => break mv,
+            Some(why) => why,
+        };
         to.view.logged_in = false;
         // Best effort: a log that can't be written shouldn't keep the next account from taking it.
-        if let Err(e) = m.log_refused(&mv) {
+        if let Err(e) = m.log_refused(&mv, why) {
             eprintln!("yoke: couldn't log a refused move of {}: {e}", mv.cook);
         }
     };
@@ -365,6 +370,12 @@ fn log_move_detail(
         if let Some(detail) = detail {
             line["detail"] = detail.into();
         }
+    } else if how == REFUSED && detail == Some(UNCHECKED) {
+        line["outcome"] = format!(
+            "{} stayed on {}: Yoke couldn't check {}'s Claude sign-in. It tries again in a minute.",
+            m.cook, m.from_label, m.to_label
+        )
+        .into();
     } else if how == REFUSED {
         line["outcome"] = format!(
             "{} stayed on {}: {}'s Claude sign-in has expired. Sign in to it again in Settings → Accounts.",
@@ -1415,21 +1426,23 @@ impl Mover for Live<'_> {
         log_move(self.b.store(), m, how, now_secs())
     }
 
-    fn signed_in(&self, to: &AccountView) -> Option<bool> {
+    fn signed_in(&self, to: &AccountView) -> Option<SignIn> {
         accounts::claude_signed_in(&to.account)
     }
 
-    /// One line per account an hour: the watcher looks every few minutes.
-    fn log_refused(&self, m: &Move) -> Result<()> {
+    /// One line per account and reason an hour: the watcher looks every few minutes.
+    fn log_refused(&self, m: &Move, why: SignIn) -> Result<()> {
         static LOGGED: std::sync::Mutex<BTreeMap<String, i64>> =
             std::sync::Mutex::new(BTreeMap::new());
         let now = now_secs();
         let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
-        if logged.get(&m.to).is_some_and(|at| now - at < 3600) {
+        let key = format!("{}\t{why:?}", m.to);
+        if logged.get(&key).is_some_and(|at| now - at < 3600) {
             return Ok(());
         }
-        logged.insert(m.to.clone(), now);
-        log_move(self.b.store(), m, REFUSED, now)
+        logged.insert(key, now);
+        let detail = (why == SignIn::Unchecked).then_some(UNCHECKED);
+        log_move_detail(self.b.store(), m, REFUSED, now, detail)
     }
 
     fn log_failure(&self, m: &Move, error: &BridgeError) -> Result<()> {
@@ -2124,6 +2137,8 @@ mod tests {
         held: BTreeSet<(String, String)>,
         /// Accounts whose sign-in has expired.
         expired: BTreeSet<String>,
+        /// Accounts whose sign-in check failed.
+        unchecked: BTreeSet<String>,
         accts: Vec<Listed>,
         stop_after_read: bool,
         stop: Cell<bool>,
@@ -2151,8 +2166,18 @@ mod tests {
                 Some(me()),
             ))
         }
-        fn signed_in(&self, to: &AccountView) -> Option<bool> {
-            Some(!self.expired.contains(&to.account.id))
+        fn signed_in(&self, to: &AccountView) -> Option<SignIn> {
+            let id = &to.account.id;
+            Some(if self.expired.contains(id) {
+                SignIn::Out
+            } else if self.unchecked.contains(id) {
+                SignIn::Unchecked
+            } else {
+                SignIn::In
+            })
+        }
+        fn log_refused(&self, m: &Move, why: SignIn) -> Result<()> {
+            self.log(m, &format!("{REFUSED}:{why:?}"))
         }
         fn apply(&self, m: &Move, _: &str) -> Result<Applied> {
             self.applied.borrow_mut().push(m.clone());
@@ -2170,6 +2195,7 @@ mod tests {
         Fake {
             held: BTreeSet::new(),
             expired: BTreeSet::new(),
+            unchecked: BTreeSet::new(),
             accts: vec![
                 acct("claude-default", "Main", Some(100.0)),
                 acct("w", "Work", Some(5.0)),
@@ -2200,14 +2226,32 @@ mod tests {
         assert!(matches!(out, Outcome::Moved { moved } if moved.to == "s"));
         assert_eq!(
             *f.logged.borrow(),
-            ["refused eng Main->Work", "auto eng Main->Spare"]
+            ["refused:Out eng Main->Work", "auto eng Main->Spare"]
         );
         // With no other account, nothing moves and the refusal is the only line.
         let mut f = fake(false, false);
         f.expired.insert("w".into());
         assert_eq!(move_next(&f, NOW, "button").unwrap(), Outcome::Nothing);
         assert!(f.applied.borrow().is_empty());
-        assert_eq!(*f.logged.borrow(), ["refused eng Main->Work"]);
+        assert_eq!(*f.logged.borrow(), ["refused:Out eng Main->Work"]);
+    }
+
+    #[test]
+    fn never_moves_an_agent_onto_an_account_whose_sign_in_couldnt_be_checked() {
+        // A check that timed out, didn't start or said something unrecognized proves nothing.
+        let mut f = fake(false, false);
+        f.unchecked.insert("w".into());
+        f.accts.push(acct("s", "Spare", Some(40.0)));
+        let out = move_next(&f, NOW, "auto").unwrap();
+        assert!(matches!(out, Outcome::Moved { moved } if moved.to == "s"));
+        assert_eq!(
+            *f.logged.borrow(),
+            ["refused:Unchecked eng Main->Work", "auto eng Main->Spare"]
+        );
+        let mut f = fake(false, false);
+        f.unchecked.insert("w".into());
+        assert_eq!(move_next(&f, NOW, "button").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
     }
 
     #[test]
@@ -2228,6 +2272,16 @@ mod tests {
             line["outcome"],
             format!(
                 "qa stayed on {}: {}'s Claude sign-in has expired. Sign in to it again in Settings → Accounts.",
+                m.from_label, m.to_label
+            )
+        );
+        log_move_detail(&store, &qa, REFUSED, NOW + 2, Some(UNCHECKED)).unwrap();
+        let text = move_log(&store).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            line["outcome"],
+            format!(
+                "qa stayed on {}: Yoke couldn't check {}'s Claude sign-in. It tries again in a minute.",
                 m.from_label, m.to_label
             )
         );
