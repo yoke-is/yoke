@@ -236,6 +236,29 @@ describe("sendMessage", () => {
     }
   });
 
+  it("asks again in General while a channel of chosen agents is on screen", async () => {
+    const { askAgain } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { to?: string; cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      choose(fanHome.id, "c1");
+      await askAgain(fanHome as never, { text: "Still there?", to: fanHome.id } as never);
+      await askAgain(fanHome as never, { text: "Still there?", to: fanHome.id, cook: "dragon" } as never);
+      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, null, null], [fanHome.id, "dragon", null]]);
+    } finally {
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
   it("queues one separately identifiable send for each of three mentioned agents", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();

@@ -683,11 +683,12 @@ export async function agentThreadPost(project: string, text: string): Promise<{ 
   }
 }
 
-/** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
+/** Send the same text again to whoever got it: the same chief of staff, or the same cook. In
+ *  General, which every agent is in, not the channel the chat happens to show. */
 export async function askAgain(p: Project, t: Turn) {
   try {
     const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
-    await sendTo(p, t.to, text, context, t.cook);
+    await sendTo(p, t.to, text, context, t.cook, false, [], false, false);
   } catch (e) {
     chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
     render();
