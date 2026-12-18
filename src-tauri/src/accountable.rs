@@ -403,7 +403,7 @@ pub fn names_a_bead(text: &str) -> bool {
     NAMED.is_match(text)
 }
 
-/// The most tasks one ticket says this of; a message naming more gets a line saying so.
+/// The most tasks one ticket says this of; the rest are listed by id in one more line.
 const MAX_ASKED: usize = 20;
 
 /// The person behind `who`, to tell one person from another: the host, a member by room id,
@@ -462,7 +462,7 @@ pub fn asked_lines<'a>(
     let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
     let mut seen = Vec::new();
     let mut lines = Vec::new();
-    let mut more = 0;
+    let mut more = Vec::new();
     for m in NAMED.captures_iter(text) {
         let Some(bead) = beads
             .iter()
@@ -491,10 +491,6 @@ pub fn asked_lines<'a>(
         if !asked_by_other && same(&who) {
             continue;
         }
-        if lines.len() == MAX_ASKED {
-            more += 1;
-            continue;
-        }
         // Written by the bead's own kind, whatever the message called it.
         let kind = if bead.issue_type == "epic" {
             "epic"
@@ -502,6 +498,10 @@ pub fn asked_lines<'a>(
             "task"
         };
         let shown = format!("{kind}-{}", &m[2]);
+        if lines.len() == MAX_ASKED {
+            more.push(shown);
+            continue;
+        }
         let accountable = if name_key(&accountable).is_empty() {
             "no one".to_string()
         } else {
@@ -514,15 +514,20 @@ pub fn asked_lines<'a>(
                 } else {
                     &by.name
                 };
+                let by = if name_key(by).is_empty() {
+                    "someone"
+                } else {
+                    by
+                };
                 format!("{shown} was asked for by {by} in {msg}; {accountable} is Accountable.")
             }
             None => format!("{accountable} is Accountable for {shown}."),
         });
     }
-    if more > 0 {
+    if !more.is_empty() {
         lines.push(format!(
-            "The message names {more} more such task{}; read their beads for who asked.",
-            if more == 1 { "" } else { "s" }
+            "Someone else also asked for or is Accountable for {}; read their beads for who.",
+            more.join(", ")
         ));
     }
     lines
@@ -1041,7 +1046,7 @@ mod tests {
             ),
             ["epic-ep1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
         );
-        // At most 20 lines, then one saying how many more.
+        // At most 20 lines, then one naming the rest.
         let many: Vec<Bead> = (0..23)
             .map(|i| bead(&format!("yoke-m{i}"), "From msg-01ANA."))
             .collect();
@@ -1052,7 +1057,7 @@ mod tests {
         assert_eq!(said.len(), 21);
         assert_eq!(
             said[20],
-            "The message names 3 more such tasks; read their beads for who asked."
+            "Someone else also asked for or is Accountable for task-m20, task-m21, task-m22; read their beads for who."
         );
         assert!(!names_a_bead("a subtask-y and a microtask-z"));
         assert!(names_a_bead("see task-760w.1") && names_a_bead("(epic-x2)"));
