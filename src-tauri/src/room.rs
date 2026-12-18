@@ -7,6 +7,7 @@
 //! The host checks membership and role before sending a message or carrying out a room action.
 
 use crate::arci_lists::Entry;
+use crate::audit::Approval;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -204,6 +205,10 @@ pub struct Held {
     /// The project's agent the guest asked by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
+    /// Its request is in the project's audit log. Not yet for one waiting for Admit, or one held
+    /// by a version of Yoke that didn't enter it: the host's answer enters it first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logged: bool,
 }
 
 /// One canvas of one bead, as a guest's Send to agents names it.
@@ -1028,6 +1033,15 @@ pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
 pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+/// What a guest is told when their request couldn't be entered in the project's audit log.
+const NOT_LOGGED: &str =
+    "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
+/// Why Approve sent nothing.
+const APPROVAL_NOT_LOGGED: &str =
+    "Yoke couldn't write the approval to this project's audit log, so the message wasn't sent. It's still waiting; try again";
+/// Why Deny did nothing.
+const DENIAL_NOT_LOGGED: &str =
+    "Yoke couldn't write the denial to this project's audit log, so the message is still waiting. Try again";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
@@ -1604,6 +1618,7 @@ impl HostRoom {
                 context: Some(context),
                 canvas: None,
                 cook: None,
+                logged: false,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -1803,13 +1818,14 @@ impl HostRoom {
                 )];
             }
         }
-        let held = Held {
+        let mut held = Held {
             member: member.into(),
             id: id.clone(),
             text: msg.text,
             context: msg.context,
             canvas: msg.canvas,
             cook: msg.cook,
+            logged: false,
         };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -1833,16 +1849,20 @@ impl HostRoom {
         }
         // Nothing an invited person sends starts the host's agents until the host approves it,
         // unless the agent asked lets it through.
-        if !m.admitted || !self.goes_ahead(&m.id, held.cook.as_deref()) {
+        if !m.admitted {
             self.room.held.push(held);
-            return vec![self.ack(
-                &id,
-                if m.admitted {
-                    &Ack::Held
-                } else {
-                    &Ack::Waiting
-                },
-            )];
+            return vec![self.ack(&id, &Ack::Waiting)];
+        }
+        let passes = self.passes(&m.id, held.cook.as_deref(), &sous.host_name());
+        let entry = passes.as_ref().unwrap_or(&Approval::Pending);
+        if self.enter(&held, entry).is_err() {
+            let error = NOT_LOGGED.into();
+            return vec![self.finish(&m.id, &id, Ack::Refused { error })];
+        }
+        if passes.is_none() {
+            held.logged = true;
+            self.room.held.push(held);
+            return vec![self.ack(&id, &Ack::Held)];
         }
         match self.deliver(&m, &held, sous, false) {
             Ok(f) => f.into_iter().collect(),
@@ -1966,17 +1986,27 @@ impl HostRoom {
                 // A steer is a message to an agent: while those wait for the host's approval, it
                 // is refused rather than let skip the line, unless the agent it names would take
                 // that person's message at once (its owner put it at YOLO or lets them through).
-                OwnerAsk::Steer { cook, .. } if !self.goes_ahead(member, Some(cook)) => {
-                    (Vec::new(), Err(STEER_HELD.into()))
-                }
                 OwnerAsk::Steer { cook, text } => {
                     let name = self.member(member).map_or("", |m| m.name.as_str());
                     let author = Author::guest(member, name);
-                    (
-                        Vec::new(),
-                        sous.steer(cook, text, &author)
-                            .map(|e| Answer::Steered(Box::new(e))),
-                    )
+                    let done = match self.passes(member, Some(cook), &sous.host_name()) {
+                        None => Err(STEER_HELD.to_string()),
+                        Some(approval) => {
+                            let asked = Held {
+                                member: member.into(),
+                                id: id.into(),
+                                text: text.clone(),
+                                context: None,
+                                canvas: None,
+                                cook: Some(cook.clone()),
+                                logged: false,
+                            };
+                            self.enter(&asked, &approval)
+                                .map_err(|()| NOT_LOGGED.to_string())
+                                .and_then(|()| sous.steer(cook, text, &author))
+                        }
+                    };
+                    (Vec::new(), done.map(|e| Answer::Steered(Box::new(e))))
                 }
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
@@ -3502,60 +3532,167 @@ impl HostRoom {
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
-        let ahead: BTreeSet<String> = (self.room.held.iter())
-            .filter(|h| h.member == member && self.goes_ahead(member, h.cook.as_deref()))
-            .map(|h| h.id.clone())
+        let host = sous.host_name();
+        let ahead: BTreeMap<String, Approval> = (self.room.held.iter())
+            .filter(|h| h.member == member)
+            .filter_map(|h| Some((h.id.clone(), self.passes(member, h.cook.as_deref(), &host)?)))
             .collect();
-        let waiting: Vec<String> = (self.room.held.iter())
-            .filter(|h| h.member == member && !ahead.contains(&h.id))
-            .map(|h| h.id.clone())
-            .collect();
-        let (mut frames, result) =
-            self.release(|h| h.member == member && ahead.contains(&h.id), sous);
-        frames.extend(waiting.iter().map(|id| self.ack(id, &Ack::Held)));
+        let (mut frames, result) = self.release(
+            |h| ahead.get(&h.id).filter(|_| h.member == member).cloned(),
+            sous,
+        );
+        // What is still held waits for the host's Approve. A request that can't be entered now is
+        // entered with the host's answer, which isn't carried out without it.
+        for mut h in std::mem::take(&mut self.room.held) {
+            if h.member == member {
+                h.logged = h.logged || self.enter(&h, &Approval::Pending).is_ok();
+                frames.push(self.ack(&h.id, &Ack::Held));
+            }
+            self.room.held.push(h);
+        }
+        self.persist();
         (frames, result)
     }
 
-    /// Whether an admitted member's message to `cook` (the Concierge when None) goes to it
-    /// without the host's Approve: every message does while the room lets them all through, and
-    /// otherwise one to an agent its owner put at YOLO or let this member's requests through.
-    /// The Concierge (`sous`, or no agent named) has no level of its own, so a message to it waits.
-    fn goes_ahead(&self, member: &str, cook: Option<&str>) -> bool {
+    /// Why an admitted member's message to `cook` (the Concierge when None) goes to it without
+    /// the host's Approve, or None when it waits: every message goes while the room lets them all
+    /// through, and otherwise one to an agent its owner put at YOLO or let this member's requests
+    /// through. The Concierge (`sous`, or no agent named) has no level of its own, so a message to
+    /// it waits. `host` is the host's name.
+    fn passes(&self, member: &str, cook: Option<&str>, host: &str) -> Option<Approval> {
         if self.room.auto_approve {
-            return true;
+            return Some(Approval::Rule {
+                by: host.into(),
+                rule: "everyone's requests in this project".into(),
+            });
         }
-        let Some(cook) = cook.filter(|c| *c != "sous") else {
-            return false;
-        };
+        let cook = cook.filter(|c| *c != "sous")?;
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("yoke: reading the Autonomy setting: {e}; asking the host");
-                return false;
+                return None;
             }
         };
-        let decided =
-            crate::agent_autonomy::decide(&self.store_dir, &defs, &self.room.project, cook, member);
-        matches!(decided, crate::agent_autonomy::Decision::Go(_))
+        use crate::agent_autonomy::{decide, let_through_by, Approved, Decision};
+        let project = &self.room.project;
+        let Decision::Go(why) = decide(&self.store_dir, &defs, project, cook, member) else {
+            return None;
+        };
+        // Who turned it on, as its change log says; only the agent's owner can.
+        let by = let_through_by(&self.store_dir, project, cook, member, &why)
+            .unwrap_or_else(|| "the agent's owner".into());
+        Some(match why {
+            Approved::Yolo => Approval::Yolo { by },
+            Approved::Person { .. } => Approval::Rule {
+                by,
+                rule: format!("{}'s requests to {cook}", self.name_of(member)),
+            },
+        })
     }
 
-    /// Ticket the held messages of admitted members that `pick` chooses. One
+    /// A member's name as the host knows it, or their id.
+    fn name_of(&self, member: &str) -> String {
+        self.member(member)
+            .map(|m| m.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| member.into())
+    }
+
+    /// Enter what the gate does with `h` in the project's audit log: it waits (`Pending`), or
+    /// `approval` settles it. The gate goes no further when this fails. A host's answer to a
+    /// request not entered yet enters the request before it.
+    fn enter(&self, h: &Held, approval: &Approval) -> Result<(), ()> {
+        use crate::audit::{hash, record, Actor, Fact};
+        let name = self.name_of(&h.member);
+        let agent = match h.cook.as_deref() {
+            None | Some("sous") => "Concierge",
+            Some(cook) => cook,
+        };
+        let host = |name: &str| {
+            Actor::person(&Author {
+                name: name.into(),
+                ..Author::default()
+            })
+        };
+        let fact = |approval: &Approval| {
+            let (kind, action, actor) = match approval {
+                Approval::Pending | Approval::NotRequired => (
+                    "request",
+                    format!("{name} asked {agent}"),
+                    Actor::person(&Author::guest(&h.member, &name)),
+                ),
+                Approval::ApprovedBy { name: by } => (
+                    "approval",
+                    format!("{by} approved {agent} working on this for {name}"),
+                    host(by),
+                ),
+                Approval::DeniedBy { name: by } => (
+                    "denial",
+                    format!("{by} denied {agent} working on this for {name}"),
+                    host(by),
+                ),
+                Approval::Yolo { .. } => (
+                    "approval",
+                    format!("Approved automatically: {agent} is on YOLO"),
+                    Actor::agent(agent),
+                ),
+                Approval::Rule { rule, .. } => (
+                    "approval",
+                    format!("Approved automatically: {rule}"),
+                    Actor::agent(agent),
+                ),
+            };
+            let mut f = Fact::new(crate::chat::now_ms(), kind, action, actor);
+            f.agent = Some(agent.into());
+            f.requester = Some(name.clone());
+            f.approval = Some(approval.clone());
+            f.link = Some(format!("message:{}", h.id));
+            // As a message's own entry hashes it, so the two can be matched.
+            let context = h.context.as_deref().unwrap_or("");
+            f.input = Some(hash(&format!("{}:{context}{}", context.len(), h.text)));
+            f
+        };
+        let answered = matches!(
+            approval,
+            Approval::ApprovedBy { .. } | Approval::DeniedBy { .. }
+        );
+        let mut facts = Vec::new();
+        if answered && !h.logged {
+            facts.push(fact(&Approval::Pending));
+        }
+        facts.push(fact(approval));
+        record(&self.store_dir, &self.room.project, &facts).map_err(|e| {
+            crate::applog::write(&format!(
+                "audit log for {} not written, so the request was stopped: {e}",
+                self.room.project
+            ));
+        })
+    }
+
+    /// Ticket the held messages of admitted members that `pick` gives an approval, entered in the
+    /// project's audit log first: one that can't be entered isn't sent and stays held. One
     /// that fails is final, as on the direct path (the ticket may have gone out):
     /// the guest is told, and the first failure is returned for the host.
     fn release(
         &mut self,
-        pick: impl Fn(&Held) -> bool,
+        pick: impl Fn(&Held) -> Option<Approval>,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
         let (mut frames, mut result) = (Vec::new(), Ok(()));
         for h in self.room.held.clone() {
-            let Some(m) = self
-                .member(&h.member)
-                .filter(|m| m.admitted && pick(&h))
-                .cloned()
-            else {
+            let Some(m) = self.member(&h.member).filter(|m| m.admitted).cloned() else {
                 continue;
             };
+            let Some(approval) = pick(&h) else {
+                continue;
+            };
+            if self.enter(&h, &approval).is_err() {
+                if result.is_ok() {
+                    result = Err(APPROVAL_NOT_LOGGED.into());
+                }
+                continue;
+            }
             self.room
                 .held
                 .retain(|x| !(x.member == h.member && x.id == h.id));
@@ -3586,28 +3723,36 @@ impl HostRoom {
         if !self.member(member).is_some_and(|m| m.admitted) {
             return (Vec::new(), Err("admit them first".into()));
         }
-        self.release(|h| h.member == member && h.id == id, sous)
+        let name = sous.host_name();
+        let approved = Approval::ApprovedBy { name };
+        self.release(
+            |h| (h.member == member && h.id == id).then(|| approved.clone()),
+            sous,
+        )
     }
 
-    /// Deny one held message: it is never sent, and its guest is told the host declined it.
-    pub fn discard(&mut self, member: &str, id: &str) -> Vec<Frame> {
-        let before = self.room.held.len();
-        self.room
-            .held
-            .retain(|h| !(h.member == member && h.id == id));
-        let out = if self.room.held.len() < before {
-            vec![self.finish(
-                member,
-                id,
-                Ack::Refused {
-                    error: DECLINED.into(),
-                },
-            )]
-        } else {
-            Vec::new()
+    /// Deny one held message: it is never sent, and its guest is told the host declined it. It
+    /// stays held when the denial can't be entered in the project's audit log.
+    pub fn discard(
+        &mut self,
+        member: &str,
+        id: &str,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<(), String>) {
+        let found = |h: &Held| h.member == member && h.id == id;
+        let Some(at) = self.room.held.iter().position(found) else {
+            return (Vec::new(), Ok(()));
         };
+        let name = sous.host_name();
+        let denied = Approval::DeniedBy { name };
+        if self.enter(&self.room.held[at], &denied).is_err() {
+            return (Vec::new(), Err(DENIAL_NOT_LOGGED.into()));
+        }
+        self.room.held.remove(at);
+        let error = DECLINED.into();
+        let out = vec![self.finish(member, id, Ack::Refused { error })];
         self.persist();
-        out
+        (out, Ok(()))
     }
 
     /// A guest who gave up waiting for Admit: no card, no held messages. Not marked removed,
@@ -4706,6 +4851,8 @@ pub(crate) mod tests {
         pub beads: RefCell<serde_json::Value>,
         /// Set: what the host does while `beads` is read.
         pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
+        /// Set: the host's name, in place of "Dan".
+        pub host: RefCell<Option<String>>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
@@ -4752,7 +4899,7 @@ pub(crate) mod tests {
             ))
         }
         fn host_name(&self) -> String {
-            "Dan".into()
+            self.host.borrow().clone().unwrap_or_else(|| "Dan".into())
         }
         fn set_accountable(
             &self,
@@ -4851,7 +4998,7 @@ pub(crate) mod tests {
         fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
         }
-        /// The project has one agent besides its Concierge: `app`.
+        /// The project's agents besides its Concierge: `app`, `rev` and `dragon`.
         fn send_to(
             &self,
             cook: &str,
@@ -4859,7 +5006,7 @@ pub(crate) mod tests {
             _: Option<&str>,
             author: &Author,
         ) -> Result<Event, String> {
-            if cook != "app" {
+            if !["app", "rev", "dragon"].contains(&cook) {
                 return Err(format!("{cook} isn't an agent in P any more."));
             }
             let n = self.to_cook.borrow().len();
@@ -5107,6 +5254,209 @@ pub(crate) mod tests {
         };
         let defs = crate::risk::Definitions::default();
         crate::agent_autonomy::set(dir, &defs, "P", cook, setting, "host", true, 0).unwrap();
+    }
+
+    /// What `m1` is told after steering `cook`.
+    fn steer(h: &mut HostRoom, seq: u64, id: &str, cook: &str, sous: &FakeSous) -> Vec<Ack> {
+        let ask = GuestAsk {
+            ask: OwnerAsk::Steer {
+                cook: cook.into(),
+                text: "left".into(),
+            },
+            reply: RoomKey::random().encode(),
+        };
+        let body = serde_json::to_value(ask).unwrap();
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        h.backlog_until = Some(0);
+        let out = h.on_frame(send(h, seq, "m1", id, body), sous, &owner);
+        acks(h, &out)
+    }
+
+    /// What the gate entered in project P's audit log, as (kind, approval, link).
+    fn gate_entries(dir: &Path) -> Vec<(String, Approval, String)> {
+        let log = crate::audit::read(dir, "P").unwrap();
+        assert_eq!(log.broken_at, None);
+        (log.entries.into_iter())
+            .map(|e| (e.kind, e.approval.unwrap(), e.link.unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn the_gate_enters_each_request_approval_denial_and_yolo_approval_in_the_audit_log() {
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::store::Config {
+            user_name: "DROdio".into(),
+            ..Default::default()
+        };
+        crate::store::write_json(&d.path().join("config.json"), &config).unwrap();
+        let owners = serde_json::json!({"projects": {"P": {
+            "dragon": {"name": "DROdio", "how": "hired", "since": 1}
+        }}});
+        crate::store::write_json(&d.path().join("owners.json"), &owners).unwrap();
+        let sous = FakeSous::default();
+        *sous.host.borrow_mut() = Some("DROdio".into());
+        let megan = FakeMembers(vec![Member {
+            id: "m-megan".into(),
+            name: "Megan".into(),
+            admitted: true,
+            ..Default::default()
+        }]);
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        h.admit("m-megan", &sous, &megan).1.unwrap();
+        let ask = |h: &mut HostRoom, seq, id: &str| {
+            let body =
+                serde_json::json!({"text": "@dragon draft the launch post", "cook": "dragon"});
+            let out = h.on_frame(send(h, seq, "m-megan", id, body), &sous, &megan);
+            acks(h, &out)
+        };
+        assert_eq!(ask(&mut h, 1, "01MOCKM2"), [Ack::Held]);
+        h.approve("m-megan", "01MOCKM2", &sous).1.unwrap();
+        assert_eq!(ask(&mut h, 2, "01MOCKM3"), [Ack::Held]);
+        h.discard("m-megan", "01MOCKM3", &sous).1.unwrap();
+        let yolo = crate::agent_autonomy::Setting {
+            level: Some(crate::risk::Autonomy::Yolo),
+            approves: Vec::new(),
+        };
+        let defs = crate::risk::Definitions::default();
+        crate::agent_autonomy::set(d.path(), &defs, "P", "dragon", yolo, "DROdio", true, 0)
+            .unwrap();
+        assert!(matches!(ask(&mut h, 3, "01MOCKM4")[..], [Ack::Sent { .. }]));
+
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        assert_eq!(log.broken_at, None);
+        let hashed = crate::audit::hash("0:@dragon draft the launch post");
+        let wrote: Vec<_> = (log.entries.iter())
+            .map(|e| {
+                assert_eq!(e.input.as_deref(), Some(hashed.as_str()));
+                let mut v = serde_json::to_value(e).unwrap();
+                for own in ["id", "at", "project", "retention", "prev", "input"] {
+                    v.as_object_mut().unwrap().remove(own);
+                }
+                v
+            })
+            .collect();
+        // The rows the mock page shows.
+        let shown: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../test-fixtures/audit-gate.json")).unwrap();
+        assert_eq!(wrote, shown);
+    }
+
+    #[test]
+    fn the_gate_stops_when_it_cant_write_the_audit_log() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        h.room.members[0].role = RoomRole::Owner;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        let ask = |h: &mut HostRoom, seq, id: &str, cook: &str| {
+            let body = serde_json::json!({"text": "hi", "cook": cook});
+            let out = h.on_frame(send(h, seq, "m1", id, body), &sous, &sam());
+            acks(h, &out)
+        };
+        assert_eq!(ask(&mut h, 1, "c1", "rev"), [Ack::Held]);
+        let before = gate_entries(d.path());
+        // A file where the log's folder goes: no entry can be written.
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+
+        let refused = [Ack::Refused {
+            error: NOT_LOGGED.into(),
+        }];
+        assert_eq!(ask(&mut h, 2, "c2", "rev"), refused);
+        assert_eq!(ask(&mut h, 3, "c3", "app"), refused);
+        let (out, done) = h.approve("m1", "c1", &sous);
+        assert!(out.is_empty());
+        assert_eq!(done.unwrap_err(), APPROVAL_NOT_LOGGED);
+        let (out, done) = h.discard("m1", "c1", &sous);
+        assert!(out.is_empty());
+        assert_eq!(done.unwrap_err(), DENIAL_NOT_LOGGED);
+        assert_eq!(
+            steer(&mut h, 4, "s1", "app", &sous),
+            [Ack::Refused {
+                error: NOT_LOGGED.into()
+            }]
+        );
+        assert!(sous.to_cook.borrow().is_empty() && sous.steered.borrow().is_empty());
+        let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(held, ["c1"]);
+
+        // Once it can be written again, Approve sends the one still waiting.
+        std::fs::remove_file(&audit).unwrap();
+        std::fs::rename(&aside, &audit).unwrap();
+        h.approve("m1", "c1", &sous).1.unwrap();
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+        let after = gate_entries(d.path());
+        let approved = Approval::ApprovedBy { name: "Dan".into() };
+        assert_eq!(after[..before.len()], before[..]);
+        assert_eq!(
+            after[before.len()..],
+            [("approval".into(), approved, "message:c1".into())]
+        );
+    }
+
+    #[test]
+    fn a_request_held_for_admit_is_entered_once_its_sender_is_admitted_or_denied() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        let lets_sam = crate::agent_autonomy::Setting {
+            level: None,
+            approves: vec![crate::agent_autonomy::Person {
+                id: "m1".into(),
+                name: "Sam".into(),
+            }],
+        };
+        let defs = crate::risk::Definitions::default();
+        crate::agent_autonomy::set(d.path(), &defs, "P", "app", lets_sam, "Dan", false, 0).unwrap();
+        for (seq, id, cook) in [(1, "c1", "app"), (2, "c2", "rev"), (3, "c3", "rev")] {
+            let body = serde_json::json!({"text": "hi", "cook": cook});
+            h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+        }
+        assert!(gate_entries(d.path()).is_empty(), "none reached the gate");
+        let denied = Approval::DeniedBy { name: "Dan".into() };
+        h.discard("m1", "c3", &sous).1.unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        // Admitted again, the one still waiting isn't entered twice.
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let rule = Approval::Rule {
+            by: "Dan".into(),
+            rule: "Sam's requests to app".into(),
+        };
+        let row = |kind: &str, a: Approval, id: &str| (kind.into(), a, format!("message:{id}"));
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                row("request", Approval::Pending, "c3"),
+                row("denial", denied, "c3"),
+                row("approval", rule, "c1"),
+                row("request", Approval::Pending, "c2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_owners_steer_an_agent_at_yolo_takes_is_entered_in_the_audit_log() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        h.room.members[0].role = RoomRole::Owner;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        let told = steer(&mut h, 1, "s1", "app", &sous);
+        assert!(matches!(told[..], [Ack::Answered { .. }]), "{told:?}");
+        // One that has to wait is refused, so nothing was approved.
+        let told = steer(&mut h, 2, "s2", "rev", &sous);
+        assert!(matches!(told[..], [Ack::Refused { .. }]), "{told:?}");
+        assert_eq!(sous.steered.borrow().len(), 1);
+        let wrote = gate_entries(d.path());
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        let yolo = Approval::Yolo { by: "host".into() };
+        assert_eq!((wrote[0].0.as_str(), &wrote[0].1), ("approval", &yolo));
     }
 
     #[test]
@@ -6456,7 +6806,8 @@ pub(crate) mod tests {
         );
         assert!(threads.load(&p.id).unwrap().is_empty());
         // Deny: it never goes, and they're told the host declined it.
-        let out = h.discard("m1", "c2");
+        let (out, denied) = h.discard("m1", "c2", &sous);
+        denied.unwrap();
         assert_eq!(
             acks(&h, &out),
             [Ack::Refused {
@@ -8067,7 +8418,8 @@ pub(crate) mod tests {
         let (out, ok) = h.approve("m1", "c1", &sous);
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
-        let out = h.discard("m1", "c2");
+        let (out, denied) = h.discard("m1", "c2", &sous);
+        denied.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]));
         assert_eq!(
             sous.sent

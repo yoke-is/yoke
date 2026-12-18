@@ -5978,7 +5978,10 @@ async fn room_act(
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
             }
-            "discard" => (Ok(()), h.discard(&m, &msg)),
+            "discard" => {
+                let (frames, done) = h.discard(&m, &msg, sous);
+                (done, frames)
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
