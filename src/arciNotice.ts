@@ -86,23 +86,33 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
   return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("; ") };
 }
 
-/** Under Informed, who is really told when the task is blocked or done: the host here, and `guests`,
- *  those let into the project, in their own Yoke. Anyone else who should be (an agent, or someone
- *  who has left) is named as not told yet. */
-export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames): string | null {
+/** Under Informed, who is really told when the task is blocked or done: the host here, `guests`,
+ *  those let into the project, in their own Yoke, and `agents`, the project's agents other than
+ *  its Concierge (each by its handle and its display name), by a line from Yoke, under the name the
+ *  list has. Anyone else (someone who has left, the Concierge, or an agent no longer in the
+ *  project) is named as not told; while the agents aren't known yet (`agents` null), no one but a
+ *  person is named either way. */
+export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames, agents: readonly string[] | null = []): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const audience = [host, ...guests];
   const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames, host) }));
   const hostTold = !!arciName(host).trim() && recipients.some(({ person }) => person === host);
+  const told: string[] = [];
   const others: string[] = [];
   for (const { entry, person } of recipients) {
     const name = arciName(entry).trim();
-    if (!person && name && !others.some((o) => same(o, name))) others.push(name);
+    if (person || !name || [...told, ...others].some((o) => same(o, name))) continue;
+    // Agents are kept by name; a member's pick is kept by id even when they share an agent's name.
+    const listed = typeof entry === "string" && entry !== accountable;
+    if (listed && !agents) continue;
+    if (listed && agents!.some((a) => same(a, name))) told.push(name);
+    else others.push(name);
   }
-  const named = others.length > 2 ? `${others.slice(0, -1).join(", ")} and ${others.at(-1)}` : others.join(" and ");
+  const named = (ns: readonly string[]) => ns.length > 2 ? `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}` : ns.join(" and ");
   const parts = [
     hostTold ? "You're told here when it's blocked or done." : null,
-    others.length ? `${named} ${others.length === 1 ? "isn't" : "aren't"} told yet: Yoke tells only the project's people for now.` : null,
+    told.length ? `Yoke tells ${named(told)} in chat when it's blocked or done.` : null,
+    others.length ? `${named(others)} ${others.length === 1 ? "isn't" : "aren't"} told.` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

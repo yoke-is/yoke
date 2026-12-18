@@ -7,7 +7,7 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { chat, forgetThread, replaceThread } from "./chat";
+import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
@@ -18,6 +18,7 @@ import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
 import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
+import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
@@ -713,6 +714,11 @@ export function pendingTurns(p: Project): HTMLElement[] {
   if (!v || !isGuestIn(p.id)) return [];
   return v.outbox.map((m) => {
     const done = m.ack?.status === "refused" || m.ack?.status === "failed";
+    // Waiting for the host's Approve, it can still be taken back.
+    const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
+      ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
+      : null;
+    if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     return h(
       "div",
       { class: "msg me pending" },
@@ -724,7 +730,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
         "div",
         { class: "working note" },
         ackLine(m, v),
-        done ? " · " : null,
+        done || cancel ? " · " : null,
+        cancel,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),
     );
