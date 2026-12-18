@@ -1391,6 +1391,8 @@ impl HostRoom {
                 (Some(id), Some(_))
                     if f.returning == Some(true) || self.room.returned.iter().any(|r| r == id) =>
                 {
+                    // Only the latest join counts as the relay vouching through a domain.
+                    self.room.domain_joins.remove(id);
                     let list = match members.list() {
                         Ok(list) => list,
                         Err(e) => {
@@ -1428,6 +1430,8 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
+                    // Only the latest join counts as the relay vouching through a domain.
+                    self.room.domain_joins.remove(id);
                     let domain = f
                         .invite
                         .as_deref()
@@ -3398,6 +3402,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.room.domain_joins.remove(id);
     }
 
     /// Remove a member: the relay closes their sockets; their held messages go.
@@ -3553,7 +3558,7 @@ impl HostRoom {
         }
     }
 
-    /// The domains the project is shared with, for §11's pre-fill: no relay read.
+    /// The domains the project is shared with, from the room's file: no relay read.
     pub fn domain_names(&self) -> Vec<String> {
         self.room.domains.iter().map(|d| d.domain.clone()).collect()
     }
@@ -8438,6 +8443,55 @@ pub(crate) mod tests {
         let out = h.on_frame(ask, &sous, &relay);
         assert!(!hands_key(&h, &out, &secret, &token));
         assert!(!h.room.key_asks.contains_key("m3"));
+    }
+
+    #[test]
+    fn only_the_latest_join_counts_as_the_relay_vouching_through_a_domain() {
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1"]);
+        // Vouched for, then back through another invite: the domain's token lets them in no more.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        h.on_frame(domain_joined(2, "m1", "single", false), &sous, &relay);
+        let (secret, ask) = key_ask(&h, 3, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").unwrap().admitted);
+        assert!(!hands_key(&h, &out, &secret, &token));
+        // Vouched for, then gave up waiting: coming back the same way needs the relay's word again.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        let left =
+            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &relay);
+        h.on_frame(domain_joined(3, "m1", "single", false), &sous, &relay);
+        let (_, ask) = key_ask(&h, 4, "m1", &token);
+        h.on_frame(ask, &sous, &relay);
+        assert!(!h.member("m1").unwrap().admitted);
+    }
+
+    #[test]
+    fn a_domain_the_relay_no_longer_holds_is_forgotten_with_its_token() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        links.held.borrow_mut().clear();
+        assert!(h.sharing(&links, 0).unwrap().domains.is_empty());
+        assert!(h.domain_names().is_empty());
+        assert!(!h.room.invites.contains(&v.id) && !h.room.key_tokens.contains_key(&v.id));
+        assert!(h.room.domain_joins.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.domains.is_empty(), "kept that way");
     }
 
     #[test]

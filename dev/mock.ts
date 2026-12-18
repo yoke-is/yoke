@@ -2024,8 +2024,8 @@ mockIPC(async (cmd, args) => {
       return made;
     }
     case "room_domain_remove": {
-      const gone = (mockDomains.get(a.id) ?? []).find((d) => d.id === a.domain);
-      mockDomains.set(a.id, (mockDomains.get(a.id) ?? []).filter((d) => d.id !== a.domain));
+      const gone = (mockDomains.get(a.id) ?? []).find((d) => d.id === a.invite);
+      mockDomains.set(a.id, (mockDomains.get(a.id) ?? []).filter((d) => d.id !== a.invite));
       return gone?.joined ?? 0;
     }
     case "room_link_revoke":

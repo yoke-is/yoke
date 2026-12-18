@@ -497,7 +497,7 @@ function removeDomain(p: Project, d: DomainView, from: HTMLElement) {
     act: () =>
       signedIn(sharing(p), () =>
         void runSignedIn(p, async () => {
-          const removed = await call<number>("room_domain_remove", { id: p.id, domain: d.id });
+          const removed = await call<number>("room_domain_remove", { id: p.id, invite: d.id });
           edited(p.id);
           domainsOf.set(p.id, (domainsOf.get(p.id) ?? []).filter((x) => x.id !== d.id));
           void loadInvites(p);

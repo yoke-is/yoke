@@ -5320,11 +5320,11 @@ async fn room_domain_add(
     on_rooms(r, move |r| r.add_domain(&id, &domain, role, &name)).await
 }
 
-/// Stop sharing the project with the domain `domain` (its invite's id): no one else joins
+/// Stop sharing the project with the domain whose invite is `invite`: no one else joins
 /// through it, and the people who did are removed. How many went.
 #[tauri::command]
-async fn room_domain_remove(r: RoomsState<'_>, id: String, domain: String) -> R<usize> {
-    on_rooms(r, move |r| r.remove_domain(&id, &domain)).await
+async fn room_domain_remove(r: RoomsState<'_>, id: String, invite: String) -> R<usize> {
+    on_rooms(r, move |r| r.remove_domain(&id, &invite)).await
 }
 
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
