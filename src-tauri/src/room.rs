@@ -4112,8 +4112,9 @@ impl HostRoom {
 
     /// Thread events not yet broadcast, as `event` frames, and a private channel's as `channel`
     /// frames sealed with that channel's key, after handing its people the keys they lack
-    /// (`channel_keys`). An `event` says which channel it is in (`Placed`). Runs with the room locked (from `apply`), which holds up the relay
-    /// connection: keep it fast, and do slow work in `Gathered::shrink`.
+    /// (`channel_keys`). An `event` says which channel it is in (`Placed`). Runs with the room
+    /// locked (from `apply`), which holds up the relay connection: keep it fast, and do slow work
+    /// in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
