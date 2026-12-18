@@ -28,7 +28,8 @@ export interface Bead {
   close_reason?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
-  /** In a room's tasks, an in-progress task's newest comment time, which the host's Mac reads. */
+  /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
+   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
   last_comment?: string | null;
 }
 

@@ -1286,7 +1286,7 @@ class Board {
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     if (!this.presentation) nodes.push(this.kindsBar());
-    if (!this.presentation) nodes.push(this.staleFilterBar());
+    if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1363,9 +1363,16 @@ class Board {
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
-  /** When the task last moved, its newest comment counted: on a guest's board, as the host sent it with the tasks. */
+  /** When the task last moved, its newest comment counted. On a guest's board that is as the host
+   *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
-    return lastMoved(b, this.room ? b.last_comment : this.lastComments.get(b.id));
+    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
+    return lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
+  private roomTimes(): boolean {
+    return (this.beads ?? []).some((b) => b.last_comment !== undefined);
   }
 
   /** In-progress cards and which of them the stale filter keeps now. */

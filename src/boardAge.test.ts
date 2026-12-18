@@ -63,11 +63,25 @@ describe("an in-progress card's last update", () => {
     const list = [task("t-talked", { updated_at: ago(5 * HOUR) }), task("t-old", { updated_at: ago(2 * 86_400_000) })];
     const { el: hostEl } = host(list, { "t-talked": ago(21 * 60_000) });
     await vi.waitFor(() => expect(age(hostEl, "t-talked")).toBe("Last update 21 minutes ago"));
-    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? [{ ...list[0], last_comment: ago(21 * 60_000) }, list[1]] : null));
+    const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? [{ ...list[0], last_comment: ago(21 * 60_000) }, { ...list[1], last_comment: null }] : null));
     const el = boardView(room, call as never, true);
     await vi.waitFor(() => expect(age(el, "t-talked")).toBe(age(hostEl, "t-talked")));
     expect(age(el, "t-old")).toBe(age(hostEl, "t-old"));
     expect(call, "a guest asks the host's Mac nothing more").not.toHaveBeenCalledWith("bead_activity", expect.anything());
+  });
+
+  it("isn't on a guest's board when the host's Yoke sends no comment times: the age could be wrong", async () => {
+    const call = vi.fn(async () => [task("t-1", { updated_at: ago(3 * 86_400_000) })]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="t-1"]')).not.toBeNull());
+    expect(age(el, "t-1")).toBeNull();
+    expect(el.querySelector(".board-stale")).toBeNull();
+  });
+
+  it("a task the host says has no comments counts from bd's update alone", async () => {
+    const call = vi.fn(async () => [{ ...task("t-1", { updated_at: ago(2 * HOUR) }), last_comment: null }]);
+    const el = boardView(room, call as never, true);
+    await vi.waitFor(() => expect(age(el, "t-1")).toBe("Last update 2 hours ago"));
   });
 });
 
@@ -97,7 +111,7 @@ describe("In progress, not updated in", () => {
     localStorage.setItem("yoke.board.stale.r1", JSON.stringify({ key: "day" }));
     const list = [
       { ...task("t-quiet", { updated_at: ago(3 * 86_400_000) }), last_comment: ago(HOUR) },
-      task("t-stuck", { updated_at: ago(3 * 86_400_000) }),
+      { ...task("t-stuck", { updated_at: ago(3 * 86_400_000) }), last_comment: null },
     ];
     const el = boardView(room, (async (cmd: string) => (cmd === "beads_list" ? list : null)) as never, true);
     await vi.waitFor(() => expect(shown(el)).toEqual(["t-stuck"]));

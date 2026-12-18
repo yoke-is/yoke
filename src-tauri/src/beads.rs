@@ -793,8 +793,8 @@ pub fn last_comments_in(
 }
 
 /// The list as a room's snapshot carries it: each in-progress task, not an epic, with
-/// `last_comment`, its newest comment time when it has one, so a guest's Board tells when it
-/// last moved as the host's does (`last_comments`).
+/// `last_comment`, its newest comment time, or null when it has none, so a guest's Board tells
+/// when it last moved as the host's does (`last_comments`).
 pub fn with_last_comments(
     beads: Vec<Bead>,
     last: impl FnOnce(&[Bead], &[String]) -> std::collections::BTreeMap<String, String>,
@@ -811,9 +811,15 @@ pub fn with_last_comments(
     };
     let mut v = serde_json::to_value(beads)?;
     for bead in v.as_array_mut().into_iter().flatten() {
-        if let Some(at) = bead["id"].as_str().and_then(|id| times.get(id)) {
-            bead["last_comment"] = serde_json::json!(at);
-        }
+        let Some(id) = bead["id"]
+            .as_str()
+            .filter(|id| working.iter().any(|w| w == id))
+        else {
+            continue;
+        };
+        // Null for a task without comments: a guest then knows this host sends the times, and
+        // tells its age from `updated_at`; a host that sends none leaves a guest no age at all.
+        bead["last_comment"] = serde_json::json!(times.get(id));
     }
     Ok(v)
 }
@@ -1584,8 +1590,22 @@ mod tests {
                 .cloned()
         };
         assert_eq!(at("a"), Some(serde_json::json!("2026-12-18T05:00:00Z")));
-        assert_eq!(at("quiet"), None, "a task without comments carries none");
-        assert_eq!(at("o"), None);
+        assert_eq!(
+            at("quiet"),
+            Some(serde_json::Value::Null),
+            "a working task without comments says so"
+        );
+        assert_eq!(at("o"), None, "only working tasks carry it");
+        assert_eq!(at("e"), None);
+        // It goes to the room: fitting the list to a frame keeps it.
+        let fitted = crate::room::fit_beads(&v);
+        let kept = fitted["beads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "a")
+            .unwrap();
+        assert_eq!(kept["last_comment"], "2026-12-18T05:00:00Z");
         // With nothing in progress there is nothing to read.
         with_last_comments(vec![task("o", "open")], |_, _| {
             panic!("read comments for no task")
