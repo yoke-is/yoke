@@ -138,7 +138,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate), browserGuest ? null : libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  const sections = [peopleRow(navigate), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",

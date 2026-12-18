@@ -35,7 +35,7 @@ import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
 import { channelsOf } from "./channelsPanel";
-import { channelTag, readChannels, type Channel } from "../channelsLogic";
+import { ONLY_GENERAL, channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
@@ -80,8 +80,7 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     void Promise.all([
       // channels_list is the host's; an invited person has the ones shared with them.
       isGuestIn(p.id) ? Promise.resolve<unknown>(channelsOf(p.id)) : quiet<unknown>("channels_list", null),
-      // The web app has no Library.
-      browserGuest ? Promise.resolve([] as LibraryItem[]) : quiet<LibraryItem[]>("library_list", []),
+      quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
       menuData.set(p.id, {
@@ -95,7 +94,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
       then();
     });
   }
-  return had ?? { at: 0, chats: [], library: [], memories: [] };
+  // A guest's one chat needs no reading, so it doesn't wait for the host's Library.
+  return had ?? { at: 0, chats: isGuestIn(p.id) ? ONLY_GENERAL.channels : [], library: [], memories: [] };
 }
 
 /** A memory's row name: its first words, on one line. */

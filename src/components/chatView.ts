@@ -1067,9 +1067,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
-  // A guest has no Library to open, so a reference stays text for them.
-  if (!isGuestIn(p.id)) return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
-  return beadRunsOnly(p, text);
+  return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
