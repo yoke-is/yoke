@@ -3830,8 +3830,15 @@ case "$1" in
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
-  # A `comments-<id>.json` file is what `comments <id>` prints.
-  comments) [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # A `comments-<id>.json` file is what `comments <id>` prints. Each read is also a line in
+  # comments.log, which reads running at once can't interleave. A `comments-together` file makes
+  # each one wait, up to 5 s, until another is reading too, and leave `comments-alone` if none came.
+  comments) echo "$2" >> {dir}/comments.log
+    if [ -e {dir}/comments-together ]; then : > {dir}/reading-$2; i=0
+      while [ "$(ls {dir} | grep -c '^reading-')" -lt 2 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+      [ $i -lt 50 ] || : > {dir}/comments-alone
+    fi
+    [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
