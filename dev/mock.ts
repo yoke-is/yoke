@@ -457,10 +457,11 @@ if (params.has("donestages")) {
     { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
   );
 }
-// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar. Hooli's fixture is
-// shared, so its list gets them where it is returned instead.
-const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
-  { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", labels: ["needs-you"] }
+// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
+// priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
+// is returned instead.
+const NEEDS_BEADS: { id: string; title: string; status: string; issue_type: string; priority?: number; labels: string[] }[] = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
+  { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", priority: [3, 0, 4, 1, 2][n % 5], labels: ["needs-you"] }
 ));
 // `?merge=N`: one more needs-you task, whose agent asks to merge PR #N; left out, PR #49, which
 // the mock shows open (it draws N % 3 == 1 as open).

@@ -320,10 +320,10 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
 export function addOrJoin(own: HTMLElement): HTMLElement[] {
   if (state.joined && otherLink) {
     const room = state.joined.room;
-    // The same check as Leave in the project's own chat: coming back takes a new invite.
+    // The same check as Leave in the project's own chat.
     const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
     const leave = leavingFor
-      ? h("p", { class: "note" }, "Leave for good? You'd need a new invite to come back. ",
+      ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
         off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
         off(button("Stay", () => ((leavingFor = false), render()), "link")))
       : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
@@ -467,7 +467,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
-    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: "You'd need a new invite to come back.", yes: "Leave project", from: b, act: go })), "trash leave"),
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: COME_BACK, yes: "Leave project", from: b, act: go })), "trash leave"),
     controlContext("Leave this project"),
   );
   (b as HTMLButtonElement).disabled = leavePending;
@@ -476,11 +476,15 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   return b;
 }
 
+/** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
+ *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
+export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
+
 let leaving = false;
 let leavePending = false;
 /** An invite to another project, opened while this Yoke was still in one. */
 let otherLink: { link: string; name: string } | null = null;
-/** Asked "Leave for good?" on the Add project screen's offer. */
+/** The Add project screen's leave offer is asking to confirm. */
 let leavingFor = false;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
@@ -493,7 +497,7 @@ export function guestFacts(p?: Project): HTMLElement {
     ? h(
         "span",
         {},
-        "Leave for good? You'd need a new invite to come back. ",
+        `Leave? ${COME_BACK} `,
         confirmLeave,
         " · ",
         stay,

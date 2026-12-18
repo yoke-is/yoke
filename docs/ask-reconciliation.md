@@ -1,6 +1,7 @@
 # One reading for overlapping asks
 
-Status: agreed (the three questions below are decided). Nothing here is built yet.
+Status: agreed (the three questions below are decided). Piece 1 (the Concierge rule and the
+hold label) is built; the rest is not yet.
 
 ## The problem
 

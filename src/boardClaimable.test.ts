@@ -36,7 +36,7 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
 
 it("leaves out the same labels as the claim command", () => {
   const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
-  const skips = /const PULL_SKIPS: &str = "([^"]+)";/.exec(rust)?.[1];
+  const skips = /const PULL_SKIPS: &str =\s*"([^"]+)";/.exec(rust)?.[1];
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
 });
 
@@ -53,6 +53,11 @@ it("keeps a task deferred to a later date in Backlog, but not claimable until th
   expect(deferredKey([later, due], Date.parse("2026-12-19T00:00:01Z"))).toBe("");
   // A date the Board can't read doesn't hide the task: bd decides, and the count says what it can.
   expect(claimableNow(bead("odd", { defer_until: "soon" }), all, now)).toBe(true);
+});
+
+it("never counts a task held until people agree one reading as claimable", () => {
+  const held = bead("held-reading", { labels: ["risk:low", "one-reading"] });
+  expect(claimableNow(held, new Map([[held.id, held]]))).toBe(false);
 });
 
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
