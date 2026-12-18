@@ -18,11 +18,12 @@ vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),
   writableAgents: () => new Set<string>(),
+  notedBeads: () => [],
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -564,10 +565,10 @@ it("each row has a priority icon, P0 first down to P4, and the Inbox filters by 
   // The pick stays picked.
   expect(el.querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("q");
   expect(JSON.parse(localStorage.getItem("yoke.inbox.filter")!)).toEqual({ priorities: [], project: "q" });
-  // A kept filter says so, Mark all read says it reaches hidden items, and Clear shows everything.
+  // A kept filter says so, Mark all read says it reaches hidden items, and Show all projects undoes it.
   expect(el.querySelector(".inbox-filter-note")!.textContent).toBe("Filtered: some items may be hidden.");
   expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Mark all read, hidden ones too")).toBe(true);
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Show all projects")!.click();
   el = inboxView();
   expect(el.querySelector(".inbox-filter-note")).toBeNull();
   expect(rows(el, "Tasks that need you")).toHaveLength(5);

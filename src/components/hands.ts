@@ -33,6 +33,12 @@ export function handsTaskIds(project: string): Set<string> {
   return new Set(pending().filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
 }
 
+/** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
+export function markTaskHandled(project: string, task: string): (() => void) | null {
+  const item = pending().find(i => i.source === `task/${project}/${task}`);
+  return item ? () => void setDone(item) : null;
+}
+
 export async function refreshHands(force = false) {
   if (state.role !== "host" || loading || (!force && Date.now() - loadedAt < 30_000)) return;
   loading = true;
@@ -93,11 +99,15 @@ const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.sour
  *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
  *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
  *  its task's priority, P0 first and handled ones last. An agent's live choice waits on an
- *  answer and has no priority, so only `keepLive` (the project filter) can hide it. */
-export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true): HTMLElement | null {
+ *  answer and has no priority, so only `keepLive` (the project filter) can hide it. A task the Inbox
+ *  lists `elsewhere` comes here only once handled, with its Undo. */
+export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true, elsewhere: (project: string, task: string) => boolean = () => false): HTMLElement | null {
   if (state.role !== "host") return null;
   void refreshHands();
-  const active = snapshot.items.filter(i => i.active && keep(i.project, taskOf(i)));
+  const active = snapshot.items.filter(i => {
+    const task = taskOf(i);
+    return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
+  });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
     const project = state.projects.find(p => p.id === item.project)?.name ?? "Project";
     const beforeOpen = () => goTo(item.project);

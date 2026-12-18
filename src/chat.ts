@@ -2,6 +2,7 @@
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
+import { pruneAsks } from "./mergeAskStore";
 import { beadsRead } from "./beadsReads";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
@@ -200,6 +201,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const before = noted.get(projectId);
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
+  pruneAsks(projectId, beads);
   if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
@@ -260,6 +262,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
 
 /** The list each project's facts were last taken from. */
 const noted = new Map<string, Bead[]>();
+/** That list: empty until one is read. */
+export const notedBeads = (projectId: string): readonly Bead[] => noted.get(projectId) ?? [];
 /** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */
 const newestRead = new Map<string, number>();
 

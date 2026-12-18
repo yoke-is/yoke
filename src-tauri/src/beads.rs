@@ -891,8 +891,8 @@ pub fn blocked_comments(
     let map = all.get_or_insert_default();
     let mut tasks = map.remove(&key).unwrap_or(known);
     tasks.extend(read);
-    // Only what the Board still asks about is kept.
-    tasks.retain(|id, _| ids.contains(id));
+    // The Board and the Inbox ask about different tasks, so what's kept is whatever bd still lists.
+    tasks.retain(|id, _| counts.contains_key(id));
     let out = wanted
         .iter()
         .map(|(id, count)| {
@@ -1589,6 +1589,10 @@ mod tests {
 
         blocked_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(reads(), 1, "same count: the comments already read stand");
+
+        blocked_comments(&rig.bridge, &p, &ids[1..]).unwrap();
+        blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 1, "asking about other tasks forgets nothing");
 
         list(2);
         comments(
