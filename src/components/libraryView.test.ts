@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const items = [
-  { id: "f1", kind: "file", title: "deck.pdf", mime: "application/pdf", size: 4, excerpt: "", file: "f1.pdf", added_by: "AD", added_at: 2 },
+  { id: "f1", kind: "file", title: "deck.pdf", mime: "application/pdf", size: 4, excerpt: "", file: "f1.pdf", added_by: "AD", added_at: 2, opens: true },
+  { id: "h1", kind: "file", title: "page.html", mime: "text/html", size: 4, excerpt: "", file: "h1.html", added_by: "AD", added_at: 1, opens: false },
   { id: "u1", kind: "url", title: "example.com", mime: "", size: 0, excerpt: "https://example.com", url: "https://example.com", added_by: "AD", added_at: 1 },
 ];
 let refuse: string | null = null;
@@ -79,6 +80,21 @@ describe("Library file items", () => {
     }
   });
 
+  it("offers Open only for a file the Mac opens; the name of any other downloads it", async () => {
+    expect(button("Open page.html")).toBeNull();
+    expect(button("Download page.html")).not.toBeNull();
+    [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "page.html")!.click();
+    await flush();
+    expect(calls("library_open")).toEqual([]);
+    expect(calls("library_download")).toEqual([{ id: "p1", item: "h1" }]);
+  });
+
+  it("says where a download went", async () => {
+    button("Download deck.pdf")!.click();
+    await flush();
+    expect(show().querySelector('.lib-status[role="status"]')!.textContent).toBe("Saved to Downloads as deck.pdf.");
+  });
+
   it("says why a file didn't open", async () => {
     refuse = "library_open";
     button("Open deck.pdf")!.click();
@@ -97,7 +113,7 @@ describe("Library list freshness", () => {
     show();
     await flush();
     expect(calls("library_list")).toEqual([]);
-    const added = { id: "t9", kind: "text", title: "Teammate's notes", mime: "text/plain", size: 5, excerpt: "notes", file: "t9.txt", added_by: "Sam", added_at: 3 };
+    const added = { id: "t9", kind: "text", title: "Teammate's notes", mime: "text/plain", size: 5, excerpt: "notes", file: "t9.txt", added_by: "Sam", added_at: 3, opens: true };
     items.unshift(added);
     try {
       leaveLibrary();
