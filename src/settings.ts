@@ -86,6 +86,9 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
+/** The yoke.is docs section on who answers for agent work and what YOLO means. */
+const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
+
 const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
@@ -337,6 +340,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
+  const docsNote = h("span", {});
+  const docsLink = btn("Who answers for your agents", () => {
+    docsNote.textContent = "";
+    void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
+  }, "link");
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
@@ -351,6 +359,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
