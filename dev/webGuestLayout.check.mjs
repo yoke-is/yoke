@@ -85,6 +85,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await chat.waitFor();
         await projectsToggle.click();
         assert.equal(await projectsToggle.getAttribute('aria-expanded'), 'true');
+        const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+        await openProjects();
         await side.locator('.proj[aria-current="true"]').click();
         await chat.waitFor();
         await projectsToggle.click();

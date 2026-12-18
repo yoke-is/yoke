@@ -28,9 +28,10 @@ beforeEach(() => {
   inbox.badge = 0;
   inbox.unread = 0;
   app.select.mockReset();
+  setProjectMenu(true);
 });
 
-const { sidebar } = await import("./sidebar");
+const { setProjectMenu, sidebar } = await import("./sidebar");
 
 it("shows each project's unread count beside its name, capped at 99+", () => {
   inbox.counts = { "p:chat": 3, "q:chat": 120 };
@@ -43,16 +44,16 @@ it("lists no Agent conversations: they open from the agents panel", () => {
   inbox.counts = { "p:agents": 2 };
   const el = sidebar();
   expect([el.querySelector("[aria-label='Agent conversations']"), el.querySelector(".agent-talk")]).toEqual([null, null]);
-  expect([...el.querySelector(".side-lists")!.children].map((x) => x.className)).toEqual(["projects"]);
+  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-label", "projects", "HR", "new-project"]);
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
-  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .side-head, nav.side > .side-lists")]
-    .map((el) => (el.classList.contains("side-head") ? "head" : el.classList.contains("side-lists") ? "lists" : el.textContent!.replace(/\d+$/, "")));
+  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher")]
+    .map((el) => (el.classList.contains("project-switcher") ? "projects" : el.textContent!.replace(/\d+$/, "")));
   // The Inbox lists what only the person can do: there is no Hands row of its own.
-  expect(order()).toEqual(["Inbox", "head", "lists", "People"]);
+  expect(order()).toEqual(["Inbox", "projects", "People"]);
   app.state.role = "guest";
-  expect(order()[0]).toBe("head");
+  expect(order()[0]).toBe("projects");
   expect(order()).not.toContain("Inbox");
 });
 
@@ -100,4 +101,37 @@ it("turns a project's row blue while messages there @-mention you unopened, with
   expect(mentionCounts).toHaveBeenCalledTimes(1);
   inbox.mentions = { p: 1 };
   expect(sidebar().querySelector("ul.projects .proj.mentioned .mention-badge")!.textContent).toBe("@");
+});
+
+it("keeps the projects in a dropdown that, closed, still shows what's new or mentions you in the others", () => {
+  setProjectMenu(false);
+  inbox.counts = { "p:chat": 4, "q:chat": 2 };
+  inbox.mentions = { p: 1 };
+  const el = sidebar();
+  expect(el.querySelector("ul.projects")).toBeNull();
+  const trigger = el.querySelector<HTMLElement>("button.project-switch")!;
+  expect([trigger.querySelector(".name-text")!.textContent, trigger.getAttribute("aria-expanded")]).toEqual(["Site", "false"]);
+  // Site is open: only Yoke's count and mention are hidden in the menu, so they show here.
+  expect([trigger.querySelector(".switch-marks .unread-badge")!.textContent, trigger.querySelector(".switch-marks .mention-badge")!.textContent]).toEqual(["4", "@"]);
+  expect(trigger.title).toBe("Site: switch project or make a new one. 1 message mentions you in other projects. 4 new in other projects' chats");
+  inbox.counts = {};
+  inbox.mentions = {};
+  expect(sidebar().querySelector(".switch-marks")!.childElementCount).toBe(0);
+});
+
+it("switches project from the open dropdown and closes it", () => {
+  const row = [...sidebar().querySelectorAll<HTMLButtonElement>(".project-menu button.proj")].find((b) => b.querySelector(".name-text")!.textContent === "Yoke")!;
+  row.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+});
+
+it("closes the dropdown on Escape inside it, but not on an Escape that answers something else", () => {
+  document.body.replaceChildren(sidebar());
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(sidebar().querySelector(".project-menu")).not.toBeNull();
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  document.body.replaceChildren();
 });

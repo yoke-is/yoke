@@ -98,8 +98,11 @@ try {
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1200);
+  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  await openProjects();
   await side.locator('button.proj', { hasText: 'Site' }).click();
   await page.waitForTimeout(500);
+  await openProjects();
   await side.locator('button.proj', { hasText: 'Yoke' }).click();
   await recordPanel();
   await page.waitForTimeout(500);

@@ -23,8 +23,10 @@ try {
     probe.remove();
     return c;
   });
+  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  await openProjects();
   const row = page.locator('ul.projects .proj').first();
-  const rowState = () => row.evaluate((r) => ({ blue: r.classList.contains('mentioned'), badge: r.querySelector('.mention-badge')?.textContent ?? null, name: getComputedStyle(r.querySelector('.name-text')).color }));
+  const rowState = async () => (await openProjects(), row.evaluate((r) => ({ blue: r.classList.contains('mentioned'), badge: r.querySelector('.mention-badge')?.textContent ?? null, name: getComputedStyle(r.querySelector('.name-text')).color })));
   const inboxBlue = () => page.locator("section[aria-label='Mentions'] .inbox-item.mentioned").evaluateAll((els) => els.map((e) => ({ text: e.querySelector('.inbox-text').textContent, who: getComputedStyle(e.querySelector('.inbox-who')).color })));
 
   let state = await rowState();

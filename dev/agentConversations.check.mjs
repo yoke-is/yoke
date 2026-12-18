@@ -50,6 +50,8 @@ try {
 
   // Another project's log is one click on its row and one on its panel's button.
   await page.keyboard.press('Escape');
+  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Relay' }) }).click();
   await page.locator('aside.panel > .panel-head', { hasText: 'Agents in Relay' }).getByRole('button', { name: /^Agent-to-agent chat log/ }).click();
   await log.getByText('Line 5').waitFor();

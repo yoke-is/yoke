@@ -150,6 +150,8 @@ export const SCENES = {
       { text: 'Click a share to type it.', at: '.alloc-pct' },
     ],
     run: async ({ page }) => {
+      // The shares sit on the projects in the sidebar's dropdown.
+      await page.locator('nav.side .project-switch').click();
       await page.locator('.alloc-badge').first().click();
       return { selector: '.alloc' };
     },
@@ -949,7 +951,7 @@ export const SCENES = {
     alt: 'A card in the project’s chat for someone waiting to join, with Admit and Remove',
     query: 'members=2&relay=up',
     steps: [
-      { text: 'The project’s square turns red while someone waits for you to let them in.', at: 'nav.side .proj[aria-current] .mono.red' },
+      { text: 'The project’s square turns red while someone waits for you to let them in.', at: 'nav.side .project-switch .mono.red' },
       { text: 'A card in its chat says who, and as what. Press Admit to let them in, or Remove.', at: 'main.chat .agent-prompt[aria-label$="is waiting to join"] .btn.primary' },
     ],
     run: async ({ page }) => {

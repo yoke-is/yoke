@@ -16,7 +16,8 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?people&shared&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
-  const project = (name) => side.locator('button.proj', { hasText: name }).first().click();
+  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const project = async (name) => (await openProjects(), side.locator('button.proj', { hasText: name }).first().click());
   const crumb = () => page.locator('header.app-bar .page-breadcrumb').innerText().then((t) => t.replace(/\s+/g, ' ').trim());
   const seen = {};
 

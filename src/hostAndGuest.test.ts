@@ -89,12 +89,16 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
 }
 
 const root = () => document.getElementById("app")!;
-const texts = (selector: string) => [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim());
-const buttons = (within: string) => [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)];
+/** The projects sit in the sidebar's dropdown: open it before reading them. */
+const projectsOpen = (selector: string) => {
+  if (selector.includes(".projects") && !root().querySelector(".project-menu")) root().querySelector<HTMLButtonElement>(".project-switch")?.click();
+};
+const texts = (selector: string) => (projectsOpen(selector), [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim()));
+const buttons = (within: string) => (projectsOpen(within), [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)]);
 const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!.trim() === name || b.getAttribute("aria-label") === name);
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
-const row = (name: string) => [...root().querySelectorAll<HTMLElement>(".projects > li")].find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
