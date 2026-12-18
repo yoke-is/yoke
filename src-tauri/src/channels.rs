@@ -52,8 +52,8 @@ pub struct Channel {
     /// The agents it holds, by kitchen name; none for every agent (General's way).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<String>>,
-    /// The room members it is for, by member id; none for everyone in the project. The host is
-    /// always in it.
+    /// The room members it is meant for, by member id, besides the host; none for everyone in the
+    /// project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people: Option<Vec<String>>,
 }
@@ -216,7 +216,7 @@ fn chosen_people(people: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
                 .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
         if !id {
             return Err(BridgeError::Invalid(
-                "Someone chosen isn't in the project.".into(),
+                "Someone chosen has an id Yoke doesn't recognize.".into(),
             ));
         }
         if !kept.iter().any(|k| k == p) {
@@ -225,7 +225,7 @@ fn chosen_people(people: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
     }
     if kept.len() > MAX_PEOPLE {
         return Err(BridgeError::Invalid(format!(
-            "A channel can be for at most {MAX_PEOPLE} people by name."
+            "A channel can be meant for at most {MAX_PEOPLE} chosen people."
         )));
     }
     Ok(Some(kept))
@@ -575,6 +575,8 @@ mod tests {
             c.people.as_deref(),
             Some(&["m1".to_string(), "m2".into()][..])
         );
+        let added = std::fs::read_to_string(d.path().join("channels/p1.jsonl")).unwrap();
+        assert!(added.contains("\"people\":[\"m1\",\"m2\"]"), "{added}");
         // Changed to Bo alone: the view lists only Bo, and the change says who it was for before.
         let (v, before) =
             set_people(d.path(), "p1", &c.id, Some(vec!["m2".into()]), "Ana").unwrap();

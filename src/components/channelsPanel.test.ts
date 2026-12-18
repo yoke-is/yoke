@@ -168,7 +168,7 @@ describe("the Channels panel", () => {
     drawWith();
     const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-plans"]')!;
     expect(row().querySelector(".channel-people")?.textContent).toBe("you + 2");
-    expect(row().title).toBe("For you, Bo and Cy");
+    expect(row().title).toBe("Meant for you, Bo and Cy. Everyone invited to the project can still read every channel for now.");
 
     // People: untick Cy and save.
     document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
@@ -183,6 +183,17 @@ describe("the Channels panel", () => {
     drawWith();
     expect(row().querySelector(".channel-people")?.textContent).toBe("you + 1");
     expect(document.querySelector(".channel-people-form")).toBeNull();
+
+    // Saving the same list again changes nothing, and the Undo stays.
+    const calls = app.call.mock.calls.length;
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-people-form legend")?.textContent).toBe("People in plans");
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call.mock.calls.length).toBe(calls);
+    drawWith();
+    expect(document.querySelector(".channel-people-undo")).not.toBeNull();
 
     // Undo sets Bo and Cy back, and has no Undo of its own.
     document.querySelector<HTMLButtonElement>(".channel-people-undo")!.click();

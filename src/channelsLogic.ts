@@ -77,14 +77,14 @@ export function channelAgentsLine(c: Channel, cooks: readonly { name: string; la
 }
 
 /** Who a channel row says it is for: nothing for everyone in the project, else the host and the
- *  people chosen, short ("you + 2") and in full by name ("you, Bo and Cy"). Someone no longer in
+ *  people chosen, short ("you + 2", or "you" alone) and in full by name ("you, Bo and Cy"). Someone no longer in
  *  the room is counted, as "someone who left". */
 export function channelPeopleLine(c: Channel, people: readonly { id: string; label: string }[]): { short: string; full: string } | null {
   if (!c.people) return null;
   const names = c.people.map((id) => people.find((p) => p.id === id)?.label ?? "someone who left");
   const all = ["you", ...names];
   const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
-  return { short: names.length ? `you + ${names.length}` : "only you", full };
+  return { short: names.length ? `you + ${names.length}` : "you", full };
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */

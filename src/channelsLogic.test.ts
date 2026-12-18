@@ -74,6 +74,6 @@ describe("channels", () => {
     const people = [{ id: "m1", label: "Bo" }];
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
     expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "you + 2", full: "you, Bo and someone who left" });
-    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "only you", full: "you" });
+    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "you", full: "you" });
   });
 });

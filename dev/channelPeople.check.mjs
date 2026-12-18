@@ -22,7 +22,7 @@ try {
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   const row = panel.locator(".channel-row.current");
   await row.locator(".channel-people").filter({ hasText: "you + 2" }).waitFor();
-  assert.equal(await row.getAttribute("title"), "For you, Sam Ortiz and Priya Nair");
+  assert.equal(await row.getAttribute("title"), "Meant for you, Sam Ortiz and Priya Nair. Everyone invited to the project can still read every channel for now.");
 
   await panel.locator(".channel-people-edit").click();
   const form = panel.locator(".channel-people-form");
