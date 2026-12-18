@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { approvalMessage, askCard, taskCard } from "./inboxCardLogic";
+import { approvalMessage, askCard, taskCard, mergePr } from "./inboxCardLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 it("reads labelled lines of an agent's question as its why and recommendation", () => {
@@ -146,4 +146,12 @@ it("names no recommendation when the agent's names nothing", () => {
     expect(card.recommended).toBe(false);
     expect(card.recommend).toMatch(/No recommendation was given/);
   }
+});
+
+it("finds the pull request a merge approval names, only when it speaks of merging", () => {
+  const card = (needs: string) => ({ needs, why: "", recommend: "", approve: true, recommended: false });
+  expect(mergePr(card("Approve merging PR #1072."))).toEqual({ repo: null, number: 1072 });
+  expect(mergePr(card("Approve merging yoke-is/yoke-site#12 after CI."))).toEqual({ repo: "yoke-is/yoke-site", number: 12 });
+  expect(mergePr(card("Approve merging the release PR."))).toBeNull();
+  expect(mergePr(card("Approve asking for microphone access, see #12."))).toBeNull();
 });

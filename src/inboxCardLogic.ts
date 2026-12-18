@@ -2,6 +2,7 @@
  *  sentence, the recommended action, and whether one Approve answers it. Built from an agent's
  *  question in the chat, or from a blocked task's Unblock note on the Board. */
 import { APPROVED, type UnblockPlan } from "./boardLogic";
+import { prReferences } from "./prReferenceLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 export interface InboxCard {
@@ -109,4 +110,13 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
   const quoted = card.recommend.replace(/(?<![\p{L}\p{N}_])@|@(?![\p{L}\p{N}_])/gu, "").replace(/\*\*|`/g, "").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
   const text = card.recommended ? `Approved your recommendation: "${quoted}". Go ahead.` : APPROVED;
   return asker ? `@${asker} ${text}` : text;
+}
+
+/** The pull request a merge approval asks for: the first one its card names, when it speaks of
+ *  merging. `repo` is null for a bare number, which is the project's own repository's. */
+export function mergePr(card: InboxCard): { repo: string | null; number: number } | null {
+  const text = [card.needs, card.why, card.recommend].join("\n");
+  if (!/\bmerg/i.test(text)) return null;
+  for (const ref of prReferences(text, true)) if (ref.kind === "pr") return { repo: ref.repo, number: ref.number };
+  return null;
 }
