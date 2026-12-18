@@ -1271,6 +1271,8 @@ pub(crate) struct JoinRooms {
     project: String,
     relay: String,
     token: relay::Token,
+    /// The links room's requests as last read, kept through a failed read of it.
+    links_seen: Mutex<Vec<room::JoinRequest>>,
 }
 
 impl JoinRooms {
@@ -1287,12 +1289,15 @@ impl JoinRooms {
             project: project.into(),
             relay: relay.into(),
             token,
+            links_seen: Mutex::default(),
         }
     }
 
     /// The links room's routes, read each time: it can be made after the project room connects.
     fn links_room(&self) -> Option<Api> {
-        let room = load_item_room(&self.dir, &self.project).ok()??;
+        let room = load_item_room(&self.dir, &self.project)
+            .inspect_err(|e| eprintln!("yoke: reading a project's links room: {e}"))
+            .ok()??;
         relay::trusted(&room.relay, &self.relay).then(|| Api::with_token(&room, self.token.clone()))
     }
 }
@@ -1317,11 +1322,17 @@ impl room::Members for JoinRooms {
         room::Members::links(&self.own)
     }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
-    /// room has them. A failed read of either keeps the last list.
+    /// room has them. A failed read of the project room keeps the last list; of the links room,
+    /// its last requests, so a links room that stays unreadable can't hold up the project's own.
     fn join_requests(&self) -> Result<Vec<room::JoinRequest>, String> {
         let mut all = room::Members::join_requests(&self.own)?;
         if let Some(links) = self.links_room() {
-            for r in room::Members::join_requests(&links)? {
+            let mut seen = self.links_seen.lock().unwrap_or_else(|e| e.into_inner());
+            match room::Members::join_requests(&links) {
+                Ok(list) => *seen = list,
+                Err(e) => eprintln!("yoke: reading the requests to join of a links room: {e}"),
+            }
+            for r in seen.iter().cloned() {
                 if !all.iter().any(|o| o.member == r.member) {
                     all.push(r);
                 }
@@ -1331,7 +1342,8 @@ impl room::Members for JoinRooms {
         Ok(all)
     }
     /// Answered in the project room; in the links room when the project room has no such request,
-    /// and there as well when both have one, so it can't come back from there.
+    /// and there as well when both have one, so it can't come back from there. That second answer
+    /// failing is only logged: the project room's copy, which the host sees, was answered.
     fn set_join_request(&self, member: &str, status: room::JoinStatus) -> Result<(), String> {
         let own = room::Members::set_join_request(&self.own, member, status);
         let Some(links) = self.links_room() else {
@@ -1970,10 +1982,12 @@ mod tests {
                     .next()
                     .unwrap_or_default()
                     .to_string();
-                let _ = std::io::Write::write_all(&mut tcp, route(&line).as_bytes());
+                let reply = route(&line);
+                // Before the reply, so a caller that has its answer finds the line already here.
                 if tx.send(line).is_err() {
                     return;
                 }
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
             }
         });
         (base, rx)
@@ -1989,7 +2003,9 @@ mod tests {
     fn requests_to_join_from_a_projects_links_room_reach_the_host_and_admit_invites_to_its_own_room(
     ) {
         const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
-        let (base, seen) = relay_routes(|line| {
+        let links_down = Arc::new(AtomicBool::new(false));
+        let down = Arc::clone(&links_down);
+        let (base, seen) = relay_routes(move |line| {
             let own = format!("/api/rooms/{ROOM}/");
             let links = format!("/api/rooms/{ITEM_ROOM}/");
             let list = |rs: &[String]| {
@@ -1998,6 +2014,11 @@ mod tests {
             match line.split(' ').take(2).collect::<Vec<_>>()[..] {
                 ["GET", p] if p == format!("{own}join-requests") => {
                     list(&[join_request("user_both", "s_own", 3)])
+                }
+                ["GET", p]
+                    if p == format!("{links}join-requests") && down.load(Ordering::SeqCst) =>
+                {
+                    json_reply("503 Service Unavailable", "{}")
                 }
                 ["GET", p] if p == format!("{links}join-requests") => list(&[
                     join_request("user_links", "s_links", 1),
@@ -2049,18 +2070,17 @@ mod tests {
         let before = h.answers();
         assert!(h.set_requests(listed, before));
 
-        let (id, secret, _) = Api::with_token(&own, Arc::new(|| Ok("host-token".into())))
-            .new_invite(RoomRole::Viewer)
-            .unwrap();
+        let _: Vec<String> = seen.try_iter().collect();
         let made = h
-            .invite_requester("user_links", "Project", members, || Ok((id, secret, false)))
+            .invite_requester("user_links", "Project", members, || {
+                rooms.own.new_invite(RoomRole::Viewer)
+            })
             .unwrap();
         assert_eq!(made.email, "user_links@example.com");
         assert_eq!(h.requester_invite("user_links").as_deref(), Some("inv_1"));
         let lines: Vec<String> = seen.try_iter().collect();
-        let tail = &lines[lines.len() - 3..];
         assert_eq!(
-            tail,
+            lines,
             [
                 format!("POST /api/rooms/{ROOM}/invites HTTP/1.1"),
                 format!("PATCH /api/rooms/{ROOM}/join-requests/user_links HTTP/1.1"),
@@ -2071,7 +2091,7 @@ mod tests {
 
         h.answer_request("user_both", room::JoinStatus::Dismissed, members)
             .unwrap();
-        let tail: Vec<String> = seen.iter().take(2).collect();
+        let tail: Vec<String> = seen.try_iter().collect();
         assert_eq!(
             tail,
             [
@@ -2079,6 +2099,14 @@ mod tests {
                 format!("PATCH /api/rooms/{ITEM_ROOM}/join-requests/user_both HTTP/1.1"),
             ],
             "one who asked in both is answered in both, so it can't come back from either"
+        );
+
+        links_down.store(true, Ordering::SeqCst);
+        let listed = members.join_requests().unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
+            ["user_links", "user_both"],
+            "a links room that can't be read keeps its last requests and holds up none of the project's"
         );
     }
 
