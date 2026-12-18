@@ -133,6 +133,7 @@
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted  the local project's preview site
+//   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
@@ -1498,6 +1499,7 @@ mockIPC(async (cmd, args) => {
     case "relay_up":
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
+      if (params.has("slowswarm")) await new Promise((r) => setTimeout(r, 4000));
       const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
       save(projects); return projects;
     }
