@@ -55,6 +55,8 @@ export interface GuestView {
   left_org?: boolean;
   /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
   other_account?: boolean;
+  /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
+  not_let_in?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;

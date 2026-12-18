@@ -111,7 +111,7 @@ export function openRegistry(project: Project) {
   async function read() {
     if (!guest) return showHost(await call<HostView>("project_registry", { id }));
     const v = await call<GuestView | null>("guest_view");
-    if (!v || v.room !== id || shutOut(v) || v.other_account || !v.admitted) {
+    if (!v || v.room !== id || shutOut(v) || v.other_account || v.not_let_in || !v.admitted) {
       body.textContent = "Join the project and wait for admission to see its registry.";
     } else if (!v.registry) {
       body.textContent = "No registry received yet. Check that the host and relay support project registries.";
