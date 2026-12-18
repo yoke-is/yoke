@@ -169,6 +169,29 @@ fn history(dir: &Path, project: &str, cook: &str) -> Result<Vec<Logged>> {
         .collect())
 }
 
+/// Who made the change that lets `requester`'s requests to `cook` through as `why` says: the one
+/// who last put it at YOLO, or last let that person through. None when the log doesn't say.
+pub fn let_through_by(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    requester: &str,
+    why: &Approved,
+) -> Option<String> {
+    let lets = |s: &Option<Setting>| {
+        s.as_ref().is_some_and(|s| match why {
+            Approved::Yolo => s.level == Some(Autonomy::Yolo),
+            Approved::Person { .. } => s.approves.iter().any(|p| p.id == requester),
+        })
+    };
+    history(dir, project, cook)
+        .map_err(|e| eprintln!("yoke: agent autonomy: {LOG} can't be read: {e}"))
+        .ok()?
+        .into_iter()
+        .rfind(|l| lets(&l.after) && !lets(&l.before))
+        .map(|l| l.by)
+}
+
 /// `cook`'s setting in `project` as its settings show it.
 pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result<View> {
     let saved = read(dir)?;

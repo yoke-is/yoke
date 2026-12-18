@@ -75,6 +75,7 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
 //   noauto              automatic updates are off
@@ -158,6 +159,7 @@ import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
+import gateEntries from "../test-fixtures/audit-gate.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
@@ -1295,7 +1297,9 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd === "agent_last_move") return {
     last: lastMove,
-    held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
+    held: movedBack || params.has("moveretry")
+      ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
+      : [],
     switch_at: switchAt(),
   };
   // As limit_move::classify reads the sample swarm: everything but its own Claude agents stays.
@@ -2029,19 +2033,17 @@ mockIPC(async (cmd, args) => {
       return jobsView();
     }
     case "audit_log": {
-      // A project's log as the backend reads it, for ?audit: a message, a gated request, its
-      // approval, a denial and an automatic YOLO approval; ?audit=broken also breaks its chain.
+      // A project's log as the backend reads it, for ?audit: a message, then the gate's
+      // entries as src-tauri/src/room.rs writes them (its test reads the same file): a request and
+      // its approval, a request and its denial, and an automatic YOLO approval; ?audit=broken also breaks its chain.
       const now = Date.now();
       const base = { project: a.id, credential: "unknown", retention: "keep", prev: "", accountable: "DROdio" };
-      const dragon = { agent: "dragon", agent_owner: { name: "DROdio" }, requester: "Megan", credential: "subscription", link: "message:01MOCKM2" };
+      const minutesAgo = [40, 35, 25, 20, 5];
       return {
         broken_at: params.get("audit") === "broken" ? 3 : null,
         entries: [
           { ...base, id: "a1", at: now - 50 * 60_000, kind: "message", action: "DROdio asked Concierge in Yoke", actor: { name: "DROdio", kind: "person" }, agent: "Concierge", agent_owner: { name: "DROdio" }, requester: "DROdio", approval: { mode: "not_required" }, link: "message:01MOCKM1" },
-          { ...base, ...dragon, id: "a2", at: now - 40 * 60_000, kind: "request", action: "Megan asked dragon", actor: { name: "Megan", kind: "person", id: "m-megan" }, approval: { mode: "pending" } },
-          { ...base, ...dragon, id: "a3", at: now - 35 * 60_000, kind: "approval", action: "DROdio approved dragon working on this for Megan", actor: { name: "DROdio", kind: "person" }, approval: { mode: "approved_by", name: "DROdio" } },
-          { ...base, ...dragon, id: "a4", at: now - 20 * 60_000, kind: "denial", action: "DROdio denied dragon deploying for Megan", actor: { name: "DROdio", kind: "person" }, approval: { mode: "denied_by", name: "DROdio" } },
-          { ...base, ...dragon, id: "a5", at: now - 5 * 60_000, kind: "approval", action: "Approved automatically: dragon is on YOLO", actor: { name: "dragon", kind: "agent" }, approval: { mode: "yolo", by: "DROdio" } },
+          ...gateEntries.map((e, i) => ({ ...base, ...e, id: `a${i + 2}`, at: now - minutesAgo[i] * 60_000 })),
         ],
       };
     }
