@@ -437,8 +437,7 @@ fn seen() -> &'static Seen {
     SEEN.get_or_init(Seen::default)
 }
 
-/// [`claude_signed_in`]; with `ask` false, only the last answer, however old, and never a new ask:
-/// with no answer yet, the sign-in is unchecked.
+/// [`claude_signed_in`]; with `ask` false, only the last answer, however old, and never a new ask.
 fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
     if acc.provider != "claude" || acc.keychain {
         return None;
@@ -459,8 +458,7 @@ fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
         }
     }
     if !ask {
-        let path = std::env::var("PATH").unwrap_or_default();
-        return crate::account_signin::resolve("claude", &path).map(|_| SignIn::Unchecked);
+        return None;
     }
     let v = ask_auth_status(acc);
     seen()
@@ -477,7 +475,7 @@ fn forget_sign_in(id: &str) {
 
 /// Each Claude folder login in `views` that names an email, with what `claude auth status` says of
 /// it now ([`claude_signed_in`], the check the limit mover makes): `logged_in` holds only when it
-/// says signed in, or when there is no `claude` to ask. With `ask` false (everything is stopped)
+/// says signed in. With no answer (no `claude` to ask) the sign-in is unchecked. With `ask` false (everything is stopped)
 /// only earlier answers are used. A Sign in again that now reads as signed in is finished.
 pub fn check_sign_ins(
     store: &Store,
@@ -504,7 +502,7 @@ fn check_sign_ins_with(
             .collect();
         handles
             .into_iter()
-            .map(|h| h.and_then(|h| h.join().unwrap_or(Some(SignIn::Unchecked))))
+            .map(|h| h.map(|h| h.join().ok().flatten().unwrap_or(SignIn::Unchecked)))
             .collect()
     });
     let mut finished = None;
@@ -1265,12 +1263,12 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_to_ask_the_folders_email_still_counts() {
+    fn with_no_answer_the_folders_email_doesnt_count_as_signed_in() {
         let (_d, s) = store();
         let acc = folder_login(&s, "Work", "w@x.com");
         let views = check_sign_ins_with(&s, list(&s, &[]).unwrap(), |_| None).unwrap();
         let v = views.iter().find(|v| v.account.id == acc.id).unwrap();
-        assert_eq!((v.logged_in, v.sign_in), (true, None));
+        assert_eq!((v.logged_in, v.sign_in), (false, Some(SignIn::Unchecked)));
     }
 
     #[test]
@@ -1281,16 +1279,13 @@ mod tests {
         let last = |at: i64, v| {
             seen().lock().unwrap().insert(acc.id.clone(), (at, v));
         };
-        let unasked = claude_signed_in_with(&acc, false);
-        let path = std::env::var("PATH").unwrap_or_default();
-        let installed = crate::account_signin::resolve("claude", &path).is_some();
-        assert_eq!(unasked, installed.then_some(SignIn::Unchecked));
+        assert_eq!(claude_signed_in_with(&acc, false), None);
         last(0, Some(SignIn::In));
         assert_eq!(claude_signed_in_with(&acc, false), Some(SignIn::In));
         last(0, Some(SignIn::Out));
         assert_eq!(claude_signed_in_with(&acc, false), Some(SignIn::Out));
         forget_sign_in(&acc.id);
-        assert_eq!(claude_signed_in_with(&acc, false), unasked);
+        assert_eq!(claude_signed_in_with(&acc, false), None);
     }
 
     #[test]
