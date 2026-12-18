@@ -589,6 +589,29 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 /// The compiled size one names pattern may take (the `regex` crate's default).
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
+/// The forms of the known people's names to hide: each full name and first
+/// name, longest first, without the host's or an agent's, without case
+/// duplicates and without any that hold no letter or digit.
+fn name_forms(people: &People) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
+    for name in &people.names {
+        let name = name.trim();
+        if people.is_host(name) {
+            continue;
+        }
+        forms.push(name.to_string());
+        if let Some(first) = name.split_whitespace().next() {
+            forms.push(first.to_string());
+        }
+    }
+    forms.retain(|f| {
+        f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
+    });
+    forms.sort_by_key(|f| (std::cmp::Reverse(f.len()), f.to_lowercase()));
+    forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+    forms
+}
+
 /// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
 fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
     let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
@@ -604,23 +627,10 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
-    let mut forms: Vec<String> = Vec::new();
-    for name in &people.names {
-        let name = name.trim();
-        if name.is_empty() || people.is_host(name) {
-            continue;
-        }
-        forms.push(name.to_string());
-        if let Some(first) = name.split_whitespace().next() {
-            forms.push(first.to_string());
-        }
-    }
-    forms.retain(|f| !people.is_agent(f) && !people.is_host(f));
+    let forms = name_forms(people);
     if forms.is_empty() {
         return;
     }
-    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-    forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
     let pattern = |forms: &[String]| names_pattern(forms, limit);
     // One pattern for every name, or one per 64 names if that is too big to
     // build; names that still can't be matched withhold the whole text.
@@ -636,9 +646,7 @@ fn people_spans_within(
     };
     for regex in &regexes {
         for m in regex.find_iter(text) {
-            if !people.is_agent(m.as_str()) {
-                hits.push((m.range(), Kind::Person));
-            }
+            hits.push((m.range(), Kind::Person));
         }
     }
 }
@@ -811,6 +819,8 @@ mod tests {
     fn member_names(n: usize) -> People {
         let mut names: Vec<String> = (0..n).map(|i| format!("Pérsön Number{i}")).collect();
         names.push("Dana Example".into());
+        // A member whose first name is an agent's.
+        names.push("Otter Fakename".into());
         People {
             names,
             agents: vec!["otter".into()],
@@ -821,7 +831,7 @@ mod tests {
     #[test]
     fn names_too_many_for_one_pattern_are_matched_in_groups() {
         let people = member_names(1000);
-        let all: Vec<String> = people.names.clone();
+        let all = name_forms(&people);
         let text = "ask Dana Example or Pérsön Number999, then @otter";
         let spans_at = |limit: usize| {
             let mut hits = Vec::new();
@@ -833,7 +843,7 @@ mod tests {
         let limit = (10..30)
             .map(|p| 1usize << p)
             .find(|l| spans_at(*l).iter().all(|(_, k)| *k != Kind::Withheld))
-            .unwrap();
+            .expect("a limit that fits each group");
         assert!(names_pattern(&all, limit).is_err(), "limit {limit}");
         let hits = spans_at(limit);
         let found: Vec<&str> = hits.iter().map(|(r, _)| &text[r.clone()]).collect();
@@ -861,10 +871,11 @@ mod tests {
         let mut people = member_names(0);
         people.names.push("@".into());
         people.names.push("  ".into());
-        let text = "@otter and @Otter, with Dana";
+        people.names.push("--".into());
+        let text = "@otter and @Otter, with Dana, a@b and x--y";
         assert_eq!(
             redact(text, Level::Full, &people),
-            "@otter and @Otter, with \u{E000}n4\u{E001}"
+            "@otter and @Otter, with \u{E000}n4\u{E001}, a@b and x--y"
         );
     }
 
