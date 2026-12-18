@@ -389,21 +389,24 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
  * conversation doesn't take the text. The composer passes its authored text before adding pasted
  * material and other context, so only the mentions the person wrote choose recipients. `sketches`:
  * the ids of the sketches attached, which the host's Library keeps once the message is sent.
+ * `inChannel`: said in the chat, so it goes in the channel on screen; a request a button sends
+ * goes in General, which every agent is in.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = []): Promise<boolean> {
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel = false): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
+  const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel);
   if (isGuestIn(p.id)) {
     text = helpText;
     const g = routeIn(p, text);
-    if (g.kind !== "cook") return sendTo(p, p.id, text, context);
-    if (saysSomething(g.body)) return sendTo(p, p.id, text, context, g.cook);
+    if (g.kind !== "cook") return send(p.id, text);
+    if (saysSomething(g.body)) return send(p.id, text, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
     render();
     return false;
   }
   const groups = agentGroups(p);
-  if (help && goesToHelp(p, text, recipientText, groups)) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
+  if (help && goesToHelp(p, text, recipientText, groups)) return send(p.id, helpText, undefined, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups);
   let targets = select();
   if (targets[0].kind === "setup") {
@@ -412,11 +415,11 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     targets = select();
   }
   const recipients = targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook");
-  if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches);
+  if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches, inChannel);
   const [t] = targets;
-  if (t.kind === "kitchen") return sendTo(p, t.project, text, context, undefined, false, sketches);
+  if (t.kind === "kitchen") return send(t.project, text, undefined, sketches);
   if (t.kind === "cook") {
-    if (saysSomething(bodyFor(text, t.cook))) return sendTo(p, t.project, text, context, t.cook, false, sketches);
+    if (saysSomething(bodyFor(text, t.cook))) return send(t.project, text, t.cook, sketches);
   }
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
@@ -720,9 +723,9 @@ function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
   return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
 }
 
-async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[]): Promise<boolean> {
+async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[], inChannel: boolean): Promise<boolean> {
   chat.sendError.delete(p.id);
-  const channel = channelFor(p);
+  const channel = inChannel ? channelFor(p) : undefined;
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
