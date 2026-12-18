@@ -1,26 +1,25 @@
-//! What `yoked` does with a frame, whichever path it came by: the relay link and `yoked call`
-//! both hand opened frames here and send back what it answers, so the two give the same answer.
+//! What `yoked` does with a request, whichever connection it came on: the local socket and
+//! `yoked call` both hand requests here, so the two give the same answer.
 
-use super::contract::{self, Hello, Welcome};
+use super::contract::{self, Attach, Attached, Connect, Connected, Message};
 use super::done::{Done, Entry, State};
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-pub use super::contract::PROTOCOL;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Requests with an effect: each runs once by id.
-const EFFECTS: &[&str] = &["stop", "unstop"];
-/// Reads: answered at once, never kept.
-const READS: &[&str] = &["status"];
-/// What a stopped `yoked` still takes (§9). `peek` arrives with sends.
-const WHILE_STOPPED: &[&str] = &["stop", "unstop", "peek", "status"];
+/// Requests that change something: each runs once by id.
+const EFFECTS: &[&str] = &["stop", "resume"];
+/// Everything else this node takes.
+const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status"];
+/// What a stopped node still takes.
+const WHILE_STOPPED: &[&str] = &["stop", "resume", "connect", "attach", "ack", "node.status"];
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
 
 pub struct Server {
@@ -37,23 +36,33 @@ pub struct Server {
     kitchen_version: Option<String>,
 }
 
-/// What a frame needs: frames to send back now, or a request to run without the server held.
-#[derive(Debug)]
+/// What a request needs.
+#[derive(Debug, PartialEq)]
 pub enum Step {
-    Reply(Vec<Value>),
-    Run { id: String, kind: String },
+    /// This response, now.
+    Reply(Message),
+    /// This response, then the events after `from`, then every new one.
+    Attach { response: Message, from: u64 },
+    /// A request with an effect, taken and saved as running: run it without the server held,
+    /// then [`Server::finish`] it.
+    Run { id: String, method: String },
 }
 
-pub fn accepted(id: &str) -> Value {
-    json!({"t": "accepted", "id": id})
-}
-
-fn answer(e: &Entry) -> Value {
-    json!({"t": "answer", "id": e.id, "state": e.state, "answer": e.answer})
-}
-
-fn refused(id: Option<&str>, why: &str) -> Value {
-    json!({"t": "answer", "id": id, "state": "refused", "answer": why})
+fn response(e: &Entry) -> Message {
+    let mut body = Map::new();
+    body.insert("state".into(), json!(e.state));
+    let ok = matches!(e.state, State::Done | State::Running);
+    if let Some(a) = &e.answer {
+        body.insert(
+            (if ok { "result" } else { "error" }).into(),
+            a.clone().into(),
+        );
+    }
+    Message::Response {
+        id: e.id.clone(),
+        ok,
+        body,
+    }
 }
 
 impl Server {
@@ -127,45 +136,100 @@ impl Server {
         Ok(n)
     }
 
-    /// Events after `cursor` as frames, oldest first.
-    pub fn events_after(&self, cursor: u64) -> io::Result<Vec<Value>> {
+    /// Events after `cursor`, oldest first.
+    pub fn events_after(&self, cursor: u64) -> io::Result<Vec<Message>> {
         Ok(self
             .log
             .since(cursor)?
             .into_iter()
-            .map(|(seq, ev)| json!({"t": "event", "seq": seq, "ev": ev}))
+            .map(|(seq, ev)| Message::Event {
+                seq,
+                body: match ev {
+                    Value::Object(m) => m,
+                    _ => Map::new(),
+                },
+            })
             .collect())
     }
 
-    /// A new status snapshot: whether it differs from the last.
-    pub fn set_status(&mut self, s: Value) -> bool {
-        let changed = self.status.as_ref() != Some(&s);
-        self.status = Some(s);
-        changed
+    /// A new status snapshot, logged as a `status` event when it differs from the last.
+    pub fn log_status(&mut self, s: Value) -> io::Result<bool> {
+        if self.status.as_ref() == Some(&s) {
+            return Ok(false);
+        }
+        self.status = Some(s.clone());
+        self.log.append(json!({"kind": "status", "kitchens": s}))?;
+        Ok(true)
     }
 
-    pub fn status_frame(&self) -> Value {
-        json!({"t": "status", "kitchens": self.status.clone().unwrap_or(Value::Null)})
+    fn status_body(&self) -> Value {
+        json!({
+            "kitchens": self.status.clone().unwrap_or(Value::Null),
+            "stopped": self.stopped,
+        })
     }
 
-    /// `welcome` for an app that has read up to `cursor`. When the events after it are gone
-    /// (rotated out), it says a full read is needed and nothing is replayed.
-    pub fn welcome(&self, cursor: u64) -> io::Result<Value> {
-        let oldest = self.log.oldest()?;
-        let kinds = EFFECTS.iter().chain(READS).map(|k| k.to_string()).collect();
-        let w = Welcome {
-            version: VERSION.into(),
-            protocol: PROTOCOL,
-            kinds,
-            kitchen: self.kitchen_version.clone(),
-            mac: mac_name(),
-            uptime: self.started.elapsed().as_secs(),
-            oldest,
-            last: self.log.last(),
-            stopped: self.stopped,
-            full_read: cursor + 1 < oldest,
+    fn methods() -> Vec<String> {
+        EFFECTS
+            .iter()
+            .chain(OTHERS)
+            .map(|m| m.to_string())
+            .collect()
+    }
+
+    /// `connect`: the newest version both sides speak, or why there is none.
+    pub fn connect(&self, id: &str, params: &Map<String, Value>) -> (Message, Option<u64>) {
+        let ours = [contract::PROTOCOL_MIN, contract::PROTOCOL_MAX];
+        let Ok(c) = serde_json::from_value::<Connect>(Value::Object(params.clone())) else {
+            return (
+                Message::error(id, "connect sends versions: [oldest, newest]"),
+                None,
+            );
         };
-        Ok(contract::frame("welcome", &w))
+        match contract::negotiate(ours, c.versions) {
+            None => {
+                let mut m = Message::error(id, &no_common_version(ours, c.versions));
+                if let Message::Response { body, .. } = &mut m {
+                    body.insert("versions".into(), json!(ours));
+                }
+                (m, None)
+            }
+            Some(v) => {
+                let c = Connected {
+                    version: v,
+                    versions: ours,
+                    node: VERSION.into(),
+                    mac: mac_name(),
+                    methods: Self::methods(),
+                };
+                (
+                    Message::ok(id, serde_json::to_value(c).expect("serializable")),
+                    Some(v),
+                )
+            }
+        }
+    }
+
+    /// `attach`: replay from `since` when every event after it is still held, in this log and
+    /// at most [`contract::MAX_REPLAY`] of them; otherwise the client reads the state afresh.
+    fn attach(&self, id: &str, a: Attach) -> io::Result<Step> {
+        let (oldest, last) = (self.log.oldest()?, self.log.last());
+        let other_log = a.log.as_deref().is_some_and(|l| l != self.log.id());
+        let full = other_log
+            || a.since > last
+            || a.since + 1 < oldest
+            || last - a.since > contract::MAX_REPLAY;
+        let r = Attached {
+            log: self.log.id().into(),
+            oldest,
+            last,
+            full,
+            stopped: self.stopped,
+        };
+        Ok(Step::Attach {
+            response: Message::ok(id, serde_json::to_value(r).expect("serializable")),
+            from: if full { last } else { a.since },
+        })
     }
 
     fn set_stopped(&mut self, on: bool) -> io::Result<()> {
@@ -198,79 +262,72 @@ impl Server {
         Ok(())
     }
 
-    pub fn handle(&mut self, f: &Value) -> io::Result<Step> {
-        let reply = |v: Vec<Value>| Ok(Step::Reply(v));
-        match f["t"].as_str().unwrap_or("") {
-            "hello" => {
-                let hello: Hello = contract::parse("hello", f).unwrap_or_default();
-                // An app that is stopped stops this Mac's requests too; only `unstop` lifts it.
-                if hello.stopped && !self.stopped {
-                    self.set_stopped(true)?;
-                }
-                reply(vec![self.welcome(hello.cursor)?])
-            }
-            "beat" => reply(vec![]),
-            "ack" => {
-                self.ack(f["through"].as_u64().unwrap_or(0))?;
-                reply(vec![])
-            }
-            "req" => self.request(f),
-            _ => reply(vec![]),
-        }
-    }
-
-    fn request(&mut self, f: &Value) -> io::Result<Step> {
-        let kind = f["kind"].as_str().unwrap_or("");
-        let id = f["id"].as_str().filter(|i| crate::seal::valid_id(i));
-        let effect = EFFECTS.contains(&kind);
-        if effect {
-            let Some(id) = id else {
-                return Ok(Step::Reply(vec![refused(None, "A request needs an id.")]));
-            };
-            // A seen id gets what it got, Stop or not: resending never runs it twice.
+    /// A request from a connected client. `connect` is the connection's own business.
+    pub fn handle(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> io::Result<Step> {
+        let reply = |m| Ok(Step::Reply(m));
+        // A seen id gets what it got, stopped or not: resending never runs it twice.
+        if EFFECTS.contains(&method) {
             if let Some(e) = self.done.get(id) {
-                return Ok(Step::Reply(vec![seen(e)]));
+                return reply(response(e));
             }
         }
-        if self.stopped && !WHILE_STOPPED.contains(&kind) {
-            return Ok(Step::Reply(vec![refused(id, STOPPED)]));
+        if self.stopped && !WHILE_STOPPED.contains(&method) {
+            return reply(Message::error(id, STOPPED));
         }
-        if READS.contains(&kind) {
-            let mut s = self.status_frame();
-            s["id"] = json!(id);
-            return Ok(Step::Reply(vec![s]));
-        }
-        let Some(id) = id.filter(|_| effect) else {
-            return Ok(Step::Reply(vec![refused(
+        match method {
+            "attach" => match serde_json::from_value(Value::Object(params.clone())) {
+                Ok(a) => self.attach(id, a),
+                Err(_) => reply(Message::error(id, "attach sends since: <event number>")),
+            },
+            "ack" => {
+                self.ack(params.get("through").and_then(Value::as_u64).unwrap_or(0))?;
+                reply(Message::ok(id, json!({})))
+            }
+            "node.status" => {
+                let mut b = self.status_body();
+                b["node"] = VERSION.into();
+                b["kitchen"] = json!(self.kitchen_version);
+                b["uptime"] = self.started.elapsed().as_secs().into();
+                reply(Message::ok(id, b))
+            }
+            "stop" | "resume" => {
+                if let Some(e) = self.done.begin(id)? {
+                    return reply(response(&e));
+                }
+                self.set_stopped(method == "stop")?;
+                Ok(Step::Run {
+                    id: id.into(),
+                    method: method.into(),
+                })
+            }
+            other => reply(Message::error(
                 id,
-                &format!("This Mac's Yoke server doesn't take {kind:?}."),
-            )]));
-        };
-        if let Some(e) = self.done.begin(id)? {
-            return Ok(Step::Reply(vec![seen(&e)]));
+                &format!("This Mac's Yoke node doesn't take {other:?}."),
+            )),
         }
-        match kind {
-            "stop" => self.set_stopped(true)?,
-            "unstop" => self.set_stopped(false)?,
-            _ => {}
-        }
-        Ok(Step::Run {
-            id: id.to_string(),
-            kind: kind.to_string(),
-        })
     }
 
-    /// Record how a request ended; the `answer` frame for it.
-    pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Value> {
-        Ok(answer(&self.done.finish(id, state, text)?))
+    /// Record how a request ended; its response.
+    pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
+        Ok(response(&self.done.finish(id, state, text)?))
     }
 }
 
-fn seen(e: &Entry) -> Value {
-    match e.state {
-        State::Running => accepted(&e.id),
-        _ => answer(e),
-    }
+fn no_common_version(ours: [u64; 2], theirs: [u64; 2]) -> String {
+    let which = if theirs[1] < ours[0] {
+        "the app or CLI that connected"
+    } else {
+        "Yoke on this Mac"
+    };
+    format!(
+        "No protocol version in common (this Mac speaks {} to {}, the caller {} to {}): update {which}.",
+        ours[0], ours[1], theirs[0], theirs[1]
+    )
 }
 
 fn event_key(ev: &Value) -> String {
@@ -282,8 +339,8 @@ fn event_key(ev: &Value) -> String {
 }
 
 /// Run a request [`Server::handle`] took, without the server held: how it ended.
-pub fn run(kind: &str, kitchen: &dyn Kitchen) -> (State, String) {
-    match kind {
+pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
+    match method {
         "stop" => match kitchen.list() {
             Err(e) => (State::Failed, e),
             Ok(all) => {
@@ -301,7 +358,7 @@ pub fn run(kind: &str, kitchen: &dyn Kitchen) -> (State, String) {
                 }
             }
         },
-        "unstop" => (State::Done, "Requests are taken again.".into()),
+        "resume" => (State::Done, "Requests are taken again.".into()),
         other => (State::Failed, format!("nothing runs {other:?}")),
     }
 }

@@ -1,64 +1,38 @@
-//! `yoked`: Yoke's server on a paired remote Mac (design: docs/superpowers/specs/
-//! 2026-12-18-remote-client-server-design.md). It keeps a log of what agents leave for the app,
-//! runs the app's requests once each by id, remembers Stop, and is reached through the relay's
-//! machine room ([`link`]) or, over SSH, through `yoked call` ([`call`]).
+//! `yoked`: the seed of a Yoke node (Alex's "Yoke nodes" design), one per account on a Mac, run
+//! by launchd. It keeps a numbered log of what agents leave for the app, runs requests once each
+//! by id, remembers Stop, and is reached through its local socket, or over SSH through
+//! `yoked call` ([`call`]). Its kitchen and file-watch handlers are interim: they do what the
+//! app's SSH scripts do today, until the node runs agents itself.
 
 pub mod call;
 pub mod contract;
 pub mod done;
-pub mod frames;
-pub mod handoff;
 pub mod kitchen;
-pub mod link;
 pub mod log;
 pub mod server;
 pub mod watch;
 
-use crate::seal::RoomKey;
-use serde_json::Value;
-use server::{Server, Step};
+use server::Server;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender as Tx;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The full scan that backs up the folder watch.
 pub const SCAN_EVERY: Duration = Duration::from_secs(60);
-/// How often `kitchen status` is read, and how often it is sent whole even when unchanged.
+/// How often `kitchen status` is read.
 pub const STATUS_EVERY: Duration = Duration::from_secs(10);
-pub const STATUS_FULL_EVERY: Duration = Duration::from_secs(60);
 
 pub use contract::Machine;
 
-/// What every path into `yoked` shares.
+/// What every connection to `yoked` shares.
 pub struct Shared {
     pub server: Mutex<Server>,
     pub kitchen: Arc<dyn kitchen::Kitchen>,
-    pub key: RoomKey,
-    pub room: String,
 }
 
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Server> {
         self.server.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// A frame from the app, answered in full before returning: a request with an effect gives
-    /// `accepted`, then runs, then gives its `answer`.
-    pub fn answer(&self, f: &Value) -> Vec<Value> {
-        let step = self.lock().handle(f);
-        match step {
-            Err(e) => vec![io_failed(f, "failed", e)],
-            Ok(Step::Reply(v)) => v,
-            Ok(Step::Run { id, kind }) => {
-                let (state, text) = server::run(&kind, self.kitchen.as_ref());
-                let end = self.lock().finish(&id, state, text);
-                vec![
-                    server::accepted(&id),
-                    end.unwrap_or_else(|e| io_failed(f, "unknown", e)),
-                ]
-            }
-        }
     }
 }
 
@@ -75,45 +49,18 @@ pub fn watch_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
     }
 }
 
-/// Read the kitchens' status every `every`; send it on `tx` when it changed, or every
-/// `full_every` regardless.
-pub fn status_loop(
-    shared: &Shared,
-    tx: &Tx<Value>,
-    every: Duration,
-    full_every: Duration,
-    quit: &AtomicBool,
-) {
-    let mut sent = Instant::now();
+/// Read the kitchens' status every `every`, and log a `status` event when it changed.
+pub fn status_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
     while !quit.load(Ordering::Relaxed) {
         let s = server::read_status(shared.kitchen.as_ref());
-        let frame = {
-            let mut server = shared.lock();
-            let changed = server.set_status(s);
-            (changed || sent.elapsed() >= full_every).then(|| server.status_frame())
-        };
-        if let Some(f) = frame {
-            sent = Instant::now();
-            if tx.send(f).is_err() {
-                return;
-            }
+        if let Err(e) = shared.lock().log_status(s) {
+            eprintln!("yoked: logging the kitchens' status: {e}");
         }
         let until = Instant::now() + every;
         while Instant::now() < until && !quit.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-}
-
-/// A frame `yoked` couldn't handle because its own files failed: `failed` before a request
-/// ran, `unknown` once it may have.
-fn io_failed(f: &Value, state: &str, e: std::io::Error) -> Value {
-    serde_json::json!({
-        "t": "answer",
-        "id": f["id"],
-        "state": state,
-        "answer": format!("This Mac's Yoke server couldn't write its files: {e}"),
-    })
 }
 
 #[cfg(test)]

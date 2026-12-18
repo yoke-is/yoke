@@ -1,15 +1,14 @@
-//! `yoked`, Yoke's server on a paired remote Mac, run by launchd in the person's session.
-//! `yoked` serves; `yoked call` hands one sealed frame on stdin to the running one (the app's
-//! path over SSH) and prints its answers.
+//! `yoked`, the seed of a Yoke node, run by launchd in the person's session. `yoked run` (or no
+//! argument) serves; `yoked call` carries stdin's messages to the running one (the path over
+//! SSH) and prints what it answers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
-use std::sync::{mpsc, Arc, Mutex};
-use yoke_lib::seal::RoomKey;
-use yoke_lib::yoked::{self, call, handoff, kitchen, link, server::Server, Machine, Shared};
+use std::sync::{Arc, Mutex};
+use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
-const USAGE: &str = "Usage: yoked [call | --version]";
+const USAGE: &str = "Usage: yoked [run | call | --version]";
 
 fn main() -> ExitCode {
     // Every file and socket yoked makes is the person's alone.
@@ -21,20 +20,20 @@ fn main() -> ExitCode {
         eprintln!("yoked: HOME isn't set");
         return ExitCode::from(1);
     };
-    let yoke = home.join(".yoke");
-    let dir = yoked::contract::dir(&home);
+    let dir = contract::dir(&home);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None | Some("run") => serve(&yoke, &dir),
+        None | Some("run") => serve(&home, &dir),
         Some("call") => {
             let code = call::client(&dir, &mut std::io::stdin(), &mut std::io::stdout());
             ExitCode::from(code as u8)
         }
         Some("--version") => {
             println!(
-                "yoked {} (protocol {})",
+                "yoked {} (protocol {} to {})",
                 yoked::server::VERSION,
-                yoked::server::PROTOCOL
+                contract::PROTOCOL_MIN,
+                contract::PROTOCOL_MAX
             );
             ExitCode::SUCCESS
         }
@@ -45,40 +44,25 @@ fn main() -> ExitCode {
     }
 }
 
-fn serve(yoke: &std::path::Path, dir: &std::path::Path) -> ExitCode {
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        eprintln!("yoked: can't make {}: {e}", dir.display());
-        return ExitCode::from(1);
-    }
-    let (key, token) = match handoff::take(dir, &handoff::Keychain) {
-        handoff::Keys::Ready { key, token } => (key, token),
-        // Unpaired: exit cleanly, so launchd has no failure to restart.
-        handoff::Keys::None => {
+fn serve(home: &Path, dir: &Path) -> ExitCode {
+    match Machine::read(dir) {
+        // Unpaired: exit cleanly, so launchd (KeepAlive unless it exited 0) leaves it down.
+        Ok(None) => {
             eprintln!("yoked: this Mac isn't paired");
             return ExitCode::SUCCESS;
         }
-        handoff::Keys::Waiting(why) => {
-            eprintln!("yoked: {why}");
-            return ExitCode::from(1);
-        }
-    };
-    let Some(key) = RoomKey::decode(&key) else {
-        eprintln!("yoked: the room key in the Keychain isn't valid; pair this Mac again");
-        return ExitCode::from(1);
-    };
-    let machine = match Machine::read(dir) {
-        Ok(m) => m,
+        Ok(Some(_)) => {}
         Err(e) => {
             eprintln!("yoked: {e}");
             return ExitCode::from(1);
         }
-    };
+    }
     let path = yoke_lib::bridge::local_tools_path().unwrap_or_else(|e| {
         eprintln!("yoked: finding kitchen and bd: {e}");
         std::env::var("PATH").unwrap_or_default()
     });
     let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path });
-    let server = match Server::open(yoke, kitchen.version()) {
+    let server = match Server::open(&home.join(".yoke"), kitchen.version()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("yoked: can't open its files in {}: {e}", dir.display());
@@ -88,44 +72,21 @@ fn serve(yoke: &std::path::Path, dir: &std::path::Path) -> ExitCode {
     let shared = Arc::new(Shared {
         server: Mutex::new(server),
         kitchen,
-        key,
-        room: machine.room.clone(),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
-    match call::listen(dir) {
-        Ok(l) => {
-            let s = shared.clone();
-            // process-lifetime: yoked's own `yoked call` socket.
-            std::thread::spawn(move || call::serve(l, s));
+    let listener = match call::listen(dir) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("yoked: can't listen on its socket: {e}");
+            return ExitCode::from(1);
         }
-        Err(e) => eprintln!("yoked: can't listen for yoked call: {e}"),
-    }
+    };
     let s = shared.clone();
     // process-lifetime: yoked's folder watch.
     std::thread::spawn(move || yoked::watch_loop(&s, yoked::SCAN_EVERY, &QUIT));
-    let (tx, status) = mpsc::channel();
     let s = shared.clone();
     // process-lifetime: yoked's kitchen status reads.
-    std::thread::spawn(move || {
-        yoked::status_loop(
-            &s,
-            &tx,
-            yoked::STATUS_EVERY,
-            yoked::STATUS_FULL_EVERY,
-            &QUIT,
-        )
-    });
-    let end = link::run(
-        shared,
-        &machine.socket_url(),
-        &token,
-        &link::Timing::default(),
-        &status,
-        &QUIT,
-    );
-    if end == link::End::Revoked {
-        eprintln!("yoked: this Mac was unpaired; forgetting its keys");
-        handoff::forget(&handoff::Keychain);
-    }
+    std::thread::spawn(move || yoked::status_loop(&s, yoked::STATUS_EVERY, &QUIT));
+    call::serve(listener, shared, call::Timing::default());
     ExitCode::SUCCESS
 }

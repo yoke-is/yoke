@@ -51,7 +51,7 @@ fn projects(yoke: &Path) -> Vec<String> {
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| crate::seal::valid_id(n))
+        .filter(|n| super::contract::valid_id(n))
         .collect();
     v.sort();
     v
