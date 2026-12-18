@@ -25,6 +25,9 @@ const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
 const LEAD_UNDO_PENDING: &str = "lead_undo_pending";
 static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// A watcher pass that left an agent where it was because the account it would go to has no live
+/// sign-in.
+const REFUSED: &str = "refused";
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
@@ -251,6 +254,14 @@ pub trait Mover {
     fn log_failure(&self, m: &Move, _error: &BridgeError) -> Result<()> {
         self.log(m, "failed")
     }
+    /// Whether `to`'s sign-in still works; `None` when Yoke can't tell, which doesn't stop a move.
+    fn signed_in(&self, _to: &AccountView) -> Option<bool> {
+        None
+    }
+    /// Record that `m` wasn't made because its account's sign-in has expired.
+    fn log_refused(&self, m: &Move) -> Result<()> {
+        self.log(m, REFUSED)
+    }
 }
 
 pub enum Applied {
@@ -283,8 +294,21 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
     }
     let switch_at = if how == "auto" { m.switch_at() } else { None };
-    let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
-        return Ok(Outcome::Nothing);
+    // An account whose sign-in has expired takes no agent: one started there stops at once
+    // with 'Login expired'. Say so and try the next account.
+    let mut accts = accts;
+    let mv = loop {
+        let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
+            return Ok(Outcome::Nothing);
+        };
+        let Some(to) = accts.iter_mut().find(|a| a.view.account.id == mv.to) else {
+            break mv;
+        };
+        if m.signed_in(&to.view) != Some(false) {
+            break mv;
+        }
+        to.view.logged_in = false;
+        m.log_refused(&mv)?;
     };
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -338,6 +362,12 @@ fn log_move_detail(
         if let Some(detail) = detail {
             line["detail"] = detail.into();
         }
+    } else if how == REFUSED {
+        line["outcome"] = format!(
+            "{} stayed on {}: {}'s Claude sign-in has expired. Sign in to it again in Settings → Accounts.",
+            m.cook, m.from_label, m.to_label
+        )
+        .into();
     } else if how == "failed" {
         line["outcome"] = format!("{}'s move from {} didn't finish", m.cook, m.from_label).into();
         if let Some(detail) = detail {
@@ -378,6 +408,7 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
                 v["how"].as_str(),
                 Some(
                     "failed"
+                        | REFUSED
                         | HANDOFF_PENDING
                         | LEAD_PENDING
                         | LEAD_BUTTON_PENDING
@@ -514,6 +545,9 @@ fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
         let (Some(project), Some(cook)) = (line["project"].as_str(), line["cook"].as_str()) else {
             continue;
         };
+        if line["how"] == REFUSED {
+            continue;
+        }
         let key = (project.to_string(), cook.to_string());
         let pending = line["how"] == HANDOFF_PENDING;
         if line["how"] == "failed" || pending {
@@ -559,6 +593,10 @@ pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
     {
+        // A refusal moved nothing, so it neither holds an agent nor lets one go.
+        if v["how"] == REFUSED {
+            continue;
+        }
         // A failed attempt left the agent under its old name; a move, under its new one.
         let name = match v["how"].as_str() {
             Some(
@@ -1374,6 +1412,23 @@ impl Mover for Live<'_> {
         log_move(self.b.store(), m, how, now_secs())
     }
 
+    fn signed_in(&self, to: &AccountView) -> Option<bool> {
+        accounts::claude_signed_in(&to.account)
+    }
+
+    /// One line per account an hour: the watcher looks every few minutes.
+    fn log_refused(&self, m: &Move) -> Result<()> {
+        static LOGGED: std::sync::Mutex<BTreeMap<String, i64>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let now = now_secs();
+        let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.get(&m.to).is_some_and(|at| now - at < 3600) {
+            return Ok(());
+        }
+        logged.insert(m.to.clone(), now);
+        log_move(self.b.store(), m, REFUSED, now)
+    }
+
     fn log_failure(&self, m: &Move, error: &BridgeError) -> Result<()> {
         if m.cook == "sous" {
             return log_move_detail(
@@ -2064,6 +2119,9 @@ mod tests {
 
     struct Fake {
         held: BTreeSet<(String, String)>,
+        /// Accounts whose sign-in has expired.
+        expired: BTreeSet<String>,
+        accts: Vec<Listed>,
         stop_after_read: bool,
         stop: Cell<bool>,
         applied: RefCell<Vec<Move>>,
@@ -2086,12 +2144,12 @@ mod tests {
                     cook("eng", None, Some(SPEND), Some(me())),
                     cook("qa", None, Some(SPEND), Some(me())),
                 ],
-                vec![
-                    acct("claude-default", "Main", Some(100.0)),
-                    acct("w", "Work", Some(5.0)),
-                ],
+                self.accts.clone(),
                 Some(me()),
             ))
+        }
+        fn signed_in(&self, to: &AccountView) -> Option<bool> {
+            Some(!self.expired.contains(&to.account.id))
         }
         fn apply(&self, m: &Move, _: &str) -> Result<Applied> {
             self.applied.borrow_mut().push(m.clone());
@@ -2108,6 +2166,11 @@ mod tests {
     fn fake(stopped: bool, stop_after_read: bool) -> Fake {
         Fake {
             held: BTreeSet::new(),
+            expired: BTreeSet::new(),
+            accts: vec![
+                acct("claude-default", "Main", Some(100.0)),
+                acct("w", "Work", Some(5.0)),
+            ],
             stop_after_read,
             stop: Cell::new(stopped),
             applied: RefCell::default(),
@@ -2122,6 +2185,54 @@ mod tests {
         assert!(matches!(out, Outcome::Moved { .. }));
         assert_eq!(f.applied.borrow().len(), 1);
         assert_eq!(*f.logged.borrow(), ["auto eng Main->Work"]);
+    }
+
+    #[test]
+    fn never_moves_an_agent_onto_an_account_whose_sign_in_has_expired() {
+        // Work has the most room but its login expired: the move says so and goes to Spare.
+        let mut f = fake(false, false);
+        f.expired.insert("w".into());
+        f.accts.push(acct("s", "Spare", Some(40.0)));
+        let out = move_next(&f, NOW, "auto").unwrap();
+        assert!(matches!(out, Outcome::Moved { moved } if moved.to == "s"));
+        assert_eq!(
+            *f.logged.borrow(),
+            ["refused eng Main->Work", "auto eng Main->Spare"]
+        );
+        // With no other account, nothing moves and the refusal is the only line.
+        let mut f = fake(false, false);
+        f.expired.insert("w".into());
+        assert_eq!(move_next(&f, NOW, "button").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        assert_eq!(*f.logged.borrow(), ["refused eng Main->Work"]);
+    }
+
+    #[test]
+    fn a_refusal_says_why_and_leaves_the_last_move_and_held_agents_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = eng_to_work();
+        log_move(&store, &m, "auto", NOW).unwrap();
+        let qa = Move {
+            cook: "qa".into(),
+            ..m.clone()
+        };
+        log_move_detail(&store, &qa, "failed", NOW + 1, Some("Check the handover.")).unwrap();
+        log_move(&store, &qa, REFUSED, NOW + 2).unwrap();
+        let text = move_log(&store).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            line["outcome"],
+            format!(
+                "qa stayed on {}: {}'s Claude sign-in has expired. Sign in to it again in Settings → Accounts.",
+                m.from_label, m.to_label
+            )
+        );
+        assert_eq!(last_move(&store).unwrap().map(|l| l.moved), Some(m.clone()));
+        assert!(held_agents(&store)
+            .unwrap()
+            .contains(&(m.project.clone(), "qa".to_string())));
+        assert_eq!(handoff_failures(&store).unwrap().len(), 1);
     }
 
     #[test]

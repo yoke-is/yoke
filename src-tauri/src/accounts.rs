@@ -411,6 +411,70 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
     write_json(&path, &s)
 }
 
+/// Whether a Claude account's own folder login still works, as `claude auth status --json`
+/// reports it: a folder that still names its email after the sign-in expired reads as signed in
+/// to [`list`], and an agent started there stops at once with 'Login expired'. Asked at most
+/// every 5 minutes per account; `None` when it can't be told (a token Yoke filed, no `claude` on
+/// this Mac, or an answer it doesn't recognize).
+pub fn claude_signed_in(acc: &Account) -> Option<bool> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    /// Per account id: when it was asked, and the answer.
+    type Seen = Mutex<HashMap<String, (i64, Option<bool>)>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    if acc.provider != "claude" || acc.keychain {
+        return None;
+    }
+    let seen = SEEN.get_or_init(Mutex::default);
+    let now = now_secs();
+    if let Some((at, v)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&acc.id) {
+        if now - at < 300 {
+            return *v;
+        }
+    }
+    let v = ask_auth_status(acc);
+    seen.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(acc.id.clone(), (now, v));
+    v
+}
+
+fn ask_auth_status(acc: &Account) -> Option<bool> {
+    use std::process::{Command, Stdio};
+    let path = std::env::var("PATH").unwrap_or_default();
+    let exe = crate::account_signin::resolve("claude", &path)?;
+    let mut extra = vec![("PATH".to_string(), path)];
+    if !acc.dir.is_empty() {
+        extra.push(("CLAUDE_CONFIG_DIR".to_string(), acc.dir.clone()));
+    }
+    let mut child = Command::new(exe)
+        .args(["auth", "status", "--json"])
+        .env_clear()
+        .envs(crate::account_signin::signin_env(std::env::vars(), extra))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().ok()?.is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    auth_status_signed_in(&out)
+}
+
+/// `loggedIn` of `claude auth status --json`; `None` for any other shape.
+pub fn auth_status_signed_in(stdout: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(stdout).ok()?["loggedIn"].as_bool()
+}
+
 /// Every account with what its folder says now, and for Claude the usage its kitchen cooks
 /// report (`readings`, from `Bridge::cook_usage`), else the opt-in tap's. Records the first email
 /// seen and clears a finished pending login.
@@ -923,6 +987,17 @@ pub fn open_terminal(cmd: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_whether_claude_auth_status_says_signed_in() {
+        assert_eq!(
+            auth_status_signed_in(r#"{"loggedIn": false, "authMethod": "none"}"#),
+            Some(false)
+        );
+        assert_eq!(auth_status_signed_in(r#"{"loggedIn": true}"#), Some(true));
+        assert_eq!(auth_status_signed_in("Not logged in"), None);
+        assert_eq!(auth_status_signed_in(r#"{"loggedIn": "yes"}"#), None);
+    }
 
     #[test]
     fn saved_id_is_none_for_no_account_or_this_macs_login() {
