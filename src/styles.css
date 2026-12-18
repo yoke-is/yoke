@@ -349,6 +349,9 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
+/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel: it runs on
+   down past the message box, so the panel reads as part of the chat, not a column of its own. */
+.window:has(> aside.panel) > main.chat { background: linear-gradient(var(--rule), var(--rule)) right 4px bottom 0 / 2px calc(100% - var(--sub-bar-h)) no-repeat; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
 /* The prompt rail stands in for the scrollbar. */
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
@@ -356,7 +359,7 @@ input, select { font: inherit; color: inherit; }
 /* A faint track at rest; each prompt's tick (its length set inline) ends at the track and
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: 4px; touch-action: none; user-select: none; }
-.rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
+.rail-line { position: absolute; top: 0; bottom: 0; right: 0; width: 2px; border-radius: 1px; background: var(--rule); }
 .rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: #c9c6bf; transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 .rail-line i.hot { background: var(--faint); }
@@ -369,7 +372,7 @@ input, select { font: inherit; color: inherit; }
 .rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
    current prompt's amber mark; it fades out on its own (duration and delay set inline). */
-.rail-back { position: absolute; right: 8px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(50%, -50%); cursor: pointer; display: grid; place-items: center; animation-name: rail-back-fade; animation-timing-function: ease-in; animation-fill-mode: forwards; }
+.rail-back { position: absolute; right: 1px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(50%, -50%); cursor: pointer; display: grid; place-items: center; animation-name: rail-back-fade; animation-timing-function: ease-in; animation-fill-mode: forwards; }
 .rail-back::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #b4b1aa; box-shadow: 0 0 0 1.5px var(--faint); }
 .rail-back:focus-visible { outline: 2px solid var(--faint); outline-offset: 0; }
 @keyframes rail-back-fade { from { opacity: 1; } to { opacity: 0; } }
@@ -613,10 +616,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* When the list runs past the bottom, a shade there says there is more. The white cover scrolls
    with the content and hides the shade once the end of the list is in view. */
 .panel {
-  border-left: 1px solid var(--rule); padding: 18px 16px; overflow: auto;
+  padding: 18px 16px; overflow: auto;
   background:
-    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 40px no-repeat local,
-    linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.14)) bottom / 100% 20px no-repeat scroll,
+    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 48px no-repeat local,
+    linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.1)) bottom / 100% 28px no-repeat scroll,
     var(--white);
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
