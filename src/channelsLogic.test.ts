@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -75,6 +75,15 @@ describe("channels", () => {
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
     expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
     expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+  });
+
+  it("reads a channel's written name back as that channel, the longest name first", () => {
+    const named = [...ONLY_GENERAL.channels, design, { id: "c-dr", name: "Design review", at: 4 }, { id: "c-cpp", name: "c++ (old)", at: 5 }];
+    for (const c of named) expect(splitChannelTags(`see ${channelTag(c.name)}, ok`, named)).toEqual([{ text: "see " }, { text: channelTag(c.name), channel: c.id }, { text: ", ok" }]);
+    const twin = { id: "c-dr2", name: "design-review", at: 6 };
+    expect(splitChannelTags("see #Design-review", [...named, twin])).toEqual([{ text: "see #Design-review" }]);
+    expect(splitChannelTags("#design-review.", named).map((r) => r.channel)).toEqual(["c-dr", undefined]);
+    for (const plain of ["#designer", "#design-system", "a#design", "pull/#design", "design", "#1627"]) expect(splitChannelTags(plain, named)).toEqual([{ text: plain }]);
   });
 
   it("names a private channel's people whose Yoke can't read it", () => {
