@@ -655,6 +655,7 @@ describe("pending turns", () => {
     ["waiting", "collaborator", false],
   ])("a %s message from a %s can be cancelled: %s", async (status, access, offered) => {
     const outbox = [{ id: "o1", at: 1, text: "Can I help?", ack: { status } }];
+    Object.assign(app.state, { mode: { kind: "view" } });
     app.state.joined = view({ room: "p", access, admitted: status === "held", host_online: true, outbox });
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const cancel = () => [...pendingTurns(project as never)[0].querySelectorAll("button")].find((b) => b.textContent === "Cancel this message");
