@@ -190,8 +190,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
-    const titles = [whom ? `Meant for ${whom.full}. ${STILL_READ}` : "", only ? `Only ${only} can be asked here` : ""].filter(Boolean);
-    if (titles.length) row.title = titles.join(". ");
+    const titles = [whom ? `Meant for ${whom.full}. ${STILL_READ}` : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
+    if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
     const last = changed.get(p.id);

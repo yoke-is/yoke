@@ -137,7 +137,7 @@ describe("the Channels panel", () => {
     drawWith();
     const row = document.querySelector<HTMLElement>('.channel-row[data-channel="c-marks"]')!;
     expect(row.querySelector(".channel-agents")?.textContent).toBe("App");
-    expect(row.title).toBe("Only App can be asked here");
+    expect(row.title).toBe("Only App can be asked here.");
     // A channel for every agent says nothing of them.
     expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
   });
@@ -167,7 +167,7 @@ describe("the Channels panel", () => {
     expect(app.call).toHaveBeenLastCalledWith("channel_add", { id: "p", name: "plans", people: ["m1", "m2"] });
     drawWith();
     const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-plans"]')!;
-    expect(row().querySelector(".channel-people")?.textContent).toBe("you + 2");
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
     expect(row().title).toBe("Meant for you, Bo and Cy. Everyone invited to the project can still read every channel for now.");
 
     // People: untick Cy and save.
@@ -181,7 +181,7 @@ describe("the Channels panel", () => {
     await flush();
     expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1"] });
     drawWith();
-    expect(row().querySelector(".channel-people")?.textContent).toBe("you + 1");
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 1");
     expect(document.querySelector(".channel-people-form")).toBeNull();
 
     // Saving the same list again changes nothing, and the Undo stays.
@@ -200,7 +200,7 @@ describe("the Channels panel", () => {
     await flush();
     expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2"] });
     drawWith();
-    expect(row().querySelector(".channel-people")?.textContent).toBe("you + 2");
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
     expect(document.querySelector(".channel-people-undo")).toBeNull();
     // General is everyone's: no People there.
     document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!.click();

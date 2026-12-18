@@ -21,17 +21,17 @@ try {
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-choice.png` });
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   const row = panel.locator(".channel-row.current");
-  await row.locator(".channel-people").filter({ hasText: "you + 2" }).waitFor();
+  await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
   assert.equal(await row.getAttribute("title"), "Meant for you, Sam Ortiz and Priya Nair. Everyone invited to the project can still read every channel for now.");
 
   await panel.locator(".channel-people-edit").click();
   const form = panel.locator(".channel-people-form");
   await form.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").uncheck();
   await form.locator(".channel-people-save").click();
-  await row.locator(".channel-people").filter({ hasText: "you + 1" }).waitFor();
+  await row.locator(".channel-people").filter({ hasText: "for you + 1" }).waitFor();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-changed.png` });
   await panel.locator(".channel-people-undo").click();
-  await row.locator(".channel-people").filter({ hasText: "you + 2" }).waitFor();
+  await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
   await panel.locator(".channel-people-undo").waitFor({ state: "detached" });
   console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back.");
 } finally {
