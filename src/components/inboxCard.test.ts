@@ -435,4 +435,10 @@ it("offers no Approve when a merge approval doesn't say which pull request it me
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("doesn't say which pull request it would merge"));
   expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
   expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+  // The next card opened starts without it.
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
+  expect((await shown()).textContent).not.toContain("Pull request");
+  expect(buttonNamed(await shown(), "Approve")).toBeDefined();
 });

@@ -126,14 +126,20 @@ export type MergeAsk = { repo: string | null; number: number } | "unclear";
 export function mergePr(card: InboxCard): MergeAsk | null {
   let named = false;
   for (const text of [card.needs, card.recommend, card.why]) {
+    const runs = prReferences(text, true);
     let at = 0;
-    for (const ref of prReferences(text, true)) {
+    for (const [i, ref] of runs.entries()) {
       if (ref.kind === "pr") {
         named = true;
-        if (MERGE_BEFORE.test(text.slice(Math.max(0, at - 60), at))) return { repo: ref.repo, number: ref.number };
+        if (MERGE_BEFORE.test(text.slice(Math.max(0, at - 60), at))) {
+          // "merge #12 and #13": one Approve can't stand for both.
+          const [between, next] = [runs[i + 1], runs[i + 2]];
+          const another = (between?.kind === "pr") || (between?.kind === "text" && /^\s*(?:,|&|\+|and|or)\s*$/i.test(between.text) && next?.kind === "pr");
+          return another ? "unclear" : { repo: ref.repo, number: ref.number };
+        }
       }
       at += ref.text.length;
     }
   }
-  return named && /\bmerg/i.test([card.needs, card.recommend, card.why].join("\n")) ? "unclear" : null;
+  return named && /\bmerg(?:e|ing)\b/i.test([card.needs, card.recommend, card.why].join("\n")) ? "unclear" : null;
 }
