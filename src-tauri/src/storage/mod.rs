@@ -115,8 +115,6 @@ struct Credentials {
     endpoint: String,
     memorystack: String,
     memorycloud: String,
-    graph: String,
-    cloud_url: String,
     archive: String,
     username: String,
     password: String,
@@ -314,7 +312,7 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
              Scope every read and write to that project_id."
         )),
         Memories::MemoryCloud => Some(format!(
-            "Use the configured MemoryCloud graph for saved project memories. Scope every node to content.yoke_project '{id}' and content.yoke_key KEY. Only use active nodes."
+            "Use Memory Stack at memory-stack.com only for saved memories in project yoke-{id}. Begin each entry with Yoke · KEY on its own line."
         )),
         Memories::MemoryStack => Some(format!(
             "Use the configured MemoryStack deployment with user_id '{id}'.

@@ -325,3 +325,13 @@ fn webdav_does_not_checkpoint_an_unconfirmed_write() {
     assert!(sent[2].contains("If-None-Match: *"));
     assert!(sent[2].ends_with("event\n"));
 }
+
+#[test]
+fn every_environment_round_trips_cloud_providers_without_keys() {
+    for env in ["local", "staging", "prod"] {
+        let raw = serde_json::json!({"environment":env,"tasks":"linear","memories":"memorycloud","chat":"webdav"});
+        let plan: Plan = serde_json::from_value(raw.clone()).unwrap();
+        assert!(plan.remote());
+        assert_eq!(serde_json::to_value(plan).unwrap(), raw);
+    }
+}

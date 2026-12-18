@@ -1,7 +1,7 @@
-import { call, type GuestView } from "../app";
+import { call, loadProjects, type GuestView } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { agentContext, compareRegistry, registryRows, type Registry } from "../registryLogic";
+import { agentContext, compareRegistry, registryRows, environments, type Registry } from "../registryLogic";
 import { isGuestIn, shutOut } from "../role";
 import { closeX } from "./closeX";
 import "./projectRegistry.css";
@@ -51,6 +51,29 @@ export function openRegistry(project: Project) {
       body.append(compare);
     }
     if (!host) return;
+    const category = h("select", { "aria-label": "Environment" }, ...Object.entries(environments).map(([value,label]) => h("option", { value }, label)));
+    category.value = r.storage.environment ?? "local";
+    const apply = button("Save environment", async () => {
+      category.disabled = apply.disabled = true;
+      try {
+        await call("set_environment", { id, environment:category.value });
+        await loadProjects();
+        await read();
+        notice.textContent = "Environment saved. Storage is unchanged.";
+      } catch (e) {
+        notice.textContent = (e as UiError).message;
+      } finally {
+        category.disabled = apply.disabled = false;
+      }
+    }, "primary");
+    const web = (plow: boolean) => button(plow ? "Open Plow" : "Open Yoke", () => {
+      void call("open_local_web", {id, plow}).catch(e => { notice.textContent = (e as UiError).message; });
+    });
+    body.append(
+      h("div", {class:"registry-actions"}, category, apply),
+      h("p", {}, "Each environment can use local or cloud storage. Changing the label leaves the data in place."),
+      h("div", {class:"registry-actions"}, h("strong", {}, "Local web"), web(false), web(true)),
+    );
     const input = h("textarea", { rows: "4", placeholder: "owner/repo", "aria-label": "GitHub repositories", spellcheck: "false", autocapitalize: "none" });
     input.value = r.repositories.join("\n");
     const save = async (repositories: string[]) => {

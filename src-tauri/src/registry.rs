@@ -97,8 +97,8 @@ impl Registry {
             Chat::Postgres => "host JSONL with a Postgres archive",
             Chat::WebDav => "host JSONL with a WebDAV archive",
         };
-        format!("- Yoke project ID {}, room {}, repository revision {}. GitHub repositories: {}. Tasks: {:?}. Saved memories: {:?}. Chat: {}. If a supplied project or room ID differs, pause and report the mismatch before writing.\n",
-            self.project_id, room.unwrap_or("unavailable"), self.revision, repos, self.storage.tasks, self.storage.memories, chat)
+        format!("- Yoke project ID {}, room {}, repository revision {}. Environment {:?}. GitHub repositories: {}. Tasks: {:?}. Saved memories: {:?}. Chat: {}. If a supplied project or room ID differs, pause and report the mismatch before writing.\n",
+            self.project_id, room.unwrap_or("unavailable"), self.revision, self.storage.environment, repos, self.storage.tasks, self.storage.memories, chat)
     }
 }
 

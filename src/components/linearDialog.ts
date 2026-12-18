@@ -1,3 +1,4 @@
+import { browserGuest } from "../platform";
 import { call } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -32,7 +33,7 @@ export function linearForm(p: Project, changed: (tracker: "beads" | "linear") =>
   if (connected) {
     form.append(h("p", { class: "help" }, "This Board uses Linear. Switching back removes the saved Linear key for this project and reopens its local tasks. Issues in Linear stay where they are."));
   } else {
-    const help = button("How to get a key", () => void call("open_url", { url: "https://linear.app/docs/api-and-webhooks" }).catch(problem), "link");
+    const help = browserGuest ? null : button("How to get a key", () => void call("open_url", { url: "https://linear.app/docs/api-and-webhooks" }).catch(problem), "link");
     form.append(
       h("p", { class: "help" }, "Choose which Linear issues everyone on this Board can see. Edits go to Linear. Your Beads tasks stay in place and you can switch back."),
       h("label", {}, "Linear personal API key", key),

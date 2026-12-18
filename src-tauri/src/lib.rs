@@ -54,6 +54,7 @@ pub mod library;
 pub mod library_room;
 pub mod limit_move;
 pub mod links;
+mod local_web;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
@@ -264,6 +265,7 @@ const HOST_ONLY: &[&str] = &[
     "canvas_save",
     "canvas_send",
     "canvas_stamp",
+    "change_memory_provider",
     "change_task_tracker",
     "chat_interrupt",
     "claude_pointer_offer",
@@ -290,14 +292,15 @@ const HOST_ONLY: &[&str] = &[
     "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
+    "open_local_web",
     "phone_devices",
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "project_registry",
     "remove_bot_alias",
     "remove_project",
     "rename_bot_alias",
-    "project_registry",
     "rename_project",
     "room_act",
     "room_create",
@@ -319,6 +322,7 @@ const HOST_ONLY: &[&str] = &[
     "set_bot_alias",
     "set_chief",
     "set_default_instructions",
+    "set_environment",
     "set_front_desk",
     "set_improving",
     "set_plow_home",
@@ -328,6 +332,7 @@ const HOST_ONLY: &[&str] = &[
     "setup_open",
     "setup_status",
     "start_plow_chat",
+    "sync_project_tasks",
     "team_offer",
     "team_shared_choice",
     "terminal_close",
@@ -608,6 +613,8 @@ struct ListedProject {
     project: Project,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_tracker: Option<storage::Tasks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<storage::Plan>,
 }
 
 #[tauri::command]
@@ -620,6 +627,7 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
                 .into_iter()
                 .map(|project| ListedProject {
                     task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
+                    storage: Some(plans.get(&project.id).copied().unwrap_or_default()),
                     project,
                 })
                 .collect::<Vec<_>>())
@@ -631,8 +639,56 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
     all.extend(g.projects().into_iter().map(|project| ListedProject {
         project,
         task_tracker: None,
+        storage: None,
     }));
     Ok(all)
+}
+
+#[tauri::command]
+async fn change_memory_provider(
+    b: State<'_, Bridge>,
+    id: String,
+    choice: storage::MemoryChoice,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(storage::change_memory(b.store(), &id, choice)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_environment(
+    b: State<'_, Bridge>,
+    id: String,
+    environment: storage::Environment,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(b.store().change_storage(
+            &id,
+            |plan| {
+                Ok(storage::Plan {
+                    environment,
+                    ..plan
+                })
+            },
+            |_, save| Ok(save()?),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(local_web::open(plow)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sync_project_tasks(b: State<'_, Bridge>, id: String, tracker: storage::Tasks) -> R<usize> {
+    blocking(&b, move |b| Ok(beads::sync_project(b, &id, tracker)?)).await
 }
 
 #[tauri::command]
@@ -6512,6 +6568,14 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    if host {
+        local_web::start(
+            Arc::clone(&bridge),
+            Arc::clone(&guest),
+            Arc::clone(&threads),
+            Arc::clone(&stop),
+        );
+    }
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let item_share_refresh = {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
@@ -6858,6 +6922,10 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            change_memory_provider,
+            set_environment,
+            open_local_web,
+            sync_project_tasks,
             change_task_tracker,
             linear_destinations,
             ensure_project_swarms,
@@ -8148,6 +8216,7 @@ mod tests {
         "lib.rs run/presence_for_agents host_work_paused",
         "lib.rs run/presence_for_agents !host_work_paused",
         "lib.rs hands_refresh == Host",
+        "local_web.rs active !host_work_paused",
         "unblocker.rs active == Host",
         "unblocker.rs new == Host",
     ];

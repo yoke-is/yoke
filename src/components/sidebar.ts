@@ -6,6 +6,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
+import { environments } from "../registryLogic";
 import { openRegistry } from "./projectRegistry";
 import { FolderGit2, Bell, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
@@ -50,7 +51,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const mentioned = mentions.get(p.id) ?? 0;
       // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
       const dot = unread || mentioned ? h("span", { class: mentioned ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
-      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, !isGuestIn(p.id) && p.storage ? environments[p.storage.environment ?? "local"] + " · " : null, subtitle(p))], () => navigate(() => {
         if (browserGuest) void openBrowserRoom(p.id);
         else {
           // People follows the picked project, as Library and Memory do.

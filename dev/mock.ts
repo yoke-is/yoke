@@ -637,7 +637,7 @@ const repoHistory = new Map<string, string[][]>();
 const mockRegistry = (id: string) => {
   const edits = repoHistory.get(id) ?? [];
   return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
-    storage: { tasks: "beads", memories: "markdown", chat: "webdav" } };
+    storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
 };
 const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
@@ -1375,6 +1375,15 @@ mockIPC(async (cmd, args) => {
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
+    case "set_environment":
+    case "change_memory_provider": {
+      const storage = mockRegistry(a.id).storage;
+      const change = cmd === "set_environment" ? { environment: a.environment } : { memories: (a.choice as unknown as {provider:string}).provider };
+      save(load().map(p => p.id === a.id ? { ...p, storage: { ...storage, ...change } as Project["storage"] } : p));
+      return null;
+    }
+    case "sync_project_tasks": return 12;
+    case "open_local_web": return null;
     case "linear_destinations":
       return [
         { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
@@ -1382,7 +1391,8 @@ mockIPC(async (cmd, args) => {
       ];
     case "change_task_tracker": {
       const task_tracker = a.selection ? "linear" : "beads";
-      save(load().map(p => p.id === a.id ? { ...p, task_tracker } : p));
+      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
       return task_tracker;
     }
     case "add_project": {
@@ -1390,6 +1400,11 @@ mockIPC(async (cmd, args) => {
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
+      if (a.storage) {
+        const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
+        p.storage = { environment, tasks, memories, chat };
+        p.task_tracker = tasks;
+      }
       save([...load(), p]);
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });

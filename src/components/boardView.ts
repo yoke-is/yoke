@@ -1,15 +1,15 @@
-import { call, render, setView, state } from "../app";
+import { call, render, setView, showNotice, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
 import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
 import { discussionMessage, discussionOf } from "../epicDiscussionLogic";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
-import { boardView as beadsBoard, type DetailPresentation } from "../board";
+import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
 import { button, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
-import type { Project } from "../logic";
+import type { Project, UiError } from "../logic";
 import { accessIn, isGuestIn, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
@@ -72,14 +72,52 @@ function content(p: Project, presentation?: DetailPresentation) {
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 
+const syncing = new Set<string>();
+export function syncButton(p: Project) {
+  const tracker = p.task_tracker ?? "beads";
+  const label = tracker === "linear" ? "Linear sync" : tracker === "postgres" ? "Refresh" : "GitHub sync";
+  const sync = async () => {
+    if (syncing.has(p.id)) return;
+    syncing.add(p.id);
+    render();
+    try {
+      const count = await call<number>("sync_project_tasks", { id:p.id, tracker });
+      if (state.selected === p.id) {
+        stopBoard();
+        showNotice(`${label} complete. ${count} ${count === 1 ? "issue" : "issues"} on this Board.`);
+      }
+    } catch (e) {
+      showNotice((e as UiError).message || "Sync failed. Check the project tracker.");
+    } finally {
+      syncing.delete(p.id);
+      render();
+    }
+  };
+  const start = () => {
+    if (tracker !== "beads") return void sync();
+    const dialog = h("dialog", { class: "project-registry", "aria-label": label },
+      h("h2", {}, "Sync with GitHub Issues?"),
+      h("p", {}, `Beads will import GitHub issues and publish local tasks from ${p.name} to its configured GitHub repository. Anyone with access to that repository can read those issues.`),
+      h("div", { class:"registry-actions" },
+        button("Cancel", () => dialog.close()),
+        button("Sync with GitHub", () => { dialog.close(); void sync(); }, "primary")));
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+  const b = button(syncing.has(p.id) ? "Syncing…" : label, start, "btn");
+  b.disabled = syncing.has(p.id);
+  return b;
+}
+
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
   const linear = p.task_tracker === "linear";
-  const tracker = isGuestIn(p.id) || p.task_tracker === "postgres" ? null :
-    h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : "Tasks in Beads",
-      button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"));
+  const tracker = isGuestIn(p.id) ? null :
+    h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
+      p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, tracker, content(p));
 }

@@ -1160,6 +1160,32 @@ fn assignee_arg(assignee: &str) -> Result<String> {
 /// and an open task keep showing their last good copy while it runs.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The Linear Board already writes through. Its sync is a fresh scoped read.
+/// GitHub sync is a separate, explicit two-way operation in Beads.
+pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks) -> Result<usize> {
+    let _guard = b.swarm_lock();
+    let project = b.store().get_project(id)?;
+    if b.store().storage(id)?.tasks != tracker
+        || b.store().dir().join(crate::stop::FILE).try_exists()?
+    {
+        return Err(BridgeError::Refused(
+            "Tracker changed or Yoke stopped. Refresh your Board.".into(),
+        ));
+    }
+    if tracker == storage::Tasks::Beads {
+        let answer=bd_within(b,&project,&["github","sync","--json"],Duration::from_secs(120))
+            .map_err(|_|BridgeError::Refused("GitHub sync failed. Check the Beads GitHub repository and token with bd github status. Review any partial changes before retrying.".into()))?;
+        if serde_json::from_str::<serde_json::Value>(&answer)
+            .is_ok_and(|v| v.get("error").is_some_and(|e| !e.is_null()))
+        {
+            return Err(BridgeError::Refused(
+                "Beads reported a GitHub sync error. Check bd github status.".into(),
+            ));
+        }
+    }
+    Ok(list(b, &project)?.len())
+}
+
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     bd_within(b, project, args, CALL_TIMEOUT)
 }

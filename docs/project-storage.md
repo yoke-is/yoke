@@ -5,12 +5,18 @@ In **Host setup** or **Add project**, choose a location for each component under
 | Component | Local default | Postgres | Service |
 | --- | --- | --- | --- |
 | Tasks and epics | Beads in the project folder | `yoke.tasks` | Linear team |
-| Saved memories | Beads, with Markdown also available | `yoke.memories` | MemoryStack deployment |
+| Saved memories | Beads, with Markdown also available | `yoke.memories` | Hosted Memory Stack or self-hosted MemoryStack |
 | Chat log | JSONL on this Mac | `yoke.chat` | Private WebDAV folder, such as Nextcloud |
 
 Beads runs where the project folder lives, including on a Mac reached over SSH. Yoke keeps Markdown in its application data folder under `saved-memories/<project id>/<key>.md`. The choice covers memories people explicitly save. Sparkle’s separate processing of chat and terminal sessions still has its own settings.
 
 The host Mac makes provider connections. It keeps credentials in the login Keychain. The add action records the providers and can be undone. Undo or removing a project disconnects storage and leaves the provider’s records intact. A new project gets a fresh ID even when reusing a folder. Save the old ID from the host’s `projects.json` before removing a project if you need its archive later.
+
+## Project environments
+
+Choose **Local (dev)**, **Staging** or **Prod** when adding a project. Existing projects start in Local (dev). Change an existing label in **Project registry → Environment → Save environment**. The label appears in the directory and shared registry. All three environments have the same storage options. Relabeling a project preserves its ID, providers and records.
+
+Use separate projects with distinct folders or worktrees for parallel environments. Choose separate Linear projects and provider credentials if the environments should be isolated. A label alone cannot separate data on an external service.
 
 ## Postgres
 
@@ -36,7 +42,11 @@ Yoke uses the key on the host to read and update issues and comments. Give it ac
 
 During **Add project**, a Linear team key and personal API key connect the entire team. For one Linear project, add the folder with Beads first and then use **Connect Linear**. Create issues in Linear or with a connected agent. Add the `epic` label to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
-**MemoryStack** needs a trusted HTTPS API base including `/api/v1` and a key. The deployment must support direct memory import, listing, editing and deletion. Yoke uses the project ID as `user_id` and stores the project and key in metadata. Direct import preserves the original text and attribution.
+**Linear sync** reloads the connected Board from Linear. Edits already go directly to Linear. With Beads, **GitHub sync** asks before running `bd github sync --json` in the project folder. This can publish local tasks to people who can read the configured GitHub repository. Check the destination first with `bd github status`. Postgres boards use **Refresh**.
+
+**Hosted Memory Stack** is available in **Memory → Connect Memory Stack** for an existing project with Beads or Markdown memories. Create an API key in [Memory Stack](https://memory-stack.com/app#today), enter it in the Mac app and confirm. New saves use the dedicated project `yoke-<project id>` and a first line of `Yoke · <key>`. Yoke only reads and edits records matching both. It sends the saved text and key, without chat or attachments. **Manage Memory Stack → Use local memories** lets you reopen Beads or Markdown and leaves the hosted records intact. Switching providers never copies older memories.
+
+**Self-hosted MemoryStack** needs a trusted HTTPS API base including `/api/v1` and a key. The deployment must support direct memory import, listing, editing and deletion. Yoke uses the project ID as `user_id` and stores the project and key in metadata. Direct import preserves the original text and attribution.
 
 **WebDAV** needs an existing, private HTTPS folder with read and write access, a username and an app password. Use a folder URL that accepts requests directly. Yoke refuses redirects. Plow's chat API delivers messages to participants, so Yoke does not send a project log through that API.
 
@@ -50,3 +60,11 @@ To recover the archive, concatenate WebDAV files named `<project id>-<zero-padde
 SELECT byte_offset, events FROM yoke.chat
 WHERE project_id = $1 ORDER BY byte_offset;
 ```
+
+## Local web on the host Mac
+
+Open **Project registry → Local web → Open Yoke** or **Open Plow** on the Mac. Keep Yoke running. The server listens only on `127.0.0.1:1421`. A short-lived, single-use code opens the selected view and the browser clears it from the URL. The tab keeps its own session. Starting at the address without the code shows directions to connect. A teammate needs an invitation through **Invite people** to use shared Yoke features.
+
+The browser has access to all projects hosted on this Mac, including task search, details and sync, up to 200 recent chat messages and saved memories. Configure storage, invite teammates and edit tasks in the Mac app. The Plow tab lists the connected agent’s conversations and reads recent messages. **Send** speaks as that agent. To connect the agent, run `plow setup` in Terminal and refresh. Plow Latch has a separate sign-in.
+
+**Stop** pauses the listener. To disable local web and revoke existing sessions, quit Yoke and remove `~/Library/Application Support/is.yoke.app/local-web.enabled` before reopening Yoke. That file contains a private local credential. Opening either local web view in the Mac app enables the listener again with a fresh credential.

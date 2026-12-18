@@ -2,6 +2,7 @@
 // remembered and agreed to do as Sparkle found it in the chat. Recorded connections
 // surround one thought above its chronological history.
 import "../memory.css";
+import { memoryStorage } from "./memoryStorage";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
@@ -425,7 +426,12 @@ export function memoryView(p: Project): HTMLElement {
     (id) => isGuestIn(p.id) ? null : libraryPill(p.id, id),
   );
   const body = h("div", { class: "mem-body" }, map, history);
-  return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
+  return h("main", { class: "memory" }, head(kinds), memoryStorage(p, () => {
+    loaded.delete(p.id);
+    forPills.delete(p.id);
+    edit(null);
+    void load(p);
+  }), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */

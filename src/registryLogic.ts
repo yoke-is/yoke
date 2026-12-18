@@ -1,21 +1,26 @@
+export const environments = { local: "Local (dev)", staging: "Staging", prod: "Prod" };
+export type Environment = keyof typeof environments;
+
 export interface Registry {
   project_id: string;
   revision: number;
   repositories: string[];
   storage: {
+    environment?: Environment;
     tasks: "beads" | "postgres" | "linear";
-    memories: "beads" | "markdown" | "postgres" | "memorystack";
+    memories: "beads" | "markdown" | "postgres" | "memorystack" | "memorycloud";
     chat: "jsonl" | "postgres" | "webdav";
   };
 }
 
-const providers = { beads: "Beads", postgres: "Postgres", linear: "Linear", markdown: "Markdown", memorystack: "MemoryStack", webdav: "WebDAV" };
+const providers = { beads: "Beads", postgres: "Postgres", linear: "Linear", markdown: "Markdown", memorystack: "MemoryStack", memorycloud: "Memory Stack (hosted)", webdav: "WebDAV" };
 
 export function registryRows(r: Registry, room: string | null): [string, string][] {
   const { tasks, memories, chat } = r.storage;
   return [
     ["Project ID", r.project_id],
     ["Room ID", room ?? "No active room"],
+    ["Environment", environments[r.storage.environment ?? "local"]],
     ["Tasks", providers[tasks]],
     ["Saved memories", providers[memories]],
     ["Chat", chat === "jsonl" ? "JSONL on the host Mac" : `JSONL on the host Mac + ${providers[chat]} archive`],
