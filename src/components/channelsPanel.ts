@@ -1,5 +1,5 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
-// added, and + to add one. The host's: an invited person sees the whole thread, as before.
+// added, and + to add one. The host's: an invited person sees the thread they can read.
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -190,7 +190,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
-    const titles = [whom ? `Meant for ${whom.full}. ${STILL_READ}` : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
+    const titles = [whom ? `Meant for ${whom.full}. ${ONLY_THEM}` : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
@@ -247,8 +247,8 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
     note ? h("p", { class: "channel-note" }, note) : null);
 }
 
-/** Said beside every choice of people: the room still hands each invited person every channel. */
-const STILL_READ = "Everyone invited to the project can still read every channel for now.";
+/** Said beside every choice of people: the room seals such a channel for its people alone. */
+const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
 
 function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
   const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;
@@ -263,7 +263,7 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
     }
   });
   const agents = adding && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
-  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, STILL_READ) : null;
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, ONLY_THEM) : null;
   const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
     adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
   form.addEventListener("submit", (e) => {
@@ -283,7 +283,7 @@ function peopleForm(p: Project, people: People): HTMLElement | null {
   const name = channelsOf(p.id).channels.find((c) => c.id === now.channel)?.name ?? "this channel";
   const save = () => void setPeople(p.id, now.channel, chosenOf(now.people));
   const form = h("form", { class: "channel-form channel-people-form" },
-    picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.people, STILL_READ),
+    picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.people, ONLY_THEM),
     button("Save", save, "btn primary channel-people-save"),
     button("Cancel", () => {
       editing = null;

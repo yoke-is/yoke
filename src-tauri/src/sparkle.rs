@@ -198,6 +198,19 @@ pub struct Moment {
     pub library_item: Option<String>,
 }
 
+impl Moment {
+    /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
+    /// (`turns`), also once the line has scrolled out of the thread.
+    pub fn is_from(&self, message: &str) -> bool {
+        self.message.as_deref() == Some(message)
+            || (self.turn_ids.iter()).any(|t| {
+                t.split_once('-')
+                    .and_then(|(_, rest)| rest.strip_prefix(message))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSpeaker {
     pub key: String,
