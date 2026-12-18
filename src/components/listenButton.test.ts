@@ -334,6 +334,8 @@ it("applies the Speak mute preference to manual Listen too", async () => {
   document.body.append(button); button.click();
   await vi.waitFor(() => expect(spoken()).toHaveLength(1));
   expect(spoken()[0][1]).toMatchObject({ muted: true });
+  // While it plays, the button says the reading is muted and still uses credits.
+  expect([button.getAttribute("aria-label"), button.dataset.tip, button.title]).toEqual(["Stop (muted)", "Stop (muted)", "Stop reading aloud. It's muted and uses credits as usual."]);
   playback.setSpeakMode(false);
 });
 

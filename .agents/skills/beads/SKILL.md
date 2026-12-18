@@ -55,6 +55,8 @@ bd update <id> --claim
 bd create "Short title" --description="Why this exists and what needs to be done" --type=task --priority=2
 ```
 
+When the work carries someone else's ask (a measurement, an acceptance check, a wording), quote it in the description, or cite where it was asked by author and time (`robin's 19:44 comment on task-abc.3`). A paraphrase can change whose number it is or what was measured, and the next agent then has to dig the real ask out of another bead's comments.
+
 5. Close completed work:
 
 ```bash
@@ -78,5 +80,6 @@ Use agent-local planning tools only for the current turn's execution checklist. 
 - Do not create markdown TODO files as the source of truth when Beads is available.
 - Do not use `bd edit`; it opens an interactive editor. Use `bd update` flags instead.
 - Prefer `--json` when parsing `bd` output programmatically.
+- A bead that changes live configuration (Clerk, Cloudflare, the repo's variables) pastes what is deployed now, read without secrets, so its steps start from it. For Yoke: `gh variable list -R yoke-is/yoke`, and both Clerk instances of each relay as `relay/README.md` (Identity) reads them.
 - If hooks are installed, `bd prime` may already be injected. Run it manually when context is missing.
 - Do not auto-close or mutate tasks unless the work is actually complete.

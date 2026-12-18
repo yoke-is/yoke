@@ -5,17 +5,20 @@
 import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
+import { andList } from "../addAgent";
+import { chat, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
+import { codeRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import type { TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
@@ -26,10 +29,12 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
+import { isPersonMention } from "../peopleMentionLogic";
+import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
-import { isGuestIn, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 
@@ -47,9 +52,11 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
     .map((id) => {
       const epic = chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic;
-      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
+      return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: epic === undefined ? "Bead" : epic ? "Epic" : "Task" };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
+  // The full id tells apart only tasks whose display ids collide; otherwise it's noise.
+  for (const c of tasks) if (tasks.some((o) => o !== c && o.name === c.name)) c.detail += ` · ${c.bead}`;
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
     ? (leading ? cookMentionables(current.id, projectCooks(current)) : [])
@@ -60,8 +67,12 @@ function choicesFor(query: string, leading: boolean): Choice[] {
     const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
     return { insert: `@${c.handle} `, name: `@${c.handle}`, detail };
   });
+  // Anyone can mention the project's other people, anywhere in a message; it doesn't send to them.
+  const people = current ? personChoices(current, query) : [];
+  // A guest's message goes to one agent, so a guest is offered only the group of people.
+  const groups = current ? groupChoices(current, query, !guest) : [];
   // Guests reach the room's own agents and tasks.
-  if (guest) return [...cooks, ...tasks];
+  if (guest) return [...cooks, ...people, ...groups, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -69,15 +80,39 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...cooks, ...bots, ...tasks];
+  return [...kitchens, ...cooks, ...people, ...groups, ...bots, ...tasks];
+}
+
+/** @all, @all-people and @all-agents, as far as they reach someone from this composer. */
+function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
+  const known = knownMentions(p);
+  const people = known.some((m) => isPersonMention(m) && !m.person.self);
+  return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
+    .map((m) => ({ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
+}
+
+/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
+ *  as theirs; the writer last, to leave themself a reminder. */
+function personChoices(p: Project, query: string): Choice[] {
+  const q = mentionKey(query);
+  const seen = new Set<string>();
+  const people = knownMentions(p).filter(isPersonMention);
+  return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
+    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+    seen.add(m.label.toLowerCase());
+    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
+    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
+  });
 }
 
 interface Built {
   wrap: HTMLElement;
   /** Says whose words are in the box while a project switch settles. */
   note: HTMLElement;
+  /** Names who the draft will reach when that isn't the Concierge. */
+  to: HTMLElement;
   vc: VoiceComposer;
-  text: HTMLTextAreaElement;
+  text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
@@ -119,7 +154,13 @@ function viewOnly(): HTMLElement {
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
+/** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
+function shutOutNote(): HTMLElement {
+  return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
+}
+
 export function composer(p: Project): HTMLElement {
+  if (guestShutOut(p.id)) return shutOutNote();
   if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -173,9 +214,11 @@ function showPastes(b: Built) {
       },
     })))] : []),
   );
+  // A paste goes after the words, so it can give a bare @name something to say.
+  showTo(b);
 }
 
-/** Put `words` where the caret was last in the box (a textarea keeps it while unfocused), caret after them. */
+/** Put `words` where the caret was last in the box (it keeps it while unfocused), caret after them. */
 function insertAtCaret(b: Built, words: string) {
   const from = b.text.selectionStart ?? b.text.value.length;
   const to = b.text.selectionEnd ?? from;
@@ -215,6 +258,38 @@ function showRef(b: Built) {
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
+  // A chosen Reply can change who the message reaches.
+  showTo(b);
+}
+
+/** How often a waiting draft's "Goes to" line is worked out again. */
+const TO_REFRESH_MS = 15_000;
+
+/** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
+function assemble(p: Project, text: string) {
+  const about = refs.get(p.id);
+  const mentions = taskMentions.get(p.id);
+  const pasted = pastes.get(p.id) ?? [];
+  // References are context, never leading @names that could route to an agent.
+  const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+  // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
+  // A leading agent's name still says who it's for, so the references go after it.
+  const lead = references.length ? leadingMention(text) : null;
+  const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+  const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  return { about, mentions, pasted, references, outgoing };
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function showTo(b: Built) {
+  const p = current;
+  const reply = p ? replyFor(p.id) : null;
+  const text = b.text.value;
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const said = names.length ? `Goes to ${andList(names)}` : "";
+  if (b.to.textContent !== said) b.to.textContent = said;
+  b.to.hidden = !said;
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -225,7 +300,8 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
+  const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
@@ -322,6 +398,19 @@ export function addLibraryRef(p: Project, ref: string) {
   applyDraft(p, text, text.length);
 }
 
+/** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
+export function quoteLines(text: string): string {
+  return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
+}
+
+/** Quote `selected` at the end of `p`'s draft, then an empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const before = (live ? live.text.value : drafts.get(p.id) ?? "").trimEnd();
+  const text = `${before}${before ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  applyDraft(p, text, text.length);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   const live = built && current?.id === p.id ? built : null;
@@ -372,6 +461,27 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
+/** The draft's runs: its code (from {@link codeRanges}) and, outside it, the mentions in `mentions`. */
+function draftMarks(draft: string, mentions: { text: string; mention: boolean }[]): { text: string; mark?: "pill" | "code" | "tick" }[] {
+  const ranges: { start: number; end: number; mark: "pill" | "code" | "tick" }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
+  let at = 0;
+  for (const m of mentions) {
+    const start = at;
+    at += m.text.length;
+    if (m.mention && !ranges.some((r) => r.mark !== "pill" && r.start < at && start < r.end)) ranges.push({ start, end: at, mark: "pill" });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  const out: { text: string; mark?: "pill" | "code" | "tick" }[] = [];
+  let last = 0;
+  for (const r of ranges) {
+    if (r.start > last) out.push({ text: draft.slice(last, r.start) });
+    out.push({ text: draft.slice(r.start, r.end), mark: r.mark });
+    last = r.end;
+  }
+  if (last < draft.length) out.push({ text: draft.slice(last) });
+  return out;
+}
+
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
@@ -388,8 +498,10 @@ function build(): Built {
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
+    thread: () => current?.id,
     // A name the sent message will show as a mention shows as one while it's written.
-    marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
+    // So does code between backticks; a name inside code stays plain, as it will once sent.
+    marks: (draft) => draftMarks(draft, shown ? splitMentions(draft, knownMentions(shown)) : []),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
@@ -400,23 +512,14 @@ function build(): Built {
       let ok = false;
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
-      const about = refs.get(p.id);
+      const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
-      const mentions = taskMentions.get(p.id);
-      const pasted = pastes.get(p.id) ?? [];
-      // References are context, never leading @names that could route to an agent.
-      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      // A leading agent's name still says who it's for, so the references go after it.
-      const lead = references.length ? leadingMention(text) : null;
-      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
-      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, outgoing.sent.flatMap((f) => (f.sketch ? [f.sketch] : [])));
+        const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches);
       } catch (error) {
         failed = { error };
       }
@@ -466,7 +569,7 @@ function build(): Built {
   chat.onRoomConversation = (id) => {
     if (current?.id === id) vc.controller.noteRoomConversation();
   };
-  const text = vc.el.querySelector("textarea")!;
+  const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
   box.prepend(list);
@@ -520,8 +623,28 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  text.addEventListener("input", () => showTo(b));
+  // An agent's question stops catching the next message after a while, and the voice composer
+  // replaces the draft (emptied after a send, or dictated words) without an input event.
+  const refresh = setInterval(() => {
+    if (built !== b) clearInterval(refresh);
+    else showTo(b);
+  }, TO_REFRESH_MS);
+  function attachImages(transfer: DataTransfer | null): boolean {
+    const p = current;
+    if (!p || p.id !== shown?.id || switching || text.disabled) return false;
+    const images = Array.from(transfer?.files ?? []).filter((file) => file.type === "image/png" || /\.png$/i.test(file.name));
+    if (!images.length) return false;
+    void attachPngFiles(p, images);
+    return true;
+  }
+
   // A long paste becomes a pill over the words instead of filling the box.
   text.addEventListener("paste", (e) => {
+    if (attachImages(e.clipboardData)) {
+      e.preventDefault();
+      return;
+    }
     // Windows and old Mac line endings, as a textarea would store them.
     const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!current || !isLongPaste(words)) return;
@@ -529,6 +652,14 @@ function build(): Built {
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
     showPastes(b);
     vc.refresh();
+  });
+  vc.el.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types.includes("Files") || text.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  vc.el.addEventListener("drop", (e) => {
+    if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
     hide();
@@ -567,8 +698,9 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
+  const to = h("p", { class: "composer-to", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

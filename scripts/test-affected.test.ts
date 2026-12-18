@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -184,6 +184,7 @@ describe("on a real checkout", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
     write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}" });
+    mkdirSync(join(dir, "node_modules"));
     const good = run();
     expect(good.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
     expect(good.stdout).toContain("\nscripts/tests/ci.test.sh\n");
@@ -196,6 +197,35 @@ describe("on a real checkout", () => {
     expect(bad.stdout).toContain("run `npm ci` in relay/");
     expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {
+    const lock = '{"lockfileVersion":3}';
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "package-lock.json": lock });
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;" });
+    const bare = run();
+    expect(bare.stdout).not.toContain("\nui:");
+    expect(bare.stdout).toContain("run `npm ci` here, then this again");
+    expect(bare.stdout).not.toContain("ln -s");
+    expect(bare.stdout).toContain("\nFailed: UI tests\n");
+    expect(bare.status).toBe(1);
+
+    const twin = `${dir}-twin`, other = `${dir}-other`;
+    made.push(twin, other);
+    git(dir, "worktree", "add", "-q", "--detach", other, "main");
+    write(other, { "package-lock.json": '{"lockfileVersion":2}', "node_modules/vitest/package.json": "{}" });
+    git(dir, "worktree", "add", "-q", "--detach", twin, "main");
+    write(twin, { "node_modules/vitest/package.json": "{}" });
+    const linked = run();
+    expect(linked.stdout).toContain(`ln -s '${realpathSync(twin)}/node_modules' node_modules`);
+    expect(linked.stdout).not.toContain(realpathSync(other));
+    expect(linked.status).toBe(1);
+
+    mkdirSync(join(dir, "node_modules"));
+    const installed = run();
+    expect(installed.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
+    expect(installed.status).toBe(0);
   }, 60_000);
 
   it("stops, and says what to do, when there is nothing to compare with", () => {

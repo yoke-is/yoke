@@ -1,5 +1,5 @@
-// A message's "More" menu: open its text in the Grok or Codex desktop app.
-import { Ellipsis } from "lucide";
+// A message's "More" menu contains Library, Delete and desktop draft actions.
+import { Ellipsis, Library, Trash2 } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
@@ -21,7 +21,13 @@ export interface MessageMenuReference {
   show: (key: string) => void;
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
+/** Delete in the menu: offered each time it opens while `allowed` says so. */
+export interface MessageMenuDelete {
+  allowed: () => boolean;
+  run: () => void;
+}
+
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -47,7 +53,21 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
+      if (remove) {
+        const del = button([icon(Trash2, 14), "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
+        del.setAttribute("role", "menuitem");
+        del.title = "Deletes this message for everyone in the project, and stops the agent answering it.";
+        items.prepend(del);
+      }
+      if (addToLibrary) {
+        const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
+        library.setAttribute("role", "menuitem");
+        items.prepend(library);
+      }
     }
+    // Once an agent has replied, deleting is no longer offered.
+    const del = items.querySelector<HTMLButtonElement>("button.delete-message");
+    if (del && remove) del.hidden = !remove.allowed();
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
   });
   const close = () => (menu.open = false);

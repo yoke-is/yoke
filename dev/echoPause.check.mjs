@@ -26,7 +26,7 @@ try {
     const column = Object.assign(document.createElement('div'), { className: 'col' }); column.append(vc.el);
     document.querySelector('.composer-wrap').replaceChildren(column);
     await vc.controller.init(); vc.controller.setBackground(false);
-    const draft = vc.el.querySelector('textarea'); draft.value = 'Keep my draft.'; draft.dispatchEvent(new Event('input', { bubbles: true }));
+    const draft = vc.el.querySelector('.vc-text'); draft.value = 'Keep my draft.'; draft.dispatchEvent(new Event('input', { bubbles: true }));
     const body = document.createElement('div'); body.textContent = 'This is Yoke reading a reply aloud. '.repeat(20);
     await shared().play('echo-check', body);
     emit({ type: 'partial', text: "Yoke's own voice", voice: { matched: false, score: .1 } });
@@ -36,7 +36,7 @@ try {
   if (tag !== 'before') {
     assert.equal(await page.locator('.vc-held').isVisible(), false);
     assert.equal(await page.locator('[data-mode="speak"]').getAttribute('data-mic'), '');
-    assert.equal(await page.locator('.vc-text').inputValue(), 'Keep my draft.');
+    assert.equal(await page.locator('.vc-text').evaluate((el) => el.value), 'Keep my draft.');
     assert(await page.evaluate(() => window.echoFixture.calls.includes('stop')));
     await page.evaluate(() => window.echoFixture.player.stop());
     await page.waitForFunction(() => window.echoFixture.calls.filter(x => x === 'start').length === 2);

@@ -69,6 +69,19 @@ describe("invite email", () => {
     ]) expect(linkSecret(bad, ROOM, [origin]), bad).toBeNull();
   });
 
+  it("accepts a compact emailed link only with a readable path and a keyless fragment", () => {
+    const origin = "https://yoke.is";
+    const head = `${origin}/join/caf%C3%A9-tools/editor/${ROOM}`;
+    expect(linkSecret(`${head}#i=S&w=${TOKEN}`, ROOM, [origin])).toBe("S");
+    expect(linkSecret(`${head}#i=S&relay=https://relay-staging.yoke.is&w=${TOKEN}&b=task-1&c=canvas`, ROOM, [origin])).toBe("S");
+    for (const bad of [
+      `${origin}/join/${ROOM}#i=S&w=${TOKEN}`,
+      `${head}#i=S&w=${TOKEN}&n=text`,
+      `${head}#i=S&relay=https://elsewhere.example&w=${TOKEN}`,
+      `${head}#k=KEY&i=S`,
+    ]) expect(linkSecret(bad, ROOM, [origin]), bad).toBeNull();
+  });
+
   it("takes only this room's single-use invite, and never a link with the room key", () => {
     const o = ["https://yoke.is"];
     const at = `https://yoke.is/join/${ROOM}`;

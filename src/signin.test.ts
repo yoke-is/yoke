@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -43,7 +43,7 @@ function backend(room: unknown = null, as: typeof ANA = ANA) {
     if (cmd === "auth_sign_in") return (who = as);
     if (cmd === "auth_sign_out") return (who = null);
     if (cmd === "room_view") return room;
-    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    if (cmd === "room_create") return { online: true, members: [], held: [] };
     if (cmd === "room_link") return { id: "l1", role: "collaborator", url: "https://yoke.is/join/r#k=x&i=s", created: 1, joined: 0 };
     if (cmd === "guest_join") return { room: "r", member: "user_1", name: "Ana Lee", outbox: [] };
     return null;
@@ -87,7 +87,7 @@ describe("sign-in", () => {
   it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
+    await loadRoom({ online: true, members: [], held: [] }, "p2");
     roomFacts({ ...project, id: "p2" });
     await settle();
     click(roomFacts({ ...project, id: "p2" }), "Create secret link");
@@ -103,7 +103,7 @@ describe("sign-in", () => {
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
+    await loadRoom({ online: true, members: [], held: [] }, "p9");
     roomFacts({ ...project, id: "p9" }, "t-1");
     await settle();
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
@@ -145,7 +145,7 @@ describe("sign-in", () => {
     ["guest_join", "Join this project"],
   ])("asks again when %s finds the saved session no longer works, then retries once", async (command, heading) => {
     const id = `expired-${command}`;
-    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    await loadRoom(command === "room_link" ? { online: true, members: [], held: [] } : null, id);
     const original = app.call.getMockImplementation()!;
     let expired = true;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
@@ -181,7 +181,7 @@ describe("sign-in", () => {
     ["guest_join", "Join this project"],
   ])("after signing in again, a second refusal from %s shows its error instead of asking again", async (command, heading) => {
     const id = `still-refused-${command}`;
-    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    await loadRoom(command === "room_link" ? { online: true, members: [], held: [] } : null, id);
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
@@ -449,7 +449,7 @@ it("a signed-in person on no team goes straight to sharing, with no second sign-
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    if (cmd === "room_create") return { online: true, members: [], held: [] };
     return true;
   });
   await loadPerson(); app.call.mockClear();

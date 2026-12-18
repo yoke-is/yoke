@@ -537,9 +537,20 @@ describe("POST /api/deploys/<project>", () => {
     expect(module).toContain("Report abuse");
   });
 
+  /** Deploys `project` and makes it Public with scanning off, so a test's own deploys are scanned. */
+  async function publicPreview(project: string) {
+    const kept = settings;
+    settings = { ...settings, URL_SCAN_TOKEN: undefined } as Env;
+    expect((await call("POST", project, site())).status).toBe(200);
+    expect((await call("PUT", `${project}/access`, { access: "public" })).status).toBe(200);
+    settings = kept;
+    calls = [];
+  }
+
   it("asks the URL Scanner to scan each deploy's preview, unlisted, only when its token is set", async () => {
     const name = await scriptName(subject, "p");
     const url = `https://${name}.yoke-acct.workers.dev`;
+    await publicPreview("p");
     expect((await call("POST", "p", site())).status).toBe(200);
     expect(calls.some((c) => c.path.includes("urlscanner")), "off without URL_SCAN_TOKEN").toBe(false);
     settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
@@ -552,6 +563,7 @@ describe("POST /api/deploys/<project>", () => {
   });
 
   it("answers the deploy before the scan, which the Worker finishes after the response", async () => {
+    await publicPreview("p");
     settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
     let finishScan!: () => void;
     during = (path) => (path.includes("urlscanner") ? new Promise<void>((r) => { finishScan = r; }) : Promise.resolve());
@@ -567,6 +579,7 @@ describe("POST /api/deploys/<project>", () => {
   });
 
   it("logs a scan that throws or answers without an id, and still publishes", async () => {
+    await publicPreview("p");
     settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
     const error = vi.spyOn(console, "error");
     during = async (path) => { if (path.includes("urlscanner")) throw new TypeError("network down"); };
@@ -579,6 +592,7 @@ describe("POST /api/deploys/<project>", () => {
   });
 
   it("publishes the preview even when the scan is refused", async () => {
+    await publicPreview("p");
     settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
     const error = vi.spyOn(console, "error");
     for (const status of [409, 429, 500]) {
@@ -588,6 +602,35 @@ describe("POST /api/deploys/<project>", () => {
       expect(error).toHaveBeenLastCalledWith("deploy scan refused", `HTTP ${status}`);
     }
     expect(JSON.stringify(error.mock.calls)).not.toContain("scan_token");
+  });
+
+  it("scans a preview when it is made Public, never its sign-in page", async () => {
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    const url = `https://${await scriptName(subject, "p")}.yoke-acct.workers.dev`;
+    const scans = () => calls.filter((c) => c.path.includes("urlscanner")).map((c) => c.body);
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(scans(), "a Permissioned deploy shows only the sign-in page").toEqual([]);
+    const later: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => later.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+    let finishScan!: () => void;
+    during = (path) => (path.includes("urlscanner") ? new Promise<void>((r) => { finishScan = r; }) : Promise.resolve());
+    const put = (access: string) => worker.fetch(new Request("https://relay.test/api/deploys/p/access", { method: "PUT", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify({ access }) }), settings, ctx);
+    expect(await (await put("public")).json(), "answered before the scan finishes").toEqual({ access: "public", before: "permissioned" });
+    expect(later).toHaveLength(1);
+    finishScan();
+    await Promise.all(later);
+    during = null;
+    expect(scans()).toEqual([{ url, visibility: "Unlisted" }]);
+    calls = [];
+    expect((await put("public")).status).toBe(200);
+    expect(scans(), "already Public: nothing new to scan").toEqual([]);
+    expect((await put("permissioned")).status).toBe(200);
+    expect(scans(), "switched back to Permissioned").toEqual([]);
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(scans(), "a Permissioned redeploy").toEqual([]);
+    expect((await put("public")).status).toBe(200);
+    await Promise.all(later);
+    expect(scans(), "Public again").toEqual([{ url, visibility: "Unlisted" }]);
   });
 
   it("gives each person and project its own Worker, never one named by the request", async () => {
@@ -909,6 +952,28 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect([(await status(own)).state, (await status(docs)).state]).toEqual(["down", "live"]);
       expect((await charges())[0]!.operation).toBe(`deploy:${await scriptName(subject, docs)}:2`);
       expect(await charges()).toHaveLength(3);
+    });
+
+    it("lists only the caller's own previews that are up, by id, address and billing", async () => {
+      const list = async (auth: string | null = bearer, method = "GET") => worker.fetch(new Request("https://relay.test/api/deploys", { method, headers: auth === null ? {} : { authorization: `Bearer ${auth}` } }), settings);
+      expect(await (await list()).json()).toEqual({ previews: [] });
+      for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
+      // Someone else's preview of the same project id is theirs alone.
+      const other = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject("user_other").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      expect((await call("POST", own, site(), other)).status).toBe(200);
+      const answer = await (await list()).json<{ previews: { id: string; url: string; state: string; paid_until: number; price_credits: number }[] }>();
+      expect(answer.previews.map((p) => [p.id, p.url, p.state, p.price_credits])).toEqual([
+        [own, `https://${await scriptName(subject, own)}.yoke-acct.workers.dev`, "live", DEPLOY_CREDITS_PER_MONTH],
+        [docs, `https://${await scriptName(subject, docs)}.yoke-acct.workers.dev`, "live", DEPLOY_CREDITS_PER_MONTH],
+      ]);
+      expect(answer.previews.every((p) => p.paid_until > Date.now())).toBe(true);
+      expect((await call("DELETE", docs)).status).toBe(200);
+      expect((await (await list()).json<{ previews: { id: string }[] }>()).previews.map((p) => p.id)).toEqual([own]);
+      expect((await list(null)).status).toBe(401);
+      expect((await list(bearer, "POST")).status).toBe(405);
     });
 
     it("switches access and rolls back one without touching the other, and a block takes both down", async () => {
