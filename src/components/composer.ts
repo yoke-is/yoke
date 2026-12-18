@@ -79,8 +79,7 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     void Promise.all([
       // An invited person's project has General alone, and channels_list is the host's.
       isGuestIn(p.id) ? Promise.resolve<unknown>(ONLY_GENERAL) : quiet<unknown>("channels_list", null),
-      // The web app has no Library.
-      browserGuest ? Promise.resolve([] as LibraryItem[]) : quiet<LibraryItem[]>("library_list", []),
+      quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
       menuData.set(p.id, {
@@ -94,7 +93,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
       then();
     });
   }
-  return had ?? { at: 0, chats: [], library: [], memories: [] };
+  // A guest's one chat needs no reading, so it doesn't wait for the host's Library.
+  return had ?? { at: 0, chats: isGuestIn(p.id) ? ONLY_GENERAL.channels : [], library: [], memories: [] };
 }
 
 /** A memory's row name: its first words, on one line. */

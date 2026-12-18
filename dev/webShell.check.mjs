@@ -1,5 +1,6 @@
 // npm run build:web && node dev/webShell.check.mjs [evidence/web/chunk6]
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -70,6 +71,32 @@ function hostFrame(type, seq, value) {
   return { type, seq, from: 'smoke-host', body: `${id}.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
 }
 
+const libraryItem = {
+  id: '01JFDEMQ000000000000000001', kind: 'text', title: 'Launch checklist', mime: 'text/plain', size: 24,
+  excerpt: 'Pack the sketches first.', file: '01JFDEMQ000000000000000001.txt', added_by: 'Margo', added_at: 1765800000000,
+};
+
+// The host's answer to a guest's Library ask, or null for any other frame.
+function libraryReply(frame) {
+  if (frame.type !== 'presence' || !frame.body.startsWith('lib-')) return null;
+  const [id, , sealed] = frame.body.split('.');
+  const raw = Buffer.from(sealed, 'base64url');
+  const aad = sender => Buffer.from(`yoke-room-v2\0${sender}\0presence\0${room}\0${id}`);
+  const part = JSON.parse(Buffer.from(xchacha20poly1305(key, raw.subarray(0, 24), aad('guest')).decrypt(raw.subarray(24))));
+  const ask = JSON.parse(Buffer.from(part.data, 'base64'));
+  const [header, body] = ask.op === 'list' ? [{ op: 'items', items: [libraryItem] }, ''] : [{ op: 'content', mime: 'text/plain' }, libraryItem.excerpt];
+  const answer = { req: part.req, recipient: part.recipient, part: 0, parts: 1, data: Buffer.from(`${JSON.stringify(header)}\n${body}`).toString('base64') };
+  const nonce = randomBytes(24);
+  const encrypted = xchacha20poly1305(key, nonce, aad('host')).encrypt(Buffer.from(JSON.stringify(answer)));
+  return { type: 'presence', from: 'smoke-host', to: member, body: `${id}.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
+}
+
+function heartbeat() {
+  const nonce = randomBytes(24);
+  const encrypted = xchacha20poly1305(key, nonce, Buffer.from(`yoke-room-v2\0host\0presence\0${room}\0host`)).encrypt(Buffer.from(JSON.stringify({ host: 'online', libraryUnicast: true })));
+  return { type: 'presence', from: 'smoke-host', body: `host.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
+}
+
 async function mockNetwork(context, board = [bead, epic], access = 'viewer', agents) {
   const unexpected = [];
   const calls = { grants: [], redeem: 0, socket: 0 };
@@ -112,11 +139,14 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
   });
   await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${room}/ws`, (socket) => {
     socket.onMessage((message) => {
-      if (JSON.parse(String(message)).type !== 'auth') return;
+      const sent = JSON.parse(String(message));
+      const reply = libraryReply(sent);
+      if (reply) socket.send(JSON.stringify(reply));
+      if (sent.type !== 'auth') return;
       calls.socket++;
       const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access };
       const event = { type: 'posted', id: 'smoke-message', at: Date.now(), file: 'welcome.md', text: 'Welcome to the project, Sam.' };
-      for (const frame of [hello, hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board }), ...(agents ? [hostFrame('agents', 3, agents)] : [])]) {
+      for (const frame of [hello, heartbeat(), hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board }), ...(agents ? [hostFrame('agents', 3, agents), hostFrame('event', 4, { ...event, id: 'smoke-ref', text: `Start from lib-${libraryItem.id}` })] : [])]) {
         socket.send(JSON.stringify(frame));
       }
     });
@@ -168,10 +198,10 @@ async function checkMentionMenu(browser, viewport) {
     await text.click();
     await text.pressSequentially('@');
     const titles = page.locator('.mentions .mention-group-title');
-    await titles.filter({ hasText: 'Tasks' }).waitFor();
+    await titles.filter({ hasText: 'Library' }).waitFor();
     const groups = await titles.allTextContents();
     console.log(`web ${viewport.width} groups for @:`, JSON.stringify(groups));
-    assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks']);
+    assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks', 'Library']);
     const box = await page.locator('.mentions').boundingBox();
     assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width, 'the menu fits the window');
     await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-mention-menu.png` });
@@ -183,6 +213,20 @@ async function checkMentionMenu(browser, viewport) {
     await text.pressSequentially('@gen');
     await page.locator('.mentions .mention-row[data-kind="chats"]').click();
     assert.match(await text.evaluate(e => e.value), /#General $/);
+    await text.pressSequentially('@launch');
+    await page.locator('.mentions .mention-row[data-kind="library"]', { hasText: 'Launch checklist' }).waitFor();
+    await page.keyboard.press('Enter');
+    assert.match(await text.evaluate(e => e.value), new RegExp(`lib-${libraryItem.id} $`));
+    await page.locator('main.chat .lib-pill', { hasText: 'Launch checklist' }).waitFor();
+    await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-library-pill.png` });
+    // On a phone the project's pages are in the drawer the Projects button opens.
+    if (viewport.width < 600) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+    await page.locator('main.library .lib-item', { hasText: 'Launch checklist' }).waitFor();
+    await page.locator('main.library').getByRole('button', { name: 'Expanded' }).click();
+    await page.locator('main.library .lib-preview.text', { hasText: 'Pack the sketches first.' }).waitFor();
+    assert.equal(await page.locator('main.library .lib-adders').count(), 0, 'the web app only reads the Library');
+    await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-library.png` });
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
   } finally {
