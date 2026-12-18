@@ -244,7 +244,7 @@ export function chatView(p: Project): HTMLElement {
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
-  if (jump?.project === p.id && !isGuestIn(p.id)) revealChannel(p.id, jump.key, jump);
+  const channelsRead = jump?.project !== p.id || isGuestIn(p.id) || revealChannel(p.id, jump.key, jump);
   const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -312,7 +312,7 @@ export function chatView(p: Project): HTMLElement {
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
-  const target = jump?.project === p.id
+  const target = jump?.project === p.id && channelsRead
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
     : null;
   if (target) {

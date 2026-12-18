@@ -30,14 +30,14 @@ async function loadChannels(project: string) {
   asked.set(project, Date.now());
   try {
     const view = readChannels(await call<unknown>("channels_list", { id: project }));
-    if (!view) return;
-    views.set(project, view);
-    render();
+    if (view) views.set(project, view);
   } catch {
     // General alone, as before channels; the next draw asks again.
   } finally {
     loading.delete(project);
   }
+  // Drawn either way: a jump waiting for the read goes on now.
+  render();
 }
 
 /** The channel on screen in the project's chat. */
@@ -70,16 +70,18 @@ export function sendingIn(project: string, channel: string) {
 let revealed: object | null = null;
 
 /** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
- *  a jump to it from elsewhere (the Inbox, a mention). Before the channels are read it waits: the
- *  read's render calls it again. */
-export function revealChannel(project: string, key: string, jump: object) {
-  if (revealed === jump) return;
+ *  a jump to it from elsewhere (the Inbox, a mention). False while the channels are being read:
+ *  until then every message looks to be in General, so the jump waits for the read's render. A
+ *  failed read doesn't hold it: the message shows in General. */
+export function revealChannel(project: string, key: string, jump: object): boolean {
+  if (revealed === jump) return true;
   if (!views.has(project)) {
     channelsOf(project);
-    return;
+    if (loading.has(project)) return false;
   }
   revealed = jump;
   chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
+  return true;
 }
 
 function choose(project: string, channel: string) {

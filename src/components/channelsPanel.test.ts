@@ -57,11 +57,23 @@ describe("the Channels panel", () => {
 
   it("opens a jumped-to message's channel once the channels are read", async () => {
     const jump = { key: "m2" };
-    panel.revealChannel("q", jump.key, jump);
+    expect(panel.revealChannel("q", jump.key, jump)).toBe(false);
     expect(panel.currentChannel("q")).toBe("general");
     await flush();
-    panel.revealChannel("q", jump.key, jump);
+    expect(panel.revealChannel("q", jump.key, jump)).toBe(true);
     expect(panel.currentChannel("q")).toBe(launch.id);
+  });
+
+  it("doesn't hold a jump for channels that couldn't be read", async () => {
+    app.call.mockRejectedValueOnce(new Error("down"));
+    const jump = { key: "m2" };
+    expect(panel.revealChannel("r", jump.key, jump)).toBe(false);
+    app.render.mockClear();
+    await flush();
+    // Drawn again, so the waiting jump goes on.
+    expect(app.render).toHaveBeenCalled();
+    expect(panel.revealChannel("r", jump.key, jump)).toBe(true);
+    expect(panel.currentChannel("r")).toBe("general");
   });
 
   it("offers Undo on a new channel until a send starts in it", async () => {
