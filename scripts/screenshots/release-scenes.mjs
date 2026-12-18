@@ -306,6 +306,8 @@ export const SCENES = {
       await page.waitForTimeout(1500);
       await text.click();
       await text.pressSequentially('@');
+      // The groups follow the people, past the People group's first rows.
+      await page.locator('.mentions .mention-group:first-child .mention-more').dispatchEvent('mousedown');
       await page.locator('.mentions li:has-text("@all-agents")').waitFor();
       return { selector: '.mentions', pad: 24 };
     },

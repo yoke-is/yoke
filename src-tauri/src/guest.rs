@@ -5519,6 +5519,7 @@ pub(crate) mod tests {
                 relay::run(
                     &h,
                     s.as_ref(),
+                    Some(s.as_ref()),
                     &api,
                     &token,
                     &url,
@@ -5723,6 +5724,7 @@ pub(crate) mod tests {
                 relay::run(
                     &h,
                     s.as_ref(),
+                    Some(s.as_ref()),
                     &api,
                     &token,
                     &url,

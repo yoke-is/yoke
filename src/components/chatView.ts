@@ -18,7 +18,8 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
-import { channelTurns, channelsPanel, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, choose as openChannel, revealChannel } from "./channelsPanel";
+import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -467,6 +468,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
+    isGuestIn(p.id) ? null : channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1064,9 +1066,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
-  // A guest has no Library to open, so a reference stays text for them.
-  if (!isGuestIn(p.id)) return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
-  return beadRunsOnly(p, text);
+  return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
@@ -1074,11 +1074,24 @@ function beadRunsOnly(p: Project, text: string): (Node | string)[] {
   return splitMemoryKeys(text, (key) => !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
+/** `text` with each of the project's channels named in it as a pill that shows that channel. A
+ *  guest has no channels to open, so a name stays text for them. */
+function channelRuns(p: Project, text: string): (Node | string)[] {
+  if (isGuestIn(p.id) || !text.includes("#")) return [text];
+  return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
+    if (!channel) return t;
+    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    pill.title = "Show this channel";
+    return pill;
+  });
+}
+
 /** Decorate only prose left over after task, memory and message references. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  return runs.flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+  return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and

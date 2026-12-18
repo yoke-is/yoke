@@ -672,6 +672,7 @@ function forgetBrowserRoom(room: string) {
     openingRoom = null;
   }
   const active = state.joined?.room === room;
+  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
