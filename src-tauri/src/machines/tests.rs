@@ -14,6 +14,8 @@ struct World {
     no_key: bool,
     /// The node refuses what this Mac sends.
     refuse: bool,
+    /// The node answers in a form this app can't read.
+    garbled: bool,
     plist: Option<String>,
 }
 
@@ -76,6 +78,9 @@ impl Remote for M {
         if w.refuse {
             return Ok(Call::Refused);
         }
+        if w.garbled {
+            return Ok(Call::Answered("something else".into()));
+        }
         let next = if w.welcomes.len() > 1 {
             w.welcomes.remove(0)
         } else {
@@ -110,6 +115,9 @@ impl Yoked for Y {
     }
     fn read_welcome(&self, answer: &str) -> Result<Welcome, String> {
         let p: Vec<&str> = answer.split(' ').collect();
+        if p.len() != 4 {
+            return Err("no welcome".into());
+        }
         Ok(Welcome {
             version: p[0].into(),
             compatible: p[1] == "true",
@@ -854,6 +862,28 @@ fn a_node_that_refuses_this_mac_fails_the_pairing_and_an_update() {
         m.problem.as_deref(),
         Some("The node there runs for another Mac")
     );
+}
+
+#[test]
+fn a_welcome_this_app_cant_read_fails_the_pairing_at_once_with_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    w.lock().unwrap().garbled = true;
+    let started = Instant::now();
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "no wait for the deadline"
+    );
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "Yoke's node there answered in a form this version can't read: no welcome"
+                .into()
+        }
+    );
+    assert!(m.done.is_empty());
 }
 
 #[test]

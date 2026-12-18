@@ -232,13 +232,14 @@ pub fn plist(home: &Path) -> String {
 }
 
 /// Ask the Mac's node for its `welcome` with `yoked call`. `Ok(None)` while no node answers
-/// yet (not running, or not reachable this time); `Err` when it refuses this Mac.
+/// yet (not running, or not reachable this time); `Err` for what waiting won't change: it
+/// refuses this Mac, answers in a form this app can't read, or this Mac can't ask.
 fn ask(ends: &Ends, host: &str) -> Result<Option<Welcome>, String> {
-    let Ok(hello) = ends.yoked.hello() else {
-        return Ok(None);
-    };
+    let hello = ends.yoked.hello()?;
     match ends.remote.call(host, &hello) {
-        Ok(Call::Answered(out)) => Ok(ends.yoked.read_welcome(&out).ok()),
+        Ok(Call::Answered(out)) => ends.yoked.read_welcome(&out).map(Some).map_err(|e| {
+            format!("Yoke's node there answered in a form this version can't read: {e}")
+        }),
         Ok(Call::Refused) => Err("The node there runs for another Mac".into()),
         Ok(Call::NotRunning) | Err(_) => Ok(None),
     }
