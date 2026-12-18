@@ -162,6 +162,20 @@ describe("Add agent's account picker", () => {
     expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
   });
 
+  it("offers an account whose sign-in couldn't be checked, without starting on it", () => {
+    const list = [
+      acc("claude-default", "claude", { meter: meter([60, 2000]) }),
+      acc("odd", "claude", { logged_in: false, sign_in: "unchecked", meter: meter([1, 2000]) }),
+      acc("out", "claude", { logged_in: false, sign_in: "out" }),
+    ];
+    const choices = accountChoices(list, "claude", now);
+    expect(choices.slice(1)).toEqual([
+      { id: "odd", text: "odd · couldn't check sign-in", disabled: null },
+      { id: "out", text: "out", disabled: "signed out" },
+    ]);
+    expect(preselect(choices, list, now)).toBe("claude-default");
+  });
+
   it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
     const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "idle", active: null, ...over });
     expect(

@@ -32,7 +32,13 @@ export interface AccountView {
   duplicate_of?: string | null;
   /** The person's answer to "Let agents on this account work in your projects?"; absent until asked. */
   trust_projects?: boolean | null;
+  /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
+   * `logged_in` already follows it; null or absent when it wasn't asked. */
+  sign_in?: "in" | "out" | "unchecked" | null;
 }
+
+/** A status-line reading older than this may no longer match the account. */
+export const STALE_SEC = 3600;
 
 let accountReadSequence = 0;
 
@@ -109,13 +115,27 @@ export function spendLine(a: AccountView): string | null {
 
 /** The caption under an empty meter, for an account with no reading yet. */
 export function meterHint(a: AccountView): string {
-  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in";
+  if (!a.logged_in && a.pending) return "Waiting for the sign-in in Terminal…";
+  if (a.sign_in === "out") return "Signed out";
+  if (a.sign_in === "unchecked") return "Couldn't check sign-in";
+  if (!a.logged_in) return "Not signed in";
   return "No data yet";
+}
+
+/** Whether the account's meter can be shown: not once its sign-in is gone or can't be checked. */
+export function showsMeter(a: AccountView): boolean {
+  return a.meter !== null && a.sign_in !== "out" && a.sign_in !== "unchecked";
+}
+
+/** A status-line reading old enough that it may no longer hold; agents' readings are always now. */
+export function meterStale(m: NonNullable<AccountView["meter"]>, nowSec: number): boolean {
+  return m.source !== "kitchen" && nowSec - m.as_of > STALE_SEC;
 }
 
 /** Where a meter's reading came from, and how old it is. */
 export function meterSource(m: NonNullable<AccountView["meter"]>, nowSec: number): string {
   if (m.source === "kitchen") return `Reported by your swarm agents${m.plan ? ` · plan ${m.plan}` : ""}`;
+  if (meterStale(m, nowSec)) return `Stale: last reported ${span(nowSec - m.as_of)} ago${m.plan ? ` · plan ${m.plan}` : ""}`;
   return `As of ${span(nowSec - m.as_of)} ago${m.plan ? ` · plan ${m.plan}` : ""}`;
 }
 
@@ -181,10 +201,10 @@ function nameField(a: AccountView, r: Rename): HTMLElement {
 
 function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
-  const meters = a.meter
+  const meters = a.meter && showsMeter(a)
     ? h(
         "div",
-        { class: "meters" },
+        { class: meterStale(a.meter, nowSec) ? "meters stale" : "meters" },
         ...a.meter.windows.map((w) => {
           const pct = w.resets_at <= nowSec ? 0 : usagePercent(w.used_percent);
           return h("div", { class: "meter" }, h("div", { class: "bar", role: "meter", "aria-valuenow": String(pct), "aria-label": `${a.label} ${w.name}` }, h("span", { style: `width:${pct}%` })), windowLine(w, nowSec));
@@ -194,7 +214,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     : h(
         "div",
         { class: "meters" },
-        h("div", { class: "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
+        h("div", { class: a.sign_in === "out" && !a.pending ? "meter signed-out" : "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
       );
   const spend = spendLine(a);
   return h(
@@ -212,6 +232,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     h(
       "div",
       { class: "row" },
+      a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
