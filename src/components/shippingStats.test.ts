@@ -107,6 +107,20 @@ it("waits out a swarm still being prepared, and reads again on the next draw", a
   expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Me"]);
 });
 
+it("doesn't draw for agent sessions read while the swarm is still being prepared, as that draw would read again at once", async () => {
+  vi.mocked(render).mockClear();
+  let answer = (_: unknown) => {};
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "agent_sessions") return new Promise((r) => { answer = r; });
+    throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
+  });
+  shippingSection({ id: "preparing-sessions", name: "Preparing" } as Project);
+  await new Promise((r) => setTimeout(r, 0));
+  answer([]);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(render).not.toHaveBeenCalled();
+});
+
 it("says when nothing has shipped, and when the tasks couldn't be read", () => {
   const empty = shippingView("p", { beads: [], host: "Me", members: [], chosen: {} }, false, now);
   expect(empty.textContent).toContain("Nothing shipped in the last year yet.");

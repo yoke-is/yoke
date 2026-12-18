@@ -25,7 +25,8 @@ const projects = new Map<string, Loaded>();
 async function load(p: Project, state: Loaded) {
   const request = ++state.request;
   void call<AgentSession[] | null>("agent_sessions", { id: p.id }).then((sessions) => {
-    if (request !== state.request) return;
+    // Dropped while the swarm is still being prepared: the app's own redraw reads both again.
+    if (request !== state.request || projects.get(p.id) !== state) return;
     state.sessions = Array.isArray(sessions) ? sessions : null;
     render();
   }, () => {});
