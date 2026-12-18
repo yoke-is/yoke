@@ -1,0 +1,125 @@
+// Phone-width audit: node dev/phoneAudit.mjs OUT_DIR PAGES.json
+// For the dev mock: python3 scripts/check-ui.py -- node dev/phoneAudit.mjs OUT_DIR PAGES.json
+// PAGES.json is a list of pages: {"name", "url"} plus, all optional, "engines" (["chromium", "webkit"];
+// default chromium), "wait" (a selector to wait for), "settle" (ms, default 2500), "mockReady"
+// (wait for the mock), "view" (the mock's setView), "clicks" (selectors clicked in order). "$MOCK" in
+// a url is replaced by YOKE_MOCK_URL, e.g. "$MOCK?mode=guest&signedin=1&update=none".
+// For each page at 390x844 and 360x800 it saves a full-page and a first-screen screenshot, and writes
+// results.json with what breaks on a phone: sideways overflow, text under 12px, tap targets under
+// 44px (links inside running text excepted), inputs under 16px (iOS Safari zooms on those) and
+// controls placed off screen.
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chromium, webkit } from 'playwright-core';
+
+const [out, list] = process.argv.slice(2);
+if (!out || !list) throw Error('usage: node dev/phoneAudit.mjs OUT_DIR PAGES.json');
+await mkdir(out, { recursive: true });
+const pages = JSON.parse(await readFile(list, 'utf8'));
+const viewports = [{ width: 390, height: 844 }, { width: 360, height: 800 }];
+const engines = { chromium, webkit };
+
+const measure = () => {
+  const vw = window.innerWidth;
+  const visible = (el) => {
+    const s = getComputedStyle(el);
+    if (s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const name = (el) => {
+    let n = el.tagName.toLowerCase();
+    if (el.id) n += '#' + el.id;
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+    if (cls.length) n += '.' + cls.join('.');
+    const label = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    return label ? `${n} "${label}"` : n;
+  };
+  // Inside a box that scrolls or clips sideways, wider content is intended.
+  const clipped = (el) => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const ox = getComputedStyle(p).overflowX;
+      if (ox !== 'visible') return p.getBoundingClientRect().right <= vw + 1;
+    }
+    return false;
+  };
+  const all = [...document.querySelectorAll('body *')].filter(visible);
+  const wide = all.filter((el) => el.getBoundingClientRect().right > vw + 1 && !clipped(el));
+  const overflow = wide.filter((el) => !wide.includes(el.parentElement)).map((el) => {
+    const r = el.getBoundingClientRect();
+    return `${name(el)} right=${Math.round(r.right)} w=${Math.round(r.width)}`;
+  });
+  const textEls = all.filter((el) => [...el.childNodes].some((c) => c.nodeType === 3 && c.textContent.trim()));
+  const tiny = textEls.filter((el) => parseFloat(getComputedStyle(el).fontSize) < 12)
+    .map((el) => `${name(el)} ${getComputedStyle(el).fontSize}`);
+  const inlineLink = (el) => el.tagName === 'A' && getComputedStyle(el).display === 'inline' && el.parentElement && /^(P|LI|SPAN|TD|SMALL|EM|STRONG)$/.test(el.parentElement.tagName);
+  const controls = all.filter((el) => el.matches('a[href], button, input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=tab], [role=checkbox], summary'));
+  const smallTaps = controls.filter((el) => !inlineLink(el)).filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width < 44 || r.height < 44;
+  }).map((el) => {
+    const r = el.getBoundingClientRect();
+    return `${name(el)} ${Math.round(r.width)}x${Math.round(r.height)}`;
+  });
+  const zoomInputs = all.filter((el) => el.matches('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), select, textarea, [contenteditable=""], [contenteditable=true]'))
+    .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16)
+    .map((el) => `${name(el)} ${getComputedStyle(el).fontSize}`);
+  const offscreen = controls.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return (r.left >= vw || r.right <= 0) && !clipped(el);
+  }).map(name);
+  const meta = document.querySelector('meta[name=viewport]')?.content ?? null;
+  return {
+    viewportMeta: meta,
+    scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight,
+    innerWidth: vw,
+    overflow: overflow.slice(0, 12), overflowCount: overflow.length,
+    tinyText: tiny.slice(0, 12), tinyTextCount: tiny.length,
+    smallTaps: smallTaps.slice(0, 20), smallTapCount: smallTaps.length, controlCount: controls.length,
+    zoomInputs, offscreen: offscreen.slice(0, 12),
+  };
+};
+
+const results = [];
+for (const p of pages) {
+  for (const engineName of p.engines ?? ['chromium']) {
+    const browser = await engines[engineName].launch({ headless: true });
+    try {
+      for (const viewport of viewports) {
+        const ctx = await browser.newContext({ viewport, isMobile: engineName === 'chromium', hasTouch: true, deviceScaleFactor: 2,
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+        const page = await ctx.newPage();
+        const errors = [];
+        page.on('pageerror', (e) => errors.push('pageerror: ' + e.message.slice(0, 200)));
+        page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 200)); });
+        page.on('requestfailed', (r) => errors.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure()?.errorText ?? '')));
+        const tag = `${p.name}-${engineName}-${viewport.width}`;
+        let status = null;
+        try {
+          const resp = await page.goto(p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? ''), { waitUntil: 'load', timeout: 30000 });
+          status = resp?.status() ?? null;
+          if (p.wait) await page.locator(p.wait).first().waitFor({ state: 'visible', timeout: 15000 }).catch((e) => errors.push('wait: ' + e.message.split('\n')[0]));
+          await page.waitForTimeout(p.settle ?? 2500);
+          if (p.mockReady) await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 20000 });
+          if (p.view) await page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), p.view).catch((e) => errors.push('setView: ' + e.message.split('\n')[0]));
+          for (const c of p.clicks ?? []) {
+            await page.locator(c).first().click({ timeout: 10000 }).catch((e) => errors.push('click ' + c + ': ' + e.message.split('\n')[0]));
+            await page.waitForTimeout(800);
+          }
+          const m = await page.evaluate(measure);
+          await page.screenshot({ path: `${out}/${tag}.png`, fullPage: true }).catch(() => page.screenshot({ path: `${out}/${tag}.png`, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(m.scrollHeight ?? 8000, 8000) } }));
+          await page.screenshot({ path: `${out}/${tag}-fold.png` });
+          results.push({ tag, url: p.url, status, ...m, errors: errors.slice(0, 10) });
+        } catch (e) {
+          results.push({ tag, url: p.url, status, failed: e.message.split('\n')[0], errors });
+        }
+        await ctx.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+}
+await writeFile(`${out}/results.json`, JSON.stringify(results, null, 2));
+for (const r of results) {
+  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputs?.length} errors=${r.errors?.length}${r.failed ? ' FAILED ' + r.failed : ''}`);
+}
