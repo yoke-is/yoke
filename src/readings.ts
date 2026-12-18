@@ -13,6 +13,8 @@ const unread = new Set<string>();
 /** Each project's card whose answer is being saved, by `cardKey`, and why its last one was refused. */
 const busy = new Set<string>();
 const problems = new Map<string, string>();
+/** How many times an action set each project's answers: a read that began before one is older. */
+const written = new Map<string, number>();
 let version = 0;
 let listening = false;
 
@@ -43,8 +45,10 @@ export const answersUnread = (project: string): boolean => unread.has(project);
 export async function loadAnswers(project: string) {
   if (loading.has(project)) return;
   loading.add(project);
+  const before = written.get(project);
   try {
-    answers.set(project, await call<ReadingAnswer[]>("readings_list", { id: project }));
+    const read = await call<ReadingAnswer[]>("readings_list", { id: project });
+    if (written.get(project) === before) answers.set(project, read);
     unread.delete(project);
   } catch {
     unread.add(project);
@@ -65,6 +69,7 @@ async function act(project: string, card: ReadingCard, command: string, args: Re
   changed();
   try {
     answers.set(project, await call<ReadingAnswer[]>(command, { id: project, ...args }));
+    written.set(project, (written.get(project) ?? 0) + 1);
     // The label came off or went back on: the card and the Board's mark follow.
     void loadBeadIds(project);
   } catch (e) {

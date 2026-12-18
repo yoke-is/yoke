@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::asks::ONE_READING;
 use crate::beads::{self, Bead};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::chat::{Author, Event, Role, Threads};
+use crate::chat::{Author, Event, Threads};
 use crate::stop::Stop;
 use crate::store::Project;
 
@@ -298,7 +298,7 @@ impl Desk<'_> {
             by: host.clone(),
             at: crate::chat::now_ms(),
             comment: comment(choice, reading, &host, &card),
-            tell: tell(choice, &shown, &host, &card, &events, !held.is_empty()),
+            tell: tell(choice, &shown, &host, &card, !held.is_empty()),
             shown,
             held,
             card,
@@ -602,27 +602,13 @@ fn comment(choice: Choice, reading: &str, host: &str, card: &Card) -> String {
 }
 
 /// What the Concierge is told of an answer. It names the asks by id and points at the comment:
-/// this goes out as the host's message, so an invited person's words stay out of it.
-fn tell(
-    choice: Choice,
-    shown: &str,
-    host: &str,
-    card: &Card,
-    events: &[Event],
-    held: bool,
-) -> String {
+/// this goes out as the host's message, so nothing an invited person wrote is in it.
+fn tell(choice: Choice, shown: &str, host: &str, card: &Card, held: bool) -> String {
     let (a, b) = (&card.a, &card.b);
-    let asker = |id: &str| match ask(events, id) {
-        Some((by, _)) if by.role == Role::Host => host.to_string(),
-        Some((by, _)) if !by.name.trim().is_empty() => by.name.clone(),
-        _ => "the person who sent it".to_string(),
-    };
     let recorded = format!("It's the latest \"Reading: \" comment on {shown}.");
     let picked = |won: &str, lost: &str| {
         format!(
-            "{host} picked the ask in msg-{won} ({}) as the reading for {shown}, over msg-{lost} ({}). {recorded} Ticket the work under it, tell both askers with [I] what was agreed, and tell the asker of msg-{lost} that their ask wasn't taken.",
-            asker(won),
-            asker(lost)
+            "{host} picked the ask in msg-{won} as the reading for {shown}, over msg-{lost}. {recorded} Ticket the work under it, tell both askers with [I] what was agreed, and tell the asker of msg-{lost} that their ask wasn't taken."
         )
     };
     let said = match choice {
@@ -828,7 +814,7 @@ mod tests {
             (
                 Choice::PickA,
                 format!("Reading: Make the export a CSV. Agreed by Pat (Pick A), {from}"),
-                format!("over msg-{B} (Pat)"),
+                format!("picked the ask in msg-{A} as the reading for task-x, over msg-{B}."),
             ),
             (
                 Choice::PickB,
@@ -854,8 +840,8 @@ mod tests {
             let said = t.told();
             assert!(said.len() == 1 && said[0].contains(&told), "{said:?}");
             assert!(
-                !said[0].contains("CSV"),
-                "an ask's words stay out: {said:?}"
+                !said[0].contains("CSV") && !said[0].contains("Ana"),
+                "nothing an invited person wrote: {said:?}"
             );
             assert_eq!((views.len(), views[0].waits), (1, None));
             let logged = &load(t.rig.bridge.store().dir()).unwrap()[0];
@@ -948,6 +934,28 @@ mod tests {
         let done = t.done();
         assert_eq!(done.last().unwrap(), OFF);
         assert_eq!(done.iter().filter(|c| c.starts_with("comment")).count(), 1);
+    }
+
+    /// Yoke quit while sending: the Concierge may or may not have the message.
+    #[test]
+    fn a_quit_while_telling_tells_again_and_an_undo_then_says_to_hold() {
+        for undone in [false, true] {
+            let t = Table::new();
+            t.answer(Choice::Agree).unwrap();
+            let dir = t.rig.bridge.store().dir();
+            let mut answer = load(dir).unwrap().remove(0);
+            (answer.notice, answer.released) = (Notice::Sending, false);
+            save(dir, &answer).unwrap();
+            if undone {
+                assert_eq!(t.undo(&answer.id)[0].waits, None);
+                assert!(t.told()[1].contains("Hold the work"));
+                assert_eq!(t.done()[3], ON);
+            } else {
+                t.on(|d| d.settle(None)).unwrap();
+                assert_eq!(t.told()[0], t.told()[1]);
+                assert_eq!(t.done()[3..], ["ticket".to_string(), OFF.into()]);
+            }
+        }
     }
 
     #[test]

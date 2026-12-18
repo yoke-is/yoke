@@ -577,7 +577,7 @@ input, select { font: inherit; color: inherit; }
 .reading-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .reading-choice { display: inline-flex; align-items: center; gap: 6px; }
 .reading-choice:disabled { opacity: 0.55; }
-.reading-answers .reading-problem { margin: 6px 0 0; color: var(--bad, #a61b1b); }
+.reading-answers .reading-problem { margin: 6px 0 0; color: var(--danger); }
 .msg.one-reading:focus { outline: none; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
