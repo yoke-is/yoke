@@ -19,9 +19,12 @@
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 900)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
+#   YOKE_CARGO_MIN_FREE_GB  free space a build, check, clippy or test needs on the volume it runs
+#                        on before it starts (default 20; 0 turns the check off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
 #                        runner has the machine to itself.
-#   YOKE_CARGO, YOKE_CARGO_LOAD  the cargo to run and a load to report, for tests
+#   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_GB  the cargo to run, and a load and free space
+#                        to report, for tests
 # Works with macOS's bash 3.2.
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -57,6 +60,19 @@ if [ "${1:-}" = --holding-slot ]; then
 fi
 
 if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
+
+# A build that runs out of disk fails part-way, and its half-written files fill the volume for every
+# other build on the Mac: refuse to start one while the volume is nearly full.
+case "${1:-}" in
+  build|check|clippy|test|run|bench|doc)
+    floor="${YOKE_CARGO_MIN_FREE_GB:-20}"
+    free="${YOKE_CARGO_FREE_GB:-$(df -Pk . 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')}"
+    if [ -n "$free" ] && [ "$floor" -gt 0 ] && [ "$free" -lt "$floor" ]; then
+      echo "cargo-slot: only $free GiB free on this volume, and a build needs $floor (YOKE_CARGO_MIN_FREE_GB). Free space first: stale worktrees, their target/ folders, and build-dirs no checkout uses (.build-cache/bin/prune-build-dirs on the shared Mac)." >&2
+      exit 75
+    fi
+    ;;
+esac
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"

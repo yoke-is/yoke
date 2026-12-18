@@ -7,7 +7,9 @@ script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
-  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS
+  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_FREE_GB
+# The disk floor has its own tests below; the rest run whatever this machine has free.
+export YOKE_CARGO_MIN_FREE_GB=0
 
 failures=0
 expect() { # name want got
@@ -104,6 +106,25 @@ fresh
 out=$(env -u YOKE_CARGO HOME="$tmp/bare" PATH=/usr/bin:/bin bash "$script" metadata 2>&1); st=$?
 expect "no cargo anywhere fails at once, with the hint" "127|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: cargo is not on PATH or in ~/.cargo/bin' && echo yes)"
 expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+
+# Below the free-space floor a build refuses before taking a slot or running cargo; other commands,
+# and a build with room, go ahead.
+fresh
+out=$(YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=5 bash "$script" test 2>&1); st=$?
+expect "under the floor a build refuses, says why" "75|yes|no" "$st|$(echo "$out" | grep -q 'only 5 GiB free on this volume, and a build needs 20' && echo yes)|$(echo "$out" | grep -q '^args:' && echo yes || echo no)"
+expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+fresh
+out=$(YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=5 bash "$script" metadata 2>/dev/null)
+expect "a command that builds nothing still runs" "args: metadata" "$(echo "$out" | head -1)"
+fresh
+out=$(YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=20 bash "$script" build 2>/dev/null)
+expect "at the floor a build runs" "args: build" "$(echo "$out" | head -1)"
+fresh
+out=$(env -u YOKE_CARGO_MIN_FREE_GB YOKE_CARGO_FREE_GB=19 bash "$script" clippy 2>&1); st=$?
+expect "the floor defaults to 20 GiB" "75" "$st"
+fresh
+out=$(YOKE_CARGO_MIN_FREE_GB=0 YOKE_CARGO_FREE_GB=1 bash "$script" check 2>/dev/null)
+expect "YOKE_CARGO_MIN_FREE_GB=0 turns the check off" "args: check" "$(echo "$out" | head -1)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
