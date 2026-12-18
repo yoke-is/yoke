@@ -801,6 +801,8 @@ class Board {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      // The panel's own comments-only read is older than this one.
+      this.panelComments.delete(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
