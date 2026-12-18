@@ -153,6 +153,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_agents",
     "channel_people",
     "channel_remove",
     "channels_list",
@@ -2668,6 +2669,24 @@ async fn channel_people(
         b.store().get_project(&id)?;
         let author = b.host_author().name;
         let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` hold `agents` by name (every agent when absent). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_agents(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_agents(b.store().dir(), &id, &channel, agents, &author)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -7529,6 +7548,7 @@ pub fn run() {
             reading_retry,
             channels_list,
             channel_add,
+            channel_agents,
             channel_people,
             channel_remove,
             jobs_start_over,

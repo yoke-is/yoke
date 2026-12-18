@@ -1166,6 +1166,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
+    "channel_agents",
     "channel_people",
     "channel_remove",
     "channels_list",
