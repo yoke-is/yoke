@@ -456,6 +456,7 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")], true, { card: true })).toMatchObject({
       approve: false, how: "Answer the card in the chat.", proposal: "The Concierge's card in the chat shows both asks and its proposed reading.",
     });
+    expect(unblockPlan(t, byId, [])!.proposal).toBe("The Concierge posts both asks and its proposed reading in the project's chat.");
     expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
       proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
     });

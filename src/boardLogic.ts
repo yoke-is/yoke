@@ -196,7 +196,9 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     return {
       blocked, why, blockers, approve: false,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
-      proposal: reading?.card === false ? "The agent's question couldn't be read." : "The Concierge's card in the chat shows both asks and its proposed reading.",
+      // Without the thread it says neither that the card is there nor that it isn't.
+      proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
+        : reading.card ? "The Concierge's card in the chat shows both asks and its proposed reading." : "The agent's question couldn't be read.",
       how: reading?.card === false ? "Ask the Concierge to post both asks and its proposed reading again." : "Answer the card in the chat.",
     };
   }

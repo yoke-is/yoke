@@ -2333,7 +2333,9 @@ class Board {
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
     const held = b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU);
     // A task held for one reading: whether the chat has the Concierge's card for it to answer.
-    const reading = held ? { card: readingsIn(chat.threads.get(this.project.id) ?? [], { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }).has(b.id) } : undefined;
+    // Before the thread has loaded, it says neither.
+    const thread = chat.threads.get(this.project.id);
+    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }).has(b.id) } : undefined;
     const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
