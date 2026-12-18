@@ -155,7 +155,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         )
       : null,
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    rail ? h("div", { class: "side-lists" }, list) : switcher!.el,
+    switcher?.el ?? h("div", { class: "side-lists" }, list),
     // Open, the current project's own pages sit indented under its name, and follow it when it changes;
     // other projects that need the person come after them.
     rail ? null : projectSections(sections),
