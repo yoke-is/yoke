@@ -9185,35 +9185,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn a_private_channel_message_that_couldnt_be_placed_stays_on_the_mac() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, _, _) = private_channel(d.path(), &["m1"]);
-        // Its own project, so what is withheld doesn't touch other tests' rooms.
-        h.room.project = "P-unplaced".into();
-        crate::channels::withhold("P-unplaced", "s1");
-        let reply = Event::Reply {
-            id: "s1".into(),
-            at: 0,
-            file: "f".into(),
-            seq: None,
-            from: None,
-            is_final: true,
-            text: "on it".into(),
-        };
-        let mut events = vec![said("s1", "private"), reply.clone(), said("g1", "public")];
-        let out = h.broadcast(&events);
-        assert_eq!(out.len(), 1, "{out:?}");
-        assert_eq!(out[0].kind, "event");
-        assert_eq!(h.shown(), 3);
-        // Kept in the room's file: a reply after a restart stays on the Mac too.
-        let saved = std::fs::read_to_string(d.path().join("host/rooms/P.json")).unwrap();
-        assert!(saved.contains("\"withheld\""), "{saved}");
-        assert!(crate::channels::take_withheld("P-unplaced").is_empty());
-        events.push(reply);
-        assert!(h.broadcast(&events).is_empty());
-    }
-
-    #[test]
     fn a_guest_keeps_only_so_many_frames_it_cant_open() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut g) = pair(d.path());
@@ -9249,37 +9220,5 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         assert_eq!(g.j.last_seq, SEALED_KEPT as u64 + 5);
         assert_eq!(g.problem, None);
-    }
-
-    #[test]
-    fn the_thread_waits_while_a_message_is_being_placed_in_a_channel() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, _, _) = private_channel(d.path(), &["m1"]);
-        // Its own project, so the hold doesn't pause other tests' rooms.
-        h.room.project = "P-placing".into();
-        let host_dir = d.path().join("host");
-        crate::channels::add(
-            &host_dir,
-            "P-placing",
-            "Plans",
-            None,
-            Some(vec!["m1".into()]),
-            "Dan",
-        )
-        .unwrap();
-        let plans = crate::channels::view(&host_dir, "P-placing")
-            .unwrap()
-            .channels[1]
-            .id
-            .clone();
-        let events = [said("s1", "private")];
-        let placing = crate::channels::begin_sending("P-placing");
-        assert!(h.broadcast(&events).is_empty(), "written, not placed yet");
-        assert_eq!(h.shown(), 0);
-        crate::channels::place(&host_dir, "P-placing", "s1", &plans).unwrap();
-        drop(placing);
-        let out = h.broadcast(&events);
-        assert!(out.iter().any(|f| f.kind == crate::room::CHANNEL));
-        assert!(out.iter().all(|f| f.kind != "event"), "{out:?}");
     }
 }

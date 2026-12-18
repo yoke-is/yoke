@@ -31,9 +31,12 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
       { yjs: 0, n: BACKLOG_MAX },
       { yjs: 1, n: YJS_BACKLOG_MAX },
       { yjs: 2, n: 0 },
+      { yjs: 3, n: 0 },
+      { yjs: 4, n: 0 },
     ]);
 
-    for (const type of ["event", "yjs"] as const) {
+    // The second board takes the first one's place.
+    for (const type of ["event", "yjs", "beads", "beads"] as const) {
       const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
       fresh.sql = {
         exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
@@ -54,9 +57,10 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
     expect(sql.exec("SELECT yjs, min(seq) AS oldest, count(*) AS n FROM frames GROUP BY yjs ORDER BY yjs").toArray()).toEqual([
       { yjs: 0, oldest: 2, n: BACKLOG_MAX },
       { yjs: 1, oldest: BACKLOG_MAX + 2, n: YJS_BACKLOG_MAX },
+      { yjs: 3, oldest: total + 4, n: 1 },
     ]);
     expect(sql.exec("SELECT seq, json_extract(frame, '$.body') AS body FROM frames WHERE seq > ? ORDER BY seq", total).toArray())
-      .toEqual([{ seq: total + 1, body: "new event" }, { seq: total + 2, body: "new yjs" }]);
+      .toEqual([{ seq: total + 1, body: "new event" }, { seq: total + 2, body: "new yjs" }, { seq: total + 4, body: "new beads" }]);
   });
 });
 

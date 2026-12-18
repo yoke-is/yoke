@@ -1307,6 +1307,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_meter_on",
+    "account_pending_done",
     "account_remove",
     "account_rename",
     "account_signin_cancel",
