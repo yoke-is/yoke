@@ -3,7 +3,7 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
-import { admittedOwner, guestHere } from "./role";
+import { admittedOwner, featuresIn, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
@@ -28,7 +28,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (guestHere() && (view === "memory" || (view === "deploy" && !admittedOwner(p.id))))) return false;
+  if (!p || (view === "memory" && !featuresIn(p.id).memory) || (guestHere() && view === "deploy" && !admittedOwner(p.id))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -66,7 +66,7 @@ function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
   if (!p || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
-  if (guestHere() && (kind !== "invite" || browserGuest || !admittedOwner(p.id))) return false;
+  if (guestHere() && (browserGuest || !admittedOwner(p.id))) return false;
   openDialog(kind, p.id);
   return true;
 }

@@ -15,6 +15,7 @@ import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
+import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
@@ -62,6 +63,8 @@ export interface RoomView {
   cut_off?: boolean;
   /** The room is on Yoke's test server, so the host can move it to the live one. */
   movable?: boolean;
+  /** It was moved here from Yoke's test server, whose secret links may still let people in. */
+  moved?: boolean;
   members: Member[];
   held: Held[];
   requests?: JoinRequest[];
@@ -749,6 +752,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
     r.movable ? moveCard(p) : null,
+    r.moved ? oldLinks(p) : null,
     section(
       Link,
       "Share a secret link",

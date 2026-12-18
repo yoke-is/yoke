@@ -112,6 +112,75 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
+/// `crate::capacity::PROBE`'s four numbers: logical cores, memory bytes, free memory % and
+/// idle CPU %.
+fn probe(text: &str) -> std::result::Result<[f64; 4], &'static str> {
+    let v: Vec<f64> = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| "CPU probe invalid")?;
+    match v[..] {
+        [cores, bytes, memory, idle]
+            if v.iter().all(|n| n.is_finite())
+                && (0.0..=100.0).contains(&memory)
+                && (0.0..=100.0).contains(&idle) =>
+        {
+            Ok([cores, bytes, memory, idle])
+        }
+        _ => Err("CPU probe incomplete"),
+    }
+}
+
+/// An agent someone else asked for (an Owner invited to a shared project) is refused on a Mac
+/// with no room: this is for that person to read.
+pub(crate) const NO_ROOM: &str =
+    "The host's Mac is running all the agents it has room for right now. Try again later.";
+/// The same, when the host's Mac couldn't tell whether it has room.
+pub(crate) const ROOM_UNKNOWN: &str =
+    "The host's Mac couldn't check whether it has room for another agent. Try again later.";
+
+/// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
+/// the rule automatic staffing adds by: under its budget, with CPU and memory to spare. None
+/// when the probe can't be read.
+fn room_for_one(text: &str, running: usize) -> Option<bool> {
+    let [cores, bytes, memory, idle] = probe(text).ok()?;
+    Some(running < budget(cores, bytes)? && room_idle(memory, idle) > HIRE_IDLE_CPU)
+}
+
+/// Measured now: whether `host` has room for one more agent, counting every agent in its
+/// running swarms as automatic staffing does. Err is for a person to read.
+pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Result<(), String> {
+    let measured = (|| -> Option<bool> {
+        let metrics = b
+            .run(
+                host,
+                None,
+                &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                Duration::from_secs(10),
+            )
+            .ok()
+            .filter(|out| out.success())?;
+        let mut running = 0;
+        for k in b
+            .list_kitchens(host)
+            .ok()?
+            .into_iter()
+            .filter(|k| k.running)
+        {
+            let text = b.kitchen_call(host, &k.id, &["status"]).ok()?;
+            let roster = crate::bridge::parse_status(&text).ok()?;
+            running += roster.agents.iter().filter(|a| a.state != "exited").count();
+        }
+        room_for_one(&metrics.stdout, running)
+    })();
+    match measured {
+        Some(true) => Ok(()),
+        Some(false) => Err(NO_ROOM.into()),
+        None => Err(ROOM_UNKNOWN.into()),
+    }
+}
+
 /// Only build workers can take ready beads. Reviewers stay on their own queue.
 pub(crate) fn free(a: &AgentState) -> bool {
     let builder_role = matches!(a.role.as_str(), "cook" | "eng" | "");
@@ -284,6 +353,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
                     .labels
                     .iter()
                     .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
+                && !crate::beads::held_for_one_reading(b, beads)
                 && !b
                     .dependencies
                     .iter()
@@ -1003,19 +1073,7 @@ impl Live<'_> {
                 if !metrics.success() {
                     return Err("CPU probe failed".into());
                 }
-                let v: Vec<f64> = metrics
-                    .stdout
-                    .split_whitespace()
-                    .map(str::parse)
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(|_| "CPU probe invalid")?;
-                if v.len() != 4
-                    || !v.iter().all(|n| n.is_finite())
-                    || !(0.0..=100.0).contains(&v[3])
-                    || !(0.0..=100.0).contains(&v[2])
-                {
-                    return Err("CPU probe incomplete".into());
-                }
+                let v = probe(&metrics.stdout)?;
                 let mut h = Host {
                     name: host.clone(),
                     capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
@@ -1339,6 +1397,36 @@ impl Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_agent_fits_only_under_the_budget_staffing_adds_by() {
+        // 18 cores and 128 GiB: a budget of 18 agents. Free memory %, then idle CPU %.
+        let mac = |memory: f64, idle: f64| format!("18 137438953472 {memory} {idle}\n");
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 17), Some(true));
+        assert_eq!(
+            room_for_one(&mac(50.0, 40.0), 18),
+            Some(false),
+            "at its budget"
+        );
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 30), Some(false));
+        assert_eq!(
+            room_for_one(&mac(50.0, 10.0), 0),
+            Some(false),
+            "CPU over 85% busy"
+        );
+        assert_eq!(
+            room_for_one(&mac(20.0, 40.0), 0),
+            Some(false),
+            "memory under the floor"
+        );
+        assert_eq!(
+            room_for_one("18 137438953472 50\n", 0),
+            None,
+            "no CPU sample"
+        );
+        assert_eq!(room_for_one("", 0), None);
+    }
+
     struct Fake {
         paused: std::cell::Cell<bool>,
         fail: bool,
@@ -2820,6 +2908,13 @@ mod tests {
             ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
             1
         );
+        // A task under an epic held for one reading waits with it.
+        let mut held = bead("held-epic");
+        held.issue_type = "epic".into();
+        held.labels.push("one-reading".into());
+        let mut under = bead("under");
+        under.parent = Some("held-epic".into());
+        assert_eq!(ready(&[held, under, bead("free")]), 1);
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {

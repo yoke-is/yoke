@@ -1,7 +1,9 @@
 //! A human message can be routed to a dedicated intake cook and handed off once.
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -444,15 +446,165 @@ impl Threads {
         for event in fresh {
             if let Event::Reply { file, is_final, .. } = event {
                 let reply_id = if is_final { &completion.reply_id } else { id };
-                // Not retried: the final answer ends the message, which then leaves the poll, so a
-                // failed move leaves the helper's file in replies/. It is recorded as shown and
-                // isn't shown again. A desk file written after the end is left there too.
+                // The final answer ends the message, which then leaves the poll: a file a failed
+                // move leaves in replies/ is recorded as shown, and `sweep_desk_replies` moves it.
                 if let Err(e) = b.ack_replies_for(project, reply_id, Some(id), &[file]) {
                     eprintln!("yoke: moving shown replies for {id}: {e}");
                 }
             }
         }
         raw.map(|_| true)
+    }
+}
+
+/// How often a thread's ended front-desk messages are checked for reply files left behind.
+const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+
+impl Threads {
+    /// Whether this thread's front-desk sweep is due, marking it done now when it is.
+    pub(super) fn desk_sweep_due(&self, thread: &str) -> bool {
+        let mut swept = self.desk_swept.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if swept
+            .get(thread)
+            .is_some_and(|at| now.duration_since(*at) < SWEEP_EVERY)
+        {
+            return false;
+        }
+        swept.insert(thread.to_string(), now);
+        true
+    }
+
+    /// Move the reply files still left in the slots of this thread's ended front-desk messages.
+    /// A file the thread recorded (a failed move after it was shown) goes to `shown/`; one it
+    /// never showed (written after the message ended) goes to `late/`, so it isn't filed as
+    /// shown. Messages sent within the polling window are checked, from their front-desk
+    /// records and the thread's index; the thread itself is read only when a file was left.
+    /// Older leftovers stay where they are. Projects in `skip` (their Mac didn't answer this
+    /// poll) wait for the next sweep. The files moved.
+    pub(super) fn sweep_desk_replies(
+        &self,
+        b: &KitchenBridge,
+        thread: &str,
+        skip: &HashSet<String>,
+    ) -> Result<Vec<String>> {
+        let dir = b.store().dir().join("front-desk");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let now = now_ms();
+        let recent: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".route.json")?;
+                let sent = id.parse::<ulid::Ulid>().ok()?.timestamp_ms();
+                (now.saturating_sub(sent) < super::POLL_FOR_MS).then(|| id.to_string())
+            })
+            .collect();
+        if recent.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ended: Vec<String> = self.open_index(thread, |index| {
+            recent
+                .into_iter()
+                .filter(|id| index.answered.contains(id))
+                .collect()
+        })?;
+        let mut slots: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for id in ended {
+            let Ok(Some(route)) =
+                record_path(b, &id, "route").and_then(|path| Ok(read_json::<Route>(&path)?))
+            else {
+                continue;
+            };
+            if route.thread != thread || skip.contains(&route.project) {
+                continue;
+            }
+            let project = slots.entry(route.project).or_default();
+            if let Ok(Some(Dispatch {
+                completion: Some(completion),
+                ..
+            })) =
+                record_path(b, &id, "handoff").and_then(|path| Ok(read_json::<Dispatch>(&path)?))
+            {
+                project.push((completion.reply_id, id.clone()));
+            }
+            project.push((id.clone(), id));
+        }
+        let mut moved = Vec::new();
+        let mut failed = None;
+        let mut events = None;
+        for (project, slots) in slots {
+            // A project removed from Yoke has no Mac to look on.
+            let Ok(project) = b.store().get_project(&project) else {
+                continue;
+            };
+            let names: Vec<String> = slots.iter().map(|(slot, _)| slot.clone()).collect();
+            let left = match b.left_replies(&project, &names) {
+                Ok(left) if left.is_empty() => continue,
+                Ok(left) => left,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
+            if events.is_none() {
+                match self.load(thread) {
+                    Ok(loaded) => events = Some(loaded),
+                    Err(e) => {
+                        failed.get_or_insert(e.into());
+                        continue;
+                    }
+                }
+            }
+            let recorded: HashSet<(&str, &str)> = events
+                .iter()
+                .flatten()
+                .filter_map(super::reply_file)
+                .collect();
+            let mut shown: HashMap<(String, String), Vec<String>> = HashMap::new();
+            let mut late = Vec::new();
+            for (slot, file) in left {
+                let Some((_, message)) = slots.iter().find(|(s, _)| *s == slot) else {
+                    continue;
+                };
+                if recorded.contains(&(message.as_str(), file.as_str())) {
+                    shown.entry((slot, message.clone())).or_default().push(file);
+                } else {
+                    late.push((slot, file, message.clone()));
+                }
+            }
+            for ((slot, message), files) in shown {
+                match b.ack_replies_for(&project, &slot, Some(&message), &files) {
+                    Ok(()) => {
+                        for file in files {
+                            eprintln!(
+                                "yoke: moved {file}, shown for msg-{message}, to replies/shown"
+                            );
+                            moved.push(file);
+                        }
+                    }
+                    Err(e) => {
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            match b.set_aside_late_replies(&project, &late) {
+                Ok(()) => {
+                    for (_, file, message) in late {
+                        eprintln!("yoke: moved {file}, written after msg-{message} ended and never shown, to replies/late");
+                        moved.push(file);
+                    }
+                }
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        failed.map_or(Ok(moved), Err)
     }
 }
 
@@ -578,6 +730,98 @@ mod tests {
         assert!(answer.contains("The release is ready."), "{answer}");
         assert!(!replies.join(&file).exists());
         assert!(replies.join("shown").join(&file).exists());
+    }
+
+    #[test]
+    fn reply_files_left_after_a_desk_message_ended_are_moved_by_a_later_poll() {
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let send = |text: &str| {
+            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
+                panic!("expected a recorded human ask");
+            };
+            id
+        };
+        let id = send("Check the release status.");
+        let handoff = progress(&id);
+        let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+        t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+            .unwrap();
+        let calls = r.calls();
+        let ticket = calls
+            .iter()
+            .find(|args| args[0] == "ticket" && args[4] == "fern")
+            .unwrap();
+        let pattern = regex::Regex::new(r"~/.yoke/replies/([A-Z0-9]+)\.md").unwrap();
+        let reply_id = pattern.captures(&ticket[5]).unwrap()[1].to_string();
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        let answer = format!("{reply_id}.md");
+        let text = format!("<!-- yoke:helper-reply {reply_id} -->\nThe release is ready.");
+        fs::write(replies.join(&answer), &text).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(ended(&t.load(&p.id).unwrap(), &id));
+
+        // The move after the answer failed, and the desk answered late, twice.
+        fs::write(replies.join(&answer), &text).unwrap();
+        let late = format!("{id}.md");
+        fs::write(replies.join(&late), "Late desk answer.").unwrap();
+        let later = format!("{id}.3.md");
+        fs::write(replies.join(&later), "Another late note.").unwrap();
+        // Not while this project's Mac is skipped.
+        let skip = HashSet::from([p.id.clone()]);
+        assert!(t
+            .sweep_desk_replies(&r.bridge, &p.id, &skip)
+            .unwrap()
+            .is_empty());
+        assert!(replies.join(&late).exists());
+        t.desk_swept.lock().unwrap().clear();
+        t.poll(&r.bridge, &p.id).unwrap();
+
+        // What was shown is filed as shown; what never was is set aside as late.
+        assert!(!replies.join(&answer).exists(), "{answer} left in replies/");
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{answer}.msg"))).unwrap(),
+            format!("msg-{id}\n")
+        );
+        for file in [&late, &later] {
+            assert!(!replies.join(file).exists(), "{file} left in replies/");
+            assert!(
+                !replies.join("shown").join(file).exists(),
+                "{file} filed as shown"
+            );
+            assert_eq!(
+                fs::read_to_string(replies.join("late").join(format!("{file}.msg"))).unwrap(),
+                format!("msg-{id}\n")
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(replies.join("late").join(&late)).unwrap(),
+            "Late desk answer."
+        );
+        let events = t.load(&p.id).unwrap();
+        assert!(
+            !events.iter().any(|event| matches!(event, Event::Reply { text, .. } if text.contains("Late desk answer"))),
+            "a late file is moved, not shown"
+        );
+
+        // A message still waiting keeps its files for its own poll.
+        let open = send("And the docs?");
+        let waiting = format!("{open}.md");
+        fs::write(replies.join(&waiting), "The docs are ready.").unwrap();
+        let moved = t
+            .sweep_desk_replies(&r.bridge, &p.id, &HashSet::new())
+            .unwrap();
+        assert!(moved.is_empty(), "{moved:?}");
+        assert!(replies.join(&waiting).exists());
+
+        // Swept at most once per interval.
+        fs::write(replies.join(&late), "Later still.").unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert!(replies.join(&late).exists());
+        assert!(!t.desk_sweep_due(&p.id));
     }
 
     #[test]

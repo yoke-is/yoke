@@ -812,9 +812,10 @@ describe("invites", () => {
     const tok = await token(ada);
     expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
     expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
-    // Their row went with the leave; the Remove still counts.
+    // Their row went with the leave; the Remove still counts, and the answer says it was recorded,
+    // which a relay from before this fix never said.
     const remove = await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken });
-    expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member" }]);
+    expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member", removed: true }]);
     // The room's socket doesn't let them in on their old sign-in.
     const c = await connect(r.room);
     c.send({ type: "auth", token: tok });
@@ -2177,6 +2178,22 @@ describe("leaving", () => {
     await host.quiet();
     const list = await call(`/api/rooms/${room}/members`, { method: "GET", token: hostToken });
     expect(((await list.json()) as Msg).members.map((m: Msg) => [m.id, m.admitted])).toEqual([[g.member, true]]);
+  });
+
+  it("an admitted member who left comes back through the same secret link, but not the same single-use invite", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = await token(seat(r.org, "Ada"));
+    expect(await (await redeem(r.room, link.secret, ada)).json()).toMatchObject({ admitted: true });
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: ada })).status).toBe(204);
+    expect(await (await redeem(r.room, link.secret, ada)).json()).toMatchObject({ admitted: true });
+
+    const once = await invite(r);
+    const bo = await token(seat(r.org, "Bo"));
+    expect((await redeem(r.room, once, bo)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: bo })).status).toBe(204);
+    const again = await redeem(r.room, once, bo);
+    expect([again.status, await again.json()]).toEqual([403, { error: "invite_used_or_unknown" }]);
   });
 
   it("needs a sign-in, and someone who isn't a member has nothing to leave", async () => {

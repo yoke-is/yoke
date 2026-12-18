@@ -663,6 +663,25 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turning it off also deletes what was kept of the sessions.
+    pub fn set_agent_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Agent sessions weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_agent_sessions = !on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
     pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -1540,6 +1559,7 @@ impl KitchenBridge {
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
+        scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -1574,6 +1594,52 @@ impl KitchenBridge {
             }
         }
         Ok(sent)
+    }
+
+    /// Who asked for, and who is Accountable for, each task or epic a person's message names,
+    /// when that is someone else ([`crate::accountable::asked_lines`]). Best effort: a tracker
+    /// or file that can't be read leaves the lines out rather than holding the message.
+    fn asked_lines(
+        &self,
+        project: &Project,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+        context: Option<&str>,
+        text: &str,
+    ) -> Vec<String> {
+        let text = format!("{}\n{text}", context.unwrap_or_default());
+        if !matches!(author.role, Role::Host | Role::Guest)
+            || !crate::accountable::names_a_bead(&text)
+        {
+            return Vec::new();
+        }
+        let dir = self.store.dir();
+        let read = || -> std::result::Result<Vec<String>, String> {
+            // The message doesn't wait long on a slow tracker: the line is a nicety.
+            let beads = crate::beads::list_within(self, project, Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            let chosen = crate::accountable::saved(dir, &project.id).map_err(|e| e.to_string())?;
+            let room = crate::room::HostRoom::load(dir, &project.id).map_err(|e| e.to_string())?;
+            let (members, names) = room
+                .map(|h| (h.room.members, h.room.member_names))
+                .unwrap_or_default();
+            let events = threads.load(thread).map_err(|e| e.to_string())?;
+            Ok(crate::accountable::asked_lines(
+                &text,
+                author,
+                &beads,
+                &chosen,
+                &self.host_author().name,
+                &members,
+                &names,
+                |id| crate::task_changes::message_author(&events, id),
+            ))
+        };
+        read().unwrap_or_else(|e| {
+            eprintln!("yoke: who asked for the tasks a message names: {e}");
+            Vec::new()
+        })
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -1788,6 +1854,68 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "moving replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
+        &self,
+        project: &Project,
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
+            check_id(slot)?;
+        }
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "listing replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
                 out.stderr.trim()
             )));
         }
@@ -2181,6 +2309,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         library: None,
         jobs: None,
         storage: Default::default(),
+        asked: Vec::new(),
     }
 }
 
@@ -2405,6 +2534,27 @@ for n; do
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
 exit "$missing"
+"#;
+
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+  done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+done
 "#;
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
@@ -3832,8 +3982,15 @@ case "$1" in
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
-  # A `comments-<id>.json` file is what `comments <id>` prints.
-  comments) [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # A `comments-<id>.json` file is what `comments <id>` prints. Each read is also a line in
+  # comments.log, which reads running at once can't interleave. A `comments-together` file makes
+  # each one wait, up to 5 s, until another is reading too, and leave `comments-alone` if none came.
+  comments) echo "$2" >> {dir}/comments.log
+    if [ -e {dir}/comments-together ]; then : > {dir}/reading-$2; i=0
+      while [ "$(ls {dir} | grep -c '^reading-')" -lt 2 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+      [ $i -lt 50 ] || : > {dir}/comments-alone
+    fi
+    [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
@@ -4470,6 +4627,58 @@ esac
                 "host {host}: {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_ticket_naming_a_task_someone_else_asked_for_says_who_asked() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        fs::write(
+            rig.dir.path().join("list.json"),
+            r#"[{"id":"yoke-ex1","title":"Export","status":"open","issue_type":"task","description":"From msg-01ANA: a CSV."}]"#,
+        )
+        .unwrap();
+        let ana = Author::guest("ana", "Ana");
+        // Ana is an admitted Owner of the project's room.
+        let mut room = crate::room::new_room(&p.id, "https://relay.invalid", "r1", "org", 0);
+        room.members.push(crate::room::Member {
+            id: "ana".into(),
+            name: "Ana".into(),
+            admitted: true,
+            role: crate::room::RoomRole::Owner,
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(rig.bridge.store().dir(), room).unwrap();
+        let asked: crate::chat::Event = serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "01ANA", "at": 1, "text": "Make the export a CSV",
+            "to": p.id, "label": "chef", "author": ana,
+        }))
+        .unwrap();
+        // As the window's send recorded Ana's message, in the project's thread.
+        let file = rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&file).unwrap();
+        fs::write(
+            file.join(format!("{}.jsonl", p.id)),
+            format!("{}\n", serde_json::to_string(&asked).unwrap()),
+        )
+        .unwrap();
+        let send = |text: &str, author: &Author| {
+            rig.bridge
+                .send_ticket_with_id(&p, "sous", text, None, author, &store::new_id())
+                .map(|_| rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone())
+                .unwrap()
+        };
+        let line = "  - task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.\n";
+        let body = send("Make task-ex1 a PDF", &rig.bridge.host_author());
+        assert!(body.contains(line), "{body}");
+        // Ana asked for it and is Accountable: nothing to tell her own ticket.
+        assert!(!send("Make task-ex1 a TSV", &ana).contains("Who asked for the work"));
+        // A tracker that can't be read leaves the line out; the message still goes.
+        fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
+        let body = send("Make task-ex1 a PDF", &rig.bridge.host_author());
+        assert!(body.contains("Make task-ex1 a PDF") && !body.contains("Who asked for the work"));
     }
 
     #[test]
@@ -5665,6 +5874,20 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn agent_sessions_count_by_default_and_turning_them_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().no_agent_sessions);
+        let kept = bridge.store().dir().join(crate::agent_sessions::FILE);
+        fs::write(&kept, "{}").unwrap();
+        assert!(!bridge.set_agent_sessions(false).unwrap());
+        assert!(bridge.store().load_config().unwrap().no_agent_sessions);
+        assert!(!kept.exists());
+        assert!(bridge.set_agent_sessions(true).unwrap());
+        assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
     }
 
     #[test]

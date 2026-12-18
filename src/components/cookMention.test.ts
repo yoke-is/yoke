@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -272,6 +272,36 @@ describe("@ a cook", () => {
     expect(el.querySelectorAll(".working button").length).toBe(0);
   });
 
+  // "Go on" is a steer: it shows to the host and an admitted Owner, and to no one else.
+  it.each([
+    ["the host", null, {}, true],
+    ["an Owner", "owner", {}, true],
+    ["an Owner not let in yet", "owner", { admitted: false }, false],
+    ["a removed Owner", "owner", { removed: true }, false],
+    ["an Owner in a browser", "owner", {}, false, true],
+    ["a Collaborator", "collaborator", {}, false],
+    ["a Viewer", "viewer", {}, false],
+  ] as [string, string | null, object, boolean, boolean?][])("offers the way back after an interrupt to %s only if they may steer", async (_, access, room, steers, browser = false) => {
+    if (browser) vi.doMock("../platform", () => ({ browserGuest: true }));
+    onTestFinished(() => void vi.doUnmock("../platform"));
+    app.state.status = new Map([["p", idle("codex-1")]]);
+    if (access) {
+      app.state.role = "guest";
+      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access, ...room } });
+    }
+    const m = await load();
+    if (access) m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", ...(access ? { author: { id: "g", name: "Sam", role: "guest" } } : {}) },
+      { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1", author: { id: "h", name: "Dana", role: "host" } },
+    ] as never);
+    const waiting = m.draw().querySelector(".interrupted-wait")!;
+    expect(waiting.textContent).toBe(`Builder was interrupted, so no answer will come until it's told to go on. ${steers ? "Tell it to go on" : ""}`);
+    if (!steers) return;
+    waiting.querySelector("button")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
+  });
+
   it("offers one way back after an interrupt, on the latest message, even past 10 minutes, and sends it once", async () => {
     app.state.status = new Map([["p", idle("codex-1")]]);
     const m = await load();
@@ -357,5 +387,117 @@ describe("@ a cook", () => {
     const context = encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Builder", text: "Which branch should I use?" });
     await m.sendMessage(p as never, "main, please", context);
     expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
+  });
+
+  it("names the agent a draft will reach before it is sent, as the send then reaches it", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+    const draft = (words: string) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      return to.hidden ? null : to.textContent;
+    };
+    // The Concierge, Yoke's default, isn't named.
+    expect(draft("")).toBeNull();
+    expect(draft("ask Builder how it's going")).toBeNull();
+    expect(draft("@AD what's next?")).toBeNull();
+    // An agent spoken to by name, or @-mentioned, is; so are several.
+    expect(draft("Builder, fix the flaky test")).toBe("Goes to Builder");
+    expect(draft("@codex-1 @claude-1 pair on this")).toBe("Goes to Builder and claude-1");
+    // A bare @name is refused on send, so it names no one yet.
+    expect(draft("@codex-1")).toBeNull();
+    expect(draft("@codex-1 ")).toBeNull();
+    // Each named draft is sent where the line said.
+    for (const words of ["Builder, fix the flaky test", "ask Builder how it's going"]) {
+      const named = draft(words);
+      await m.sendMessage(p as never, words);
+      const sent = call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1] as { cook?: string };
+      expect(sent.cook ?? null).toBe(named ? "codex-1" : null);
+    }
+    // An answer to the question an agent just asked goes to that agent, and the line says so.
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    expect(draft("main")).toBe("Goes to Builder");
+    // Help keeps the message, whoever it names.
+    expect(draft("@help how do I add an agent?")).toBeNull();
+  });
+
+  it("lets the line go once the agent's question is too old to catch the draft", async () => {
+    vi.useFakeTimers({ now: 1_000_000_000 });
+    try {
+      const m = await load();
+      const { ANSWER_WINDOW_MS } = await import("../thread");
+      const now = Date.now();
+      m.chat.threads.set("p", [
+        { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+        { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+      ]);
+      const { composer } = await import("./composer");
+      const wrap = composer(p as never);
+      document.body.append(wrap);
+      const text = wrap.querySelector<TextBox>(".vc-text")!;
+      const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+      text.value = "main";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+      // No typing and no redraw: the line still follows the send's choice.
+      vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
+      expect(to.hidden).toBe(true);
+      // The voice composer empties the box after a send without an input event: the line still goes.
+      text.value = "Builder, fix it";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden).toBe(false);
+      text.value = "";
+      vi.advanceTimersByTime(20_000);
+      expect(to.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the agent a bare @name reaches once a task is attached, and the send goes there", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer, referTo } = await import("./composer");
+    document.body.replaceChildren(composer(p as never));
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    // The task goes after the name, so the agent has something to act on.
+    referTo(p as never, "yoke-7k2");
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+    // So does a long paste, which waits beside the box rather than in it.
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    const long = Array.from({ length: 30 }, (_, i) => `Log line ${i + 1}: the test timed out.`).join("\n");
+    Object.defineProperty(paste, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? long : "") } });
+    text.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+  });
+
+  it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { draftRecipients } = m;
+    expect(draftRecipients(p as never, "@codex-1 fix the flaky test")).toEqual(["Builder"]);
+    expect(draftRecipients(p as never, "@codex-1")).toEqual([]);
+    expect(draftRecipients(p as never, "what's next?")).toEqual([]);
   });
 });

@@ -1,4 +1,7 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
+import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
@@ -12,9 +15,10 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
+import { channelTurns, channelsPanel, revealChannel } from "./channelsPanel";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -22,7 +26,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -57,7 +61,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom } from "../attention";
 import { promptCards } from "./promptCard";
-import { waitingCards } from "../room";
+import { admittedMembers, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -65,7 +69,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openDialog, openJobs, openLinear } from "./dialogs";
+import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -78,7 +82,8 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { browserGuest } from "../platform";
+import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -170,6 +175,8 @@ agentGroupsFrom((p) => knownMentions(p).filter((m) => isGroupMention(m) && reach
 // The viewer's own handles, as the chat marks them: none where an agent has the name. @all and
 // @all-people mention every person, the viewer included.
 export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPersonMention(m) && m.person.self) || (isGroupMention(m) && reachesPeople(m.group))).map((m) => m.handle);
+/** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
+export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
@@ -224,7 +231,10 @@ function groupTurns(turns: Turn[]) {
 }
 
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
-const mainTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+
+/** What the chat shows: the host's channel on screen, or an invited person's whole thread. */
+const mainTurns = (id: string) => isGuestIn(id) ? chatTurns(id) : channelTurns(id, chatTurns(id));
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -239,6 +249,8 @@ export function chatView(p: Project): HTMLElement {
   // reader at the very top stays there, to see the notice and project details above the turns.
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
+  // A message asked for from elsewhere opens the channel it is in.
+  const channelsRead = jump?.project !== p.id || isGuestIn(p.id) || revealChannel(p.id, jump.key, jump);
   const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -261,7 +273,7 @@ export function chatView(p: Project): HTMLElement {
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
-  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now());
+  const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
   // The place a send left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
@@ -306,7 +318,7 @@ export function chatView(p: Project): HTMLElement {
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
-  const target = jump?.project === p.id
+  const target = jump?.project === p.id && channelsRead
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
     : null;
   if (target) {
@@ -360,7 +372,9 @@ export function chatView(p: Project): HTMLElement {
     }
     rail.layout();
   });
-  const body = h("div", { class: "thread-box" }, s.el, rail.el);
+  // What waits on the person, by message id, so a channel not on screen still says it has some.
+  const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name }))) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -441,7 +455,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
@@ -455,6 +469,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
+    readingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
@@ -719,6 +734,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     return f;
   }
   const replies: ReplyThread = {
+    project: p.id,
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
     show: (key) => showInChat(p.id, key),
@@ -771,9 +787,18 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
       return [body, ...names].filter(Boolean).join("\n\n");
     };
+    // The message as the thread has it now: a kept row outlives the turns it was drawn from.
+    const sends = () => {
+      const ids = new Set(group.map((x) => x.id));
+      return threadTurns(p.id).filter((x) => ids.has(x.id));
+    };
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+      remove: mine ? {
+        allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
+        run: () => void deleteMessage(p, sends()),
+      } : null,
     })];
     const sent = h(
       "div",
@@ -786,7 +811,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
-          files.files, hostFiles, t.id,
+          files.files, p.id, hostFiles, t.id,
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
           (image, opener) => openChatScreenshot(p, t.id, image, opener),
         ) : null,
@@ -818,9 +843,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // The Concierge's word that two people's asks need one reading: both asks show above its
+    // proposal. Only for this project's own work, whose asks are in this thread.
+    const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
@@ -832,10 +860,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
           share: messageSecretLink(p, replyKey, who, () => display),
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
+      reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
+    if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
@@ -895,6 +925,20 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   return f;
 }
 
+/** What the chat knows of a project's beads, for a one-reading card. */
+function readingFacts(project: string): BeadFacts {
+  const marks = chat.beadMarks.get(project);
+  const columns = chat.beadColumns.get(project);
+  const owners = chat.beadOwners.get(project);
+  return {
+    ids: chat.beadIds.get(project) ?? new Set(),
+    epic: (id) => marks?.get(id)?.epic,
+    held: chat.beadHeld.get(project) ?? new Set(),
+    column: (id) => columns?.get(id),
+    owner: (id) => owners?.get(id),
+  };
+}
+
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
 function steeredNote(p: Project, t: Turn): HTMLElement {
   if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`);
@@ -943,7 +987,10 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
  *  work, which a "go on" would be typed into. */
 function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, grouped: boolean): HTMLElement {
   const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
-  const back = roleIn(p.id) === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // "Go on" is a steer: the host's, or an admitted Owner's, which the host's app takes when the agent
+  // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
+  const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
+  const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
   const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
@@ -970,21 +1017,33 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
+    const events = chat.threads.get(p.id) ?? [];
+    const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
-  // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now()) : null;
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
   const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
-  const lead = ahead
-    ? `Queued behind ${authorName(ahead.author)}'s message`
-    : !sous || doubted
-      ? `Waiting for ${name}`
-      : sous.state === "busy"
-        ? `${name} is working on it`
-        : `Waiting for ${name} to pick it up`;
+  // Busy may be on someone else's message: only a pickup note or a progress reply says it's this
+  // one, and only while the lead is still busy. Idle or blocked after one, it isn't working on it,
+  // but it did pick it up.
+  const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
+  const confirmed = sous?.state === "busy" && picked;
+  // Yoke cut the ticket short: the lead may have started on it.
+  const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
+  // A guest sees what their message waits behind, when the thread shows it.
+  const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const lead = confirmed
+    ? `${name} is working on it`
+    : ahead
+      ? `Queued behind ${authorName(ahead.author)}'s message`
+      : !sous || doubted || picked || unsure
+        ? `Waiting for ${name}`
+        : sous.state === "busy"
+          ? `Waiting for ${name}, who is busy`
+          : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
@@ -1122,6 +1181,10 @@ function facts(p: Project): HTMLElement {
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
+      ...(isGuestIn(p.id) ? [] : [
+        h("dt", {}, "Audit log"),
+        h("dd", {}, withContext(button("Open the audit log", () => openAudit(p.id), "link"), controlContext("Everything that happened in this project, and who answers for it", p))),
+      ]),
       h("dt", {}, "Accountable"),
       h("dd", {}, projectAccountableHost(p)),
     ),

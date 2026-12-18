@@ -357,6 +357,26 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
+  /** Account deletion: every item `owner` shared from this room stops being readable, and none can
+   *  be shared again, as their access token may outlive the account. */
+  async closeItemShares(owner: string): Promise<void> {
+    if (this.meta("owner") !== owner) return;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL");
+      this.setMeta("shares_closed", "1");
+    });
+  }
+
+  /** Whether the owner deleted their account; the first time this room sees it, its shared items close. */
+  private async ownerDeleted(): Promise<boolean> {
+    const owner = this.meta("owner");
+    if (!owner) return false;
+    if (this.meta("shares_closed")) return true;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    await this.closeItemShares(owner);
+    return true;
+  }
+
   async deployOrganization(owner: string): Promise<string | null> {
     return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
   }
@@ -447,6 +467,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async sharedItem(request: Request, id: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
+    if ((method === "GET" || method === "POST") && await this.ownerDeleted()) return error("not_found", 404);
     if (method === "GET") return this.readItemShare(request, id);
     if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
     const actor = await this.shareActor(request, false);
@@ -478,6 +499,7 @@ export class Room extends DurableObject<RoomEnv> {
       return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
     }
     if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
+    if (this.meta("shares_closed")) return error("not_found", 404);
     const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }
@@ -488,7 +510,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  Viewer may not post, here as in the room. */
   private async shareReply(request: Request, id: string): Promise<Response> {
     if (request.method !== "POST") return error("method_not_allowed", 405);
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     const read = await jsonWithin<{ id?: unknown; sealed?: unknown }>(request);
     if (read instanceof Response) return read;
     const body = read.body;
@@ -501,7 +523,7 @@ export class Room extends DurableObject<RoomEnv> {
     const actor = await this.shareActor(request, false, true);
     if (actor instanceof Response) return actor;
     // Read again after Clerk: the host may have revoked the link, removed them or made them a Viewer.
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (actor.user !== this.meta("owner")) {
       const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
@@ -519,7 +541,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async askToJoin(request: Request, id: string): Promise<Response> {
     const method = request.method;
     if (method !== "GET" && method !== "POST") return error("method_not_allowed", 405);
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     let caller: { user: string; person: Person | null } | Response;
     if (this.meta("guest_scope") === "project") {
       const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -543,7 +565,7 @@ export class Room extends DurableObject<RoomEnv> {
     } else caller = await this.caller(request);
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     const { user, person } = caller;
     if (user === this.meta("owner")) return error("is_host", 409);
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
@@ -706,7 +728,8 @@ export class Room extends DurableObject<RoomEnv> {
       // leave that lands first doesn't undo the Remove.
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
-      if (!n) return error("no_member", 404);
+      // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
+      if (!n) return json({ error: "no_member", removed: true }, 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       forgetMemberKeys(this.sql, m[1]);
       this.sql.exec(

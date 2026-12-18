@@ -178,6 +178,7 @@ export interface PickableAccount {
   dir: string;
   email: string | null;
   logged_in: boolean;
+  sign_in?: "in" | "out" | "unchecked" | null;
   meter: { windows: { used_percent: number; resets_at: number }[] } | null;
 }
 
@@ -207,12 +208,14 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   for (const a of mine) {
     if (!a.dir) continue;
     const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
-    const disabled = !a.logged_in
+    // A check that couldn't run says nothing about the account, so it stays the person's to pick.
+    const unchecked = a.sign_in === "unchecked";
+    const disabled = !a.logged_in && !unchecked
       ? "signed out"
       : backend === "codex"
         ? "not yet usable by agents"
         : null;
-    choices.push({ id: a.id, text: `${a.label}${who}${usage(a)}`, disabled });
+    choices.push({ id: a.id, text: `${a.label}${who}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
 }
@@ -253,7 +256,8 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    const u = a ? usedPercent(a, nowSec) : null;
+    // An account whose sign-in couldn't be checked is the person's to pick.
+    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
     return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;

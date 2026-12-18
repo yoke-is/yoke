@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core';
 import { SCENES } from '../scripts/screenshots/release-scenes.mjs';
 if (!process.env.YOKE_MOCK_URL) throw Error('Set YOKE_MOCK_URL');
 const url = new URL(process.env.YOKE_MOCK_URL);
-const ids = ['epic-discussion', 'responsible-first', 'task-assignee'];
+const ids = ['epic-discussion', 'responsible-first', 'task-assignee', 'audit-log', 'audit-fields'];
 const runs = 5;
 const failed = [];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });

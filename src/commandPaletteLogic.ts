@@ -10,11 +10,12 @@ export type PaletteTarget =
   | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
   | { kind: "action"; action: string }
-  | { kind: "message"; project: string; key: string };
+  | { kind: "message"; project: string; key: string }
+  | { kind: "inbox"; query: string };
 export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
 
 const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "agent", "agent-log", "setting", "action"];
-const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+export const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 /** All query words must match; exact names precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {
   const q = normalized(query.trim());
@@ -31,7 +32,7 @@ export const PALETTE_SETTINGS = [
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],
   ["Agents", "default instructions backend claude codex"], ["Memory", "sparkle api key chat projects"],
   ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
-  ["Idle agents", "retire delay keep"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
+  ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
 ] as const;

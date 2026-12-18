@@ -315,3 +315,42 @@ describe("looking up another owner's Mac", () => {
     for (const id of [a.id, b.id]) expect((await call(`/api/mail/macs/${id}`, c.tok, "GET")).status).toBe(404);
   });
 });
+
+describe("a woken mailbox", () => {
+  it("reads its meta without scanning the schema", async () => {
+    const b = await enroll();
+    await fill(b.id, "peer_full", MAILBOX_MAX);
+    await runInDurableObject(box(b.id), (_: Mailbox, state) => {
+      // Many tables in the store make a schema scan cost a row each.
+      for (let i = 0; i < 40; i++) state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS pad_${i} (x INTEGER)`);
+      let read = 0;
+      const real = state.storage.sql;
+      const sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = real.exec<T>(query, ...params);
+          const rows = cursor.toArray();
+          read += cursor.rowsRead;
+          return Object.assign(rows[Symbol.iterator](), { toArray: () => rows, one: () => rows[0], rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten }) as unknown as SqlStorageCursor<T>;
+        },
+      };
+      Object.defineProperty(state.storage, "sql", { value: sql, configurable: true });
+      try {
+        // A wake from hibernation builds the object again; each call then reads its meta.
+        const woken = new (_.constructor as new (s: DurableObjectState, e: unknown) => Mailbox)(state, env);
+        const meta = (k: string) => (woken as unknown as { meta(k: string): string | undefined }).meta(k);
+        for (let i = 0; i < 5; i++) expect(meta("owner")).toBe(b.user);
+      } finally {
+        delete (state.storage as { sql?: unknown }).sql;
+      }
+      expect(read).toBeLessThan(20);
+    });
+  });
+
+  it("still reads nothing, and makes no storage, for a Mac that was never enrolled", async () => {
+    const id = `never_${ulid()}`;
+    await runInDurableObject(box(id), async (mb: Mailbox, state) => {
+      expect(await mb.owner()).toBeNull();
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray()).toEqual([]);
+    });
+  });
+});
