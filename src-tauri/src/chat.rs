@@ -1420,8 +1420,20 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        self.cancel_one(bridge, thread, message, None)?;
+        self.cancel_one(bridge, thread, message, None, None)?;
         Ok(self.history(thread)?)
+    }
+
+    /// Cancel `message` as `cancel` does, for room member `member` (an id) who sent it. One already
+    /// cancelled is not an error, so a member whose ask went unanswered can ask again.
+    pub fn cancel_by(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<()> {
+        self.cancel_one(bridge, thread, message, None, Some(member))
     }
 
     /// Delete the host's message `message`, and every other send of it when it went to several
@@ -1477,20 +1489,22 @@ impl Threads {
         // A send that fails leaves the ones before it cancelled: the window and Memory hide a
         // message only once every send of it is deleted, so the rest still shows, open.
         for send in left {
-            self.cancel_one(bridge, thread, send, Some(&sends))?;
+            self.cancel_one(bridge, thread, send, Some(&sends), None)?;
         }
         Ok(self.history(thread)?)
     }
 
-    /// Cancel one send, `message`, after checking it is the host's and still open. With
-    /// `deleting`, the sends of the message the host is deleting: none may have a reply, checked
-    /// again under this send's lock, and the line records that it was deleted.
+    /// Cancel one send, `message`, after checking it is still open and the host's, or `member`'s
+    /// when a room member asks. With `deleting`, the sends of the message the host is deleting: none
+    /// may have a reply, checked again under this send's lock, and the line records that it was
+    /// deleted.
     fn cancel_one(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
         deleting: Option<&[String]>,
+        member: Option<&str>,
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
@@ -1500,7 +1514,7 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, role, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
@@ -1510,24 +1524,32 @@ impl Threads {
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((
-                to,
-                text,
-                *at,
-                author.role,
-                cook.as_deref(),
-                ticket.as_deref(),
-            )),
+            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
         };
-        if role != Role::Host {
-            return Err(BridgeError::Invalid(
-                "only the host's own messages can be cancelled".into(),
-            ));
+        match member {
+            None if sender.role != Role::Host => {
+                return Err(BridgeError::Invalid(
+                    "only the host's own messages can be cancelled".into(),
+                ));
+            }
+            Some(m) if sender.role != Role::Guest || sender.id != m => {
+                return Err(BridgeError::Invalid(
+                    "you can cancel only your own messages".into(),
+                ));
+            }
+            Some(_)
+                if events
+                    .iter()
+                    .any(|e| matches!(e, Event::Cancelled { id, .. } if id == message)) =>
+            {
+                return Ok(());
+            }
+            _ => {}
         }
         if !open_messages(&events, now_ms())
             .iter()
@@ -4498,7 +4520,7 @@ exit 5
         // A delete that stopped after the first send is finished by deleting again.
         let (first, second) = (ask(None), ask(Some("builder")));
         let sends = [first.clone(), second.clone()];
-        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends))
+        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends), None)
             .unwrap();
         let before = rig.calls().len();
         let events = t.delete(&rig.bridge, &p.id, &first).unwrap();
@@ -4563,8 +4585,14 @@ exit 5
         let late = send("Tidy the docs");
         t.append(&p.id, &[reply(&late, "Looking.".into())]).unwrap();
         let before = rig.calls().len();
-        let err = (t.cancel_one(&rig.bridge, &p.id, &late, Some(std::slice::from_ref(&late))))
-            .unwrap_err();
+        let err = (t.cancel_one(
+            &rig.bridge,
+            &p.id,
+            &late,
+            Some(std::slice::from_ref(&late)),
+            None,
+        ))
+        .unwrap_err();
         assert!(err.to_string().contains("already replied"), "{err}");
         assert_eq!(rig.calls().len(), before);
         assert!(!(t.load(&p.id).unwrap().iter())
