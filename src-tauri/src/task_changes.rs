@@ -59,7 +59,8 @@ pub struct Changes {
 pub struct Picks {
     /// The host's name.
     host: String,
-    /// Bead id → who was chosen as Accountable for it.
+    /// Bead id → who was chosen as Accountable for it, and the project's own pick under
+    /// `accountable::PROJECT`, which tasks with no other default fall back to.
     chosen: BTreeMap<String, Entry>,
     lists: BTreeMap<String, Lists>,
 }
@@ -142,7 +143,7 @@ impl Picks {
     pub fn read(dir: &Path, project: &str, host: String) -> Result<Picks> {
         Ok(Picks {
             host,
-            chosen: crate::accountable::list(dir, project)?,
+            chosen: crate::accountable::saved(dir, project)?,
             lists: crate::arci_lists::list(dir, project)?,
         })
     }
@@ -377,6 +378,7 @@ mod tests {
             author,
             ticket: None,
             group_id: None,
+            unwatched: false,
         };
         let steer = Event::Steered {
             id: "01STEER".into(),

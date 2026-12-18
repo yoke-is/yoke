@@ -10,7 +10,7 @@ import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
-import { needsYouCount, needsYouStepper } from "./needsYouStepper";
+import { needsYouCount } from "./needsYouCount";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
@@ -75,7 +75,7 @@ export function toolbar(): HTMLElement {
     can.invite ? h("span", { class: "bar-acts" },
       state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
         browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
-      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", can.addAgents ? undefined : "The project host adds agents in Yoke for Mac."),
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
     ) : null,
     browserGuest ? null : withStop(),
   );
@@ -162,7 +162,7 @@ function buildView(): "chat" | "board" | null {
   return null;
 }
 
-/** Build's own bar under the app bar: Chat | Board, then Board's counts and the needs-you stepper. */
+/** Build's own bar under the app bar: Chat | Board, then Board's counts. */
 export function buildBar(p: Project): HTMLElement {
   const view = buildView() ?? "chat";
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -176,14 +176,11 @@ export function buildBar(p: Project): HTMLElement {
     return withContext(withShortcut(b, key), controlContext(says, p));
   };
   const board = tab("Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, "board");
-  // Red counts only the tasks a person must act on, as its own button after Board that steps
-  // through them; otherwise amber counts tasks waiting on work.
+  // Red counts only the tasks a person must act on, as its own button after Board that opens
+  // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  const count = needs ? needsYouCount(p.id, needs) : null;
-  const stepper = needsYouStepper(p.id);
-  if (stepper) count?.setAttribute("aria-describedby", "needs-you-position");
-  return h("div", { class: "sub-bar build-bar" }, seg, count, stepper);
+  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs) : null);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */

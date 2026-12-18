@@ -90,15 +90,17 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's other people whose handle starts with `query`, each once, by the handle the
- *  chat shows as theirs. */
+/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
+ *  as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
-  return knownMentions(p).filter(isPersonMention).flatMap((m) => {
-    if (m.person.self || !mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+  const people = knownMentions(p).filter(isPersonMention);
+  return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
+    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
+    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
+    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
   });
 }
 
@@ -261,7 +263,8 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
+  const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
@@ -723,5 +724,24 @@ describe("dragging an epic between lanes", () => {
     expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
       "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",
     );
+  });
+});
+
+describe("board columns shared with the Mac app's shared-item snapshot", () => {
+  it("gives every bead in test-fixtures/board-columns.json its listed status", () => {
+    const shared = JSON.parse(readFileSync(new URL("../test-fixtures/board-columns.json", import.meta.url), "utf8")) as {
+      beads: (Partial<Bead> & { id: string; status: string })[];
+      expected: Record<string, [string, boolean]>;
+    };
+    const all: Bead[] = shared.beads.map((b) => ({
+      title: "", description: "", issue_type: "task", priority: null, assignee: null, labels: [], parent: null,
+      dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
+    }));
+    const byId = new Map(all.map((b) => [b.id, b]));
+    const got = Object.fromEntries(Object.keys(shared.expected).map((id) => {
+      const b = byId.get(id)!;
+      return [id, [statusColumn(b, all, byId), beadMark(b, all, byId).color === NEEDS_YOU_COLOR]];
+    }));
+    expect(got).toEqual(shared.expected);
   });
 });

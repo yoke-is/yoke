@@ -354,70 +354,428 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
-/// Per host, project folder and task, the comment count last read and the newest comment's time.
-type CommentTimes = std::collections::HashMap<(String, String, String), (u64, Option<String>)>;
+/// One project's comment times: per task, the comment count last read and the newest comment's
+/// time. Saved in `comment-times/<project id>.json`, so a launch reads only the tasks whose count
+/// moved. They count for the host and folder they were read from, and nowhere else. A comment
+/// deleted and another added leaves the count, and so the saved time, as it was.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct CommentTimes {
+    host: String,
+    folder: String,
+    tasks: std::collections::BTreeMap<String, (u64, Option<String>)>,
+}
+
+/// Each project's comment times since launch, by project id.
+static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, CommentTimes>>> =
+    std::sync::Mutex::new(None);
+
+/// How many tasks' comments are read at once.
+const COMMENT_READS: usize = 4;
+
+fn comment_times_file(b: &KitchenBridge, project: &Project) -> Option<std::path::PathBuf> {
+    let id = &project.id;
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    .then(|| {
+        b.store()
+            .dir()
+            .join("comment-times")
+            .join(format!("{id}.json"))
+    })
+}
+
+/// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it, with
+/// who made it, for the task's audit log. bd keeps them all as audit events, which `bd history
+/// --events` prints from bd 1.3 on; for an older bd, its `interactions.jsonl` has the status,
+/// priority and assignee changes as `field_change` lines. A label change has `field` `label` and
+/// the label taken off in `before`, the one put on in `after`; a claim has `field` `claim` and who
+/// claimed it in `after`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldChange {
+    pub at: String,
+    pub by: String,
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// What the closer wrote when the change closed the bead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How long the tracker folder `bd where` gave is used before it is asked again: a task page
+/// reads its changes on every poll, and a tracker moves rarely.
+const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
+
+/// Each change bd recorded to `id`, oldest first: from its audit events, or from a bd too old to
+/// read them, its `interactions.jsonl`, which bd 1.3 and later write only with `audit.enabled` on.
+/// The tracker's folder comes from `bd where`, as the project's folder may point bd at another one,
+/// asked again once it is `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the
+/// project's own Mac, in the C locale so its message for a missing file reads the same everywhere.
+/// A tracker with no such file has no changes yet.
+pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    changes_within(b, project, id, EVENTS_REFUSED_TTL)
+}
+
+fn changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ask_again: Duration,
+) -> Result<Vec<FieldChange>> {
+    match event_changes(b, project, id, ask_again)? {
+        Some(changes) => Ok(changes),
+        None => field_changes_within(b, project, id, TRACKER_DIR_TTL),
+    }
+}
+
+fn field_changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ttl: Duration,
+) -> Result<Vec<FieldChange>> {
+    type Dirs = std::collections::HashMap<(String, String), (String, std::time::Instant)>;
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Dirs>> = std::sync::OnceLock::new();
+    check_bead_id(id)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let dirs = DIRS.get_or_init(Default::default);
+    let cached = dirs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(_, at)| at.elapsed() < ttl)
+        .map(|(dir, _)| dir.clone());
+    let dir = match cached {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (dir.clone(), std::time::Instant::now()));
+            dir
+        }
+    };
+    Ok(read_field_changes(b, project, id, &dir)?.unwrap_or_default())
+}
+
+/// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
+fn read_field_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    dir: &str,
+) -> Result<Option<Vec<FieldChange>>> {
+    let argv = [
+        "/usr/bin/env".to_string(),
+        "LC_ALL=C".into(),
+        "grep".into(),
+        "-F".into(),
+        "-e".into(),
+        format!("\"issue_id\":\"{id}\""),
+        "--".into(),
+        format!("{dir}/interactions.jsonl"),
+    ];
+    let out = b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        READ_TIMEOUT,
+    )?;
+    match out.code {
+        Some(0) => Ok(Some(parse_field_changes(&out.stdout, id))),
+        // No line names it.
+        Some(1) => Ok(Some(Vec::new())),
+        Some(2) if out.stderr.contains("No such file") => Ok(None),
+        _ => Err(BridgeError::Failed(format!(
+            "reading the tracker's changes: {}",
+            first_line(out.stderr.trim())
+        ))),
+    }
+}
+
+/// How long a bd that refused `--events` is taken at its word before it is asked again.
+const EVENTS_REFUSED_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Each change of `id` bd recorded as an audit event, oldest first, or None from a bd too old to
+/// read them (before 1.3, which refuses `--events`). That refusal is kept per host and folder
+/// for `ask_again`, so polling an open task doesn't start a bd that can't answer each time, and
+/// an upgraded bd is still noticed.
+fn event_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ask_again: Duration,
+) -> Result<Option<Vec<FieldChange>>> {
+    static REFUSED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    check_bead_id(id)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let refused = REFUSED.get_or_init(Default::default);
+    if refused
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|at| at.elapsed() < ask_again)
+    {
+        return Ok(None);
+    }
+    match bd_read(b, project, &["history", id, "--events", "--json"]) {
+        Ok(out) => {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            Ok(Some(parse_events(&parse_array(
+                "bd history --events",
+                &out,
+            )?)))
+        }
+        Err(e) if refuses_events(&e) => {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, std::time::Instant::now());
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether bd's answer to `history --events` says it has no such flag (bd 1.2 prints
+/// `Error: unknown flag: --events`), not that the read failed.
+fn refuses_events(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Failed(m) if m.contains("unknown flag"))
+}
+
+/// The status, priority, assignee and label changes and the claims among bd's audit events.
+/// An update (`updated`, `status_changed`, and `closed` or `reopened` made by `bd update`) has
+/// the bead as it was in `old_value` and the fields set in `new_value`; `bd close` and
+/// `bd reopen` put only the reason in `new_value`. A claim is one row, not also its status and
+/// assignee.
+fn parse_events(events: &[serde_json::Value]) -> Vec<FieldChange> {
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let json = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(serde_json::Value::is_object)
+    };
+    let mut out = Vec::new();
+    for e in events {
+        let (Some(kind), Some(at)) = (e["event_type"].as_str(), e["created_at"].as_str()) else {
+            continue;
+        };
+        let comment = e["comment"].as_str().unwrap_or_default();
+        let mut push = |field: &str, before, after, reason| {
+            out.push(FieldChange {
+                at: at.to_string(),
+                by: e["actor"].as_str().unwrap_or_default().to_string(),
+                field: field.to_string(),
+                before,
+                after,
+                reason,
+            })
+        };
+        match (kind, json(&e["new_value"])) {
+            ("updated" | "status_changed" | "closed" | "reopened", Some(set)) => {
+                let was = json(&e["old_value"]).unwrap_or_default();
+                for field in ["status", "priority", "assignee"] {
+                    let Some(after) = set.get(field) else {
+                        continue;
+                    };
+                    let (before, after) = (text(&was[field]), text(after));
+                    if before != after {
+                        push(field, before, after, None);
+                    }
+                }
+            }
+            ("closed", None) => push(
+                "status",
+                None,
+                Some("closed".into()),
+                text(&e["new_value"]).or_else(|| text(&e["comment"])),
+            ),
+            ("reopened", None) => push("status", Some("closed".into()), Some("open".into()), None),
+            ("label_added", _) => {
+                if let Some(label) = comment.strip_prefix("Added label: ") {
+                    push("label", None, Some(label.into()), None);
+                }
+            }
+            ("label_removed", _) => {
+                if let Some(label) = comment.strip_prefix("Removed label: ") {
+                    push("label", Some(label.into()), None, None);
+                }
+            }
+            ("label_renamed", _) => {
+                if let (Some(old), Some(new)) = (text(&e["old_value"]), text(&e["new_value"])) {
+                    push("label", Some(old), Some(new), None);
+                }
+            }
+            // Who it was claimed for is who claimed it; bd also writes it in `new_value`.
+            ("claimed", set) => {
+                let by = set
+                    .and_then(|s| text(&s["assignee"]))
+                    .or_else(|| text(&e["actor"]));
+                if by.is_some() {
+                    push("claim", None, by, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The tracker's folder from `bd where --json`: the object on the first line starting with `{`.
+fn tracker_dir(stdout: &str) -> Result<String> {
+    let start = stdout
+        .match_indices('{')
+        .find(|(i, _)| *i == 0 || stdout[..*i].ends_with('\n'))
+        .map(|(i, _)| i)
+        .ok_or_else(|| BridgeError::Parse(format!("bd where: {}", first_line(stdout.trim()))))?;
+    let v = serde_json::Deserializer::from_str(&stdout[start..])
+        .into_iter::<serde_json::Value>()
+        .next()
+        .and_then(|v| v.ok())
+        .ok_or_else(|| BridgeError::Parse("bd where json".into()))?;
+    v.get("path")
+        .and_then(|p| p.as_str())
+        .filter(|p| p.starts_with('/'))
+        .map(str::to_string)
+        .ok_or_else(|| BridgeError::Parse("bd where: no path".into()))
+}
+
+/// The `field_change` lines about exactly `id` (not a child such as `id.1`) in grep's output;
+/// a line that isn't one is skipped. An empty value (an assignee taken off) reads as none.
+fn parse_field_changes(stdout: &str, id: &str) -> Vec<FieldChange> {
+    let text = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["kind"] == "field_change" && v["issue_id"] == id)
+        .filter_map(|v| {
+            let extra = &v["extra"];
+            Some(FieldChange {
+                at: v["created_at"].as_str()?.to_string(),
+                by: v["actor"].as_str().unwrap_or_default().to_string(),
+                field: extra["field"].as_str()?.to_string(),
+                before: text(extra.get("old_value")),
+                after: text(extra.get("new_value")),
+                reason: text(extra.get("reason")),
+            })
+        })
+        .collect()
+}
 
 /// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
 /// a comment leaves `updated_at` as it was. A task is read again only once its comment count
-/// changes. One that can't be read is left out, so it shows its `updated_at` alone.
+/// changes, a few at once. One that can't be read at its current count is left out, so it shows
+/// its `updated_at` alone.
 pub fn last_comments(
     b: &KitchenBridge,
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    static KNOWN: std::sync::OnceLock<std::sync::Mutex<CommentTimes>> = std::sync::OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
     let counts: std::collections::HashMap<String, u64> = list(b, project)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
-    let here = |host: &str, folder: &str| host == project.kitchen.host && folder == project.folder;
-    // Tasks gone from the list, or without comments now, are forgotten.
-    known
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|(host, folder, id), _| {
-            !here(host, folder) || counts.get(id).is_some_and(|&n| n > 0)
-        });
-    let mut out = std::collections::BTreeMap::new();
-    for id in ids {
-        let Some(&count) = counts.get(id) else {
-            continue;
-        };
-        if count == 0 || check_bead_id(id).is_err() {
-            continue;
-        }
-        let key = (
-            project.kitchen.host.clone(),
-            project.folder.clone(),
-            id.clone(),
-        );
-        let held = known
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .filter(|(seen, _)| *seen == count)
-            .map(|(_, at)| at.clone());
-        let at = match held {
-            Some(at) => at,
-            None => {
-                let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
-                    .and_then(|out| parse_comments(&out))
-                else {
-                    continue;
-                };
+    let file = comment_times_file(b, project);
+    let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
+    let fresh = || CommentTimes {
+        host: project.kitchen.host.clone(),
+        folder: project.folder.clone(),
+        ..Default::default()
+    };
+    // Tasks gone from the list, or without comments now, are forgotten. Says whether any was.
+    let forget = |t: &mut CommentTimes| {
+        let before = t.tasks.len();
+        t.tasks
+            .retain(|id, _| counts.get(id).is_some_and(|&n| n > 0));
+        t.tasks.len() != before
+    };
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let held = known()
+        .get_or_insert_default()
+        .get(&project.id)
+        .cloned()
+        .or_else(|| {
+            crate::store::read_json::<CommentTimes>(file.as_ref()?)
+                .ok()
+                .flatten()
+        })
+        .filter(here)
+        .unwrap_or_else(fresh);
+    let wanted: Vec<(&String, u64)> = ids
+        .iter()
+        .filter_map(|id| Some((id, *counts.get(id)?)))
+        .filter(|(id, count)| *count > 0 && check_bead_id(id).is_ok())
+        .collect();
+    let due: Vec<(&String, u64)> = wanted
+        .iter()
+        .copied()
+        .filter(|(id, count)| held.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut got = Vec::new();
+        while let Some(&(id, count)) =
+            due.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            if let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
+                .and_then(|out| parse_comments(&out))
+            {
                 let at = comments.into_iter().filter_map(|c| c.created_at).max();
-                known
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key, (count, at.clone()));
-                at
+                got.push((id.clone(), (count, at)));
             }
-        };
-        if let Some(at) = at {
-            out.insert(id.clone(), at);
+        }
+        got
+    };
+    // one-shot: at most COMMENT_READS readers, each ending once no task is left to read.
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..COMMENT_READS.min(due.len()))
+            .map(|_| scope.spawn(read))
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_default())
+            .collect()
+    });
+    // Merged into what is held now, which a call that overlapped this one may have added to.
+    let mut known = known();
+    let map = known.get_or_insert_default();
+    let mut times = map.remove(&project.id).filter(here).unwrap_or(held);
+    let changed = forget(&mut times) | !read.is_empty();
+    // The newest read of each task wins, its count higher or lower (a comment can be deleted).
+    // A call that listed earlier and finishes later can put back an older read; the answer
+    // still checks counts, so that costs one more read, never a wrong time.
+    times.tasks.extend(read);
+    if changed {
+        if let Some(path) = &file {
+            // Written under the lock, so one project's saves land in the order they were made;
+            // the file is a few KB. Unsaved, the times still hold until Yoke quits.
+            let _ = crate::store::write_json(path, &times);
         }
     }
+    // Only a time read at the task's current count: an older one may miss its newest comment.
+    let out = wanted
+        .iter()
+        .filter_map(|(id, count)| match times.tasks.get(*id)? {
+            (seen, Some(at)) if seen == count => Some(((*id).clone(), at.clone())),
+            _ => None,
+        })
+        .collect();
+    map.insert(project.id.clone(), times);
     Ok(out)
 }
 
@@ -1019,6 +1377,142 @@ mod tests {
         list(3);
         last_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(reads(), 3);
+    }
+
+    /// As after a relaunch: nothing read this run for project `id` is held in memory.
+    fn forget_comment_times(id: &str) {
+        if let Some(map) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.remove(id);
+        }
+    }
+
+    #[test]
+    fn last_comments_after_a_launch_reads_only_tasks_whose_comments_changed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("relaunch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids: Vec<String> = (0..60).map(|n| format!("p-{n}")).collect();
+        let list = |bumped: usize| {
+            let rows: Vec<String> = (0..60)
+                .map(|n| {
+                    let count = if n == bumped { 3 } else { 2 };
+                    format!(r#"{{"id":"p-{n}","status":"in_progress","issue_type":"task","comment_count":{count}}}"#)
+                })
+                .collect();
+            std::fs::write(root.join("list.json"), format!("[{}]", rows.join(","))).unwrap();
+        };
+        for n in 0..60 {
+            std::fs::write(
+                root.join(format!("comments-p-{n}.json")),
+                format!(r#"[{{"author":"a","text":"x","created_at":"2026-12-17T10:{n:02}:00Z"}}]"#),
+            )
+            .unwrap();
+        }
+        // Read in parallel, so counted from the stand-in's own one-line log.
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        list(usize::MAX);
+        let first = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(first.len(), 60);
+        assert_eq!(reads(), 60);
+
+        forget_comment_times(&p.id);
+        let warm = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(warm, first, "the saved times stand in for the reads");
+        assert_eq!(reads(), 60, "a warm start reads no task's comments");
+
+        // Its count moved and its comments can't be read: no time rather than the old one.
+        list(7);
+        std::fs::remove_file(root.join("comments-p-7.json")).unwrap();
+        let unread = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(unread.len(), 59);
+        assert!(!unread.contains_key("p-7"));
+        assert_eq!(reads(), 61);
+
+        forget_comment_times(&p.id);
+        std::fs::write(
+            root.join("comments-p-7.json"),
+            r#"[{"author":"a","text":"y","created_at":"2026-12-17T15:00:00Z"}]"#,
+        )
+        .unwrap();
+        let moved = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(moved["p-7"], "2026-12-17T15:00:00Z");
+        assert_eq!(
+            reads(),
+            62,
+            "only the task with a new comment is read again"
+        );
+
+        // Saved for another folder, the times don't count here.
+        forget_comment_times(&p.id);
+        let elsewhere = rig.project(crate::store::LOCAL, "chef", root.to_str().unwrap());
+        let mut moved_project = elsewhere.clone();
+        moved_project.id = p.id.clone();
+        last_comments(&rig.bridge, &moved_project, &ids).unwrap();
+        assert_eq!(reads(), 122);
+    }
+
+    #[test]
+    fn last_comments_follows_a_task_whose_comments_were_deleted() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("fewer");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids = ["t-x".to_string()];
+        let set = |count: u64, at: &str| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(r#"[{{"id":"t-x","status":"in_progress","issue_type":"task","comment_count":{count}}}]"#),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("comments-t-x.json"),
+                format!(r#"[{{"author":"a","text":"x","created_at":"{at}"}}]"#),
+            )
+            .unwrap();
+        };
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        set(3, "2026-12-17T12:00:00Z");
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        set(2, "2026-12-17T09:00:00Z");
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(got["t-x"], "2026-12-17T09:00:00Z");
+        assert_eq!(reads(), 2);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 2, "the lower count, once read, stands");
+    }
+
+    #[test]
+    fn last_comments_reads_several_tasks_at_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("together");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        std::fs::write(
+            root.join("list.json"),
+            r#"[{"id":"t-a","status":"in_progress","issue_type":"task","comment_count":1},
+                {"id":"t-b","status":"in_progress","issue_type":"task","comment_count":1}]"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("comments-together"), "").unwrap();
+        last_comments(&rig.bridge, &p, &["t-a".into(), "t-b".into()]).unwrap();
+        assert!(
+            !root.join("comments-alone").exists(),
+            "each task's comments were read while another's were"
+        );
     }
 
     fn task(id: &str, status: &str) -> Bead {
@@ -1629,5 +2123,310 @@ mod tests {
         assert!(check_bead_id("a b").is_err());
         assert!(check_bead_id("a;rm").is_err());
         assert!(check_bead_id("").is_err());
+    }
+
+    #[test]
+    fn field_changes_are_this_beads_with_who_and_when() {
+        let out = concat!(
+            r#"{"id":"int-1","kind":"field_change","created_at":"2026-12-11T16:48:06Z","actor":"otter","issue_id":"yoke-a","extra":{"field":"status","new_value":"in_progress","old_value":"open"}}"#,
+            "\n",
+            // A child whose id starts with the same text, and another kind of line, are left out.
+            r#"{"id":"int-2","kind":"field_change","created_at":"2026-12-11T16:49:00Z","actor":"otter","issue_id":"yoke-a.1","extra":{"field":"status","new_value":"closed","old_value":"open"}}"#,
+            "\n",
+            r#"{"id":"int-3","kind":"llm_call","created_at":"2026-12-11T16:50:00Z","actor":"otter","issue_id":"yoke-a"}"#,
+            "\n",
+            r#"{"id":"int-4","kind":"field_change","created_at":"2026-12-11T22:54:25Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"priority","new_value":1,"old_value":"2"}}"#,
+            "\n",
+            r#"{"id":"int-5","kind":"field_change","created_at":"2026-12-12T22:22:01Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"assignee","new_value":"","old_value":"otter","reason":"released"}}"#,
+            "\n",
+            "not json\n",
+        );
+        let at = |s: &str| s.to_string();
+        assert_eq!(
+            parse_field_changes(out, "yoke-a"),
+            vec![
+                FieldChange {
+                    at: at("2026-12-11T16:48:06Z"),
+                    by: at("otter"),
+                    field: at("status"),
+                    before: Some(at("open")),
+                    after: Some(at("in_progress")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-11T22:54:25Z"),
+                    by: at("DROdio"),
+                    field: at("priority"),
+                    before: Some(at("2")),
+                    after: Some(at("1")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-12T22:22:01Z"),
+                    by: at("DROdio"),
+                    field: at("assignee"),
+                    before: Some(at("otter")),
+                    after: None,
+                    reason: Some(at("released"))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn every_change_comes_from_bds_audit_events() {
+        // As `bd history ID --events --json` prints them (bd 1.3 and later).
+        let events: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+  {"id":"e1","issue_id":"yoke-a","event_type":"created","actor":"jasper","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e2","issue_id":"yoke-a","event_type":"label_added","actor":"jasper","comment":"Added label: size:S","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e3","issue_id":"yoke-a","event_type":"claimed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"open\",\"priority\":2}","new_value":"{\"assignee\":\"otter\",\"status\":\"in_progress\"}","created_at":"2026-12-17T14:31:20-08:00"},
+  {"id":"e4","issue_id":"yoke-a","event_type":"status_changed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"in_progress\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"status\":\"blocked\"}","created_at":"2026-12-17T14:40:00-08:00"},
+  {"id":"e5","issue_id":"yoke-a","event_type":"label_removed","actor":"yoke-pump","comment":"Removed label: size:S","created_at":"2026-12-17T15:00:00-08:00"},
+  {"id":"e6","issue_id":"yoke-a","event_type":"label_renamed","actor":"robin","old_value":"size:M","new_value":"size:L","comment":"Renamed label: 'size:M' to 'size:L'","created_at":"2026-12-17T15:05:00-08:00"},
+  {"id":"e7","issue_id":"yoke-a","event_type":"label_added","actor":"x","comment":"something else","created_at":"2026-12-17T15:06:00-08:00"},
+  {"id":"e8","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"status\":\"blocked\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"priority\":1,\"assignee\":\"\",\"title\":\"t\"}","created_at":"2026-12-17T15:10:00-08:00"},
+  {"id":"e9","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"priority\":1}","new_value":"{\"priority\":1,\"title\":\"u\"}","created_at":"2026-12-17T15:11:00-08:00"},
+  {"id":"e10","issue_id":"yoke-a","event_type":"closed","actor":"otter","new_value":"Shipped in #9","created_at":"2026-12-17T16:00:00-08:00"},
+  {"id":"e11","issue_id":"yoke-a","event_type":"reopened","actor":"robin","new_value":"not fixed","created_at":"2026-12-17T16:30:00-08:00"},
+  {"id":"e12","issue_id":"yoke-a","event_type":"closed","actor":"ana","old_value":"{\"status\":\"open\",\"priority\":1}","new_value":"{\"status\":\"closed\"}","created_at":"2026-12-17T17:00:00-08:00"}
+]"#,
+        )
+        .unwrap();
+        let change = |at: &str,
+                      by: &str,
+                      field: &str,
+                      before: Option<&str>,
+                      after: Option<&str>,
+                      reason: Option<&str>| FieldChange {
+            at: format!("2026-12-17T{at}-08:00"),
+            by: by.into(),
+            field: field.into(),
+            before: before.map(Into::into),
+            after: after.map(Into::into),
+            reason: reason.map(Into::into),
+        };
+        assert_eq!(
+            parse_events(&events),
+            vec![
+                change("14:23:26", "jasper", "label", None, Some("size:S"), None),
+                // One row for a claim, not also its status and assignee.
+                change("14:31:20", "otter", "claim", None, Some("otter"), None),
+                change(
+                    "14:40:00",
+                    "otter",
+                    "status",
+                    Some("in_progress"),
+                    Some("blocked"),
+                    None
+                ),
+                change("15:00:00", "yoke-pump", "label", Some("size:S"), None, None),
+                change(
+                    "15:05:00",
+                    "robin",
+                    "label",
+                    Some("size:M"),
+                    Some("size:L"),
+                    None
+                ),
+                change("15:10:00", "DROdio", "priority", Some("2"), Some("1"), None),
+                change("15:10:00", "DROdio", "assignee", Some("otter"), None, None),
+                change(
+                    "16:00:00",
+                    "otter",
+                    "status",
+                    None,
+                    Some("closed"),
+                    Some("Shipped in #9")
+                ),
+                change(
+                    "16:30:00",
+                    "robin",
+                    "status",
+                    Some("closed"),
+                    Some("open"),
+                    None
+                ),
+                change(
+                    "17:00:00",
+                    "ana",
+                    "status",
+                    Some("open"),
+                    Some("closed"),
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_come_from_bds_events_and_from_interactions_only_when_bd_refuses_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("interactions.jsonl"),
+            "{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"ana\",\"issue_id\":\"t-3\",\"extra\":{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}\n",
+        )
+        .unwrap();
+        // A stand-in bd counts each call; `where` names the folder, `history` answers with
+        // `answer`: events, a refusal or a failure.
+        let (calls, answer) = (tmp.path().join("calls"), tmp.path().join("answer"));
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = where ]; then echo '{{\"path\": \"{}\"}}'; exit 0; fi\n. '{}'\n",
+                calls.display(),
+                tmp.path().display(),
+                answer.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer_with = |script: &str| std::fs::write(&answer, script).unwrap();
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("history"))
+                .count()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let long = Duration::from_secs(600);
+        let read = |ask_again| {
+            changes_within(&b, &p, "t-3", ask_again).map(|c| {
+                c.into_iter()
+                    .map(|c| format!("{} {}", c.by, c.field))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // bd answers: its events alone, not interactions.jsonl as well.
+        answer_with(
+            r#"echo '[{"event_type":"updated","actor":"ben","old_value":"{\"priority\":2}","new_value":"{\"priority\":0}","created_at":"2026-12-17T11:00:00Z"}]'"#,
+        );
+        assert_eq!(read(long).unwrap(), ["ben priority"]);
+        assert_eq!(asked(), 1);
+        // A failed read is the caller's to show, and is asked again next time.
+        answer_with("echo 'Error: database is locked' >&2; exit 1\n");
+        assert!(read(long).is_err());
+        assert!(read(long).is_err());
+        assert_eq!(asked(), 3);
+        // bd 1.2 refuses the flag: interactions.jsonl, and bd isn't asked for events again while
+        // that answer holds.
+        answer_with("echo 'Error: unknown flag: --events' >&2; exit 1\n");
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(asked(), 4);
+        // Once that answer is older than the wait, an upgraded bd is asked, and answers.
+        answer_with("echo '[]'\n");
+        assert!(read(Duration::ZERO).unwrap().is_empty());
+        assert_eq!(asked(), 5);
+        assert!(read(long).unwrap().is_empty());
+        assert_eq!(asked(), 6, "an answer forgets the refusal");
+    }
+
+    #[test]
+    fn a_bd_without_audit_events_is_told_apart_from_a_failed_read() {
+        // bd 1.2.2's answer, as `bd_read` words it.
+        assert!(refuses_events(&BridgeError::Failed(
+            "bd history: Error: unknown flag: --events".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Failed(
+            "bd history: Error: database is locked".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Timeout(
+            "unknown flag".into()
+        )));
+    }
+
+    #[test]
+    fn the_tracker_dir_is_bd_wheres_path() {
+        let out = "Note: a notice {not json}\n{\n  \"database_path\": \"/x/.beads/embeddeddolt\",\n  \"path\": \"/x/.beads\"\n}\n";
+        assert_eq!(tracker_dir(out).unwrap(), "/x/.beads");
+        assert!(tracker_dir("{\"path\": \"relative/.beads\"}").is_err());
+        assert!(tracker_dir("no tracker here").is_err());
+    }
+
+    #[test]
+    fn field_changes_ask_bd_where_once_until_it_is_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let line = |by: &str| {
+            format!("{{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"{by}\",\"issue_id\":\"t-1\",\"extra\":{{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}}}\n")
+        };
+        std::fs::write(old.join("interactions.jsonl"), line("ana")).unwrap();
+        // A stand-in bd: each `bd where` is counted, and names the folder in `points`.
+        let (calls, points) = (tmp.path().join("calls"), tmp.path().join("points"));
+        std::fs::write(&points, old.to_str().unwrap()).unwrap();
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
+                calls.display(),
+                points.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
+        let hour = Duration::from_secs(3600);
+        let read = |ttl| by(field_changes_within(&b, &p, "t-1", ttl).unwrap());
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(asked(), 1, "the folder is asked for once");
+        // The tracker moves. Until the folder is stale its old place reads as no changes, with
+        // no second `bd where`; once stale, bd is asked again.
+        std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
+        std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
+        std::fs::write(&points, new.to_str().unwrap()).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 1);
+        assert_eq!(read(Duration::ZERO), ["ben"]);
+        assert_eq!(asked(), 2);
+        // A tracker with no file yet has no changes, isn't an error, and asks bd nothing more.
+        std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 2);
     }
 }

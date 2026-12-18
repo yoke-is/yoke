@@ -1046,6 +1046,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     (
+        "pull_request_stage",
+        "read where a pull request has shipped",
+    ),
+    (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
     ),
@@ -1054,6 +1058,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_paste_image", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
     ("agent_type", "send to an agent"),
     ("auth_photo", "load your photo"),
     ("autoscale_undo", "undo the latest staffing change"),
@@ -1101,6 +1106,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
     ("guest_link", "invite someone"),
@@ -1121,6 +1127,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    ("room_move", "move a shared project"),
     ("screenshot_take", "take a screenshot"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
@@ -1145,6 +1152,10 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    "channel_add",
+    "channel_remove",
+    "channels_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
@@ -1248,6 +1259,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "arci_list_set",
     "arci_lists",
     "bead_activity",
+    "bead_field_changes",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -1397,6 +1409,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
 ];
 

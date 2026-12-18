@@ -4,6 +4,7 @@ const title = document.querySelector('h1');
 const content = document.querySelector('article');
 const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
+const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
 const REQUESTED = 'Requested: the owners will see it in Yoke.';
 const WAITING = 'Waiting for the owner to let you in.';
@@ -42,6 +43,7 @@ function showUnavailable(message = unavailable) {
   title.textContent = 'Shared item';
   content.textContent = '';
   content.hidden = true;
+  clearPanel();
   actions.replaceChildren();
   retireReply();
   status.textContent = message;
@@ -74,8 +76,7 @@ async function readItem(key, token) {
       typeof item.text !== 'string') throw new Error();
 
   title.textContent = item.title || 'Shared ' + item.kind;
-  content.textContent = item.text;
-  content.hidden = false;
+  showItem(item);
   status.textContent = '';
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
@@ -94,6 +95,256 @@ async function readItem(key, token) {
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
   else if (!standingNote()) status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+}
+
+
+const SVG = 'http://www.w3.org/2000/svg';
+const COLUMNS = [['backlog', 'Backlog'], ['blocked', 'Blocked'], ['in_progress', 'In progress'], ['done', 'Done']];
+const COLUMN_NAMES = Object.fromEntries(COLUMNS);
+/** The app's status colours (STATUS_COLOR, NEEDS_YOU_COLOR in src/boardLogic.ts). */
+const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', done: 'var(--done)' };
+const NEEDS_YOU = '#a61b1b';
+/** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
+const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
+  'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
+const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
+
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter(child => child !== null && child !== undefined));
+  return node;
+}
+
+function icon(paths) {
+  const svg = document.createElementNS(SVG, 'svg');
+  for (const [name, value] of [['viewBox', '0 0 24 24'], ['width', '12'], ['height', '12'], ['fill', 'none'],
+    ['stroke', 'currentColor'], ['stroke-width', '2'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) {
+    svg.setAttribute(name, value);
+  }
+  for (const d of paths) {
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const columnOf = status => (COLUMN_NAMES[status] ? status : null);
+const sizeOf = size => (typeof size === 'string' && /^[A-Za-z]{1,3}$/.test(size) ? size.toUpperCase() : null);
+const priorityOf = priority => (Number.isInteger(priority) && priority >= 0 && priority < PRIORITY.length ? priority : null);
+
+/** Kind and status of a task or epic pill, from what the snapshot says of it. */
+function pillOf(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(raw.id) || raw.id.length > 128) return null;
+  return { id: raw.id, epic: raw.epic === true, status: columnOf(raw.status), needsYou: raw.needs_you === true,
+    priority: priorityOf(raw.priority), size: sizeOf(raw.size) };
+}
+
+/** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const wordsOf = ({ status, needsYou, epic }) => {
+  const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
+  return epic ? 'Epic, ' + words.toLowerCase() : words;
+};
+const colorOf = ({ status, needsYou }) => (needsYou && status !== 'done' ? NEEDS_YOU : COLOR[status] ?? COLOR.backlog);
+
+function chiclet(priority) {
+  const chip = el('span', 'prio', 'P' + priority);
+  const color = PRIORITY[priority][1];
+  if (color) chip.style.setProperty('--pc', color);
+  else chip.classList.add('outline');
+  return chip;
+}
+
+/** Where a pill opens: the item in Yoke for Mac, in its project, for an account that has it. */
+function appHref(kind, id) {
+  return 'yoke://shared-item?' + new URLSearchParams({ room: main.dataset.room, kind, id });
+}
+
+/** A task or epic pill as the app draws it: its status mark, its id by kind, priority and size. */
+function beadPill(pill, text) {
+  const mark = pill.epic ? icon(LAYERS) : el('i', 'dot');
+  mark.classList.add('mark');
+  const link = el('a', 'pill bead-pill', mark, el('span', 'pill-id', text ?? labelOf(pill)));
+  link.style.setProperty('--dot', colorOf(pill));
+  if (pill.priority !== null || pill.size) {
+    link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
+  }
+  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
+  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  return link;
+}
+
+function messagePill(id) {
+  const link = el('a', 'pill msg-pill', icon(MESSAGE), 'msg-' + id.slice(-7));
+  link.href = appHref('message', id);
+  link.title = `Show Yoke message ${id} in chat, in Yoke for Mac`;
+  return link;
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The @-mentions the snapshot names, and the pattern that finds them as the app reads a mention:
+ *  not inside a word, a path or an address, and not going on into more. Null when it names none. */
+function mentionsIn(mentions) {
+  const known = new Map();
+  for (const m of Array.isArray(mentions) ? mentions.slice(0, 200) : []) {
+    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{M}\p{N}_-]{1,64}$/u.test(m.name)) continue;
+    known.set(m.name.toLowerCase(), m);
+  }
+  if (!known.size) return null;
+  // Names hold only letters, digits, _ and -, which mean themselves in a pattern.
+  const names = [...known.keys()].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@(${names.join('|')})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, 'giu');
+  return { known, pattern };
+}
+
+/** The words of `text` from `from` to `to`, with each @-mention in them drawn as the app draws it: an
+ *  agent with the mark of what runs it, a person with their photo (or initials). The pattern reads the
+ *  whole text, so a mention right after a task pill is judged by what is written there. */
+function withMentions(text, from, to, mentions) {
+  if (!mentions) return [text.slice(from, to)];
+  const { known, pattern } = mentions;
+  const parts = [];
+  let at = from;
+  pattern.lastIndex = from;
+  for (let match; (match = pattern.exec(text)) && match.index + match[0].length <= to;) {
+    // The pattern matches by case folding, which can pair letters lowercasing doesn't ("ſ" and "s").
+    const m = known.get(match[1].toLowerCase()) ??
+      [...known.values()].find(k => new RegExp(`^(?:${k.name})$`, 'iu').test(match[1]));
+    if (!m) continue;
+    parts.push(text.slice(at, match.index), mentionPill(match[0], m));
+    at = match.index + match[0].length;
+  }
+  parts.push(text.slice(at, to));
+  return parts;
+}
+
+function mentionPill(written, m) {
+  const span = document.createElement('span');
+  if (typeof m.agent === 'string') {
+    span.className = 'mention agent-pill';
+    const marks = document.querySelector('#kinds')?.content.querySelectorAll('[data-kind]') ?? [];
+    const mark = m.agent && [...marks].find(k => k.dataset.kind === m.agent);
+    span.title = mark ? 'Agent on ' + mark.dataset.label : 'Agent';
+    if (mark) span.append(mark.cloneNode(true));
+  } else {
+    span.className = 'mention person-mention';
+    span.title = m.name;
+    const face = document.createElement('span');
+    face.className = 'member-avatar';
+    face.setAttribute('aria-hidden', 'true');
+    if (typeof m.photo === 'string' && m.photo.startsWith('https://img.clerk.com/')) {
+      const img = document.createElement('img');
+      img.src = m.photo;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      // A photo that doesn't load leaves their initials.
+      img.addEventListener('error', () => { face.textContent = initials(m.name); });
+      face.append(img);
+    } else {
+      face.textContent = initials(m.name);
+    }
+    span.append(face);
+  }
+  span.append(written);
+  return span;
+}
+
+function initials(name) {
+  return name.split(/[-_]+/).filter(Boolean).slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
+}
+
+/** The item's words with its task, epic and message references as pills, as the app shows them,
+ *  and its @-mentions as the app draws them. */
+function withPills(text, refs, mentions = null) {
+  const spelled = new Map();
+  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
+  const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
+  const parts = [];
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    parts.push(...withMentions(text, at, match.index, mentions));
+    parts.push(match[1] ? messagePill(match[1]) : beadPill(spelled.get(match[2])));
+    at = match.index + match[0].length;
+  }
+  parts.push(...withMentions(text, at, text.length, mentions));
+  return parts.filter(part => part !== '');
+}
+
+/** The last part of the item itself: an epic's tasks, or its words. Replies go below it. */
+const itemEnd = () => main.querySelector('.lanes') ?? content;
+
+function clearPanel() {
+  for (const old of main.querySelectorAll('.item-pill, .details, .section-title, .lanes')) old.remove();
+  showProject('');
+}
+
+/** The item as its panel in the app: its pill, its details, its words and an epic's tasks. */
+function showItem(item) {
+  clearPanel();
+  showProject(item.project);
+  const refs = Array.isArray(item.refs) ? item.refs.map(pillOf).filter(Boolean).slice(0, 200) : [];
+  const byId = new Map(refs.map(ref => [ref.id, ref]));
+  const column = item.kind === 'message' ? null : columnOf(item.status);
+  content.replaceChildren(...withPills(item.text, refs, mentionsIn(item.mentions)));
+  content.hidden = !item.text;
+  if (!column) return;
+  const self = { id: item.id, epic: item.kind === 'epic', status: column, needsYou: item.needs_you === true,
+    priority: priorityOf(item.priority), size: sizeOf(item.size) };
+  const pill = beadPill(self);
+  pill.classList.add('item-pill');
+  title.before(pill);
+  const rows = el('dl', 'details');
+  const row = (name, ...value) => rows.append(el('div', null, el('dt', null, name), el('dd', null, ...value)));
+  const words = el('span', 'status', COLUMN_NAMES[column]);
+  words.style.setProperty('--dot', colorOf(self));
+  row('Status', words);
+  row('Priority', self.priority === null ? el('span', 'prio outline', 'P–') : chiclet(self.priority));
+  if (typeof item.risk === 'string' && item.risk) row('Risk', el('span', 'risk', item.risk[0].toUpperCase() + item.risk.slice(1, 40)));
+  if (self.size) row('Size', el('span', 'size', self.size));
+  const parent = byId.get(item.parent);
+  if (parent) row('Epic', beadPill(parent));
+  const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
+  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
+  content.before(el('h2', 'section-title', 'Details'), rows);
+  if (item.text) content.before(el('h2', 'section-title', 'Description'));
+  const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
+  const counts = item.task_counts && typeof item.task_counts === 'object' ? item.task_counts : {};
+  const lanes = el('div', 'lanes');
+  for (const [key, name] of COLUMNS) {
+    const here = children.filter(child => (child.status ?? 'backlog') === key);
+    // Every task counts, also the ones a long epic's snapshot leaves out.
+    const count = Math.max(here.length, Number.isSafeInteger(counts[key]) ? Math.min(counts[key], 100000) : 0);
+    if (!count) continue;
+    const more = count - here.length;
+    lanes.append(el('section', null, el('h3', null, name + ' ', el('span', 'count', String(count))), ...here.map(child => beadPill(child)),
+      more ? el('p', 'more', `${more} more in Yoke`) : null));
+  }
+  if (!lanes.children.length) return;
+  lanes.setAttribute('aria-label', 'Tasks');
+  content.after(lanes);
+}
+
+function showProject(project) {
+  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').textContent = name;
+}
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+function showAccount(name) {
+  const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+  const account = banner.querySelector('.account');
+  if (!shown) return;
+  account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
+  account.title = 'Signed in as ' + shown;
+  account.hidden = false;
 }
 
 const joinPath = () => main.dataset.item + '/join';
@@ -235,6 +486,7 @@ function signInHref(key) {
       const token = event.data?.token;
       if (taken || typeof token !== 'string' || !token) return;
       taken = true;
+      showAccount(event.data.name);
       signIn = null;
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
       if (join.open) join.close();
@@ -339,7 +591,7 @@ function offerReply(key, signedIn, member) {
     said.className = 'reply-status';
     said.setAttribute('aria-live', 'polite');
     reply.append(box, post, said);
-    (document.querySelector('.sent') ?? content).after(reply);
+    (document.querySelector('.sent') ?? itemEnd()).after(reply);
   }
   reply.querySelector('button').onclick = member ? () => post(key) : () => askToJoin(key, signedIn);
 }
@@ -420,7 +672,7 @@ function showSent(text) {
     list = document.createElement('ol');
     list.className = 'sent';
     list.setAttribute('aria-label', 'Your replies');
-    content.after(list);
+    itemEnd().after(list);
   }
   const line = document.createElement('li');
   line.textContent = text;

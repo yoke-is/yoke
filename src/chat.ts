@@ -6,6 +6,7 @@ import { beadsRead } from "./beadsReads";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
+import { threadPostError } from "./agentThreadLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
@@ -25,6 +26,8 @@ import { ALL_AGENTS } from "./groupMentionLogic";
 import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
+import { currentChannel, placeSent, sendingIn } from "./components/channelsPanel";
+import { GENERAL } from "./channelsLogic";
 
 export const chat = {
   /** Each project's thread. A change always sets a new array, never edits one in place:
@@ -509,9 +512,11 @@ async function sendBot(p: Project, alias: string, body: string, text: string): P
   return true;
 }
 
-/** A ticket to the project's own Concierge, whatever the text @-mentions. */
-export function tellConcierge(p: Project, text: string): Promise<boolean> {
-  return sendTo(p, p.id, text, undefined, "sous");
+/** A ticket to the project's own Concierge, whatever the text @-mentions. An `unwatched` one is
+ *  Yoke's own setup message for a switch the host turned: a paused Concierge leaves no "Not
+ *  picked up" note for it in Needs your answer, and it waits in the Concierge's queue. */
+export function tellConcierge(p: Project, text: string, unwatched = false): Promise<boolean> {
+  return sendTo(p, p.id, text, undefined, "sous", false, [], unwatched);
 }
 
 const cancelling = new Set<string>();
@@ -531,6 +536,24 @@ export async function cancelMessage(p: Project, t: Turn) {
     chat.sendError.set(p.id, `couldn't cancel: ${(e as UiError).message}`);
   } finally {
     cancelling.delete(t.id);
+  }
+  render();
+}
+
+/** Delete the human's message drawn for `group` before any agent replied: each send is
+ *  cancelled and the message is gone for everyone in the project. */
+export async function deleteMessage(p: Project, group: readonly Turn[]) {
+  const first = group[0];
+  if (!first || group.some((t) => cancelling.has(t.id))) return;
+  for (const t of group) cancelling.add(t.id);
+  render();
+  chat.sendError.delete(p.id);
+  try {
+    replaceThread(p.id, await call<ChatEvent[]>("chat_cancel", { id: p.id, message: first.id, delete: true }));
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't delete: ${(e as UiError).message}`);
+  } finally {
+    for (const t of group) cancelling.delete(t.id);
   }
   render();
 }
@@ -571,6 +594,29 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
   }
 }
 
+/** The host posts `text` into the project's agent thread; null once it went, else why it didn't. */
+export async function agentThreadPost(project: string, text: string): Promise<{ why: string; went: boolean } | null> {
+  try {
+    const sent = held.get(project);
+    const snapshot = await call<AgentSnapshot>("agent_thread_post", { id: project, text, ...(sent ? { since: sent.cursor } : {}) });
+    const took = takePolled(held.get(project), sent, snapshot);
+    if (took.held) held.set(project, took.held);
+    else held.delete(project);
+    if (took.copy) {
+      tookBackendCopy(project, took.copy);
+      const thread = mergePolled(took.copy, chat.threads.get(project) ?? []).thread;
+      chat.threads.set(project, thread);
+      noteThread(project, thread, viewerIn(project));
+    }
+    return null;
+  } catch (error) {
+    await poll(project);
+    return threadPostError(error);
+  } finally {
+    render();
+  }
+}
+
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
 export async function askAgain(p: Project, t: Turn) {
   try {
@@ -606,6 +652,7 @@ type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
 
 async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[]): Promise<boolean> {
   chat.sendError.delete(p.id);
+  const channel = channelFor(p);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
@@ -617,7 +664,7 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
-      await deliver(p, recipient.project, message, { context, cook, groupId, sketches });
+      await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel });
     } catch (error) {
       const reason = (error as UiError | null)?.message;
       failures.push(`Couldn't send to ${recipient.label}${reason ? `: ${reason}` : "."}`);
@@ -631,9 +678,20 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   return failures.length < targets.length;
 }
 
-async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[] }) {
-  const { context, cook, steer, groupId, sketches } = options;
-  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}) });
+/** The channel the host is sending in, taken when they press Send. An invited person's message
+ *  goes to the whole thread. */
+function channelFor(p: Project): string | undefined {
+  if (isGuestIn(p.id)) return undefined;
+  const c = currentChannel(p.id);
+  if (c === GENERAL) return undefined;
+  sendingIn(p.id, c);
+  return c;
+}
+
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string }) {
+  const { context, cook, steer, groupId, sketches, unwatched, channel } = options;
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(unwatched ? { unwatched } : {}), ...(channel ? { channel } : {}) });
+  if (e && channel) placeSent(p.id, e.id, channel);
   // A guest's message waits in the room's outbox until the host has it.
   if (e) {
     // A poll may already have read the delivery before its command returned.
@@ -647,10 +705,19 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   if (to !== p.id) refreshProject(to);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = []): Promise<boolean> {
+/** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat
+ *  last asked doesn't route it elsewhere. */
+export function sendToLead(p: Project, text: string, context?: string): Promise<boolean> {
+  // Said from an Inbox card, not in the channel the chat happens to show: General.
+  return sendTo(p, p.id, text, context, undefined, false, [], false, false);
+}
+
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel = true): Promise<boolean> {
   chat.sendError.delete(p.id);
+  // Yoke's own setup message isn't the host's words in a channel.
+  const channel = unwatched || !inChannel ? undefined : channelFor(p);
   try {
-    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches });
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, unwatched, channel });
     return true;
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
