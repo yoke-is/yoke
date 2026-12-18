@@ -117,6 +117,9 @@ pub struct Config {
     /// Allow proactive reviews for projects with Keep improving enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backlog_sweep: bool,
+    /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_agent_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,

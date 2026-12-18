@@ -4,6 +4,7 @@ pub mod accountable;
 pub mod accounts;
 pub mod agent_autonomy;
 pub mod agent_models;
+pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
@@ -139,6 +140,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "agent_sessions",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -179,6 +181,7 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "set_agent_sessions",
     "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -3549,6 +3552,8 @@ struct SettingsView {
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
     backlog_sweep: bool,
+    /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
+    agent_sessions: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -3663,6 +3668,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             auto_update: !c.no_auto_update,
             switch_at,
             backlog_sweep: c.backlog_sweep,
+            agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -3834,6 +3840,72 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+/// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
+/// Shipped chart: each one's start time and message count. None while Settings has it off.
+#[tauri::command]
+async fn agent_sessions(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<Vec<(String, u32)>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let on = || !b.config().no_agent_sessions;
+        if !on() {
+            return Ok(None);
+        }
+        let project = b.store().get_project(&id)?;
+        if !project.is_local() {
+            return Ok(Some(Vec::new()));
+        }
+        let homes = agent_sessions_homes(b.store());
+        let found =
+            agent_sessions::sessions(b.store().dir(), &homes, &project.folder, &on, &|| {
+                stop.is_stopped()
+            })?;
+        Ok(found)
+    })
+    .await
+}
+
+/// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
+/// account folder Yoke knows.
+fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    use agent_sessions::Kind;
+    let own = store::home();
+    let mut homes = vec![
+        (Kind::Claude, own.join(".claude")),
+        (Kind::Codex, own.join(".codex")),
+    ];
+    for acc in accounts::saved(store).unwrap_or_default() {
+        let kind = match acc.provider.as_str() {
+            "claude" => Kind::Claude,
+            "codex" => Kind::Codex,
+            _ => continue,
+        };
+        if !acc.dir.is_empty() {
+            homes.push((kind, std::path::PathBuf::from(&acc.dir)));
+        }
+    }
+    homes.sort_by(|a, b| a.1.cmp(&b.1));
+    homes.dedup_by(|a, b| a.1 == b.1);
+    homes
+}
+
+#[tauri::command]
+async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_agent_sessions(on)?;
+        applog::write(if on {
+            "Counting agent sessions on the Shipped chart turned on in Settings"
+        } else {
+            "Counting agent sessions on the Shipped chart turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -7216,6 +7288,8 @@ pub fn run() {
             set_auto_update,
             set_switch_at,
             set_backlog_sweep,
+            agent_sessions,
+            set_agent_sessions,
             updater::app_version,
             report::report_preview,
             report::report_send,
