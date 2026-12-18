@@ -187,13 +187,19 @@ describe("a message Yoke says wasn't picked up", () => {
     expect(wait()).toMatch(/^Waiting for Concierge, \d/);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
     const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
-    for (const since of [pickedUp, progress]) {
+    const ownLine = { ...yoke, id: "a1", from: { name: "Concierge", project: "p" }, file: "a1.md", text: "On it: checking the login page" } as const;
+    for (const since of [pickedUp, progress, ownLine]) {
       chat.threads.set("p", [sent, note, since]);
       expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
     }
-    // Idle again with no answer, the lead isn't working on it, whatever it said before.
-    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
-    chat.threads.set("p", [sent, progress]);
+    // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
+    for (const state of ["idle", "blocked"]) {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
+      chat.threads.set("p", [sent, progress]);
+      expect(wait(), state).toMatch(/^Waiting for Concierge, \d/);
+    }
+    // Nothing on the message yet: idle, it still has to pick it up.
+    chat.threads.set("p", [sent]);
     expect(wait()).toMatch(/^Waiting for Concierge to pick it up, /);
     app.state.status = new Map();
   });

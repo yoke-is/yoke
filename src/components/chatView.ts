@@ -979,15 +979,17 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
   const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
   // Busy may be on someone else's message: only a pickup note or a progress reply says it's this
-  // one, and only while the lead is still busy.
-  const confirmed = sous?.state === "busy" && !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
+  // one, and only while the lead is still busy. Idle or blocked after one, it isn't working on it,
+  // but it did pick it up.
+  const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
+  const confirmed = sous?.state === "busy" && picked;
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = !confirmed && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   const lead = confirmed
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted
+      : !sous || doubted || picked
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? `Waiting for ${name}, who is busy`

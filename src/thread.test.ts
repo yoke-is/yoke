@@ -507,7 +507,7 @@ describe("queuedBehind", () => {
 describe("pickupConfirmed", () => {
   const yoke = (id: string, text = "note"): ChatEvent => ({ type: "agent_chat", id, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text } as never);
   const reply = (text: string): ChatEvent => ({ type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: false, text });
-  const mine = (file: string): ChatEvent => ({ ...(yoke("a1") as object), file } as never);
+  const mine = (file: string): ChatEvent => ({ ...(yoke("a1") as object), from: { name: "AD", project: "p" }, file } as never);
 
   it("is a progress reply, the agent's own line, or Yoke's pickup note, whichever came last", () => {
     expect(pickupConfirmed([reply("Looking now")], "m1")).toBe(true);
