@@ -191,6 +191,22 @@ pub fn list_since(
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
+    list_since_within(b, project, known, READ_TIMEOUT)
+}
+
+/// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
+pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout)?
+        .1
+        .unwrap_or_default())
+}
+
+fn list_since_within(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, Option<Vec<Bead>>)> {
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -217,7 +233,12 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_within(
+        b,
+        project,
+        &["list", "--json", "--all", "--limit", "0"],
+        timeout,
+    )?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));

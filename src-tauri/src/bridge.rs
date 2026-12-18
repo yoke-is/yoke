@@ -1589,13 +1589,16 @@ impl KitchenBridge {
         text: &str,
     ) -> Vec<String> {
         let text = format!("{}\n{text}", context.unwrap_or_default());
-        let names = |kind: &str| text.contains(&format!("{kind}-"));
-        if !matches!(author.role, Role::Host | Role::Guest) || !(names("task") || names("epic")) {
+        if !matches!(author.role, Role::Host | Role::Guest)
+            || !crate::accountable::names_a_bead(&text)
+        {
             return Vec::new();
         }
         let dir = self.store.dir();
         let read = || -> std::result::Result<Vec<String>, String> {
-            let beads = crate::beads::list(self, project).map_err(|e| e.to_string())?;
+            // The message doesn't wait long on a slow tracker: the line is a nicety.
+            let beads = crate::beads::list_within(self, project, Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
             let chosen = crate::accountable::saved(dir, &project.id).map_err(|e| e.to_string())?;
             let room = crate::room::HostRoom::load(dir, &project.id).map_err(|e| e.to_string())?;
             let (members, names) = room
@@ -4551,6 +4554,10 @@ esac
         assert!(body.contains(line), "{body}");
         // Ana asked for it and is Accountable: nothing to tell her own ticket.
         assert!(!send("Make task-ex1 a TSV", &ana).contains("Who asked for the work"));
+        // A tracker that can't be read leaves the line out; the message still goes.
+        fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
+        let body = send("Make task-ex1 a PDF", &rig.bridge.host_author());
+        assert!(body.contains("Make task-ex1 a PDF") && !body.contains("Who asked for the work"));
     }
 
     #[test]
