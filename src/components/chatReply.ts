@@ -2,9 +2,10 @@ import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import { Reply } from "lucide";
-import { button } from "../dom";
+import { button, h } from "../dom";
+import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl } from "./icons";
-import { msgMenu } from "./msgMenu";
+import { msgMenu, type MessageMenuDelete } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
 
@@ -20,7 +21,7 @@ document.documentElement.style.setProperty("--reply-icon", maskUrl(Reply));
 /** Reply quotes this message in yours. The Secret link sits between Reply and More. */
 export function replyActions(
   key: string, text: () => string | Promise<string>, thread: ReplyThread,
-  { share, addToLibrary }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null } = {},
+  { share, addToLibrary, remove }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null; remove?: MessageMenuDelete | null } = {},
 ): HTMLElement[] {
   // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
   const reply = button([], () => {
@@ -29,11 +30,13 @@ export function replyActions(
   }, "message-reply");
   reply.setAttribute("aria-label", "Reply");
   reply.dataset.tip = "Reply";
-  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary)];
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */
 export function quotedContext(context: string, thread: ReplyThread): HTMLElement {
+  const card = decodeCardChat(context);
+  if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
   const anchor = sourceAnchor(thread.events(), ref);

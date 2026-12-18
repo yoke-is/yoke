@@ -10,6 +10,7 @@ import { priorityIcon } from "./chiclet";
 import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
+import { beadKind, inboxKindIcon } from "./inboxKind";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
 interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
@@ -101,20 +102,22 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     const beforeOpen = () => goTo(item.project);
     const task = taskOf(item);
     const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
-    return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+    // A task's item is that task (or epic); any other came from a message in the chat.
+    const kind = task ? beadKind(item.project, task) : "chat";
+    return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
   });
-  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keep(p.id, null) ? [h("div", { class: "hands-live" }, h("h3", {}, p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
-  // The count is what the filter shows, and an empty list says when the filter hid something.
+  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keep(p.id, null) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
+  if (!rows.length && !live.length && !error) return null;
+  // The count is what the filter shows.
   const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keep(p.id, null) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
-  const hidden = snapshot.items.some(i => i.active && !keep(i.project, taskOf(i))) || state.projects.some(p => (prompts.open.get(p.id)?.length ?? 0) > 0 && !keep(p.id, null));
   const title = "Only you can do";
   return h("section", { class: "inbox-section hands", "aria-label": title },
     h("h2", {}, title, n ? h("span", { class: "inbox-count" }, String(n)) : null),
     ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []),
     ...(rows.length ? [h("p", { class: "muted" }, "Mark an item handled once you've done its steps; Undo puts it back."), h("ul", { class: "hands-list" }, ...rows)] : []),
     ...(snapshot.items.some(i => i.active && i.source.startsWith("task/")) ? [h("p", { class: "muted" }, "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.")] : []),
-    ...live,
-    ...(!rows.length && !live.length ? [h("p", { class: "muted" }, hidden ? "Nothing here matches the filter." : "Nothing only you can do right now.")] : []));
+    ...live);
 }
 
 /** Cached items are read separately from the bounded source sweep. */

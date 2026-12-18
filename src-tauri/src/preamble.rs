@@ -386,16 +386,17 @@ pub fn is_help(text: &str) -> bool {
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
-/// or (needs-access) they need a credential, dashboard, deploy or release a cook may not have.
-pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high";
+/// (needs-access) they need a credential, dashboard, deploy or release a cook may not have, or
+/// (blocked, stalled) the Board shows the task in Blocked, which `bd ready` doesn't know.
+pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high,blocked,stalled";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
-/// at once. It never claims a needs-you, needs-access or very-high task, and skips a task another
-/// agent claimed first.
+/// at once. It never claims a needs-you, needs-access, very-high, blocked or stalled task, and
+/// skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -1717,7 +1718,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
-bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
+bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
@@ -1760,7 +1761,9 @@ kitchen() {{ {ticket}; }}",
         assert!(out.contains("Claimed x-1"));
         // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
-            out.contains("--exclude-label retro,needs-you,needs-access,risk:very-high"),
+            out.contains(
+                "--exclude-label retro,needs-you,needs-access,risk:very-high,blocked,stalled"
+            ),
             "{out}"
         );
     }
@@ -1850,6 +1853,23 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(out.contains("Claimed x-1"), "{out}");
         assert!(out.contains("Could not pull the tracker first"), "{out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
+    }
+
+    /// The Board puts a task labelled blocked or stalled in Blocked, so the pull leaves it
+    /// there and takes the next task, as bd's own `--exclude-label` does with the real tracker.
+    #[test]
+    fn a_task_labelled_blocked_or_stalled_is_skipped() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Held","labels":["blocked"]},{"id":"x-2","priority":1,"title":"Stuck","labels":["risk:low","stalled"]},{"id":"x-3","priority":2,"title":"Free","labels":["risk:low"]}]"#;
+        let (code, out) = pull(ready, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("update x-1") && !out.contains("update x-2"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1984,7 +2004,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(t.contains("You route\n  only the judgment calls."));
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
-        assert!(t.contains("(never needs-you, needs-access or risk:very-high;"));
+        assert!(t.contains("(never needs-you, needs-access, risk:very-high, blocked or stalled;"));
         assert!(
             t.contains(&format!("`{}`", pull_next())),
             "one code span, so the agent copies it whole"

@@ -15,7 +15,8 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { readProjectAccountable } from "./projectAccountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -27,11 +28,16 @@ import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { taskShipping } from "./shipStage";
+import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
   beadLabel,
   COLUMNS,
   claimableNow,
+  inLineOrder,
+  placeInLine,
+  workOrder,
   PRIORITIES,
   DROP_STATUS,
   isEpic,
@@ -116,6 +122,8 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
+  omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
@@ -175,6 +183,8 @@ class Board {
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
+  /** Each drawn stage line's read, run again as the ages tick. */
+  private readonly shipReads = new WeakMap<Element, () => void>();
   /** On a guest's Mac: the canvases the host says each card has; "asking" until it answers, null if it didn't. */
   private readonly hostCanvases = new Map<string, string[] | null | "asking">();
   private readonly previewing = new Set<string>();
@@ -210,6 +220,8 @@ class Board {
   private commentsOwed = false;
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
+  /** On a guest's board, each claimable task's place in the agents' line. */
+  private order = new Map<string, number>();
   private ageTimer: number | undefined;
   /** In-progress ids drawn, and which of them the stale filter kept: a tick redraws when that changes. */
   private drawnStale = "";
@@ -260,8 +272,8 @@ class Board {
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
    *  couldn't be read; absent while the first read is out. */
   private accountableChanges = new Map<string, AccountableChange[] | "failed">();
-  /** Bead id → each change bd recorded to its status, priority or assignee, for its audit log, or
-   *  "failed" when it couldn't be read; absent while the first read is out. */
+  /** Bead id → each change bd recorded to its status, priority, assignee or labels, and each claim,
+   *  for its audit log, or "failed" when it couldn't be read; absent while the first read is out. */
   private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
@@ -528,7 +540,7 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
@@ -537,7 +549,13 @@ class Board {
       const people = sent.people.filter((n): n is string => typeof n === "string");
       const choices = sentChoices(sent.choices, people);
       this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
-      if (gen === this.accountableGen && !this.accounting.size) this.accountable = sentPicks(sent.chosen, sent.chosen_ids);
+      if (gen === this.accountableGen && !this.accounting.size) {
+        const picks = sentPicks(sent.chosen, sent.chosen_ids);
+        // The project's own Accountable person, whom a task with no other default falls back to.
+        const project = readProjectAccountable(sent.project);
+        if (project?.chosen) picks[PROJECT] = project.id ? { id: project.id, name: project.name } : project.name;
+        this.accountable = picks;
+      }
     }
     return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }
@@ -1219,11 +1237,21 @@ class Board {
     }
   }
 
+  /** A claimable task's place in the line agents claim from, on a guest's card. */
+  private place(b: Bead): HTMLElement | null {
+    const n = this.order.get(b.id);
+    if (!n) return null;
+    return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
+  }
+
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
     const n = backlog.filter((b) => claimableNow(b, byId)).length;
-    return h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    if (!this.order.size) return count;
+    const note = h("p", { class: "lane-order-note" }, "Your tasks share one line with the host's. An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.");
+    return h("div", {}, count, note);
   }
 
   private body(): Node[] {
@@ -1251,6 +1279,10 @@ class Board {
     if (!this.presentation) nodes.push(this.kindsBar());
     if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
+    // A guest's work waits in the same line as the host's: their cards say where.
+    // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
+    this.order = this.room && !(this.links.omittedBeads?.() ?? 0) ? workOrder(known) : new Map();
+    if (this.order.size) model.columns.backlog = inLineOrder(model.columns.backlog, this.order);
     if (!this.presentation) nodes.push(
       h(
         "div",
@@ -1337,6 +1369,7 @@ class Board {
     if (this.stopped) return;
     const now = Date.now();
     if (this.staleKey(this.beads ?? [], now) !== this.drawnStale) return this.render();
+    for (const el of this.el.querySelectorAll<HTMLElement>(".card-ship")) this.shipReads.get(el)?.();
     for (const el of this.el.querySelectorAll<HTMLElement>(".card-age[data-moved]")) {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
@@ -1385,6 +1418,31 @@ class Board {
       if (!same || first) this.render();
     }
     if (owed && got && this.commentsStale()) void this.readLastComments();
+  }
+
+  /** How far a done task has shipped, from the pull requests its close reason names: nothing for
+   *  plain Done. Hidden until GitHub answers, and asked again as the ages tick, since a stage moves
+   *  on (Merged to In production) without the task list changing. */
+  private shipping(b: Bead): HTMLElement | null {
+    if (!shippedIn(b.close_reason).length) return null;
+    const el = h("p", { class: "card-ship" });
+    const show = (s: Shipping | null) => {
+      // Unchanged on a tick: left alone, so its tooltip and any selection stay.
+      if (s ? !el.hidden && el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
+      el.hidden = !s;
+      if (!s) return void el.replaceChildren();
+      el.dataset.stage = s.key;
+      el.title = s.title;
+      el.replaceChildren(icon(s.key === "pr_open" ? GitPullRequest : s.key === "merged" ? GitMerge : Rocket, 12), s.words);
+    };
+    const read = () => {
+      const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
+      show(now);
+      void next?.then((s) => { if (s) show(s); });
+    };
+    this.shipReads.set(el, read);
+    read();
+    return el;
   }
 
   /** The bottom line of an in-progress card: how long since the task last moved. */
@@ -1732,6 +1790,9 @@ class Board {
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "done" && !this.room ? this.shipping(b) : null,
+      // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
+      column === "backlog" ? this.place(b) : null,
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -2076,7 +2137,7 @@ class Board {
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
       changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
-      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority and assignee.") : null,
+      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority, assignee and labels.") : null,
       entries.length
         ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
             h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),

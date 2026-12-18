@@ -11,6 +11,7 @@
 //   agentchats          an agent-to-agent exchange among the human-facing messages
 //   agentcontrols       two @AP requests, one whose delivery is uncertain
 //   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agentpaused         agents posted 6 times in their thread with no word from you, so Yoke holds the next
 //   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
@@ -35,6 +36,7 @@
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
 //                       With mode=guest, the host wrote Sam one instead
+//   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
@@ -89,6 +91,7 @@
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
+//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   removed             the host removed the guest (mode=guest) from the room; it is still on screen
@@ -109,6 +112,8 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
+//   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
+//                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   shared              a second local project, DROdio's
@@ -443,6 +448,15 @@ if (params.has("epics")) {
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
+// `?donestages`: done tasks closed with a pull request each: one still open, one merged after the
+// latest release and one in it (`pull_request_stage` below), beside the plain Done one.
+if (params.has("donestages")) {
+  SAMPLE_BEADS.push(
+    { id: "yoke-7k2.2", title: "Show the transcript as it arrives", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Fixed by #301; it merges with the next review" },
+    { id: "yoke-7k2.3", title: "Send on a long pause", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Closed on merge: yoke-is/yoke#330 merged as 4ba38eac0a" },
+    { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
+  );
+}
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
 // priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
 // is returned instead.
@@ -456,8 +470,13 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl. */
-const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [];
+/** Each change to a task's status, priority, assignee or labels, and each claim, as
+ *  `bd history --events` reads them. The mock agent claimed
+ *  its task and asked for a person an hour ago, with its own bd calls. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 65 * 60_000).toISOString(), by: "mock", field: "claim", before: null, after: "mock" },
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 60 * 60_000).toISOString(), by: "mock", field: "label", before: null, after: "needs-you" },
+];
 const logField = (bead: string, field: string, before: unknown, after: unknown) => {
   const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
   if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
@@ -506,6 +525,8 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** A moved project's old secret links on the test server. */
+let oldLinks = [{ id: "old-viewer", role: "viewer", created: Date.UTC(2026, 11, 2) }, { id: "old-collab", role: "collaborator", created: Date.UTC(2026, 11, 9) }];
 /** The mock project's own Accountable person, as `accountable.rs` keeps it. */
 let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
 let projectAccountableVersion = 0;
@@ -670,7 +691,19 @@ const peopleAgents: KitchenStatus["agents"] = [
   { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
 ].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
-const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
+const remoteSample = (id: string) => (params.has("remotecooks") || params.has("macs")) && id === "01SEEDREMOTE";
+/** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
+const macsMe = { name: "DROdio", this_mac: true };
+const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
+const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
+const macsAgents: KitchenStatus["agents"] = [
+  { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
+  { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
+  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsSignedIn },
+  { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
+  { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
+  { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
+];
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
   { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
@@ -688,6 +721,8 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
+let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -871,6 +906,17 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
+}
+// `?agentpaused`: AD and AP traded six thread posts with no word from the person, so Yoke holds the
+// next and says so in the chat.
+if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGENTPAUSED")) {
+  const project = seed[0].id;
+  const at = Date.now() - 10 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
+  said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1217,7 +1263,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
-  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
@@ -1406,6 +1452,14 @@ mockIPC(async (cmd, args) => {
       const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
+    // The pull requests the sample's done tasks name: one open, one merged after the latest
+    // release and one in it. `?prs=unavailable` reads none.
+    case "pull_request_stage": {
+      const number = Number(a.number);
+      const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
+      const state = params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
+    }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
       const all = load();
@@ -1510,7 +1564,7 @@ mockIPC(async (cmd, args) => {
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
-      const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
+      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
         if (!guestIn(a.id)) return x;
@@ -1585,9 +1639,15 @@ mockIPC(async (cmd, args) => {
       agent.state = "idle";
       return e;
     }
-    case "chat_cancel":
-      record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
+    case "chat_cancel": {
+      // As Threads::delete: deleting a message removes every send of it to the agents.
+      const { message, delete: remove } = args as { message: string; delete?: boolean };
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
+      const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
+    }
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
@@ -1604,6 +1664,19 @@ mockIPC(async (cmd, args) => {
       return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
+    // As the core does: one copy for each agent the post's leading @mentions name, from the host.
+    case "agent_thread_post": {
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the host can post to the agents' thread." };
+      const text = String((args as { text?: unknown }).text ?? "").trim();
+      const names: string[] = [];
+      let rest = text;
+      for (let m; (m = /^@([\w.-]+)[\s,]*/.exec(rest)); rest = rest.slice(m[0].length)) if (!names.includes(m[1])) names.push(m[1]);
+      if (!names.length) throw { kind: "invalid", message: "agent message must start with @agent" };
+      if (!rest.trim()) throw { kind: "invalid", message: "say something after @agent" };
+      const at = Date.now();
+      names.forEach((name, n) => record(a.id, { type: "agent_chat", id: `01HOSTPOST${at}${n}`, at, from: { name: "Me", project: a.id, person: true }, to: { name, project: a.id }, text }));
+      return agentSnapshot("agent_thread_post", a.id, thread(a.id), (args as { since?: unknown }).since);
+    }
     case "chat_agent_action": {
       if(guestIn(a.id))throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
@@ -1820,7 +1893,11 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
-        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+        const labels = (b.labels ?? []) as string[];
+        if (w.status !== "blocked" && labels.includes("needs-you")) {
+          logField(a.bead, "label", "needs-you", null);
+          b.labels = labels.filter((label) => label !== "needs-you");
+        }
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {
@@ -1955,10 +2032,16 @@ mockIPC(async (cmd, args) => {
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
       if (!r) throw { kind: "failed", message: "this project has no room" };
-      const moved = { ...r, movable: false };
+      const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
     }
+    // The test-server room's secret links, after a move.
+    case "room_old_links":
+      return oldLinks;
+    case "room_old_link_revoke":
+      oldLinks = oldLinks.filter((l) => l.id !== a.link);
+      return null;
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
       return { rooms: ownedRooms, quota: 50 };
@@ -2013,6 +2096,20 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
+    case "guest_hire": {
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add agents." };
+      if (cutOff) throw CUT_OFF;
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
+      if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
+      return a.name;
+    }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
@@ -2049,10 +2146,11 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null };
+      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
+      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.

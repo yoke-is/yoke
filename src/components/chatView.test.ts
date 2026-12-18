@@ -581,3 +581,47 @@ describe("a project with an empty chat", () => {
     (app.state as { relayUp?: boolean }).relayUp = false;
   });
 });
+
+describe("deleting a message from its menu", () => {
+  const sent = (at: number) => {
+    const shared = { type: "sent" as const, at, text: "Check the relay", to: "p", group_id: "relay-check" };
+    return [
+      { ...shared, id: "to-build", label: "Build", cook: "build" },
+      { ...shared, id: "to-ops", label: "Operations", cook: "ops" },
+    ];
+  };
+  const menuOf = (view: HTMLElement) => {
+    const menu = view.querySelector<HTMLDetailsElement>(".msg.me details.msg-menu")!;
+    menu.open = true;
+    menu.dispatchEvent(new Event("toggle"));
+    return menu;
+  };
+
+  it("removes it for every agent it went to, and the bubble with it", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build, ops]);
+    app.call.mockClear();
+    const gone = [build, ops, { type: "cancelled", id: build.id, at: Date.now(), deleted: true }, { type: "cancelled", id: ops.id, at: Date.now(), deleted: true }];
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_cancel" ? gone : null)) as never);
+    const del = menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!;
+    expect(del.hidden).toBe(false);
+    del.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: build.id, delete: true });
+    expect(chatView(p as never).querySelector(".msg.me")).toBeNull();
+  });
+
+  it("isn't offered once an agent has replied", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "o.md", seq: 1, is_final: false, text: "Looking." }]);
+    expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
+  });
+});
