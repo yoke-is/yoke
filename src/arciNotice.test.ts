@@ -87,6 +87,13 @@ describe("hostHears", () => {
     expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
   });
 
+  it("a task an agent filed, with the project's Accountable person named, is theirs to hear about, not the host's", () => {
+    const filed = bead({ id: "f", created_by: "fern" });
+    const all = new Map([["f", filed]]);
+    expect(hostHears(filed, all, {}, {}, "DROdio", members)).toBe("accountable");
+    expect(hostHears(filed, all, { [PROJECT]: "Ana" }, {}, "DROdio", members)).toBeNull();
+  });
+
   it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
     expect(hostHears(task, byId, {}, { t: { informed: ["drodio"] } }, "DROdio", members)).toBe("informed");
     expect(hostHears(task, byId, {}, { t: { consulted: ["DROdio"] } }, "DROdio", members)).toBeNull();
