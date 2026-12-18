@@ -7457,6 +7457,29 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_guest_has_no_job_status_when_the_host_sends_none_or_null() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let status = serde_json::json!({"marketing": {"blocked": 1}});
+        let mut seq = 0;
+        for (snap, seen) in [
+            (
+                serde_json::json!({"job_status": status}),
+                Some(status.clone()),
+            ),
+            // A host on an older Yoke leaves it out.
+            (serde_json::json!({"agents": []}), None),
+            (serde_json::json!({"job_status": null}), None),
+        ] {
+            let f = h.snapshot("agents", &snap).unwrap();
+            for f in relayed(vec![f], HOST, &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(g.job_status(), seen, "{snap}");
+        }
+    }
+
+    #[test]
     fn only_an_owner_changes_the_projects_jobs_whatever_a_collaborators_window_sends() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
