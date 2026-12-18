@@ -30,9 +30,9 @@ export function projectStorage() {
   const database = field("database", "Postgres connection URL", "postgresql://user:password@host/database", true);
   const team = field("team", "Linear team key", "ENG");
   const linear = field("linear", "Linear personal API key", "API key", true);
-  const endpoint = field("endpoint", "Trusted MemoryStack API address", "https://your-server/api/v1");
+  const endpoint = field("endpoint", "Trusted MemoryStack API address", "HTTPS address ending in /api/v1");
   const memorystack = field("memorystack", "MemoryStack API key", "API key", true);
-  const folder = field("archive", "Private WebDAV folder", "https://cloud.example.com/path/");
+  const folder = field("archive", "Private WebDAV folder", "Private HTTPS folder URL");
   const user = field("username", "WebDAV username", "Username");
   const password = field("password", "WebDAV app password", "App password", true);
   const note = (text: string) => h("p", { class: "note" }, text);
