@@ -318,7 +318,8 @@ impl Shares {
             let share = &shares[at];
             let superseded = matches!(share.publication, Publication::Pending { .. })
                 && (share.visibility != visibility
-                    || share.digest != fingerprint(&snapshot_bytes(target, snapshot)?));
+                    || share.digest
+                        != fingerprint(&snapshot_bytes(target, snapshot, &snapshot.who)?));
             if superseded {
                 // The earlier POST may have landed with what the host no longer asks for. Its
                 // record stays until the relay confirms the id is gone.
@@ -959,12 +960,19 @@ mod tests {
     }
 
     #[test]
-    fn a_retry_with_another_visibility_or_text_revokes_the_unconfirmed_create_first() {
-        let (target, first_text) = item(Kind::Task, CONTENT);
+    fn a_retry_with_another_visibility_text_or_mention_revokes_the_unconfirmed_create_first() {
+        let content = format!("{CONTENT} @Dragon");
+        let (target, first_text) = item(Kind::Task, &content);
+        let (_, mut mentioning) = item(Kind::Task, &content);
+        mentioning.who = crate::item_share_mentions::known(
+            serde_json::from_value(serde_json::json!([{ "name": "Dragon", "agent": "claude" }]))
+                .unwrap(),
+        );
         let (_, later_text) = item(Kind::Task, "text the host chose to share later");
         for (snapshot, visibility, wire) in [
             (&first_text, Visibility::Members, "members"),
             (&later_text, Visibility::Anyone, "anyone"),
+            (&mentioning, Visibility::Anyone, "anyone"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (room, api, requests) = serve(4, |at, _| match at {
@@ -996,7 +1004,10 @@ mod tests {
             assert!(link.visibility == visibility);
             assert_eq!(
                 decrypt(&link, body(&post)["sealed"].as_str().unwrap()),
-                serde_json::to_value(snapshot).unwrap()
+                serde_json::from_slice::<serde_json::Value>(
+                    &snapshot_bytes(&target, snapshot, &snapshot.who).unwrap()
+                )
+                .unwrap()
             );
             // The same request again is the same link: nothing more is sent.
             assert_eq!(create(snapshot, visibility).unwrap().url, link.url);
