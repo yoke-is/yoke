@@ -31,6 +31,8 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   replaceThread(p.id, events);
   chat.threads.set(p.id, [...events, { type: "posted", id: "unsaved", at: 50, file: "unsaved.md", text: mark("Only shown?") }]);
   const view = chatView(p as never);
+  // The project's channels are read before anyone can press a tick.
+  for (let i = 0; i < 5; i++) await Promise.resolve();
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
   expect(ticks).toHaveLength(3);

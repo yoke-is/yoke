@@ -1,0 +1,95 @@
+// @vitest-environment happy-dom
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+const launch = { id: "c-launch", name: "launch", at: 2 };
+const general = { id: "general", name: "General", at: 0 };
+let saved = { channels: [general, launch], placed: { m2: launch.id } as Record<string, string> };
+const app = {
+  call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+    if (cmd === "channels_list") return saved;
+    if (cmd === "channel_add") {
+      const channel = { id: "c-new", name: String(a!.name), at: 3 };
+      saved = { ...saved, channels: [...saved.channels, channel] };
+      return { channel, view: saved };
+    }
+    return null;
+  }),
+  render: vi.fn(),
+};
+vi.mock("../app", () => app);
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+const p = { id: "p" } as never;
+const turns = [{ id: "m1" }, { id: "m2" }];
+let panel: typeof import("./channelsPanel");
+const draw = (waiting: string[] = []) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(waiting)));
+const names = () => [...document.querySelectorAll(".channel-row")].map((r) => [r.querySelector(".channel-name")!.textContent, r.querySelector(".channel-waiting")?.textContent ?? "", r.classList.contains("current")]);
+
+beforeAll(async () => {
+  panel = await import("./channelsPanel");
+  panel.channelsOf("p");
+  await flush();
+});
+
+describe("the Channels panel", () => {
+  it("shows the chosen channel's messages and counts what waits on the person in the others", () => {
+    draw(["m2"]);
+    expect(names()).toEqual([["General", "", true], ["launch", "1", false]]);
+    expect(panel.channelTurns("p", turns).map((t) => t.id)).toEqual(["m1"]);
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    draw(["m2"]);
+    // On screen, it needs no count.
+    expect(names()).toEqual([["General", "", false], ["launch", "", true]]);
+    expect(panel.channelTurns("p", turns).map((t) => t.id)).toEqual(["m2"]);
+  });
+
+  it("opens a jumped-to message's channel once, so the person can leave it", () => {
+    const jump = { key: "m2#0" };
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    panel.revealChannel("p", jump.key, jump);
+    expect(panel.currentChannel("p")).toBe(launch.id);
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    panel.revealChannel("p", jump.key, jump);
+    expect(panel.currentChannel("p")).toBe("general");
+  });
+
+  it("opens a jumped-to message's channel once the channels are read", async () => {
+    const jump = { key: "m2" };
+    expect(panel.revealChannel("q", jump.key, jump)).toBe(false);
+    expect(panel.currentChannel("q")).toBe("general");
+    await flush();
+    expect(panel.revealChannel("q", jump.key, jump)).toBe(true);
+    expect(panel.currentChannel("q")).toBe(launch.id);
+  });
+
+  it("doesn't hold a jump for channels that couldn't be read", async () => {
+    app.call.mockRejectedValueOnce(new Error("down"));
+    const jump = { key: "m2" };
+    expect(panel.revealChannel("r", jump.key, jump)).toBe(false);
+    app.render.mockClear();
+    await flush();
+    // Drawn again, so the waiting jump goes on.
+    expect(app.render).toHaveBeenCalled();
+    expect(panel.revealChannel("r", jump.key, jump)).toBe(true);
+    expect(panel.currentChannel("r")).toBe("general");
+  });
+
+  it("offers Undo on a new channel until a send starts in it", async () => {
+    draw();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    draw();
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "design";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    draw();
+    expect(panel.currentChannel("p")).toBe("c-new");
+    expect(document.querySelector(".channel-undo")).not.toBeNull();
+    panel.sendingIn("p", "c-new");
+    draw();
+    expect(document.querySelector(".channel-undo")).toBeNull();
+  });
+});
