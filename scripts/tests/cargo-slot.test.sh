@@ -121,8 +121,22 @@ out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" metadata 2>/dev/null)
 expect "a command that builds nothing isn't checked" "args: metadata" "$(echo "$out" | head -1)"
 out=$(YOKE_CARGO_FREE_KIB=unreadable bash "$script" build 2>/dev/null)
 expect "an unreadable reading doesn't block" "args: build" "$(echo "$out" | head -1)"
-out=$(YOKE_CARGO_FREE_KIB= bash "$script" build 2>&1)
-expect "an empty reading doesn't block, quietly" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_LOAD=0 YOKE_CARGO_FREE_KIB= bash "$script" build 2>&1)
+expect "an empty reading doesn't block, quietly" "args: build|jobs: 4 threads: 4" "$(echo "$out" | paste -sd'|' -)"
+out=$(YOKE_CARGO_MIN_FREE_GIB=20G YOKE_CARGO_FREE_KIB=1 bash "$script" build 2>&1)
+expect "a floor that isn't a number says so and doesn't block" "yes|yes" "$(echo "$out" | grep -q 'YOKE_CARGO_MIN_FREE_GIB=20G is not a whole number' && echo yes)|$(echo "$out" | grep -q '^args: build' && echo yes)"
+# A stand-in df: a device name with spaces, 3 GiB available, and the path it was asked about.
+mkdir -p "$tmp/fakebin" "$tmp/target-parent"
+cat > "$tmp/fakebin/df" <<EOS
+#!/bin/sh
+echo "\$2" > "$tmp/df-asked"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "map auto home 100000000 96854528 3145728 97% /Volumes/My Disk"
+EOS
+chmod +x "$tmp/fakebin/df"
+out=$(env -u YOKE_CARGO_FREE_KIB PATH="$tmp/fakebin:$PATH" CARGO_TARGET_DIR="$tmp/target-parent/not-yet" bash "$script" build 2>&1); st=$?
+expect "df's Available is read past a device name with spaces" "28|yes" "$st|$(echo "$out" | grep -q 'only 3 GiB free' && echo yes)"
+expect "a target dir not made yet is measured on its parent's disk" "$tmp/target-parent" "$(cat "$tmp/df-asked")"
 out=$(YOKE_CARGO_MIN_FREE_GIB=08 YOKE_CARGO_FREE_KIB=$((5 * 1048576)) bash "$script" build 2>&1); st=$?
 expect "a zero-padded floor reads as decimal" "28|yes" "$st|$(echo "$out" | grep -q 'under the 8 GiB' && echo yes)"
 for cmd in "+nightly build" t c; do
