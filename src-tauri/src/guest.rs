@@ -267,6 +267,7 @@ impl Redeem for RelayRedeem {
                     (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
+                    (503, "room_unavailable") => crate::relay::ROOM_UNAVAILABLE.into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
@@ -6336,6 +6337,33 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
         t.join().unwrap();
         assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
+    }
+
+    #[test]
+    fn a_room_that_fails_on_redeem_is_named_not_blamed_on_sign_in() {
+        for (body, want) in [
+            (
+                r#"{"error":"room_unavailable"}"#,
+                crate::relay::ROOM_UNAVAILABLE,
+            ),
+            (
+                r#"{"error":"identity_unavailable"}"#,
+                "Yoke's sign-in service can't be reached right now. Try again in a minute.",
+            ),
+        ] {
+            let (base, t) = http_once(503, body);
+            let invite = Invite {
+                relay: base,
+                room: ROOM.into(),
+                key: None,
+                token: None,
+                secret: "inv".into(),
+                name: String::new(),
+            };
+            let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+            t.join().unwrap();
+            assert_eq!(got, Err(want.to_string()));
+        }
     }
 
     #[test]

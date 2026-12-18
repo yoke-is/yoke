@@ -185,12 +185,19 @@ fn identity(e: ureq::Error) -> String {
             }
         }
         ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
+        ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
+            ROOM_UNAVAILABLE.into()
+        }
         ureq::Error::Status(503, _) => {
             "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
         }
         e => why(e),
     }
 }
+
+/// The relay answered, but the project's room on it failed (`room_unavailable`): not a sign-in problem.
+pub const ROOM_UNAVAILABLE: &str =
+    "Yoke's relay can't reach this project right now. Try again in a minute.";
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
@@ -1005,9 +1012,39 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
         .and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT)))
         .map_err(|e| e.to_string())?;
-    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| match e {
+        tungstenite::HandshakeError::Failure(e) => refused(e),
+        e => e.to_string(),
+    })?;
     read_for(&ws, READ_EVERY)?;
     Ok(ws)
+}
+
+/// A failed upgrade, with the relay's error code when its answer names one (`room_unavailable`),
+/// so the log says why. The `x-yoke-error` header comes with the status line; the JSON body may
+/// arrive after the client stopped reading. Only a plain name is kept: nothing else is logged.
+fn refused(e: tungstenite::Error) -> String {
+    let plain = |c: &str| {
+        (1..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    };
+    let code = match &e {
+        tungstenite::Error::Http(r) => r
+            .headers()
+            .get("x-yoke-error")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| {
+                let body =
+                    serde_json::from_slice::<serde_json::Value>(r.body().as_deref()?).ok()?;
+                body["error"].as_str().map(str::to_string)
+            })
+            .filter(|c| plain(c)),
+        _ => None,
+    };
+    match code {
+        Some(c) => format!("{e} ({c})"),
+        None => e.to_string(),
+    }
 }
 
 /// A second handle on `ws`'s connection, so Stop can shut it down while a write is blocked.
@@ -1374,6 +1411,26 @@ mod tests {
     }
 
     #[test]
+    fn a_room_that_fails_is_named_not_blamed_on_sign_in() {
+        let answer = |head: &str| {
+            identity(ureq::Error::Status(
+                503,
+                format!("HTTP/1.1 503 Service Unavailable\r\n{head}\r\n{{}}")
+                    .parse::<ureq::Response>()
+                    .unwrap(),
+            ))
+        };
+        assert_eq!(
+            answer("x-yoke-error: room_unavailable\r\n"),
+            ROOM_UNAVAILABLE
+        );
+        assert_eq!(
+            answer(""),
+            "Yoke's sign-in service can't be reached right now. Try again in a minute."
+        );
+    }
+
+    #[test]
     fn only_yokes_relays_and_the_configured_one_are_trusted() {
         let base = "http://127.0.0.1:8787";
         for (relay, ok) in [
@@ -1488,6 +1545,53 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn a_refused_upgrade_says_the_relays_error_code() {
+        let refused = |reply: String| {
+            let (base, _rx) = reply_once(reply);
+            let url = format!(
+                "{}/api/rooms/{}/ws",
+                base.replace("http", "ws"),
+                "a".repeat(32)
+            );
+            connect(&url).err().unwrap()
+        };
+        assert_eq!(
+            refused(json_reply(
+                "503 Service Unavailable",
+                r#"{"error":"room_unavailable"}"#
+            )),
+            "HTTP error: 503 Service Unavailable (room_unavailable)"
+        );
+        // The body sent after the headers, apart: the client never reads it, so the header names the code.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "ws://{}/api/rooms/{}/ws",
+            l.local_addr().unwrap(),
+            "a".repeat(32)
+        );
+        std::thread::spawn(move || {
+            let (mut tcp, _) = l.accept().unwrap();
+            read_request(&mut tcp);
+            let body = r#"{"error":"room_unavailable"}"#;
+            let head = format!("HTTP/1.1 503 Service Unavailable\r\nx-yoke-error: room_unavailable\r\ncontent-length: {}\r\n\r\n", body.len());
+            let _ = std::io::Write::write_all(&mut tcp, head.as_bytes());
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = std::io::Write::write_all(&mut tcp, body.as_bytes());
+        });
+        assert_eq!(
+            connect(&url).err().unwrap(),
+            "HTTP error: 503 Service Unavailable (room_unavailable)"
+        );
+        // A body that isn't the relay's, or a code that isn't a plain name, adds nothing.
+        for body in ["<html>Bad gateway</html>", r#"{"error":"Bearer abc.def"}"#] {
+            assert_eq!(
+                refused(json_reply("502 Bad Gateway", body)),
+                "HTTP error: 502 Bad Gateway"
+            );
+        }
     }
 
     #[test]
