@@ -3999,9 +3999,7 @@ impl HostRoom {
         if self.closed {
             return Vec::new();
         }
-        // A thread read before a slow look at the tasks can be behind one already broadcast.
-        let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
-        let mut out = news.map_or_else(Vec::new, |e| self.broadcast(e));
+        let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "beads" {
@@ -4043,8 +4041,6 @@ impl HostRoom {
 /// the beads and agents. Slow (kitchen, ssh, bd), so it runs without the room locked.
 pub struct Gathered {
     events: Option<Vec<Event>>,
-    /// Whether it read the snapshots too.
-    looked: bool,
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
@@ -4076,8 +4072,8 @@ impl Gathered {
 /// The most tasks whose comments one look reads.
 const ASKS_PER_LOOK: usize = 8;
 /// After this long reading comments, a look starts no more reads: a read can take seconds on a
-/// busy tracker, and the next look waits for this one. One read already started still runs to
-/// its end.
+/// busy tracker, and the session thread that runs the look also answers the relay
+/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
 const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
@@ -4124,7 +4120,6 @@ pub fn gather(
     }
     Gathered {
         events,
-        looked: snapshots,
         snapshots: snaps,
         picks,
         accountable,
@@ -8418,7 +8413,6 @@ pub(crate) mod tests {
     /// `events` after `Gathered::shrink` from the first.
     fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
         let mut g = Gathered {
-            looked: false,
             events: Some(events),
             snapshots: Vec::new(),
             picks: None,

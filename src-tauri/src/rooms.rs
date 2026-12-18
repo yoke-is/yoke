@@ -359,16 +359,7 @@ impl Rooms {
                 }
             };
             relay::run(
-                &room,
-                &sous,
-                Some(&sous),
-                &api,
-                &token,
-                &url,
-                &rx,
-                &stop,
-                &online,
-                &changed,
+                &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
             );
         };
         if !halted {

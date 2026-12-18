@@ -2,12 +2,11 @@
 //! socket loop that keeps a room connected (reconnecting with backoff) and runs
 //! the room's own polling while it is.
 
-use crate::room::{Frame, Gathered, HostRoom, Member, Members, Room, Sous};
-use std::cell::Cell;
+use crate::room::{Frame, HostRoom, Member, Members, Room, Sous};
 use std::collections::VecDeque;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
@@ -889,95 +888,10 @@ impl Outgoing {
 /// a guest frame changed the room or the thread, or the room went on or offline.
 /// Each connection authenticates with a fresh `token`, so one closed for an
 /// expired token (4002) comes back signed in again.
-/// `aside` reads the project on threads of its own, so a slow read doesn't hold up the
-/// connection; without it `sous` reads in place.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     room: &Mutex<HostRoom>,
     sous: &dyn Sous,
-    aside: Option<&(dyn Sous + Sync)>,
-    members: &dyn Members,
-    token: &Token,
-    url: &str,
-    outbox: &Receiver<Frame>,
-    stop: &AtomicBool,
-    online: &AtomicBool,
-    changed: &dyn Fn(),
-) {
-    // one-shot: its readers end with this `run`, which the stop ends
-    std::thread::scope(|s| {
-        let reads = [false, true].map(|snapshots| {
-            let (tell, found) = channel();
-            let start: Box<dyn Fn() + '_> = match aside {
-                Some(sous) => {
-                    let (ask, asked) = channel::<()>();
-                    s.spawn(move || {
-                        for () in asked {
-                            if tell.send(look(room, sous, snapshots, stop)).is_err() {
-                                return;
-                            }
-                        }
-                    });
-                    Box::new(move || ask.send(()).expect("the room's reader is running"))
-                }
-                None => Box::new(move || {
-                    let _ = tell.send(look(room, sous, snapshots, stop));
-                }),
-            };
-            Read {
-                start,
-                found,
-                reading: Cell::new(false),
-            }
-        });
-        keep_connected(
-            room, sous, &reads, members, token, url, outbox, stop, online, changed,
-        );
-    });
-}
-
-/// One kind of read of the project, at most one at a time: the thread, or the thread and the
-/// tasks and agents. Apart, so a slow tracker doesn't hold back what the agents say.
-struct Read<'a> {
-    start: Box<dyn Fn() + 'a>,
-    found: Receiver<Gathered>,
-    reading: Cell<bool>,
-}
-
-impl Read<'_> {
-    /// Start a read once one is `due`, and take what one has found.
-    fn next(&self, due: bool) -> Option<Gathered> {
-        if due && !self.reading.replace(true) {
-            (self.start)();
-        }
-        let found = match self.found.try_recv() {
-            Ok(g) => g,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => panic!("the room's reader ended"),
-        };
-        self.reading.set(false);
-        Some(found)
-    }
-}
-
-/// One look at the project for the room, without the room locked.
-fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
-    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
-    let deadline = Instant::now() + SHRINK_FOR;
-    // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
-    let from = lock().shown();
-    found.shrink(from, &|| {
-        stop.load(Ordering::Relaxed) || Instant::now() >= deadline
-    });
-    found
-}
-
-#[allow(clippy::too_many_arguments)]
-fn keep_connected(
-    room: &Mutex<HostRoom>,
-    sous: &dyn Sous,
-    reads: &[Read; 2],
     members: &dyn Members,
     token: &Token,
     url: &str,
@@ -990,7 +904,7 @@ fn keep_connected(
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(
-            room, sous, reads, members, token, url, outbox, stop, online, changed, &mut out,
+            room, sous, members, token, url, outbox, stop, online, changed, &mut out,
         );
         out.reconnect();
         if let Err(e) = r {
@@ -1188,7 +1102,6 @@ pub(crate) fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
 fn session(
     room: &Mutex<HostRoom>,
     sous: &dyn Sous,
-    [thread, tasks]: &[Read; 2],
     members: &dyn Members,
     token: &Token,
     url: &str,
@@ -1249,17 +1162,25 @@ fn session(
             lock().forget_snapshots();
             snapped = Instant::now() - SNAPSHOT_EVERY;
         }
-        if greeted {
-            if let Some(found) = thread.next(ticked.elapsed() >= TICK) {
-                out.queue.extend(lock().apply(found));
-                if lock().retry_host_replies(sous) {
-                    changed();
-                }
-                ticked = Instant::now();
+        if greeted && ticked.elapsed() >= TICK {
+            let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
+            let mut found = crate::room::gather(sous, snap, &|beads| lock().due(beads));
+            let deadline = Instant::now() + SHRINK_FOR;
+            // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+            let from = lock().shown();
+            found.shrink(from, &|| {
+                stop.load(Ordering::Relaxed) || Instant::now() >= deadline
+            });
+            if stop.load(Ordering::Relaxed) {
+                continue;
             }
-            if let Some(found) = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY) {
-                out.queue.extend(lock().apply(found));
-                snapped = Instant::now();
+            out.queue.extend(lock().apply(found));
+            if lock().retry_host_replies(sous) {
+                changed();
+            }
+            ticked = Instant::now();
+            if snap {
+                snapped = ticked;
             }
         }
         if pinged.elapsed() >= PING_EVERY && out.ping() {
@@ -2192,7 +2113,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &sam(),
                 &tokens(),
                 &url,
@@ -2269,7 +2189,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &sam(),
                 &tokens(),
                 &url,
@@ -2344,7 +2263,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &owner,
                 &tokens(),
                 &url,
@@ -2396,7 +2314,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &sam(),
                 &tokens(),
                 &url,
@@ -2455,7 +2372,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &relay,
                 &tokens(),
                 &url,
@@ -2517,7 +2433,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &sam(),
                 &tokens(),
                 &url,
@@ -2536,127 +2451,6 @@ mod tests {
             (1..10).contains(&parts),
             "{parts} parts went out before the chat message was answered"
         );
-    }
-
-    /// A project whose tasks can't be read until `free`, as with a tracker that hangs.
-    struct SlowTasks {
-        free: AtomicBool,
-        said: Mutex<Vec<crate::chat::Event>>,
-    }
-
-    impl Sous for SlowTasks {
-        fn send(
-            &self,
-            _: &str,
-            _: Option<&str>,
-            _: &crate::chat::Author,
-        ) -> Result<crate::chat::Event, String> {
-            Err("not sent here".into())
-        }
-        fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
-            Ok(self.said.lock().unwrap().clone())
-        }
-        fn beads(&self) -> Result<serde_json::Value, String> {
-            let until = Instant::now() + Duration::from_secs(60);
-            while !self.free.load(Ordering::Relaxed) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err("timed out".into())
-        }
-        fn agents(
-            &self,
-            _: &std::collections::BTreeSet<String>,
-        ) -> Result<serde_json::Value, String> {
-            Err("not read".into())
-        }
-    }
-
-    #[test]
-    fn while_the_tasks_cant_be_read_guests_are_answered_see_the_host_and_hear_the_agents() {
-        let d = tempfile::tempdir().unwrap();
-        let sous = FakeSous::default();
-        let mut h = host_room(d.path());
-        h.admit("m1", &sous, &sam()).1.unwrap();
-        let slow = SlowTasks {
-            free: AtomicBool::new(false),
-            said: Mutex::default(),
-        };
-        let chat = send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"}));
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut room = h.room.clone();
-        room.relay = format!("http://{}", l.local_addr().unwrap());
-        let url = socket_url(&room);
-        let room = Mutex::new(h);
-        let (_tx, rx) = mpsc::channel();
-        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
-        let got = std::thread::scope(|s| {
-            let relay = s.spawn(|| {
-                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    hear(&l, &chat, &slow)
-                }));
-                stop.store(true, Ordering::Relaxed);
-                slow.free.store(true, Ordering::Relaxed);
-                got
-            });
-            run(
-                &room,
-                &sous,
-                Some(&slow),
-                &sam(),
-                &tokens(),
-                &url,
-                &rx,
-                &stop,
-                &online,
-                &|| {},
-            );
-            relay.join().unwrap()
-        });
-        let got = got.unwrap_or_else(|e| std::panic::resume_unwind(e));
-        for (kind, n) in [("ack", 1), ("presence", 3), ("event", 1)] {
-            let heard = got.iter().filter(|f| f.kind == kind).count();
-            assert!(heard >= n, "{heard} of {n} {kind}: {got:?}");
-        }
-    }
-
-    /// A relay stand-in: hello, then a guest's `chat` and something an agent says once the host
-    /// has had time to start its reads. What the host sends in the 12 s after that.
-    fn hear(l: &TcpListener, chat: &Frame, slow: &SlowTasks) -> Vec<Frame> {
-        let (tcp, _) = l.accept().unwrap();
-        let mut ws = tungstenite::accept(tcp).unwrap();
-        ws.read().unwrap();
-        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
-        ws.send(Message::text(hello.to_string())).unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-        ws.send(Message::text(serde_json::to_string(chat).unwrap()))
-            .unwrap();
-        slow.said.lock().unwrap().push(crate::chat::Event::Reply {
-            id: "T0".into(),
-            at: 1,
-            file: "T0.md".into(),
-            seq: None,
-            from: None,
-            is_final: true,
-            text: "done".into(),
-        });
-        ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(200)))
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(12);
-        let mut got = Vec::new();
-        while Instant::now() < until {
-            match ws.read() {
-                Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(e))
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(_) => break,
-            }
-        }
-        got
     }
 
     #[test]
@@ -2729,7 +2523,6 @@ mod tests {
             run(
                 &room,
                 &sous,
-                None,
                 &listed,
                 &tokens(),
                 &url,
