@@ -54,6 +54,9 @@ struct Waiting {
     session: Option<String>,
     replacement: Option<String>,
     noted: bool,
+    /// Yoke's own setup message: a held agent takes it once it runs again, so only a ticket
+    /// the swarm dropped or an agent that can't take it is worth the person's attention.
+    unwatched: bool,
 }
 
 impl OpenIndex {
@@ -64,7 +67,6 @@ impl OpenIndex {
                 // One look early, so that the second can fall on the five minutes.
                 let age = now.saturating_sub(m.at);
                 (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
-                    && !m.unwatched
                     && !self.answered.contains(&m.id)
                     && !self.settled.contains(&m.id)
             })
@@ -76,6 +78,7 @@ impl OpenIndex {
                 session: m.session.clone(),
                 replacement: None,
                 noted: self.noted.contains(&m.id),
+                unwatched: m.unwatched,
             })
             .collect()
     }
@@ -364,7 +367,8 @@ impl Threads {
                     }
                     Pickup::Stuck { why, over } => {
                         let again = std::mem::replace(&mut wait.stuck, true);
-                        if again && lasting(wait.since) && !m.noted {
+                        let waits_its_turn = m.unwatched && !over && matches!(why, Why::Held(_));
+                        if again && lasting(wait.since) && !m.noted && !waits_its_turn {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
                     }
@@ -1074,9 +1078,29 @@ mod tests {
         s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
         s.looks(270, 900);
         assert_eq!(s.notes(), Vec::<String>::new());
-        assert_eq!(s.status_reads(), 0, "its pickup is never looked up");
         let open = s.threads.open_messages(&s.project.id).unwrap();
         assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+    }
+
+    #[test]
+    fn a_setup_message_lost_or_with_nobody_to_take_it_is_still_called_out() {
+        for (agents, status, note) in [
+            (vec![("sous", paused())], "completed", "AP is paused"),
+            (vec![], "queued", "Not picked up: AP has left the swarm"),
+            (
+                vec![("sous", idle())],
+                "queued",
+                "Not picked up: AP isn't working",
+            ),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.setup("m1", "t1");
+            s.says(&agents, &[("t1", "sous", status)]);
+            s.looks(270, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{status}: {notes:?}");
+            assert!(notes[0].contains(note), "{status}: {notes:?}");
+        }
     }
 
     #[test]

@@ -2314,6 +2314,12 @@ async fn chat_send(
     if let Some(why) = steer_refusal(mode, steer, cook.as_deref(), context.as_deref()) {
         return Err(invalid(why));
     }
+    let unwatched = unwatched.unwrap_or(false);
+    if unwatched && (mode != guest::Mode::Host || steer || cook.as_deref() != Some("sous")) {
+        return Err(invalid(
+            "Only the host's setup message to the Concierge goes unwatched.",
+        ));
+    }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
@@ -2336,7 +2342,7 @@ async fn chat_send(
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
         // Yoke's own setup message for a switch the host turned, to the lead.
-        if unwatched == Some(true) {
+        if unwatched {
             return Ok(Some(t.send_setup_from_host(b, &id, &to, &text)?));
         }
         // Naming the Concierge ("sous") skips the front desk and goes to the lead.

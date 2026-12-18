@@ -2450,9 +2450,9 @@ mod tests {
         let line = serde_json::to_string(&e).unwrap();
         assert!(line.contains(r#""context":"[Selected]""#));
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
-        assert!(!serde_json::to_string(&sent("A", 1))
-            .unwrap()
-            .contains("context"));
+        let plain = serde_json::to_string(&sent("A", 1)).unwrap();
+        assert!(!plain.contains("context"));
+        assert!(!plain.contains("unwatched"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
     }

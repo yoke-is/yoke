@@ -436,3 +436,22 @@ describe("messageAuthor", () => {
     expect(messageAuthor("other", "m-ana")).toBeNull();
   });
 });
+
+describe("tellConcierge", () => {
+  it("asks for an unwatched send to the Concierge only when told to", async () => {
+    const { tellConcierge } = await import("./chat");
+    const sent: Record<string, unknown>[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd === "chat_send") sent.push(a);
+      return null;
+    });
+    const p = { id: "site", name: "Site" } as never;
+    try {
+      expect(await tellConcierge(p, "setup", true)).toBe(true);
+      expect(await tellConcierge(p, "hello")).toBe(true);
+      expect(sent.map(({ cook, unwatched }) => [cook, unwatched])).toEqual([["sous", true], ["sous", undefined]]);
+    } finally {
+      app.call.mockReset();
+    }
+  });
+});
