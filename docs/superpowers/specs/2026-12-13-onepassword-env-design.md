@@ -31,7 +31,7 @@ Yoke.
 - `HOST_ONLY` in `lib.rs` lists the commands an invited person's window may never run. A test checks every
   command is in exactly one of `HOST_ONLY` and `GUEST_SAFE`.
 - Swarm cooks inherit the swarm's environment and read `.env` from their folder. Cooks that
-  need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't manage
+  need a vault use a vault-scoped service-account wrapper. Yoke doesn't manage
   that wrapper.
 
 ## Design (v1)

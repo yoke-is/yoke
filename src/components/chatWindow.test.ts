@@ -31,6 +31,8 @@ it("marks exactly the saved Inbox questions and jumps to the newest marked reply
   replaceThread(p.id, events);
   chat.threads.set(p.id, [...events, { type: "posted", id: "unsaved", at: 50, file: "unsaved.md", text: mark("Only shown?") }]);
   const view = chatView(p as never);
+  // The project's channels are read before anyone can press a tick.
+  for (let i = 0; i < 5; i++) await Promise.resolve();
   const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
   expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
   expect(ticks).toHaveLength(3);
@@ -74,6 +76,7 @@ it("draws earlier turns on request, keeping the same button for keyboard focus",
   expect(view.querySelector(".chat-earlier")).toBe(first);
   document.body.replaceChildren(view);
   first.click();
+  document.body.replaceChildren(chatView(p as never));
   const all = chatView(p as never);
   document.body.replaceChildren(all);
   expect(all.querySelector(".chat-earlier")).toBeNull();
@@ -258,6 +261,51 @@ describe("following the end", () => {
     return { box, size, redraw };
   };
   afterEach(() => vi.unstubAllGlobals());
+
+  it("restores the end or saved reading position when switching back triggers two renders", async () => {
+    const { box } = await setup();
+    const { chatView } = await import("./chatView");
+    const other = { ...p, id: "other", name: "Site" };
+    const draw = (project: typeof p) => document.body.replaceChildren(chatView(project as never));
+
+    const reopen = async () => {
+      draw(other);
+      await Promise.resolve();
+      expect(box.isConnected).toBe(false);
+      box.scrollTop = 0; // A browser resets the detached thread's scroll.
+      draw(p);
+      draw(p);
+      await Promise.resolve();
+    };
+
+    expect(box.scrollTop).toBe(1000);
+    await reopen();
+    expect(box.scrollTop).toBe(1000);
+
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    await reopen();
+    expect(box.scrollTop).toBe(400);
+  });
+
+  it("discards a pending pagination offset when a project is left before restoring scroll", async () => {
+    const { box, size, redraw } = await setup();
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    chat.threads.set(p.id, thread(120));
+    await redraw();
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    box.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    document.body.replaceChildren(chatView(p as never));
+    document.body.replaceChildren(chatView({ ...p, id: "other" } as never));
+    await Promise.resolve();
+
+    size.height = 2000;
+    box.scrollTop = 0;
+    await redraw();
+    expect(box.scrollTop).toBe(400);
+  });
 
   it("stops following once the reader scrolls up, even a little", async () => {
     const { box, size } = await setup();

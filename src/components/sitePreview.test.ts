@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { open } from "@tauri-apps/plugin-dialog";
-import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -384,4 +384,47 @@ it("shows no checks line when they pass, before they load, or when there's no si
   expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn(), checks({}))!.querySelector(".deploy-checks")).toBeNull();
   expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn())!.querySelector(".deploy-checks")).toBeNull();
   expect(previewSection({ ...idle, value: { ...site, site: null } }, vi.fn(), vi.fn(), checks({ state: "failing", failing: ["t"] }))!.querySelector(".deploy-checks")).toBeNull();
+});
+
+it("shows a preview the relay has up but this Mac never logged, and takes it down", async () => {
+  const p = { id: "interrupted", name: "Yoke" } as Project;
+  const lost = { id: `${p.id}.0123456789abcdef`, url: "https://ydp-lost.example.test", state: "live" as const, paid_until: Date.UTC(2027, 0, 9), price_credits: 5 };
+  let hosted = [lost], refusals = 2;
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    if (cmd === "site_deploy_state") return { local: true, site: "dist", live: null, products: [], unlisted: hosted };
+    if (cmd === "site_take_down") {
+      if (refusals === 2) { refusals--; return { at: 2, project: String(args?.id), action: "take_down", ok: false, reason: "The relay couldn't take it down." }; }
+      if (refusals === 1) { refusals--; throw { kind: "invalid", message: "This preview is on this Mac's list now. Refresh to see it." }; }
+      hosted = [];
+      return { at: 3, project: String(args?.id), action: "take_down", ok: true };
+    }
+    return null;
+  });
+  const section = () => sitePreview(p)?.querySelector<HTMLElement>(".deploy-unlisted");
+  await vi.waitFor(() => expect(section()).toBeTruthy());
+  expect(section()!.getAttribute("aria-label")).toBe("Product missing from this Mac: ydp-lost.example.test");
+  expect(section()!.textContent).toContain("To keep it, add a product with its old name.");
+  expect(section()!.querySelector(".deploy-pack")!.textContent).toMatch(/^Paid through .+, then 5 credits for each 30 days\.$/);
+  section()!.querySelector<HTMLElement>(".deploy-live")!.click();
+  expect(call).toHaveBeenCalledWith("open_url", { url: lost.url });
+  for (const alert of ["The relay couldn't take it down.", "This preview is on this Mac's list now. Refresh to see it."]) {
+    await vi.waitFor(() => expect(section()?.querySelector<HTMLButtonElement>(".deploy-take-down")?.disabled).toBe(false));
+    section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+    await vi.waitFor(() => expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(alert));
+  }
+  section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+  await vi.waitFor(() => expect(section()).toBeNull());
+  expect(call).toHaveBeenCalledWith("site_take_down", { id: lost.id, unlisted: true });
+});
+
+it("tells the owner how to keep their project's own preview when it went missing", () => {
+  const view = unlistedSection("p1", { id: "p1", url: null, state: "paused", paid_until: null, price_credits: 5 }, undefined, vi.fn());
+  expect(view.getAttribute("aria-label")).toBe("Preview missing from this Mac");
+  expect(view.textContent).toContain("Deploy preview above to keep it.");
+  expect(view.querySelector(".deploy-live")).toBeNull();
+  expect(view.querySelector(".deploy-pack.paused")).toBeTruthy();
+  const button = (removal?: { busy: boolean }, waiting?: boolean) => unlistedSection("p1", { id: "p1", url: null, state: "live", paid_until: null, price_credits: 5 }, removal, vi.fn(), waiting).querySelector<HTMLButtonElement>(".deploy-take-down")!;
+  expect(button({ busy: true }).disabled).toBe(true);
+  expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
+  expect(button().disabled).toBe(false);
 });

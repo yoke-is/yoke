@@ -5,11 +5,11 @@ import { JOIN_HTML, joinPage } from "../src/join";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 
-function fakeWindow(url: string) {
+function fakeWindow(url: string, navigator?: { userAgent: string; maxTouchPoints: number }) {
   const u = new URL(url);
-  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string }> = {};
+  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string; moved?: unknown[]; after(node: unknown): void }> = {};
   for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
-    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" });
+    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: { open: "button", mac: "mac", download: "mac" }[id] ?? "", textContent: "", after(node: unknown) { (this as { moved?: unknown[] }).moved = [...((this as { moved?: unknown[] }).moved ?? []), node]; } });
   const replaced: string[] = [];
   const document = Object.assign(new EventTarget(), {
     hidden: false,
@@ -23,6 +23,7 @@ function fakeWindow(url: string) {
     document,
     setTimeout,
     clearTimeout,
+    ...(navigator ? { navigator } : {}),
   });
   return { w, els, replaced };
 }
@@ -61,7 +62,7 @@ describe("join page", () => {
     expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
-  it("offers the existing staging shell for key-bearing yoke.is invites when opted in", async () => {
+  it("offers the existing staging shell for yoke.is invites when opted in", async () => {
     const production = "https://yoke.is";
     const staging = "https://relay-staging.yoke.is";
     const app = "https://app-staging.yoke.is";
@@ -79,7 +80,10 @@ describe("join page", () => {
     expect(releasedLink.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#${fragment}` });
     expect(releasedLink.els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
     expect(releasedLink.replaced).toEqual([`/join/${ROOM}`]);
-    for (const otherFragment of ["k=KEY&i=INV", `w=TOKEN&i=INV&relay=${staging}`, `k=KEY&i=INV&relay=${staging}.example`]) {
+    const single = fakeWindow(`${url}#w=TOKEN&i=INV&relay=${staging}`);
+    joinPage(single.w, webRelay, webApp);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#w=TOKEN&i=INV&relay=${staging}` });
+    for (const otherFragment of ["k=KEY&i=INV", `k=KEY&i=INV&relay=${staging}.example`, `w=TOKEN&i=INV&relay=${staging}.example`]) {
       const other = fakeWindow(`${url}#${otherFragment}`);
       joinPage(other.w, webRelay, webApp);
       expect(other.els.open.hidden).toBe(true);
@@ -149,6 +153,58 @@ describe("join page", () => {
     expect(els.invitation.textContent).toBe("You're invited to collaborate on");
   });
 
+  it.each(["", "&relay=https://relay-staging.yoke.is"])("hands compact links to older apps (override: %s)", async (override) => {
+    const origin = "https://yoke.is";
+    const relay = override ? "https://relay-staging.yoke.is" : origin;
+    const app = "https://app.yoke.is";
+    const path = `/join/caf%C3%A9-tools/editor/${ROOM}`;
+    expect((await SELF.fetch(`${origin}${path}`)).status).toBe(200);
+    const frag = `k=KEY&i=INV${override}`;
+    const { w, els, replaced } = fakeWindow(`${origin}${path}#${frag}`);
+    joinPage(w, relay, app);
+    const handoff = `k=KEY&i=INV&relay=${relay}&r=collaborator&n=caf%C3%A9%20tools`;
+    expect(replaced).toEqual([path]);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${handoff}`);
+    expect(els.open.href).toBe(`${app}/join/${ROOM}#${handoff}`);
+    expect(els.name.textContent).toBe("café tools");
+    expect(els.invitation.textContent).toBe("You're invited to collaborate on");
+  });
+
+  it("keeps Yoke for Mac the main button for a single-use invite opened on a Mac", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", maxTouchPoints: 0 };
+    const iphone = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", maxTouchPoints: 5 };
+    // iPadOS Safari reports a Mac, but a Mac has no touch points.
+    const ipad = { ...mac, maxTouchPoints: 5 };
+    const page = (hash: string, nav?: typeof mac) => {
+      const f = fakeWindow(`https://yoke.is/join/${ROOM}#${hash}`, nav);
+      joinPage(f.w, "https://yoke.is", "https://app.yoke.is");
+      return f.els;
+    };
+    // The browser would spend a single-use invite that the Mac app on this computer could use.
+    const onMac = page("i=INV&w=TOKEN", mac);
+    expect(onMac.mac.className).toBe("button");
+    expect(onMac.open.className).toBe("mac");
+    expect(onMac.open.hidden).toBe(false);
+    expect(onMac.download.hidden).toBe(false);
+    // Yoke for Mac may not be installed yet: the download is offered under it.
+    expect(onMac.download.className).toBe("mac");
+    // The smaller browser link goes under the main button.
+    expect(onMac.mac.moved).toEqual([onMac.open]);
+    for (const nav of [iphone, ipad, undefined]) {
+      const phone = page("i=INV&w=TOKEN", nav);
+      expect(phone.mac.className).toBe("mac");
+      expect(phone.open.className).toBe("button");
+      expect(phone.open.hidden).toBe(false);
+      expect(phone.download.hidden).toBe(true);
+      expect(phone.mac.moved).toBeUndefined();
+    }
+    // A reusable link isn't spent, so the browser stays first on a Mac too.
+    const reusable = page("k=KEY&i=INV", mac);
+    expect(reusable.mac.className).toBe("mac");
+    expect(reusable.open.className).toBe("button");
+    expect(reusable.mac.moved).toBeUndefined();
+  });
+
   it("reads the fragment once, clears it, and hands it to the app", () => {
     const { w, els, replaced } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV`);
     joinPage(w);
@@ -156,13 +212,14 @@ describe("join page", () => {
     expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
-    // A single-use invite carries a token in place of the room key. The browser app can't ask
-    // for a key yet, so it opens in the Mac app even where the browser app is ready.
+    // A single-use invite carries a token in place of the room key, which the browser app asks
+    // the host for, so on a phone, with no Mac app to open, it still has a way in.
     const single = fakeWindow(`https://yoke.is/join/${ROOM}#i=INV&w=TOKEN`);
     joinPage(single.w, "https://yoke.is", "https://app.yoke.is");
-    expect(single.els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
-    expect(single.els.open.hidden).toBe(true);
-    expect(single.els.download.hidden).toBe(false);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `https://app.yoke.is/join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
+    expect(single.els.mac.href).toBe(`yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is`);
+    expect(single.els.mac.className).not.toBe("button");
+    expect(single.els.download.hidden).toBe(true);
     expect(single.els.missing.hidden).toBe(true);
   });
 
@@ -309,6 +366,23 @@ describe("Mac launch fallback", () => {
     expect(els.open.hidden).toBe(!browser);
     expect(els.download.hidden).toBe(browser);
     if (!browser) expect(els.download.className).toBe("button");
+  });
+
+  it("on a Mac, a single-use invite offers the download and the browser without saying the app failed", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
+    const { w, els } = fakeWindow(`${relay}/join/${ROOM}#w=TOKEN&i=INV`, mac);
+    joinPage(w, relay, app);
+    expect(els.download.hidden).toBe(false);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(2000);
+    expect(els["mac-status"].textContent).toBe("If Yoke for Mac didn’t open, download it and open this invite again, or join in your browser.");
+    expect(els.download.className).toBe("button");
+    expect(els.mac.className).toBe("mac");
+    expect(els.open.hidden).toBe(false);
+    expect(els.open.className).toBe("mac");
+    els.mac.dispatchEvent(new Event("click"));
+    expect(els["mac-status"].textContent).toBe("");
+    expect(els.mac.className).toBe("button");
   });
 
   it.each(["visibilitychange", "pagehide"])("cancels a launch attempt on %s", (event) => {

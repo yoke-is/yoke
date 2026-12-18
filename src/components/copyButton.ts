@@ -5,6 +5,8 @@ import { stripMarkers } from "../thread";
 import { icon } from "./icons";
 
 export const COPIED_MS = 1500;
+/** A secret link shows its green check longer: making the link and copying it is one click. */
+export const LINK_COPIED_MS = 3000;
 
 /** A reply's Markdown source without the hidden `<!-- yoke:… -->` markers agents add. */
 export function copyableReply(text: string): string {

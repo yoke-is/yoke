@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { expect, it } from "vitest";
-import { BACKLOG_MAX, Room, YJS_BACKLOG_MAX, type Frame } from "../src/room";
+import keyAsk from "../../test-fixtures/key-ask.json";
+import { BACKLOG_MAX, HELD_MAX, Room, YJS_BACKLOG_MAX, type Frame } from "../src/room";
 
 it("keeps append reads bounded for both full frame classes after a legacy room upgrades", async () => {
   const stub = env.ROOMS.get(env.ROOMS.newUniqueId());
@@ -29,6 +30,7 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
     expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray()).toEqual([
       { yjs: 0, n: BACKLOG_MAX },
       { yjs: 1, n: YJS_BACKLOG_MAX },
+      { yjs: 2, n: 0 },
     ]);
 
     for (const type of ["event", "yjs"] as const) {
@@ -55,5 +57,65 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
     ]);
     expect(sql.exec("SELECT seq, json_extract(frame, '$.body') AS body FROM frames WHERE seq > ? ORDER BY seq", total).toArray())
       .toEqual([{ seq: total + 1, body: "new event" }, { seq: total + 2, body: "new yjs" }]);
+  });
+});
+
+it("refuses a guest's key ask past the day's cap without counting the backlog again", async () => {
+  const stub = env.ROOMS.get(env.ROOMS.newUniqueId());
+  await runInDurableObject(stub, async (room, state) => {
+    const owner = "user_billing_owner";
+    const guest = "user_billing_guest";
+    expect(await room.init("org_billing_test", owner, {
+      role: "org:admin", name: "Test Owner", email: "owner@example.test",
+    }, "project", "room-billing-asks")).toBe(true);
+    const inner = room as unknown as { sql: Pick<SqlStorage, "exec">; forward(frame: Frame): void };
+    // A full day's backlog: the guest's asks at the cap, behind a host that has said a lot.
+    for (let i = 0; i < BACKLOG_MAX - HELD_MAX; i++) inner.forward({ v: 1, from: owner, type: "event", body: `event ${i}` });
+    for (let i = 0; i < HELD_MAX; i++) inner.forward({ v: 1, from: guest, type: "send", body: keyAsk.body });
+
+    let attachment: unknown = { deadline: 0, member: guest, role: "guest", admitted: true, access: "collaborator" };
+    const sent: string[] = [];
+    const ws = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => structuredClone(attachment),
+      serializeAttachment: (value: unknown) => { attachment = structuredClone(value); },
+      send: (text: string) => { sent.push(text); },
+    } as unknown as WebSocket;
+
+    const { sql } = state.storage;
+    const ask = async () => {
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      inner.sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = sql.exec<T>(query, ...params);
+          cursors.push(cursor);
+          return cursor;
+        },
+      };
+      try {
+        await room.webSocketMessage(ws, JSON.stringify({ type: "send", body: keyAsk.body }));
+      } finally {
+        inner.sql = sql;
+      }
+      return cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
+    };
+    const refused = () => expect(sent.splice(0).map((text) => JSON.parse(text))).toEqual([{ v: 1, type: "error", error: "held_full" }]);
+
+    // The first refusal counts the backlog; the ones after it don't.
+    expect(await ask()).toBeGreaterThanOrEqual(BACKLOG_MAX);
+    refused();
+    for (let i = 0; i < 3; i++) {
+      expect(await ask(), `refusal ${i + 2} billed reads`).toBeLessThan(20);
+      refused();
+    }
+    expect(sql.exec("SELECT count(*) AS n FROM frames").one().n).toBe(BACKLOG_MAX);
+
+    // Well within the day, the host's frames push the guest's oldest ask out of the backlog: the same
+    // socket's next ask goes through.
+    for (let i = 0; i <= BACKLOG_MAX - HELD_MAX; i++) inner.forward({ v: 1, from: owner, type: "event", body: `more ${i}` });
+    await ask();
+    expect(sent).toEqual([]);
+    expect(sql.exec("SELECT json_extract(frame, '$.from') AS from_, json_extract(frame, '$.body') AS body FROM frames ORDER BY seq DESC LIMIT 1").one())
+      .toEqual({ from_: guest, body: keyAsk.body });
   });
 });

@@ -1,5 +1,5 @@
 import { installPressHold } from "./pressHold";
-import { handsOverlay, startHandsPolling } from "./components/hands";
+import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -8,8 +8,8 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
-import { guestHere } from "./role";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -26,18 +26,21 @@ import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
-import { chat, loadBots, startPolling } from "./chat";
+import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
+import { inboxCardOverlay } from "./components/inboxCard";
+import { dmPanel } from "./components/dmPanel";
+import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
-import { loadAliases, startAutoRetire } from "./agents";
+import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
@@ -46,7 +49,7 @@ import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle, showPanel } from "./components/panes";
+import { loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
@@ -164,29 +167,45 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
-  } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
+  } else if (state.mode.kind === "add") main = state.role === "guest"
+    ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
+    : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
-  else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
+  else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
   else if (!p)
     main = h(
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
-      state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
+      state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
+  else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
+    const deploy = state.view === "deploy";
+    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
+      ? "Deploy settings for this project are on the host’s Mac."
+      : "Shipped products for this project are listed on the host’s Mac."));
+  }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && !guest) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
+  // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
+  if (p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
+    const notice = guestBanner(p);
+    // Below Build's bar, where Chat has it.
+    const bar = main.querySelector(":scope > .build-bar");
+    if (notice && bar) bar.after(notice);
+    else if (notice) main.prepend(notice);
+  }
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? dmPanel(p) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
@@ -200,6 +219,7 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
+  dropReviewStatus(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
@@ -213,7 +233,7 @@ function draw(top: HTMLElement[]) {
     // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
-  }, dismissGuestProjects) : sidebar();
+  }, dismissGuestProjects, true) : sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = side ? null : panel;
@@ -240,12 +260,12 @@ function draw(top: HTMLElement[]) {
   const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
   const beforeDialog = [
     compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
-    compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
+    compact || sideCollapsed() ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
   ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
   const afterDialog = [
-    allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   const frame = dialog?.parentElement;
@@ -274,6 +294,12 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
+function preventFileNavigation(event: DragEvent) {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}
+document.addEventListener("dragover", preventFileNavigation);
+document.addEventListener("drop", preventFileNavigation);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
@@ -299,19 +325,23 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startDmPolling();
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
-  if (state.role !== "guest") {
-    startAvailability();
-    watchLimits();
-    void loadAliases();
-    // Its first sweep needs the project list.
-    void loaded.then(startAutoRetire);
-    watchRooms();
-  }
+  if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
   watchBanners(() => chat.threads.keys());
   return loaded;
+}
+
+function startHosting(loaded: Promise<unknown>) {
+  startAvailability();
+  watchLimits();
+  void loadAliases();
+  void loadFrontDesks();
+  // Its first sweep needs the project list.
+  void loaded.then(startAutoRetire);
+  watchRooms();
 }
 
 async function boot() {
@@ -320,6 +350,8 @@ async function boot() {
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
   if (m.room) becomeGuest(m.room);
+  // A project this window left on its own before reloading: say why it's gone.
+  tellShutOut();
   if (browserGuest) {
     if (state.role === "fresh") {
       state.projects = await call("list_projects");
@@ -339,7 +371,13 @@ async function boot() {
           });
         });
       });
-    } else if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    } else {
+      const invite = await call<string | null>("web_resume_join");
+      if (invite) {
+        const needsStart = state.role === "fresh";
+        resumeBrowserJoin(root, invite, () => void (needsStart ? start() : loadProjects()));
+      }
+    }
     watchRelay();
     setInterval(tickClocks, 1000);
     return;

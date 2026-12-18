@@ -22,7 +22,8 @@ const project = (): Project => ({ id: `slow-${++n}`, name: "Yoke", folder: "/wor
 
 /** A backend whose next answer to `cmd` is whatever the test queues: a value, an error, or a delay first. */
 function backend(list: Bead[]) {
-  const store = { list, comments: [{ author: "ops", text: "First note.", created_at: null }] };
+  // `early: false` is a Yoke whose bd reads of comments alone don't answer.
+  const store = { list, comments: [{ author: "ops", text: "First note.", created_at: null }], early: true };
   const queued: Record<string, Array<{ after?: number; fail?: unknown }>> = {};
   const next = (cmd: string, step: { after?: number; fail?: unknown }) => (queued[cmd] ??= []).push(step);
   // An answer is what bd held when the call started, however long it then takes to arrive.
@@ -33,7 +34,9 @@ function backend(list: Bead[]) {
     else if (cmd === "bead_show") {
       const bead = store.list.find((b) => b.id === args!.bead)!;
       answer = { bead: { ...bead }, comments: [...store.comments] };
-    } else if (cmd === "bead_write") {
+    } else if (cmd === "bead_comments" && store.early) answer = [...store.comments];
+    else if (cmd === "bead_blocked_comments" && store.early) answer = Object.fromEntries((args!.beads as string[]).map((id) => [id, [...store.comments]]));
+    else if (cmd === "bead_write") {
       const w = args!.write as { kind: string; text?: string };
       if (w.kind === "comment") store.comments.push({ author: "DROdio", text: w.text!, created_at: null });
       answer = "DROdio";
@@ -274,6 +277,7 @@ it("a blocked task drawn from the list keeps its blockers, and holds back what c
   const blocker = { ...first, id: "demo-0", title: "Pick the blue" };
   const blocked = { ...first, labels: ["needs-you"], dependencies: [{ depends_on_id: "demo-0", type: "blocks" }] };
   const b = backend([blocker, blocked]);
+  b.store.early = false;
   b.store.comments.push({ author: "ops", text: "Unblock: approve the new blue.", created_at: null });
   const el = boardView(project(), b.call as never, false);
   document.body.append(el);
@@ -296,6 +300,7 @@ it("a blocked task drawn from the list keeps its blockers, and holds back what c
 it("a needs-you task with no blockers says its instructions aren't read yet, not that there are none", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const b = backend([{ ...first, labels: ["needs-you"] }]);
+  b.store.early = false;
   const el = boardView(project(), b.call as never, false);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
@@ -343,4 +348,89 @@ it("a title renamed in a panel drawn from the list stays renamed", async () => {
   expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value).toBe("Make the button teal");
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
   await opening;
+});
+
+const unblock = "Unblock:\nThe blocker: The docs are merged but not live.\nProposed fix: Deploy the site from main.\nWhat you can do: approve, and an agent deploys it.\n";
+const needsYou = { ...first, status: "blocked", labels: ["needs-you"] };
+
+it("a Needs you task bd is slow to read shows its Unblock note from a read of its comments alone", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([needsYou]);
+  b.store.comments = [{ author: "ops", text: unblock, created_at: null }];
+  b.next("bead_blocked_comments", { fail: timedOut });
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  void openBead("demo-1");
+  const box = () => el.querySelector<HTMLElement>(".drawer .unblock.needs-you")!;
+  await vi.waitFor(() => expect(box().querySelector(".why")?.textContent).toBe("The docs are merged but not live."));
+  expect(box().querySelector(".proposal")?.textContent).toBe("Deploy the site from main.");
+  expect(box().querySelector(".how")?.textContent).toBe("approve, and an agent deploys it.");
+  // The rest of its comments still wait for the read of the whole task.
+  expect(el.querySelector(".drawer .task-from-list")?.textContent).toBe("Reading this task's comments…");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+});
+
+it("a blocked task's Unblock note comes from the Board's comment reads, and a new one shows on the next list", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([needsYou]);
+  b.store.comments = [{ author: "ops", text: unblock, created_at: null }];
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(b.call).toHaveBeenCalledWith("bead_blocked_comments", { id: expect.any(String), beads: ["demo-1"] }));
+  // Neither read of the task itself answers in time.
+  b.next("bead_show", { after: SLOW_BD_MS, fail: timedOut });
+  b.next("bead_comments", { fail: timedOut });
+  void openBead("demo-1");
+  const why = () => el.querySelector(".drawer .unblock.needs-you .why")?.textContent;
+  await vi.waitFor(() => expect(why()).toBe("The docs are merged but not live."));
+  b.store.comments = [...b.store.comments, { author: "ops", text: unblock.replace("merged but not live", "live but stale"), created_at: null }];
+  b.store.list = [{ ...needsYou, title: "Make the button blue." }];
+  b.next("bead_show", { after: SLOW_BD_MS, fail: timedOut });
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(why()).toBe("The docs are live but stale."));
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+});
+
+it("a blocked task's Unblock note stays when a later read of its comments fails", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([needsYou]);
+  b.store.comments = [{ author: "ops", text: unblock, created_at: null }];
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(b.call).toHaveBeenCalledWith("bead_blocked_comments", { id: expect.any(String), beads: ["demo-1"] }));
+  // The next list's read of the task's comments fails, so the answer leaves it out.
+  const failing = b.call.getMockImplementation()!;
+  b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => (cmd === "bead_blocked_comments" ? { "demo-1": null } : failing(cmd, args)));
+  b.store.list = [{ ...needsYou, title: "Make the button blue." }];
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length).toBe(2));
+  b.next("bead_show", { after: SLOW_BD_MS, fail: timedOut });
+  b.next("bead_comments", { fail: timedOut });
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .unblock.needs-you .why")?.textContent).toBe("The docs are merged but not live."));
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+});
+
+it("a blocked task whose comments couldn't be read is asked about again on the next poll", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([needsYou]);
+  const real = b.call.getMockImplementation()!;
+  // A list that keeps one version, as bd's does while nothing in it changes.
+  b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+    cmd === "bead_blocked_comments" ? answer : cmd === "beads_list" ? { version: "v1", beads: await real(cmd, args) } : real(cmd, args),
+  );
+  let answer: Record<string, unknown> = { "demo-1": null };
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  const asks = () => b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length;
+  await vi.waitFor(() => expect(asks()).toBe(1));
+  // The list is unchanged, but the task's read failed.
+  answer = {};
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(asks()).toBe(2));
+  // A task bd's list counts no comments on is left out, and isn't asked about again.
+  await vi.advanceTimersByTimeAsync(2 * POLL_MS + 1);
+  expect(asks()).toBe(2);
 });
