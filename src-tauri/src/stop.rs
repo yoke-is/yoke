@@ -1054,6 +1054,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_paste_image", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
     ("agent_type", "send to an agent"),
     ("auth_photo", "load your photo"),
     ("autoscale_undo", "undo the latest staffing change"),

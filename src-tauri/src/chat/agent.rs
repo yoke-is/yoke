@@ -136,8 +136,9 @@ pub(super) enum Member {
     Stranger,
 }
 
-fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
-    let session = match member(bridge, source, &request.from)? {
+/// The peer a request's claimed sender `name` is: an agent or a connected session of `source`.
+fn sender(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<AgentPeer> {
+    let session = match member(bridge, source, name)? {
         Member::Agent => false,
         Member::Session => true,
         Member::BadName => return Err(invalid("agent sender must be a roster name")),
@@ -147,14 +148,19 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
             ))
         }
     };
-    let from = AgentPeer {
-        name: request.from.clone(),
+    Ok(AgentPeer {
+        name: name.into(),
         project: source.id.clone(),
         mac: None,
         session,
-    };
-    let text = request.text.trim();
+        person: false,
+    })
+}
+
+/// The first @mention `text` starts with, and what follows it, which must say something.
+fn first_mention(text: &str) -> Result<(&str, &str)> {
     let rest = text
+        .trim()
         .strip_prefix('@')
         .ok_or_else(|| invalid("agent message must start with @agent"))?;
     let (handle, body) = handle_and_body(rest);
@@ -165,6 +171,12 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
     {
         return Err(invalid("say something after @agent"));
     }
+    Ok((handle, body))
+}
+
+fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
+    let from = sender(bridge, source, &request.from)?;
+    let (handle, _) = first_mention(&request.text)?;
     route_to(bridge, source, from, handle)
 }
 
@@ -175,9 +187,19 @@ fn thread_routes(
     source: &Project,
     request: &Request,
 ) -> Result<Vec<Route>> {
-    let first = route(bridge, source, request)?;
-    let mut rest = handle_and_body(&request.text.trim()[1..]).1;
-    let mut routes = vec![first];
+    let from = sender(bridge, source, &request.from)?;
+    mention_routes(bridge, source, from, &request.text)
+}
+
+/// The routes of a thread post from `from` with words `text`.
+fn mention_routes(
+    bridge: &KitchenBridge,
+    source: &Project,
+    from: AgentPeer,
+    text: &str,
+) -> Result<Vec<Route>> {
+    let (handle, mut rest) = first_mention(text)?;
+    let mut routes = vec![route_to(bridge, source, from, handle)?];
     while let Some(next) = rest
         .trim_start_matches(|c: char| c.is_whitespace() || c == ',')
         .strip_prefix('@')
@@ -219,6 +241,7 @@ fn route_to(
         project: project.into(),
         mac: None,
         session,
+        person: false,
     };
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     let mut matches = project_matches(&projects, handle);
@@ -491,6 +514,68 @@ impl Threads {
         Ok(true)
     }
 
+    /// The host posts `text` into the project's agent thread as `name`. It goes, as an agent's
+    /// thread post does, to each participant its leading @mentions name, with the thread so far,
+    /// and it is the host's word: agents paused for one go on. Answers with what was recorded
+    /// after cursor `since`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn host_thread_post(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        name: &str,
+        text: &str,
+        deliver: &dyn Fn() -> bool,
+        transport: &dyn crate::agent_transport::Transport,
+        since: Option<u64>,
+    ) -> Result<Polled> {
+        if !deliver() {
+            return Err(invalid("posts to agents are paused by Stop"));
+        }
+        let name = match name.trim() {
+            "" => "Host",
+            name => name,
+        };
+        let from = AgentPeer {
+            name: name.into(),
+            project: source.id.clone(),
+            mac: None,
+            session: false,
+            person: true,
+        };
+        let routes = mention_routes(bridge, source, from, text)?;
+        let events = self.load(&source.id)?;
+        if open_thread_copies(&events) + routes.len() > MAX_OPEN_THREAD_COPIES {
+            return Err(invalid(&format!("this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.")));
+        }
+        let post_id = crate::store::new_id();
+        // Not an outbox file: the name only marks the post as the host's, from Yoke's window.
+        let post = Outgoing {
+            file: format!("host-post-{post_id}.md"),
+            text: text.into(),
+        };
+        for route in routes {
+            let request = Request {
+                from: name.into(),
+                text: text.into(),
+                thread: true,
+            };
+            if !self.dispatch_agent(
+                bridge,
+                source,
+                &post,
+                (request, route),
+                None,
+                Some(&post_id),
+                deliver,
+                transport,
+            )? {
+                return Err(invalid("Stop held the rest of this post"));
+            }
+        }
+        self.snapshot(&source.id, since, Vec::new())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn dispatch_agent(
         &self,
@@ -651,7 +736,11 @@ impl Threads {
             thread: thread.is_some(),
         };
         // A thread copy goes again to its own participant, with the thread as it is now.
-        let route = if thread.is_some() {
+        let route = if from.person {
+            mention_routes(bridge, source, from.clone(), text)?
+                .into_iter()
+                .find(|route| &route.to == to)
+        } else if thread.is_some() {
             thread_routes(bridge, source, &request)?
                 .into_iter()
                 .find(|route| &route.to == to)
@@ -824,7 +913,7 @@ impl Threads {
             format!("Check {}'s live screen", recipient.name)
         };
         self.append(thread, &[Event::AgentChat {
-            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
+            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false, person: false }, to,
             text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
             file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
         }])?;
@@ -879,6 +968,12 @@ fn person_spoke(event: &Event) -> Option<&str> {
             ..
         } if !unwatched && host(author) => Some(id),
         Event::Steered { id, author, .. } if host(author) => Some(id),
+        Event::AgentChat {
+            id,
+            from,
+            reply_to: None,
+            ..
+        } if from.person => Some(id),
         Event::Bot {
             id, role, author, ..
         } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
@@ -913,6 +1008,16 @@ fn open_thread_copies(events: &[Event]) -> usize {
         .iter()
         .filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, thread: Some(_), .. } if open.iter().any(|(pending, _)| pending == id)))
         .count()
+}
+
+/// Who a thread line is from, as its readers see it. Roster names can't hold brackets, so no agent
+/// can pass for the host.
+fn who(peer: &AgentPeer) -> String {
+    if peer.person {
+        format!("{} (the host)", peer.name)
+    } else {
+        peer.name.clone()
+    }
 }
 
 /// One line of the thread's history: who said it, then its words, each further line indented so
@@ -954,7 +1059,7 @@ fn thread_history(events: &[Event], post: &str) -> String {
             (Some(group), None) if group != post => {
                 posts.insert(id, group);
                 if seen.insert(group) {
-                    lines.push(history_line(&from.name, text));
+                    lines.push(history_line(&who(from), text));
                 }
             }
             // An agent's answer comes from its reply file; Yoke's own notes about it have none.
@@ -1855,6 +1960,85 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_thread_post_reaches_each_agent_it_names_with_the_thread_and_lets_paused_agents_go_on(
+    ) {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        let host_post = |text: &str| {
+            t.host_thread_post(
+                &rig.bridge,
+                &source,
+                "Ana",
+                text,
+                &|| true,
+                &crate::agent_transport::Ssh::in_threads(&rig.bridge, &t),
+                None,
+            )
+        };
+        thread_post(&rig, &source, "a.md", "AD", "@eng1 first");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        host_post("@eng1 @eng2 what next?").unwrap();
+        let all = tickets(&rig);
+        assert_eq!(all.len(), 3);
+        for ticket in &all[1..] {
+            let body = ticket.last().unwrap();
+            assert!(
+                body.contains("from Ana, the person who hosts project"),
+                "{body}"
+            );
+            assert!(!body.contains("from agent Ana"), "{body}");
+            assert!(
+                body.contains("The thread so far, oldest first:\nAD: @eng1 first\n"),
+                "{body}"
+            );
+        }
+        // The next agent post carries the host's, marked as the host's.
+        thread_post(&rig, &source, "b.md", "eng1", "@eng2 over to you");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let body = tickets(&rig).last().unwrap().last().unwrap().clone();
+        assert!(
+            body.contains("Ana (the host): @eng1 @eng2 what next?"),
+            "{body}"
+        );
+        // Neither a stranger nor nothing after the names goes anywhere.
+        for (text, why) in [
+            ("@nobody hello", "unknown @agent"),
+            ("@eng1 @eng2", "say something after @agent"),
+        ] {
+            let error = host_post(text).unwrap_err().to_string();
+            assert!(error.contains(why), "{text}: {error}");
+        }
+        assert_eq!(tickets(&rig).len(), 4);
+
+        // Agents paused after six posts in a row go on once the host posts to them.
+        for n in 1..MAX_AGENT_POSTS_IN_A_ROW {
+            thread_post(
+                &rig,
+                &source,
+                &format!("p{n}.md"),
+                "AD",
+                &format!("@eng1 point {n}"),
+            );
+            t.outbox(&rig.bridge, &source.id).unwrap();
+        }
+        thread_post(&rig, &source, "held.md", "AD", "@eng1 one more");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let before = tickets(&rig).len();
+        assert!(t
+            .load(&source.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Posted { text, .. } if text.contains("Agents paused"))));
+        host_post("@eng2 carry on").unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(
+            tickets(&rig).len(),
+            before + 2,
+            "the host's post, then the held one"
+        );
+    }
+
+    #[test]
     fn thread_posts_dont_count_toward_the_cap_on_unanswered_requests() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
@@ -1909,6 +2093,7 @@ mod tests {
             project: "p".into(),
             mac: None,
             session: false,
+            person: false,
         };
         let post = |n: usize, text: String| Event::AgentChat {
             id: format!("e{n}"),

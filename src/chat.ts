@@ -6,6 +6,7 @@ import { beadsRead } from "./beadsReads";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
+import { threadPostError } from "./agentThreadLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
@@ -569,6 +570,29 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     return agentActionError(error);
   } finally {
     agentActions.delete(key);
+    render();
+  }
+}
+
+/** The host posts `text` into the project's agent thread; null once it went, else why it didn't. */
+export async function agentThreadPost(project: string, text: string): Promise<string | null> {
+  try {
+    const sent = held.get(project);
+    const snapshot = await call<AgentSnapshot>("agent_thread_post", { id: project, text, ...(sent ? { since: sent.cursor } : {}) });
+    const took = takePolled(held.get(project), sent, snapshot);
+    if (took.held) held.set(project, took.held);
+    else held.delete(project);
+    if (took.copy) {
+      tookBackendCopy(project, took.copy);
+      const thread = mergePolled(took.copy, chat.threads.get(project) ?? []).thread;
+      chat.threads.set(project, thread);
+      noteThread(project, thread, viewerIn(project));
+    }
+    return null;
+  } catch (error) {
+    await poll(project);
+    return threadPostError(error);
+  } finally {
     render();
   }
 }

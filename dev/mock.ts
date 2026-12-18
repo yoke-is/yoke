@@ -1233,7 +1233,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
-  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
@@ -1620,6 +1620,19 @@ mockIPC(async (cmd, args) => {
       return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
+    // As the core does: one copy for each agent the post's leading @mentions name, from the host.
+    case "agent_thread_post": {
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the host can post to the agents' thread." };
+      const text = String((args as { text?: unknown }).text ?? "").trim();
+      const names: string[] = [];
+      let rest = text;
+      for (let m; (m = /^@([\w.-]+)[\s,]*/.exec(rest)); rest = rest.slice(m[0].length)) if (!names.includes(m[1])) names.push(m[1]);
+      if (!names.length) throw { kind: "invalid", message: "agent message must start with @agent" };
+      if (!rest.trim()) throw { kind: "invalid", message: "say something after @agent" };
+      const at = Date.now();
+      names.forEach((name, n) => record(a.id, { type: "agent_chat", id: `01HOSTPOST${at}${n}`, at, from: { name: "Me", project: a.id, person: true }, to: { name, project: a.id }, text }));
+      return agentSnapshot("agent_thread_post", a.id, thread(a.id), (args as { since?: unknown }).since);
+    }
     case "chat_agent_action": {
       if(guestIn(a.id))throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};

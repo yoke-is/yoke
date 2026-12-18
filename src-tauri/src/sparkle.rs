@@ -2059,6 +2059,7 @@ mod tests {
             project: "p".into(),
             mac: None,
             session: false,
+            person: false,
         };
         Event::AgentChat {
             id: id.into(),

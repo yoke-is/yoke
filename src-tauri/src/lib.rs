@@ -214,6 +214,8 @@ const HOST_ONLY: &[&str] = &[
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_agent_action",
+    // The host posts into the agent thread as themself; a guest reads it only.
+    "agent_thread_post",
     "chat_image",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
@@ -2604,6 +2606,42 @@ async fn chat_agent_action(
             host,
             confirm,
             &|| !s.is_stopped(),
+            since,
+        )?
+        .refer_images(&id))
+    })
+    .await
+}
+
+/// The host posts into the project's agent thread; it reaches each agent its @mentions name.
+#[tauri::command]
+async fn agent_thread_post(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    text: String,
+    since: Option<u64>,
+) -> R<Polled> {
+    if !g.hosts(&id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the host can post to the agents' thread.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let name = b.host_author().name;
+        Ok(t.host_thread_post(
+            b,
+            &project,
+            &name,
+            &text,
+            &|| !s.is_stopped(),
+            &agent_transport::Ssh::in_threads(b, &t),
             since,
         )?
         .refer_images(&id))
@@ -6797,6 +6835,7 @@ pub fn run() {
             chat_cancel,
             chat_react,
             chat_agent_action,
+            agent_thread_post,
             beads_list,
             bead_show,
             bead_activity,
