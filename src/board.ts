@@ -250,6 +250,8 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Open cards a list poll is reading again; the next poll waits for that read. */
+  private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
@@ -445,7 +447,7 @@ class Board {
       else if (this.detail) void this.reloadAccountable();
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
-      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
+      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id) && !this.reloading.has(this.detail.id)) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -791,6 +793,9 @@ class Board {
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
     const latest = this.startRead(this.detailReads, id);
+    // Marked, so the next list poll doesn't start another read that would outdate this one.
+    const mark = {};
+    this.reloading.set(id, mark);
     try {
       void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
@@ -814,6 +819,8 @@ class Board {
         this.detail.data = err;
         this.render();
       }
+    } finally {
+      if (this.reloading.get(id) === mark) this.reloading.delete(id);
     }
   }
 
@@ -2312,9 +2319,11 @@ class Board {
       const size = sizeOf(b);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels }, true);
-      // Drawn from the list, the box uses comments read on their own, when there are any.
-      const early = fromList ? this.earlyComments(b.id) : undefined;
-      const unblock = this.unblockSection(known, byId, early ?? data.comments, !!fromList && !early);
+      // The box uses comments read on their own when they hold more than the copy drawn: none
+      // when drawn from the list, or a saved copy older than the Board's latest comment read.
+      const early = this.earlyComments(b.id);
+      const newer = early && (fromList || early.length > data.comments.length) ? early : undefined;
+      const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
