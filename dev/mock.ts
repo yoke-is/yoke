@@ -511,6 +511,8 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** A moved project's old secret links on the test server. */
+let oldLinks = [{ id: "old-viewer", role: "viewer", created: Date.UTC(2026, 11, 2) }, { id: "old-collab", role: "collaborator", created: Date.UTC(2026, 11, 9) }];
 /** The mock project's own Accountable person, as `accountable.rs` keeps it. */
 let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
 let projectAccountableVersion = 0;
@@ -1988,10 +1990,16 @@ mockIPC(async (cmd, args) => {
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
       if (!r) throw { kind: "failed", message: "this project has no room" };
-      const moved = { ...r, movable: false };
+      const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
     }
+    // The test-server room's secret links, after a move.
+    case "room_old_links":
+      return oldLinks;
+    case "room_old_link_revoke":
+      oldLinks = oldLinks.filter((l) => l.id !== a.link);
+      return null;
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
       return { rooms: ownedRooms, quota: 50 };
@@ -2046,6 +2054,20 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
+    case "guest_hire": {
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add agents." };
+      if (cutOff) throw CUT_OFF;
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
+      if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
+      return a.name;
+    }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));

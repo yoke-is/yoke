@@ -37,7 +37,7 @@ try {
   await page.keyboard.press('Escape');
   await card.waitFor({ state: 'detached' });
 
-  const task = page.locator("section[aria-label='Tasks'] .inbox-item").first();
+  const task = page.locator("section[aria-label='Tasks that need you'] .inbox-item").filter({ hasText: 'Land the voice composer' });
   await task.click();
   await card.getByText('What it needs from you').waitFor();
   const text = await card.innerText();

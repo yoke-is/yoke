@@ -739,6 +739,17 @@ describe("messages that wait on the person's answer", () => {
     const yoke = (id: string, at: number, text: string): ChatEvent => ({ ...agent(id, "Yoke", at, text), to: { name: "AD", project: "p" } });
     expect(waitingOnYou([yoke("y1", 1, ask), yoke("y2", 2, done("y1"))], HOST, new Set())).toBe(1);
   });
+
+  it("counts the host's post into the agents' thread, and a steer, as the host writing", () => {
+    const paused: ChatEvent = { type: "posted", id: "p1", at: 1, file: "p1.md", text: ask };
+    const box: ChatEvent = { type: "agent_chat", id: "h1", at: 2, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
+    const steer: ChatEvent = { type: "steered", id: "s1", at: 2, text: "go on", to: "p", label: "app", cook: "app", entered: true };
+    expect(waitingOnYou([paused], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([paused, box], HOST, new Set())).toBe(0);
+    expect(waitingOnYou([paused, steer], HOST, new Set())).toBe(0);
+    // An agent's line in the thread isn't the host's word.
+    expect(waitingOnYou([paused, { ...box, from: { name: "AD", project: "p" } }], HOST, new Set())).toBe(1);
+  });
 });
 
 describe("takePolled", () => {

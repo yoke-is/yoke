@@ -150,7 +150,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     if (above) (find(above)?.nextElementSibling ?? l.list).querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
   });
   l.composer ??= composer(p.id);
-  // Invited people read the thread; only the host writes in it.
+  // Only the host posts here. Invited people never get the agents' thread: rooms leave it out.
   l.composer.hidden = isGuestIn(p.id);
   return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: MessagesSquare, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list, l.composer));
 }
