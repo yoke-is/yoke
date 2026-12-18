@@ -53,15 +53,19 @@ pub fn transcripts(kind: Kind, home: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     match kind {
         Kind::Claude => {
-            for dir in entries(&home.join("projects")).filter(|p| p.is_dir()) {
-                found.extend(entries(&dir).filter(|p| is_jsonl(p)));
+            for (dir, _) in entries(&home.join("projects")).filter(|(_, dir)| *dir) {
+                found.extend(
+                    entries(&dir)
+                        .filter(|(p, dir)| !dir && is_jsonl(p))
+                        .map(|e| e.0),
+                );
             }
         }
         Kind::Codex => {
             let mut dirs = vec![home.join("sessions")];
             while let Some(dir) = dirs.pop() {
-                for p in entries(&dir) {
-                    if p.is_dir() {
+                for (p, dir) in entries(&dir) {
+                    if dir {
                         dirs.push(p);
                     } else if is_jsonl(&p) {
                         found.push(p);
@@ -74,16 +78,21 @@ pub fn transcripts(kind: Kind, home: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+/// A folder's files and folders, each with whether it is a folder. A link is neither, so a link
+/// back up the tree can't make the walk go round for ever.
+fn entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
+        .filter_map(|e| {
+            let kind = e.file_type().ok()?;
+            (!kind.is_symlink()).then(|| (e.path(), kind.is_dir()))
+        })
 }
 
 fn is_jsonl(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "jsonl") && !p.is_symlink()
+    p.extension().is_some_and(|e| e == "jsonl")
 }
 
 /// The fields of a line Yoke reads; serde skips the rest, so what was said is never kept.
@@ -107,7 +116,13 @@ struct Payload {
 
 /// Reads what was added to `path` since `seen.read`. A file shorter than what was read was
 /// rewritten, so it is read again from the start. A line still being written is left for later.
-pub fn read(kind: Kind, path: &Path, seen: &mut Session) -> io::Result<()> {
+/// `stop` ends the read early, at a whole line, for the next look to go on from.
+pub fn read(
+    kind: Kind,
+    path: &Path,
+    seen: &mut Session,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let len = std::fs::metadata(path)?.len();
     if len < seen.read {
         *seen = Session::default();
@@ -119,7 +134,10 @@ pub fn read(kind: Kind, path: &Path, seen: &mut Session) -> io::Result<()> {
     file.seek(SeekFrom::Start(seen.read))?;
     let mut lines = BufReader::new(file);
     let mut buf = Vec::new();
-    loop {
+    for line_no in 0u64.. {
+        if line_no % 4096 == 4095 && stop() {
+            break;
+        }
         buf.clear();
         let n = lines.read_until(b'\n', &mut buf)?;
         if n == 0 || buf.last() != Some(&b'\n') {
@@ -162,6 +180,7 @@ pub fn read(kind: Kind, path: &Path, seen: &mut Session) -> io::Result<()> {
             }
         }
     }
+    Ok(())
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -177,7 +196,7 @@ pub fn update(kept: &mut Kept, homes: &[(Kind, PathBuf)], stop: &dyn Fn() -> boo
             let key = path.to_string_lossy().into_owned();
             let mut seen = kept.files.remove(&key).unwrap_or_default();
             if !stop() {
-                if let Err(e) = read(*kind, &path, &mut seen) {
+                if let Err(e) = read(*kind, &path, &mut seen, stop) {
                     eprintln!("yoke: reading an agent session's times: {e}");
                 }
             }
@@ -211,19 +230,28 @@ pub fn in_folder(kept: &Kept, folder: &str) -> Vec<(String, u32)> {
 static LOOK: Mutex<()> = Mutex::new(());
 
 /// Reads what was added since the last look, keeps it in `data/agent-sessions.json`, and answers
-/// the sessions in `folder`.
+/// the sessions in `folder`; None when `on` says Settings has them off. `on` is asked again
+/// after the look, under the lock `forget` takes, so a look that began before the switch was
+/// turned off never writes back what `forget` deleted.
 pub fn sessions(
     data: &Path,
     homes: &[(Kind, PathBuf)],
     folder: &str,
+    on: &dyn Fn() -> bool,
     stop: &dyn Fn() -> bool,
-) -> io::Result<Vec<(String, u32)>> {
+) -> io::Result<Option<Vec<(String, u32)>>> {
     let _one = LOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if !on() {
+        return Ok(None);
+    }
     let path = data.join(FILE);
     let mut kept: Kept = read_json(&path).unwrap_or_default().unwrap_or_default();
-    update(&mut kept, homes, stop);
+    update(&mut kept, homes, &|| stop() || !on());
+    if !on() {
+        return Ok(None);
+    }
     write_json(&path, &kept)?;
-    Ok(in_folder(&kept, folder))
+    Ok(Some(in_folder(&kept, folder)))
 }
 
 /// Deletes what was kept, as turning the switch off does.
@@ -399,16 +427,65 @@ mod tests {
         );
         let homes = [(Kind::Claude, home)];
         let data = d.path().join("data");
-        assert!(sessions(&data, &homes, "/w/yoke", &|| true)
-            .unwrap()
-            .is_empty());
+        let on = || true;
         assert_eq!(
-            sessions(&data, &homes, "/w/yoke", &|| false).unwrap().len(),
-            1
+            sessions(&data, &homes, "/w/yoke", &on, &|| true).unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(
+            sessions(&data, &homes, "/w/yoke", &on, &|| false)
+                .unwrap()
+                .map(|s| s.len()),
+            Some(1)
         );
         assert!(data.join(FILE).exists());
         forget(&data).unwrap();
         assert!(!data.join(FILE).exists());
         forget(&data).unwrap();
+    }
+
+    #[test]
+    fn a_look_the_switch_was_turned_off_during_writes_nothing_back() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("claude");
+        write(
+            &home.join("projects/p/s.jsonl"),
+            &[&claude_line("user", "2026-12-01T09:00:00Z", "/w/yoke")],
+        );
+        let data = d.path().join("data");
+        // On when the look starts, off (and forgotten) by the time it would write.
+        let asked = std::cell::Cell::new(0);
+        let on = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        };
+        let homes = [(Kind::Claude, home)];
+        assert_eq!(
+            sessions(&data, &homes, "/w/yoke", &on, &|| false).unwrap(),
+            None
+        );
+        assert!(!data.join(FILE).exists());
+        assert_eq!(
+            sessions(&data, &homes, "/w/yoke", &|| false, &|| false).unwrap(),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_back_up_the_codex_folders_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("codex");
+        write(
+            &home.join("sessions/2026/a.jsonl"),
+            &[
+                r#"{"type":"session_meta","payload":{"timestamp":"2026-12-10T15:57:27Z","cwd":"/w"}}"#,
+            ],
+        );
+        std::os::unix::fs::symlink(home.join("sessions"), home.join("sessions/2026/loop")).unwrap();
+        assert_eq!(
+            transcripts(Kind::Codex, &home),
+            [home.join("sessions/2026/a.jsonl")]
+        );
     }
 }

@@ -3758,7 +3758,8 @@ async fn agent_sessions(
 ) -> R<Option<Vec<(String, u32)>>> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        if b.config().no_agent_sessions {
+        let on = || !b.config().no_agent_sessions;
+        if !on() {
             return Ok(None);
         }
         let project = b.store().get_project(&id)?;
@@ -3766,10 +3767,11 @@ async fn agent_sessions(
             return Ok(Some(Vec::new()));
         }
         let homes = agent_sessions_homes(b.store());
-        let found = agent_sessions::sessions(b.store().dir(), &homes, &project.folder, &|| {
-            stop.is_stopped()
-        })?;
-        Ok(Some(found))
+        let found =
+            agent_sessions::sessions(b.store().dir(), &homes, &project.folder, &on, &|| {
+                stop.is_stopped()
+            })?;
+        Ok(found)
     })
     .await
 }
