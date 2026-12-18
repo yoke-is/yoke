@@ -680,8 +680,16 @@ const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  if (last?.type === "reply") return !last.text.startsWith(RECEIPT);
-  return last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  return said && !movedPast(turns(events), id);
+}
+
+/** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
+function movedPast(all: Turn[], id: string): boolean {
+  const i = all.findIndex((t) => t.id === id && !t.posted);
+  if (i < 0) return false;
+  const t = all[i];
+  return all.slice(i + 1).some((later) => later.answered && !later.bot && !later.posted && !later.steered && !later.interrupted && later.to === t.to && (later.cook ?? "") === (t.cook ?? ""));
 }
 
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
@@ -1003,6 +1011,11 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
     ...(end < flat.length ? [{ kind: "text", text: "…" } as Inline] : []),
   ];
   return { snippet: inlineText(parts), parts };
+}
+
+/** Whether `text`'s words name `id` as a whole bead id (as `beadMentions` counts one). */
+export function namesBead(text: string, id: string): boolean {
+  return text.includes(id.slice(id.lastIndexOf("-") + 1)) && snippetAround(text, id) !== null;
 }
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */

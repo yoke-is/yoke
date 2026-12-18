@@ -427,6 +427,10 @@ input, select { font: inherit; color: inherit; }
 .channel-undo { font-size: 12px; padding: 0 4px; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
+.channel-agents { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; }
+.channel-agents-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
+.channel-agents-choice legend { padding: 0; color: var(--faint); }
+.channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
@@ -1352,6 +1356,14 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .msg .reaction-picker { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; display: flex; gap: 2px; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
 .msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
 .msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }
+/* The Audit log: one entry per row, newest first. */
+.dialog .audit-log { max-height: min(70vh, 640px); overflow-y: auto; }
+.dialog .audit-rows { list-style: none; margin: 0; padding: 0; }
+.dialog .audit-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dialog .audit-head { display: flex; gap: 10px; align-items: baseline; }
+.dialog .audit-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dialog .audit-action { font-weight: 600; }
+.dialog .audit-who, .dialog .audit-terms { font-size: 12.5px; color: var(--muted); }
 
 /* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on
    an iPad. A Mac reports a fine pointer, so the app keeps its sizes there. The floor has to beat

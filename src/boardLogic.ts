@@ -740,6 +740,25 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
+/** A comment bd took from this window, with how many like it the task listed when it was
+ *  posted: it is bd's own once a read lists more than that. */
+export interface Posted {
+  comment: Comment;
+  before: number;
+}
+
+const sameComment = (a: Comment, b: Comment) => a.author === b.author && a.text.trim() === b.text.trim();
+
+export function posted(comment: Comment, listed: readonly Comment[]): Posted {
+  return { comment, before: listed.filter((c) => sameComment(c, comment)).length };
+}
+
+/** The posted comments a read of the task doesn't list yet: a slow or failed read, or one that
+ *  started before the write, would otherwise take a comment bd already holds off the task. */
+export function unlisted(mine: readonly Posted[], listed: readonly Comment[]): Posted[] {
+  return mine.filter((p) => listed.filter((c) => sameComment(c, p.comment)).length <= p.before);
+}
+
 /** One change of who is Accountable for a task, as the host's app logged it. */
 export interface AccountableChange {
   at: number;
@@ -859,4 +878,15 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
+}
+
+/** Why a change to a task didn't happen, in plain words with the next step, for the toast after
+ *  "Couldn't change task-x: ". A refusal Yoke worded for the person is shown as it is; bd's own
+ *  text (a command name, "database is locked") never is. */
+export function refusalWords(e: { kind: string; message: string }): string {
+  if (e.kind === "refused") return e.message;
+  if (e.kind === "timeout") return "the task list didn't answer in time. Try again in a moment.";
+  if (e.kind === "unreachable") return "couldn't reach the task list. Try again once it's reachable.";
+  if (/\b(locked|busy)\b/i.test(e.message)) return "the task list is busy with another change. Try again in a moment.";
+  return "the task list didn't take it. Try again, and use Report a problem if it keeps happening.";
 }

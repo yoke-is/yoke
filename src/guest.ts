@@ -506,7 +506,9 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = !browserGuest && admittedOwner(p?.id ?? v.room);
+  const owner = browserGuest
+    ? v.access === "owner" && v.admitted && !v.removed && v.connected
+    : !!admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
@@ -516,10 +518,11 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
-    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
+    ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     ...(p ? projectAccountableGuest(p) : []),
     h("dt", {}, "Jobs"),
-    h("dd", {}, button(owner ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
+    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );
@@ -694,7 +697,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
       "div",
       { class: "msg me pending" },
       m.context
-        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       h("div", { class: "bubble" }, m.text),
       h(

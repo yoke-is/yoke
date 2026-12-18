@@ -13,7 +13,7 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items = [{ ...item }]) => ({ items, last_shown: null });
+const snap = (items = [{ ...item }]) => ({ items });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();

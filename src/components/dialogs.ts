@@ -26,12 +26,14 @@ import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
+import { auditForm } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
   | { kind: "jobs"; project: string }
+  | { kind: "audit"; project: string }
   | { kind: "autonomy"; project: string; cook: string; shown: string }
   | Instructions | null;
 let open: Open = null;
@@ -40,6 +42,7 @@ let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
+let auditEl: HTMLElement | null = null;
 let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
@@ -83,6 +86,16 @@ export function openJobs(project: string) {
   render();
 }
 
+/** The project's audit log, for its host. */
+export function openAudit(project: string) {
+  if (isGuestIn(project)) return;
+  noteOpener();
+  open = { kind: "audit", project };
+  auditEl = null;
+  invite = null;
+  render();
+}
+
 /** An agent's own autonomy, from its ⋯ menu: the owner's. */
 export function openAutonomy(project: string, cook: string, shown: string) {
   noteOpener();
@@ -102,7 +115,7 @@ export function openSessionSetup(project: string, name: string) {
 
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = jobsEl = autonomyEl = null;
+  open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -159,6 +172,7 @@ export function dialogOverlay(): HTMLElement | null {
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
+  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
   return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentForm(p)));

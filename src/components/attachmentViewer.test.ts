@@ -541,7 +541,7 @@ describe("attachment thumbnails", () => {
     const strip = sentAttachmentStrip([
       { path: "/a/shot.png", name: "shot.png", picture: page(1), pdf: false },
       { path: "/a/notes.txt", name: "notes.txt", pdf: false },
-    ]);
+    ], "p");
     expect([...strip.children].map((c) => [!!c.querySelector(".attach-tile"), c.textContent])).toEqual([[true, "shot.png"], [false, "notes.txt"]]);
     expect(strip.querySelector(".attach-kind")).toBeNull();
   });
@@ -551,7 +551,7 @@ describe("attachment thumbnails", () => {
     const strip = document.body.appendChild(sentAttachmentStrip([
       { path: "/tmp/yoke-shots/Screenshot-1.png", name: "Screenshot-1.png", picture: page(1), pdf: false },
       { path: "/Users/me/photo.png", name: "photo.png", picture: page(2), pdf: false },
-    ], false, "msg", undefined, viewScreenshot));
+    ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
     expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
@@ -573,7 +573,7 @@ describe("attachment thumbnails", () => {
   it("in a sent message, never show a file's path; the host's file names show the file in Finder", async () => {
     const revealed: string[] = [];
     useReveal(async (path) => { revealed.push(path); });
-    const strip = document.body.appendChild(sentAttachmentStrip(files(), true));
+    const strip = document.body.appendChild(sentAttachmentStrip(files(), "p", true));
     expect(seen(strip)).not.toContain("/private");
     const names = [...strip.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
     expect(names.map((b) => b.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
@@ -583,7 +583,7 @@ describe("attachment thumbnails", () => {
   });
 
   it("show a guest the file names as plain text, with nothing to click", () => {
-    const strip = sentAttachmentStrip(files(), false);
+    const strip = sentAttachmentStrip(files(), "p", false);
     expect(seen(strip)).not.toContain("/private");
     expect(strip.querySelector("button.attach-caption")).toBeNull();
     expect([...strip.querySelectorAll(".attach-caption")].map((c) => c.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
@@ -596,7 +596,7 @@ describe("attachment thumbnails", () => {
       [{ kind: "failed", message: "open: /usr/bin/open exited 1" }, "Finder couldn't show that file."],
     ] as const) {
       useReveal(async () => { throw err; });
-      document.body.replaceChildren(sentAttachmentStrip(files(), true));
+      document.body.replaceChildren(sentAttachmentStrip(files(), "p", true));
       document.querySelector<HTMLButtonElement>("button.attach-caption")!.click();
       await flush();
       expect(document.querySelector(".toast")?.textContent).toBe(said);

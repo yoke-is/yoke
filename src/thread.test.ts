@@ -558,6 +558,16 @@ describe("pickupConfirmed", () => {
     expect(pickupConfirmed([reply("Looking now"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
   });
 
+  it("isn't a progress reply the agent has since moved past, by answering a later message to it", () => {
+    const sent = (id: string, at: number, cook?: string): ChatEvent => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...(cook ? { cook } : {}) });
+    const done = (id: string): ChatEvent => ({ type: "reply", id, at: 4, file: `${id}.md`, seq: null, is_final: true, text: "ok" });
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3), done("m2")], "m1")).toBe(false);
+    expect(pickupConfirmed([sent("m1", 1), yoke("picked-up-m1"), sent("m2", 3), done("m2")], "m1")).toBe(false);
+    // A later message still waiting, or one answered by another agent, says nothing about m1.
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3)], "m1")).toBe(true);
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3, "build"), done("m2")], "m1")).toBe(true);
+  });
+
   it("isn't the front desk's handoff receipt, or nothing at all", () => {
     expect(pickupConfirmed([reply("<!-- yoke:front-desk-receipt -->\nHanded to Build")], "m1")).toBe(false);
     expect(pickupConfirmed([], "m1")).toBe(false);

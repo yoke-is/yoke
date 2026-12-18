@@ -1069,6 +1069,19 @@ mod tests {
     }
 
     #[test]
+    fn files_a_task_asked_for_in_an_epics_discussion_under_that_epic() {
+        let t = render(
+            "01JTEST",
+            "01JPROJ",
+            &host("Pat"),
+            "re: epic-74a7i split this up",
+        );
+        assert!(t.contains("begins \"re: epic-…\""), "{t}");
+        assert!(t.contains("--parent with the epic's canonical id"), "{t}");
+        assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+    }
+
+    #[test]
     fn offers_agents_a_reaction_instead_of_a_whole_message() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
         assert!(t.contains("<!-- yoke:react -->"));
