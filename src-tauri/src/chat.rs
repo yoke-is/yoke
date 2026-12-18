@@ -37,6 +37,10 @@ pub struct AgentPeer {
     /// recorded. What it is sent goes to its inbox (`session_inbox.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session: bool,
+    /// The host, posting into the project's agent thread from Yoke's window rather than an agent.
+    /// Only that window's command sets it; a record from another Mac must not be trusted with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// Unanswered messages older than this are no longer polled.

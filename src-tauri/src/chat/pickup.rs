@@ -443,6 +443,7 @@ impl Threads {
                     project: thread.into(),
                     mac: None,
                     session: false,
+                    person: false,
                 };
                 let whose = match (author.role, author.name.as_str()) {
                     (Role::Host, _) => "your message".into(),
@@ -478,6 +479,7 @@ impl Threads {
                     project: thread.into(),
                     mac: None,
                     session: false,
+                    person: false,
                 },
                 to,
                 text: say(m.replacement.as_deref().unwrap_or(agent), &message),
@@ -668,6 +670,7 @@ mod tests {
                 project: self.project.id.clone(),
                 mac: None,
                 session,
+                person: false,
             };
             let request = Event::AgentChat {
                 id: id.into(),
@@ -1344,6 +1347,7 @@ mod tests {
             project: s.project.id.clone(),
             mac: None,
             session: false,
+            person: false,
         };
         s.add(Event::AgentChat {
             id: "r1".into(),
