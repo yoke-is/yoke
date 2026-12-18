@@ -281,12 +281,41 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("opens Memory from its row just above Search, and leaves it out for a guest", async () => {
+  it("puts People, Library and Memory indented under the current project's name, following it", async () => {
+    const { sidebar } = await import("./sidebar");
+    const other = { ...p, id: "q", name: "Site" };
+    const saved = app.selectedProject;
+    try {
+      const el = sidebar();
+      const group = el.querySelector<HTMLElement>(".project-sections")!;
+      // Right under the project's name, before anything else in the sidebar.
+      expect(group.previousElementSibling?.className).toBe("project-switcher");
+      expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect(group.getAttribute("aria-label")).toBe("Yoke: people, library and memory");
+      // Another project picked: the same pages, now named for it.
+      app.state.projects = [p, other];
+      app.state.selected = "q";
+      app.selectedProject = () => other;
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: people, library and memory");
+      // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
+      const { setSideCollapsed } = await import("./panes");
+      setSideCollapsed(true);
+      const rail = sidebar();
+      expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
+      setSideCollapsed(false);
+    } finally {
+      app.state.projects = [p];
+      app.state.selected = "p";
+      app.selectedProject = saved;
+    }
+  });
+
+  it("opens Memory from its row, the last of the project's pages, and leaves it out for a guest", async () => {
     const { sidebar } = await import("./sidebar");
     try {
       app.state.mode = { kind: "settings" };
       const memory = withText(sidebar(), "Memory")!;
-      expect([memory.nextElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Search⌘K", null]);
+      expect([memory.nextElementSibling, memory.parentElement?.className, memory.getAttribute("aria-current")]).toEqual([null, "project-sections", null]);
       expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
       memory.click();
       expect([app.state.mode, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "memory"]);
