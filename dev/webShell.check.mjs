@@ -171,7 +171,7 @@ async function checkMentionMenu(browser, viewport) {
     await titles.filter({ hasText: 'Tasks' }).waitFor();
     const groups = await titles.allTextContents();
     console.log(`web ${viewport.width} groups for @:`, JSON.stringify(groups));
-    assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks'].filter(g => g !== 'People' || groups.includes(g)));
+    assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks']);
     const box = await page.locator('.mentions').boundingBox();
     assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width, 'the menu fits the window');
     await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-mention-menu.png` });

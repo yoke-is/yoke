@@ -80,6 +80,8 @@ describe("channels", () => {
   it("reads a channel's written name back as that channel, the longest name first", () => {
     const named = [...ONLY_GENERAL.channels, design, { id: "c-dr", name: "Design review", at: 4 }, { id: "c-cpp", name: "c++ (old)", at: 5 }];
     for (const c of named) expect(splitChannelTags(`see ${channelTag(c.name)}, ok`, named)).toEqual([{ text: "see " }, { text: channelTag(c.name), channel: c.id }, { text: ", ok" }]);
+    const twin = { id: "c-dr2", name: "design-review", at: 6 };
+    expect(splitChannelTags("see #Design-review", [...named, twin])).toEqual([{ text: "see #Design-review" }]);
     expect(splitChannelTags("#design-review.", named).map((r) => r.channel)).toEqual(["c-dr", undefined]);
     for (const plain of ["#designer", "#design-system", "a#design", "pull/#design", "design", "#1627"]) expect(splitChannelTags(plain, named)).toEqual([{ text: plain }]);
   });

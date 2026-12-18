@@ -63,12 +63,13 @@ export function channelTag(name: string): string {
 }
 
 /** `text` cut into plain runs and names of `channels`, in order; `channel` is the named one's id.
- *  A longer name wins, so "#design-review" isn't read as "#design". */
+ *  A longer name wins, so "#design-review" isn't read as "#design"; a name two channels share
+ *  stays text, since it can't say which. */
 export function splitChannelTags(text: string, channels: readonly Channel[]): { text: string; channel?: string }[] {
-  const ids = new Map<string, string>();
+  const ids = new Map<string, string | null>();
   for (const c of channels) {
     const key = channelTag(c.name).toLowerCase();
-    if (!ids.has(key)) ids.set(key, c.id);
+    ids.set(key, ids.has(key) ? null : c.id);
   }
   const names = [...ids.keys()].sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const out: { text: string; channel?: string }[] = [];
