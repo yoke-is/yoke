@@ -431,6 +431,8 @@ pub struct GuestView {
     pub left_org: bool,
     /// Signed in as another Yoke account than the one that joined: the relay won't let it in.
     pub other_account: bool,
+    /// The relay isn't letting in the account that joined, and didn't say the host removed it.
+    pub not_let_in: bool,
     /// Why frames can't be read (a wrong room key), if so.
     pub problem: Option<String>,
     /// Beads the host's snapshot left out to fit a frame.
@@ -468,6 +470,9 @@ pub struct GuestRoom {
     /// The relay refused this Yoke's sign-in: another account than the one that joined. Not
     /// saved, and cleared by the next `hello`: signing in as that account lets the guest back.
     other_account: bool,
+    /// The relay refused the account that joined without saying it was removed. Not saved, and
+    /// cleared by the next `hello`.
+    not_let_in: bool,
     /// Canvas parts from the host, until the window takes them.
     canvas_in: Vec<Part>,
     /// Canvas parts from the window, until the socket sends them.
@@ -734,6 +739,7 @@ impl GuestRoom {
             newer: None,
             closed: false,
             other_account: false,
+            not_let_in: false,
             canvas_in: Vec::new(),
             canvas_out: Vec::new(),
             canvas_resync: false,
@@ -757,10 +763,14 @@ impl GuestRoom {
 
     pub fn load(dir: &Path) -> io::Result<Option<GuestRoom>> {
         match std::fs::read_to_string(dir.join(FILE)) {
-            Ok(s) => Ok(Some(GuestRoom::open(
-                dir,
-                serde_json::from_str(&s).map_err(|e| crate::seal::unreadable(FILE, e))?,
-            )?)),
+            Ok(s) => {
+                let mut j: Joined =
+                    serde_json::from_str(&s).map_err(|e| crate::seal::unreadable(FILE, e))?;
+                // Yoke 0.1.24 and earlier saved any refused sign-in as a removal, with no reason
+                // beside it. Connect again: the relay says so if the host did remove them.
+                j.removed = j.revoked || j.deleted || j.left_org;
+                Ok(Some(GuestRoom::open(dir, j)?))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -1007,6 +1017,7 @@ impl GuestRoom {
     ) -> bool {
         self.connected = true;
         self.other_account = false;
+        self.not_let_in = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
             self.j.access = a;
             // What a Viewer had waiting goes nowhere: say so rather than retry it.
@@ -1077,9 +1088,11 @@ impl GuestRoom {
         }
     }
 
-    pub fn removed(&mut self) {
+    /// Out of the room for a reason the caller has noted: `load` drops a removal without one.
+    fn removed(&mut self) {
         self.j.removed = true;
         self.other_account = false;
+        self.not_let_in = false;
         self.persist();
     }
 
@@ -1089,15 +1102,37 @@ impl GuestRoom {
         self.removed();
     }
 
-    /// The relay says the signed-in person isn't in the room (4001 "unauthorized"). Signed in
-    /// as another account than the one that joined (`user`, from the token it sent), the host
-    /// didn't remove this guest: say so and keep trying. Otherwise, or when the token names no
-    /// one, the host removed it.
+    /// The relay says the signed-in person isn't in the room (4001 "unauthorized"), which is not
+    /// its word that the host removed them (4003): say what is known, save nothing and keep
+    /// trying. `user` is who the token it was sent names.
     pub fn unauthorized(&mut self, user: Option<&str>) {
-        match user {
-            Some(u) if u != self.j.member => self.other_account = true,
-            _ => self.removed(),
+        self.other_account = user.is_some_and(|u| u != self.j.member);
+        self.not_let_in = !self.other_account;
+    }
+
+    /// Drop a saved removal, for another try with a new sign-in: the relay says again if it
+    /// stands. False when there is none, or the room is gone for everyone.
+    fn forgive(&mut self) -> bool {
+        if !self.j.removed || self.j.deleted {
+            return false;
         }
+        (self.j.removed, self.j.revoked, self.j.left_org) = (false, false, false);
+        self.persist();
+        true
+    }
+
+    /// For an invite to this same room: whether this guest is out of it, so the invite can let
+    /// them back in without leaving first. If so nothing more is saved, as the new join writes
+    /// the same file; `keep` undoes that.
+    fn give_way(&mut self) -> bool {
+        self.closed = (self.j.removed || self.other_account || self.not_let_in) && !self.j.deleted;
+        self.closed
+    }
+
+    /// The invite `give_way` made room for didn't work: this guest's place is saved again.
+    fn keep(&mut self) {
+        self.closed = false;
+        self.persist();
     }
 
     /// The host deleted the room on the relay: nothing more can reach it.
@@ -1908,11 +1943,9 @@ impl GuestRoom {
 
     pub fn view(&self, now: Instant) -> GuestView {
         GuestView {
-            registry: self
-                .j
-                .registry
-                .clone()
-                .filter(|_| self.let_in().is_ok() && !self.j.removed && !self.other_account),
+            registry: self.j.registry.clone().filter(|_| {
+                self.let_in().is_ok() && !self.j.removed && !self.other_account && !self.not_let_in
+            }),
             room: self.j.room.clone(),
             member: self.j.member.clone(),
             name: self.j.name.clone(),
@@ -1925,6 +1958,7 @@ impl GuestRoom {
             deleted: self.j.deleted,
             left_org: self.j.left_org,
             other_account: self.other_account,
+            not_let_in: self.not_let_in,
             problem: self.problem.clone(),
             omitted_beads: self
                 .j
@@ -2306,7 +2340,7 @@ fn session(
                     }
                     Message::Close(c) => {
                         // 4003: the host removed us; 4001 "unauthorized": the signed-in account
-                        // isn't in the room (removed, or another account than joined); 4004: we
+                        // isn't in the room, which doesn't say the host removed it; 4004: we
                         // left the host's organization; 4005: the host deleted the room. (4001
                         // "auth timeout" is a slow connection, 4002 an expired token and 4013
                         // Clerk unreachable: try again.)
@@ -2324,11 +2358,7 @@ fn session(
                         } else if c.as_ref().is_some_and(|c| {
                             u16::from(c.code) == 4001 && &*c.reason == "unauthorized"
                         }) {
-                            let user = unverified_token_user(&token);
-                            if user.is_none() {
-                                eprintln!("yoke: joined room: refused, and the sign-in names no account: taken as removed");
-                            }
-                            lock().unauthorized(user.as_deref());
+                            lock().unauthorized(unverified_token_user(&token).as_deref());
                             changed();
                         }
                         return greeted;
@@ -2556,18 +2586,40 @@ impl Guest {
         }
     }
 
+    /// Someone signed in on this Mac: a joined room that shut them out gets another try.
+    pub fn signed_in(&self) {
+        if self.with("", GuestRoom::forgive).unwrap_or(false) {
+            self.connect_saved();
+        }
+    }
+
+    /// Join the room `link` invites to. One already joined must be left first, unless `link` is
+    /// to that same room and it no longer lets this guest in.
     pub fn join(&self, link: &str, name: &str) -> Result<GuestView, String> {
-        if self.live.lock().unwrap().is_some() {
+        self.join_with(link, name, &RelayRedeem, &crate::relay::clerk_token())
+    }
+
+    fn join_with(
+        &self,
+        link: &str,
+        name: &str,
+        redeem: &dyn Redeem,
+        token: &crate::relay::Token,
+    ) -> Result<GuestView, String> {
+        let base = crate::relay::base();
+        let joined = self.live.lock().unwrap().is_some();
+        let back = joined
+            && parse_link(link, &base)
+                .and_then(|i| self.with(&i.room, GuestRoom::give_way))
+                .unwrap_or(false);
+        if joined && !back {
             return Err("Leave this project before joining another.".into());
         }
-        let r = GuestRoom::join(
-            &self.dir,
-            link,
-            name,
-            &crate::relay::base(),
-            &RelayRedeem,
-            &crate::relay::clerk_token(),
-        )?;
+        let r = GuestRoom::join(&self.dir, link, name, &base, redeem, token).inspect_err(|_| {
+            if back {
+                let _ = self.with("", GuestRoom::keep);
+            }
+        })?;
         self.connect(r);
         self.view()
             .ok_or_else(|| "joined, but the room isn't open".into())
@@ -6212,7 +6264,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn an_auth_timeout_reconnects_but_unauthorized_means_removed_and_admit_resends() {
+    fn an_auth_timeout_reconnects_and_admit_resends() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut g) = pair(d.path());
         g.queue("hello host", None).unwrap();
@@ -6234,7 +6286,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     // Admitted: what the relay may have refused goes again on this socket.
                     ws.send(hello(true)).unwrap();
                     ids.push(id(ws.read().unwrap()));
-                    close(ws, "unauthorized");
+                    close_with(ws, 4003, "revoked");
                 });
                 ids
             });
@@ -6247,8 +6299,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
-        // A sign-in to another account gets the same close: not the host's word.
-        assert!(!g.j.revoked);
     }
 
     /// A Clerk-shaped session token for `user`: only its payload's `sub` is read.
@@ -6293,9 +6343,144 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             serde_json::from_str(&std::fs::read_to_string(&g.path).unwrap()).unwrap();
         assert_ne!(saved["removed"], true, "nothing is saved for good");
 
-        // Signed in as the account that joined, the same close means the host removed it.
-        let (_d, g) = closed_by_relay(&joined_as, 4001, "unauthorized");
-        assert!(g.j.removed && !g.view(Instant::now()).other_account);
+        // Nor does the same close say so for the account that joined.
+        let (_d, mut g) = closed_by_relay(&joined_as, 4001, "unauthorized");
+        let v = g.view(Instant::now());
+        assert!(v.not_let_in && !v.other_account && !v.removed);
+        g.hello(true, None, None);
+        assert!(!g.view(Instant::now()).not_let_in, "let in after all");
+    }
+
+    /// `g`'s saved file with the removal flags `flags` set, read again as a launch does.
+    fn reloaded_with(g: &GuestRoom, flags: &[&str]) -> GuestRoom {
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&g.path).unwrap()).unwrap();
+        for f in flags {
+            saved[f] = true.into();
+        }
+        std::fs::write(&g.path, saved.to_string()).unwrap();
+        GuestRoom::load(g.path.parent().unwrap()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_removal_saved_for_no_reason_loads_as_joined_and_reconnects() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        g.hello(true, None, None);
+        g.persist();
+        // Yoke 0.1.24 and earlier saved any "unauthorized" as a removal.
+        let g = reloaded_with(&g, &["removed"]);
+        let v = g.view(Instant::now());
+        assert!(!v.removed && v.admitted);
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        // One the relay did remove hears so again, and that is kept.
+        std::thread::scope(|s| {
+            s.spawn(|| stand_in(&l, |ws| close_with(ws, 4003, "revoked")));
+            run(&room, &tokens(), &url, &AtomicBool::new(false), &|| {});
+        });
+        let g = room.into_inner().unwrap();
+        assert!(g.j.removed && g.j.revoked);
+        for why in ["revoked", "deleted", "left_org"] {
+            let g = reloaded_with(&g, &["removed", why]);
+            assert!(g.j.removed, "{why} is the relay's word");
+        }
+    }
+
+    /// A relay whose invites always work, or never do.
+    struct Invites(bool);
+
+    impl Redeem for Invites {
+        fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+            self.0
+                .then(|| ("m1".into(), name.into()))
+                .ok_or_else(|| "This invite was already used.".into())
+        }
+    }
+
+    /// The app's guest, everything stopped so nothing dials, in a room that did `shut` to it.
+    fn shut_out(dir: &Path, shut: impl Fn(&mut GuestRoom)) -> Guest {
+        let (_, mut r) = pair(dir);
+        r.j.relay = crate::relay::base();
+        shut(&mut r);
+        r.persist();
+        let g = Guest::new(r.path.parent().unwrap().to_path_buf());
+        g.halted.store(true, Ordering::SeqCst);
+        g.connect(r);
+        g
+    }
+
+    #[test]
+    fn an_invite_to_the_room_that_shut_a_guest_out_lets_them_back_without_leaving() {
+        for shut in [
+            GuestRoom::revoked,
+            GuestRoom::left_org,
+            |r: &mut GuestRoom| r.unauthorized(None),
+            |r: &mut GuestRoom| r.unauthorized(Some("user_other")),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let g = shut_out(d.path(), shut);
+            let before = g.view().unwrap();
+            let key = RoomKey::random().encode();
+            let link = format!("yoke://join/{}#k={key}&i=s", before.room);
+            // One that doesn't work changes nothing, on disk either.
+            let e = g.join_with(&link, "Sam", &Invites(false), &tokens());
+            assert_eq!(e.unwrap_err(), "This invite was already used.");
+            let v = g.view().unwrap();
+            assert_eq!(
+                (v.removed, v.other_account, v.not_let_in),
+                (before.removed, before.other_account, before.not_let_in)
+            );
+            g.with("", |r| r.persist()).unwrap();
+            let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
+            assert_eq!(saved.j.removed, before.removed);
+            let old = Arc::clone(&g.live.lock().unwrap().as_ref().unwrap().0);
+            let v = g
+                .join_with(&link, "Sam", &Invites(true), &tokens())
+                .unwrap();
+            assert!(!v.removed && !v.other_account && !v.not_let_in);
+            // The connection it replaces can't write its old place back.
+            old.lock().unwrap().revoked();
+            let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
+            assert!(!saved.j.removed && saved.j.key == key);
+        }
+    }
+
+    #[test]
+    fn an_invite_still_needs_a_leave_from_a_room_that_lets_the_guest_in_is_gone_or_is_another() {
+        let refused = |g: &Guest, room: &str| {
+            let link = format!("yoke://join/{room}#k={}&i=s", RoomKey::random().encode());
+            let e = g.join_with(&link, "Sam", &Invites(true), &tokens());
+            assert_eq!(e.unwrap_err(), "Leave this project before joining another.");
+        };
+        for shut in [|_: &mut GuestRoom| (), GuestRoom::deleted] {
+            let d = tempfile::tempdir().unwrap();
+            let g = shut_out(d.path(), shut);
+            refused(&g, &g.view().unwrap().room);
+        }
+        let d = tempfile::tempdir().unwrap();
+        refused(&shut_out(d.path(), GuestRoom::revoked), &"a".repeat(32));
+    }
+
+    #[test]
+    fn signing_in_gives_a_room_that_shut_the_guest_out_another_try_but_not_a_deleted_one() {
+        for (shut, again) in [
+            (GuestRoom::revoked as fn(&mut GuestRoom), true),
+            (GuestRoom::left_org, true),
+            (GuestRoom::deleted, false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let g = shut_out(d.path(), shut);
+            let before = Arc::clone(&g.live.lock().unwrap().as_ref().unwrap().0);
+            g.signed_in();
+            let now = Arc::clone(&g.live.lock().unwrap().as_ref().unwrap().0);
+            assert_eq!(!Arc::ptr_eq(&before, &now), again, "connected again");
+            assert_eq!(!g.view().unwrap().removed, again);
+            let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
+            assert_eq!(!saved.j.removed, again);
+        }
     }
 
     #[test]
