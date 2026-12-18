@@ -212,6 +212,8 @@ pub struct Auth {
     relay: Option<String>,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
+    /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
+    pause: Box<dyn Fn(Duration) + Send>,
 }
 
 impl Auth {
@@ -229,6 +231,34 @@ impl Auth {
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
             clock: SystemTime::now,
+            pause: Box::new(std::thread::sleep),
+        }
+    }
+
+    /// Sends one Clerk call, again after a short wait when the connection failed before the
+    /// request went out (connect, DNS or the TLS handshake), so Clerk never saw it and a
+    /// one-time code is still unspent. On a busy Mac or a slow network a handshake can run
+    /// out of time: macOS reports that as `Resource temporarily unavailable (os error 35)`.
+    fn send(
+        &self,
+        call: impl Fn() -> Result<ureq::Response, Box<ureq::Error>>,
+    ) -> Result<ureq::Response, AuthError> {
+        let mut waits = CLERK_RETRY_WAITS.iter();
+        loop {
+            match call() {
+                Err(e)
+                    if matches!(&*e, ureq::Error::Transport(t) if matches!(
+                        t.kind(),
+                        ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns
+                    )) =>
+                {
+                    match waits.next() {
+                        Some(&wait) => (self.pause)(wait),
+                        None => return Err(why(*e)),
+                    }
+                }
+                r => return r.map_err(|e| why(*e)),
+            }
         }
     }
 
@@ -307,12 +337,15 @@ impl Auth {
                 family_name: Option<String>,
                 email: Option<String>,
             }
+            let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
-                .http
-                .get(&format!("{}/oauth/userinfo", self.cfg.issuer))
-                .set("Authorization", &format!("Bearer {token}"))
-                .call()
-                .map_err(why)?
+                .send(|| {
+                    self.http
+                        .get(&url)
+                        .set("Authorization", &format!("Bearer {token}"))
+                        .call()
+                        .map_err(Box::new)
+                })?
                 .into_json()
                 .map_err(|_| AuthError::Failed("unreadable profile".into()))?;
             let parts = [info.given_name, info.family_name]
@@ -490,10 +523,8 @@ impl Auth {
     }
 
     fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        self.http
-            .post(&format!("{}/oauth/token", self.cfg.issuer))
-            .send_form(form)
-            .map_err(why)?
+        let url = format!("{}/oauth/token", self.cfg.issuer);
+        self.send(|| self.http.post(&url).send_form(form).map_err(Box::new))?
             .into_json()
             .map_err(|_| AuthError::Failed("unreadable token response".into()))
     }
@@ -511,6 +542,9 @@ impl Auth {
         Ok(t.access_token)
     }
 }
+
+/// How long to wait before each further try of a Clerk call whose connection failed.
+const CLERK_RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// A token-endpoint failure as its OAuth `error` code only: the body may echo a token.
 fn why(e: ureq::Error) -> AuthError {
@@ -1046,6 +1080,14 @@ pub(crate) mod tests {
             issuer: format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()),
             client_id: "client_yoke".into(),
         };
+        (cfg, serve_clerk(l, answer))
+    }
+
+    /// Answers Clerk's requests on `l` with `answer(path, body)`, recording each.
+    fn serve_clerk(
+        l: TcpListener,
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> Seen {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -1074,22 +1116,113 @@ pub(crate) mod tests {
                 let _ = write!(r.get_mut(), "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
             }
         });
-        (cfg, seen)
+        seen
     }
 
     fn clerk_ok() -> (Config, Seen) {
+        fake_clerk(clerk_ok_answers())
+    }
+
+    fn clerk_ok_answers() -> impl Fn(&str, &str) -> (u16, String) + Send + 'static {
         let at = format!(
             "h.{}.s",
             B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#)
         );
-        fake_clerk(move |path, body| {
+        move |path, body| {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
             "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
             _ => (200, "{}".into()),
         }
-        })
+        }
+    }
+
+    /// A Clerk address nothing listens on yet, so a call there can't connect.
+    fn unreachable_clerk() -> (Config, u16) {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = Config {
+            issuer: format!("http://127.0.0.1:{port}"),
+            client_id: "client_yoke".into(),
+        };
+        (cfg, port)
+    }
+
+    #[test]
+    fn a_sign_in_whose_connection_to_clerk_fails_at_first_tries_again_and_finishes() {
+        let (cfg, port) = unreachable_clerk();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let (w, s) = (waits.clone(), seen.clone());
+        // Clerk becomes reachable during the first wait, as after a handshake that ran out of time.
+        auth.pause = Box::new(move |d| {
+            w.lock().unwrap().push(d);
+            let mut s = s.lock().unwrap();
+            if s.is_none() {
+                let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+                *s = Some(serve_clerk(l, clerk_ok_answers()));
+            }
+        });
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let person = auth.exchange(grant).unwrap();
+        assert_eq!(
+            (person.user_id.as_str(), person.name.as_str()),
+            ("user_1", "Jane Doe")
+        );
+        assert_eq!(*waits.lock().unwrap(), [Duration::from_secs(1)]);
+        let seen = seen.lock().unwrap().clone().unwrap();
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        // The one-time code went to Clerk once, since the failed try never reached it.
+        assert_eq!(paths, ["/oauth/token", "/oauth/userinfo"]);
+    }
+
+    #[test]
+    fn a_clerk_that_stays_unreachable_is_tried_three_times_then_named() {
+        let (cfg, _) = unreachable_clerk();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let w = waits.clone();
+        auth.pause = Box::new(move |d| w.lock().unwrap().push(d));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(
+            err.contains("couldn't reach Clerk (Connection Failed)"),
+            "{err}"
+        );
+        assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
+    }
+
+    #[test]
+    fn an_answer_from_clerk_is_never_sent_again() {
+        let (cfg, seen) = fake_clerk(|_, _| (503, "{}".into()));
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(err.contains("Clerk answered 503"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[derive(Clone, Default)]

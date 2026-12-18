@@ -1,6 +1,7 @@
 /** Browser ownership and room writes share a transaction, so a purge fences stale tabs. */
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
+  registry?: import('../registryLogic').Registry;
   room: string; relay: string; key: string; name: string; secret?: string; member?: string;
   projectName?: string; join_id?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;

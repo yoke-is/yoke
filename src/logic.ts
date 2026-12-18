@@ -8,6 +8,8 @@ export interface KitchenRef {
 }
 
 export interface Project {
+  storage?: import("./registryLogic").Registry["storage"];
+  task_tracker?: "beads" | "linear" | "postgres";
   id: string;
   name: string;
   folder: string;

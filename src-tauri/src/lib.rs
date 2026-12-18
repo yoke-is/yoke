@@ -57,6 +57,7 @@ pub mod library;
 pub mod library_room;
 pub mod limit_move;
 pub mod links;
+mod local_web;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
@@ -75,6 +76,8 @@ pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
+mod readings;
+pub mod registry;
 pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
@@ -109,6 +112,7 @@ mod speech_meter;
 pub mod spend;
 pub mod starter_ci;
 pub mod stop;
+mod storage;
 pub mod store;
 pub mod task_changes;
 pub mod team;
@@ -233,6 +237,7 @@ const HOST_ONLY: &[&str] = &[
     "account_meter_on",
     "account_remove",
     "account_rename",
+    "account_sign_in_again",
     "account_trust",
     "accountable_history",
     "accountable_list",
@@ -276,6 +281,8 @@ const HOST_ONLY: &[&str] = &[
     "canvas_save",
     "canvas_send",
     "canvas_stamp",
+    "change_memory_provider",
+    "change_task_tracker",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -297,12 +304,19 @@ const HOST_ONLY: &[&str] = &[
     "jobs_start_over",
     "kitchens_overview",
     "last_project_action",
+    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
+    "open_local_web",
     "phone_devices",
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "project_registry",
+    "reading_answer",
+    "reading_retry",
+    "reading_undo",
+    "readings_list",
     "remove_bot_alias",
     "remove_project",
     "rename_bot_alias",
@@ -329,6 +343,7 @@ const HOST_ONLY: &[&str] = &[
     "set_bot_alias",
     "set_chief",
     "set_default_instructions",
+    "set_environment",
     "set_front_desk",
     "set_improving",
     "set_plow_home",
@@ -338,6 +353,7 @@ const HOST_ONLY: &[&str] = &[
     "setup_open",
     "setup_status",
     "start_plow_chat",
+    "sync_project_tasks",
     "team_offer",
     "team_shared_choice",
     "terminal_close",
@@ -615,14 +631,117 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
+#[derive(Serialize)]
+struct ListedProject {
+    #[serde(flatten)]
+    project: Project,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_tracker: Option<storage::Tasks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<storage::Plan>,
+}
+
 #[tauri::command]
-async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project>> {
-    if g.mode() != guest::Mode::Host {
-        return Ok(g.projects());
-    }
-    let mut all = blocking(&b, |b| Ok(b.ensure_seeded()?)).await?;
-    all.extend(g.projects());
+async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedProject>> {
+    let mut all = if g.mode() == guest::Mode::Host {
+        blocking(&b, |b| {
+            let projects = b.ensure_seeded()?;
+            let plans = b.store().storage_plans()?;
+            Ok(projects
+                .into_iter()
+                .map(|project| ListedProject {
+                    task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
+                    storage: Some(plans.get(&project.id).copied().unwrap_or_default()),
+                    project,
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?
+    } else {
+        vec![]
+    };
+    all.extend(g.projects().into_iter().map(|project| ListedProject {
+        project,
+        task_tracker: None,
+        storage: None,
+    }));
     Ok(all)
+}
+
+#[tauri::command]
+async fn change_memory_provider(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    choice: storage::MemoryChoice,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(b.store().with_memory(&id, provider, || {
+            storage::change_memory(b.store(), &id, choice)
+        })?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_environment(
+    b: State<'_, Bridge>,
+    id: String,
+    environment: storage::Environment,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(b.store().change_storage(
+            &id,
+            |plan| {
+                Ok(storage::Plan {
+                    environment,
+                    ..plan
+                })
+            },
+            |_, save| Ok(save()?),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(local_web::open(plow)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sync_project_tasks(b: State<'_, Bridge>, id: String, tracker: storage::Tasks) -> R<usize> {
+    blocking(&b, move |b| Ok(beads::sync_project(b, &id, tracker)?)).await
+}
+
+#[tauri::command]
+async fn linear_destinations(
+    b: State<'_, Bridge>,
+    id: String,
+    key: String,
+) -> R<Vec<storage::Destination>> {
+    blocking(&b, move |b| {
+        Ok(storage::linear_destinations(b.store(), &id, &key)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn change_task_tracker(
+    b: State<'_, Bridge>,
+    id: String,
+    selection: Option<storage::Selection>,
+) -> R<storage::Tasks> {
+    blocking(&b, move |b| {
+        let checked = storage::verify_selection(b.store(), &id, selection)?;
+        let _guard = b.swarm_lock();
+        Ok(storage::switch(b.store(), &id, checked)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1280,6 +1399,7 @@ async fn add_project(
     folder: String,
     host: String,
     kitchen: String,
+    storage: Option<storage::Setup>,
 ) -> R<Project> {
     blocking(&b, move |b| {
         let host = if host.trim().is_empty() {
@@ -1294,7 +1414,35 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
+        Ok(setup::open_with_storage(
+            b,
+            &host,
+            folder.trim(),
+            &name,
+            storage.unwrap_or_default(),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn project_registry(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    edit: Option<registry::Edit>,
+) -> R<registry::View> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let (registry, previous) = b.store().registry(&id, edit)?;
+        let (room, online, supported) = rooms.registry_status(&id);
+        Ok(registry::View {
+            registry,
+            previous,
+            room,
+            online,
+            supported,
+        })
     })
     .await
 }
@@ -1349,7 +1497,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 
 #[tauri::command]
 async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
+    blocking(&b, move |b| {
+        let _guard = b.swarm_lock();
+        Ok(b.store().set_improving(&id, on)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2171,7 +2323,11 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.has_beads()));
     }
-    blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(b.store().storage(&id)?.tasks != storage::Tasks::Beads || b.has_beads(&project)?)
+    })
+    .await
 }
 
 /// Host setup's steps and whether each is done.
@@ -2292,8 +2448,21 @@ async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
 
 /// Start the sous in `folder` and add it as a project.
 #[tauri::command]
-async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
-    blocking(&b, move |b| Ok(setup::open(b, &folder)?)).await
+async fn setup_open(
+    b: State<'_, Bridge>,
+    folder: String,
+    storage: Option<storage::Setup>,
+) -> R<Project> {
+    blocking(&b, move |b| {
+        Ok(setup::open_with_storage(
+            b,
+            store::LOCAL,
+            &folder,
+            "",
+            storage.unwrap_or_default(),
+        )?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2417,6 +2586,10 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
+        // Until it is placed, the room shares none of the thread: a private channel's message
+        // mustn't go out sealed for everyone first.
+        // Any channel but General: one can be made private while the message is on its way.
+        let _sending = channel.as_deref().map(|_| channels::begin_sending(&id));
         let sent = (|| -> bridge::Result<Event> {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
                 return t.steer_cook(b, &id, &to, cook, &text);
@@ -2448,6 +2621,11 @@ async fn chat_send(
             // Sent already: a failed record leaves the message in General, never unsent.
             if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
                 eprintln!("yoke: a message was sent but not placed in its channel: {err}");
+                // Never shared as General's: a private channel's stays on this Mac instead, and so
+                // does one whose channel can't be read now either.
+                if channels::is_private(b.store().dir(), &id, c).unwrap_or(true) {
+                    channels::withhold(&id, message);
+                }
             }
         }
         Ok(Some(sent))
@@ -2456,7 +2634,7 @@ async fn chat_send(
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
-/// an invited person's window shows the whole thread, as before channels.
+/// an invited person's Yoke reads only what is sealed for them (`room.rs`).
 #[tauri::command]
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
@@ -3381,6 +3559,77 @@ async fn jobs_accept(
             rule_check::accept
         };
         Ok(change(b, &p, &job, &rule, &bead, &host)?)
+    })
+    .await
+}
+
+/// Run `f` at the desk that settles project `id`'s two-ask cards.
+async fn at_readings<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    f: impl FnOnce(&readings::Desk, &Project) -> bridge::Result<T> + Send + 'static,
+) -> R<T> {
+    let (t, s) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let desk = readings::Desk {
+            bridge: b,
+            threads: &t,
+            stopped: &|| s.is_stopped(),
+        };
+        Ok(f(&desk, &project)?)
+    })
+    .await
+}
+
+/// Project `id`'s answers to cards that ask for one reading of two asks, oldest first.
+#[tauri::command]
+async fn readings_list(b: State<'_, Bridge>, id: String) -> R<Vec<readings::View>> {
+    blocking(&b, move |b| Ok(readings::list(b.store().dir(), &id)?)).await
+}
+
+/// Answer `card` as the host. `proposal`: the Concierge's reading as the card shows it.
+#[tauri::command]
+async fn reading_answer(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    card: readings::Card,
+    choice: readings::Choice,
+    proposal: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| {
+        desk.answer(p, card, choice, &proposal)
+    })
+    .await
+}
+
+/// Take back an answer given with `reading_answer`.
+#[tauri::command]
+async fn reading_undo(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    answer: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| desk.undo(p, &answer)).await
+}
+
+/// Go on with the project's answers a step of which failed.
+#[tauri::command]
+async fn reading_retry(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, |desk, p| {
+        desk.settle(Some(&p.id))?;
+        readings::list(desk.bridge.store().dir(), &p.id)
     })
     .await
 }
@@ -4647,51 +4896,58 @@ async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMe
 async fn memory_save(
     b: State<'_, Bridge>,
     id: String,
+    provider: storage::Memories,
     key: String,
     text: String,
     priority: Option<u8>,
 ) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::remember(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &text,
-            priority,
-            &actor,
-            chat::now_ms(),
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::remember(
+                b,
+                &b.store().get_project(&id)?,
+                &key,
+                &text,
+                priority,
+                &actor,
+                chat::now_ms(),
+            )
+        })?)
     })
     .await
 }
 
 /// Delete a saved memory under the host's name, returning it as it was for Undo.
 #[tauri::command]
-async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+async fn memory_forget(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    key: String,
+) -> R<beads::SavedMemory> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::forget(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+        })?)
     })
     .await
 }
 
 /// Undo a delete: put the memory back as it was, unless its key was saved again since.
 #[tauri::command]
-async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+async fn memory_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    memory: beads::SavedMemory,
+) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::restore(
-            b,
-            &b.store().get_project(&id)?,
-            &memory,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+        })?)
     })
     .await
 }
@@ -5004,6 +5260,7 @@ async fn accounts_list(
     let stopped = s.is_stopped();
     blocking(&b, move |b| {
         let views = accounts::list(b.store(), &b.cook_usage())?;
+        let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
     })
     .await
@@ -5021,6 +5278,19 @@ async fn account_add(
             b.store(),
             &provider,
             &label,
+            accounts::open_terminal,
+        )?)
+    })
+    .await
+}
+
+/// Start an account's CLI login again, in its own folder, in Terminal.
+#[tauri::command]
+async fn account_sign_in_again(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(accounts::sign_in_again_with(
+            b.store(),
+            &id,
             accounts::open_terminal,
         )?)
     })
@@ -6796,6 +7066,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
@@ -6998,6 +7269,15 @@ pub fn run() {
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
+            // A first launch can become a host without restarting. The listener
+            // checks host mode, Stop and the opt-in file before binding.
+            local_web::start(
+                app.handle().clone(),
+                Arc::clone(&b),
+                Arc::clone(app.state::<Arc<guest::Guest>>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&stop),
+            );
             let held = Arc::clone(&stop);
             updater::spawn_checks(
                 app.handle().clone(),
@@ -7064,6 +7344,13 @@ pub fn run() {
             let app = app.handle().clone();
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
+            let told = app.clone();
+            readings::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                &stop,
+                Arc::new(move || drop(told.emit("readings-changed", ""))),
+            );
             let a = app.clone();
             let c = app.clone();
             joined.start(
@@ -7156,7 +7443,14 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            change_memory_provider,
+            set_environment,
+            open_local_web,
+            sync_project_tasks,
+            change_task_tracker,
+            linear_destinations,
             ensure_project_swarms,
+            project_registry,
             rename_project,
             set_chief,
             front_desks,
@@ -7212,6 +7506,10 @@ pub fn run() {
             project_accountable_set,
             jobs_list,
             jobs_set,
+            readings_list,
+            reading_answer,
+            reading_undo,
+            reading_retry,
             channels_list,
             channel_add,
             channel_people,
@@ -7302,6 +7600,7 @@ pub fn run() {
             set_tool_path,
             accounts_list,
             account_add,
+            account_sign_in_again,
             account_remove,
             account_meter_on,
             account_trust,
@@ -8447,7 +8746,7 @@ mod tests {
     /// Every place outside guest.rs that asks what this whole Mac is, with its question.
     const SITES: &[&str] = &[
         "lib.rs host_only_refusal reads",
-        "lib.rs list_projects != Host",
+        "lib.rs list_projects == Host",
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
@@ -8473,6 +8772,7 @@ mod tests {
         "lib.rs run/presence_for_agents host_work_paused",
         "lib.rs run/presence_for_agents !host_work_paused",
         "lib.rs hands_refresh == Host",
+        "local_web.rs active !host_work_paused",
         "unblocker.rs active == Host",
         "unblocker.rs new == Host",
     ];

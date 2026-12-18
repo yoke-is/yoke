@@ -232,6 +232,8 @@ room, checks both visibilities, what the sign-in tab offers once signed in, the 
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
 
+A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
+
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
 
@@ -312,7 +314,7 @@ refuses it. Alerts for one room replace each other on the phone
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
 | `send` | guest; a Viewer only to ask for the room key | host only | yes |
-| `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
+| `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
@@ -324,7 +326,12 @@ refuses it. Alerts for one room replace each other on the phone
 | `share-reply` | the relay only, from `POST …/shares/<id>/reply` (`from` is the member who posted); a socket that sends one gets `relay_only` | the host's Mac only, never the phone or a guest | yes |
 
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
-before applying Library requests. A `library-reply` uses a sealed `lib-` body
+before applying Library requests. It also advertises `channels: true`: the relay
+carries `channel` frames, a private channel's thread events sealed with that
+channel's own key instead of the room key. They are stored and delivered like
+`event`, to every admitted guest; the relay can't tell which channel one is in,
+and a guest without that channel's key can't open it. The host hands each
+member the keys of their private channels in a `dm`. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
 
 An `epoch` carries the host's signed announcement of the room's current key

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, asksTrust, beginAccountsRead, meterHint, meterSource, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
+import { accountsSection, asksTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -45,13 +45,44 @@ describe("meter captions", () => {
     expect(meterHint({ ...base, provider: "codex" })).toBe("No data yet");
   });
 
+  it("says signed out, or that the sign-in couldn't be checked, instead of a meter", () => {
+    const meter = { windows: [{ name: "7d", used_percent: 3, resets_at: 2000 }], plan: null, as_of: 1000, source: "kitchen" as const };
+    const signedIn = { ...base, meter, sign_in: "in" as const };
+    const out = { ...signedIn, logged_in: false, sign_in: "out" as const };
+    const unchecked = { ...signedIn, logged_in: false, sign_in: "unchecked" as const };
+    expect(showsMeter(signedIn)).toBe(true);
+    expect([out, unchecked].map(showsMeter)).toEqual([false, false]);
+    expect(meterHint(out)).toBe("Signed out");
+    expect(meterHint(unchecked)).toBe("Couldn't check sign-in");
+    expect(meterHint({ ...out, pending: true })).toMatch(/Terminal/);
+  });
+
   it("says a kitchen reading comes from the agents, and how old a status-line reading is", () => {
     expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, 1000)).toBe("Reported by your swarm agents");
     expect(meterSource({ windows: [], plan: "pro", as_of: 880, source: "status line" }, 1000)).toBe("As of 2m ago · plan pro");
+    const old = 1000 + 2 * 86400 + 21 * 3600;
+    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "status line" }, old)).toBe("Stale: last reported 2d 21h ago");
+    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, old)).toBe("Reported by your swarm agents");
   });
 });
 
 describe("accountsSection", () => {
+  it("shows a signed-out account as signed out, with Sign in again, and no meter", async () => {
+    const meter = { windows: [{ name: "7d", used_percent: 3, resets_at: 2_000_000 }], plan: null, as_of: 750_000, source: "status line" as const };
+    const out: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", logged_in: false, sign_in: "out", meter };
+    const odd: AccountView = { ...base, id: "u", label: "Lab", dir: "/a/u", logged_in: false, sign_in: "unchecked", meter };
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [out, odd] : undefined));
+    const el = accountsSection(call as never, () => 1_000_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account")).toHaveLength(2));
+    const card = (id: string) => el.querySelector<HTMLElement>(`.account[data-id="${id}"]`)!;
+    expect(card("w").querySelector(".meter.signed-out")?.textContent).toBe("Signed out");
+    expect(card("w").textContent).not.toMatch(/3% used/);
+    expect(card("u").textContent).toContain("Couldn't check sign-in");
+    expect(card("u").textContent).not.toContain("Sign in again");
+    [...card("w").querySelectorAll("button")].find((b) => b.textContent === "Sign in again")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_sign_in_again", { id: "w" }));
+  });
+
   it("publishes the initial accounts and the list read after a successful change", async () => {
     const work = { ...base, id: "w", label: "Work", dir: "/a/w" };
     let list = [base, work];
