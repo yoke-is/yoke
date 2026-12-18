@@ -260,8 +260,8 @@ class Board {
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
    *  couldn't be read; absent while the first read is out. */
   private accountableChanges = new Map<string, AccountableChange[] | "failed">();
-  /** Bead id → each change bd recorded to its status, priority or assignee, for its audit log, or
-   *  "failed" when it couldn't be read; absent while the first read is out. */
+  /** Bead id → each change bd recorded to its status, priority, assignee or labels, and each claim,
+   *  for its audit log, or "failed" when it couldn't be read; absent while the first read is out. */
   private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
@@ -2076,7 +2076,7 @@ class Board {
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
       changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
-      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority and assignee.") : null,
+      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority, assignee and labels.") : null,
       entries.length
         ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
             h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),

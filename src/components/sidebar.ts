@@ -1,5 +1,6 @@
 import { commandPaletteButton } from "../commandPalette";
-import logoUrl from "../assets/yoke-logo.svg";
+// The symbol with the word to its right, one line, so the header stays short.
+import logoUrl from "../assets/yoke-lockup-line.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
@@ -85,7 +86,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),

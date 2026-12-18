@@ -86,6 +86,7 @@ input, select { font: inherit; color: inherit; }
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
 .side .lockup { width: 92px; margin: 4px 10px 14px; }
+.side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
 .side-top .lockup { min-width: 0; }
 .side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
@@ -1152,7 +1153,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* Inbox: what waits on the host across every project. */
 .inbox .inbox-head { display: flex; justify-content: flex-end; }
 .inbox .inbox-section { margin-top: 18px; }
-.inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
+/* Bigger than the rows and set out to their left, so each section stands out. */
+.inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 6px -12px; }
 .inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
 .side .inbox-badge { margin-left: auto; background: var(--white); }
 .side .inbox-badge.unread { background: var(--bad); color: var(--white); }

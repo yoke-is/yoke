@@ -1,123 +1,106 @@
 {
-  "version": "0.1.25",
-  "source": "766e2b7ee2ad90c981dfae014722fc4bb4211b51",
+  "version": "0.1.26",
+  "source": "c224b15389a580ba8568c853bd7398ea98765ea9",
   "images": [
     {
-      "id": "inbox-card",
-      "file": "inbox-card.png",
-      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "id": "move-live",
+      "file": "move-live.png",
+      "alt": "Share, for a project on Yoke’s test server, with Move to the live server",
       "steps": [
         {
-          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
-          "x": 17.5,
-          "y": 36.8
+          "text": "A project shared on the test server says so in Share.",
+          "x": 49.4,
+          "y": 50.1
         },
         {
-          "text": "Approve sends the answer. Discuss opens the conversation instead.",
-          "x": 12.2,
-          "y": 79.4
+          "text": "Move it to the live server. Everyone you let in keeps their access, with no new link.",
+          "x": 79.1,
+          "y": 52
         }
       ]
     },
     {
-      "id": "board-stuck",
-      "file": "board-stuck.png",
-      "alt": "The Board’s In progress lane, each card saying when it last moved",
+      "id": "inbox-needs-you",
+      "file": "inbox-needs-you.png",
+      "alt": "The Inbox, with what only you can do and the tasks that need you",
       "steps": [
         {
-          "text": "Each task in progress says when it was last updated.",
-          "x": 87.1,
-          "y": 24.3
+          "text": "Only you can do: the steps no agent can take for you. Mark each one handled.",
+          "x": 29.3,
+          "y": 60.6
         },
         {
-          "text": "Choose how long, and the lane keeps only the tasks quiet that long.",
-          "x": 39.1,
-          "y": 1.9
+          "text": "Tasks that need you, in all your projects. Click one to open it on its Board.",
+          "x": 58.8,
+          "y": 98.7
         }
       ]
     },
     {
-      "id": "project-accountable",
-      "file": "project-accountable.png",
-      "alt": "Project details, with who is Accountable for the whole project",
+      "id": "epic-discussion",
+      "file": "epic-discussion.png",
+      "alt": "An epic’s panel, with its Discussion and the box to post in it",
       "steps": [
         {
-          "text": "One person answers for everything done in the project, agents’ work included.",
-          "x": 9.5,
-          "y": 61.3
+          "text": "Every chat message about the epic, with its replies and the tasks filed from it.",
+          "x": 11.9,
+          "y": 27.6
         },
         {
-          "text": "You by default. Choose an Owner or Collaborator here instead.",
-          "x": 28.8,
-          "y": 61.6
+          "text": "Write here to post in the project chat about this epic.",
+          "x": 50.7,
+          "y": 54.5
         }
       ]
     },
     {
-      "id": "person-page",
-      "file": "person-page.png",
-      "alt": "A person’s page: their roles, their agents and what they shipped",
+      "id": "board-kinds",
+      "file": "board-kinds.png",
+      "alt": "The Board’s Show row, with epics on dark cards among the tasks",
       "steps": [
         {
-          "text": "Click a name in People, or a person’s @mention, to open their page.",
-          "x": 33.3,
-          "y": 3.7
+          "text": "Show epics, tasks or both.",
+          "x": 28.3,
+          "y": 8.7
         },
         {
-          "text": "It shows what they can do in each project and their agents.",
-          "x": 40.4,
-          "y": 17.3
+          "text": "Epics are dark cards, so they stand apart from their tasks.",
+          "x": 52.4,
+          "y": 30.7
         }
       ]
     },
     {
-      "id": "join-requests",
-      "file": "join-requests.png",
-      "alt": "Share’s People, with a request to join from a shared task and Admit",
+      "id": "audit-fields",
+      "file": "audit-fields.png",
+      "alt": "A task’s audit log, with a priority change and who made it",
       "steps": [
         {
-          "text": "Someone who opened a shared item asked to join. It says which item.",
-          "x": 56.7,
-          "y": 50
+          "text": "A task’s audit log lists each change to its status, priority or assignee.",
+          "x": 12.7,
+          "y": 56.5
         },
         {
-          "text": "Admit sends them an invite. Dismiss turns the request down. Each has Undo.",
-          "x": 73.6,
-          "y": 49.9
+          "text": "Each one says who made it and when.",
+          "x": 14.6,
+          "y": 51.2
         }
       ]
     },
     {
-      "id": "sidebar-fold",
-      "file": "sidebar-fold.png",
-      "alt": "The sidebar folded to its icons, with the Inbox bell and its count",
+      "id": "agent-requests",
+      "file": "agent-requests.png",
+      "alt": "The Inbox’s Requests to your agents, with Approve and Deny",
       "steps": [
         {
-          "text": "Fold the sidebar to its icons. Point at one to see its name.",
-          "x": 2.9,
-          "y": 4.8
+          "text": "A message from someone you invited waits here, saying who sent it and which agent it’s for.",
+          "x": 59.7,
+          "y": 55.6
         },
         {
-          "text": "The Inbox is a bell, with how many things wait for you.",
-          "x": 3.9,
-          "y": 10.6
-        }
-      ]
-    },
-    {
-      "id": "talk-key",
-      "file": "talk-key.png",
-      "alt": "Settings → Push to talk, with the key to hold",
-      "steps": [
-        {
-          "text": "Push to talk now holds Fn (Globe) unless you choose another key.",
-          "x": 50,
-          "y": 61.5
-        },
-        {
-          "text": "Choose Fn, left ⌘, right ⌘ or right ⌥.",
-          "x": 8.9,
-          "y": 41.1
+          "text": "Approve sends it to that agent. Deny tells them you declined it.",
+          "x": 85.9,
+          "y": 55.5
         }
       ]
     }
