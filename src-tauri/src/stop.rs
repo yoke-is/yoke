@@ -1154,6 +1154,7 @@ pub const REFUSED: &[(&str, &str)] = &[
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     // Blogs: reading the list and forgetting one stay on this Mac.

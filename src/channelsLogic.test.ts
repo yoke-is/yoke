@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -66,5 +66,14 @@ describe("channels", () => {
     expect(v.channels[0].agents).toBeUndefined();
     expect(channelAgentsLine(v.channels[1], [{ name: "app", label: "App" }])).toBe("App, gone");
     expect(channelAgentsLine(v.channels[0], [])).toBe("");
+  });
+
+  it("says who a channel is for: nothing for everyone, else you and the people chosen", () => {
+    const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "plans", at: 1, people: ["m1", 4, "gone"] }, { id: "c2", name: "me", at: 2, people: [] }], placed: {} })!;
+    expect(v.channels[1].people).toEqual(["m1", "gone"]);
+    const people = [{ id: "m1", label: "Bo" }];
+    expect(channelPeopleLine(v.channels[0], people)).toBeNull();
+    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "you + 2", full: "you, Bo and someone who left" });
+    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "only you", full: "you" });
   });
 });

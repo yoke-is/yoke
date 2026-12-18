@@ -9,6 +9,8 @@ export interface Channel {
   at: number;
   /** The agents it holds, by kitchen name; absent for every agent. */
   agents?: string[];
+  /** The room members it is for, by member id; absent for everyone in the project. */
+  people?: string[];
 }
 
 /** What `channels_list` answers: General first, then the added channels, and where each placed message is. */
@@ -27,7 +29,11 @@ export function readChannels(x: unknown): ChannelsView | null {
   const seen = new Set<string>();
   const channels = v.channels
     .filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id))
-    .map(({ agents, ...c }) => (Array.isArray(agents) ? { ...c, agents: agents.filter((a): a is string => typeof a === "string") } : c));
+    .map(({ agents, people, ...c }) => ({
+      ...c,
+      ...(Array.isArray(agents) ? { agents: agents.filter((a): a is string => typeof a === "string") } : {}),
+      ...(Array.isArray(people) ? { people: people.filter((a): a is string => typeof a === "string") } : {}),
+    }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
   return { channels, placed };
@@ -68,6 +74,17 @@ export function waitingByChannel(turns: readonly { id: string; posted?: boolean 
 export function channelAgentsLine(c: Channel, cooks: readonly { name: string; label: string }[]): string {
   if (!c.agents) return "";
   return c.agents.map((a) => cooks.find((k) => k.name === a)?.label ?? a).join(", ");
+}
+
+/** Who a channel row says it is for: nothing for everyone in the project, else the host and the
+ *  people chosen, short ("you + 2") and in full by name ("you, Bo and Cy"). Someone no longer in
+ *  the room is counted, as "someone who left". */
+export function channelPeopleLine(c: Channel, people: readonly { id: string; label: string }[]): { short: string; full: string } | null {
+  if (!c.people) return null;
+  const names = c.people.map((id) => people.find((p) => p.id === id)?.label ?? "someone who left");
+  const all = ["you", ...names];
+  const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
+  return { short: names.length ? `you + ${names.length}` : "only you", full };
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */
