@@ -984,7 +984,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
   const confirmed = sous?.state === "busy" && picked;
   // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = !confirmed && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const ahead = !picked && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   const lead = confirmed
     ? `${name} is working on it`
     : ahead

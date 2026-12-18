@@ -205,6 +205,32 @@ describe("a message Yoke says wasn't picked up", () => {
   });
 });
 
+describe("an invited person's message the lead has picked up", () => {
+  it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const sam = { id: "g1", name: "Sam", role: "guest" } as const;
+    // This Mac joined Sam's way into the project, as the room's guest.
+    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const now = Date.now();
+    const theirs = { type: "sent", id: "b", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } } as const;
+    const mine = { type: "sent", id: "c", at: now - 30_000, text: "Can I help?", to: "p", label: "Concierge", author: sam } as const;
+    const progress = { type: "reply", id: "c", at: now, file: "c.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const line = () => [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent).at(-1);
+    try {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+      chat.threads.set("p", [theirs, mine]);
+      expect(line()).toMatch(/^Queued behind DROdio's message, /);
+      chat.threads.set("p", [theirs, mine, progress]);
+      expect(line()).toMatch(/^Waiting for Concierge, \d/);
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+      app.state.status = new Map();
+    }
+  });
+});
+
 describe("a sent message's attachments", () => {
   const pic = "data:image/png;base64,AAAA";
   const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
