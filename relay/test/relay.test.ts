@@ -3689,11 +3689,13 @@ describe("sharing a project with everyone at a domain", () => {
 
   it("adds a domain once when two asks for it arrive together", async () => {
     const r = await project();
-    const both = await Promise.all([addDomain(r, "ibm.com"), addDomain(r, "ibm.com")]);
-    expect(both.map((b) => b.status).sort()).toEqual([201, 409]);
+    const loser = async (pair: Response[]) => {
+      expect(pair.map((b) => b.status).sort()).toEqual([201, 409]);
+      return ((await pair.find((b) => b.status === 409)!.json()) as Msg).error;
+    };
+    expect(await loser(await Promise.all([addDomain(r, "ibm.com"), addDomain(r, "ibm.com")]))).toBe("domain_exists");
     for (let i = 0; i < 8; i++) await domainLink(r, `co${i}.test`);
-    const last = await Promise.all([addDomain(r, "tenth.test"), addDomain(r, "eleventh.test")]);
-    expect(last.map((b) => b.status).sort()).toEqual([201, 409]);
+    expect(await loser(await Promise.all([addDomain(r, "tenth.test"), addDomain(r, "eleventh.test")]))).toBe("too_many_domains");
     const listed = ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
     expect(listed.filter((i) => i.domain).length).toBe(10);
   });
