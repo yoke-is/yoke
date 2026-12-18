@@ -4,9 +4,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/no-linked-npm.XXXXXX"); trap 'rm -rf "${tmp:?}"' EXIT
-mkdir -p "$tmp/shared" "$tmp/linked/relay" "$tmp/real/node_modules" "$tmp/none"
+mkdir -p "$tmp/shared" "$tmp/linked/relay" "$tmp/linked/src" "$tmp/real/node_modules" "$tmp/none" "$tmp/with space"
+touch "$tmp/linked/package.json"
 ln -s "$tmp/shared" "$tmp/linked/node_modules"
 ln -s "$tmp/shared" "$tmp/linked/relay/node_modules"
+ln -s "$tmp/shared" "$tmp/with space/node_modules"
 
 failures=0
 # verdict CWD COMMAND: "block" or "allow", from the hook's exit status for that Bash call.
@@ -33,6 +35,18 @@ expect block "$R" "cd $L; npm install"
 expect block "$L" "cd relay && npm ci"
 expect block "$L" "npm --prefix relay ci"
 expect block "$R" "npm ci --prefix=$L"
+expect block "$L" "npm --loglevel warn ci"
+expect block "$L" "npm -w relay install"
+expect block "$R" "cd \"$tmp/with space\" && npm ci"
+expect block "$R" "(cd $L && npm ci)"
+expect block "$R" "cd \$WT && npm ci"
+expect block "$L" "sudo -E npm ci"
+expect block "$L" "cd src && npm ci"
+expect allow "$L" "npm install -g some-cli"
+expect allow "$L" "npm ci --dry-run"
+expect allow "$L" "npm run install-hooks"
+expect allow "$L" "npm exec -- install"
+expect allow "$L" "cd $R && npm ci"
 expect allow "$R" "npm ci"
 expect allow "$tmp/none" "npm install"
 expect allow "$L" "npm test"
