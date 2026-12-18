@@ -1,26 +1,31 @@
 import { call, render, setView, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, noteBeads, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
+import { discussionMessage, discussionOf } from "../epicDiscussionLogic";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, type DetailPresentation } from "../board";
 import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
+import { accessIn, isGuestIn, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
+import { pageDeployAccess } from "./pageDeploy";
+import { secretLinkButton } from "./secretLinkButton";
 
-/** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current;
- *  nothing else outside the board needs redrawing. */
-function onBeads(id: string, beads: Bead[]) {
+/** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
+ *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
+ *  drawer, such as an assignment, is read here first). */
+export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
-  noteBeads(id, beads);
-  if (changed) render();
+  const news = noteBeads(id, beads, read);
+  if (changed || (news && state.view === "chat")) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -33,24 +38,44 @@ function workers(p: Project) {
   return workersOf(list, (a) => agentName(p, a, agents.aliases[p.id]), (a) => taskBead(a, tickets, known, claims));
 }
 
+/** The project's agents by the names the agents panel shows. */
+function roster(p: Project): string[] {
+  const st = state.status.get(p.id);
+  const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  return list.map((a) => agentName(p, a, agents.aliases[p.id]));
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+    pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
+    discussion: (id) => discussionOf(threadTurns(p.id), id),
+    // A Viewer reads the discussion; anyone who may write in the chat may post to it.
+    mayDiscuss: () => accessIn(p.id) !== "viewer",
+    discuss: async (id, words) => {
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p));
+      // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
+      chat.sendError.delete(p.id);
+      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+    },
+    messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
-    memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation);
+    secretLink: (read) => secretLinkButton(p.id, read),
+    memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const omitted = state.role === "guest" ? (state.joined?.omitted_beads ?? 0) : 0;
+  const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, content(p));
 }

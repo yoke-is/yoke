@@ -1,0 +1,225 @@
+import { describe, expect, it } from "vitest";
+import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn, withoutOwnName } from "./inboxLogic";
+import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
+
+const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
+const ana = { id: "m-ana", name: "Ana", role: "guest" as const };
+const project = (id: string, reachable: string[] = []) => ({ id, name: id.toUpperCase(), concierge: "AD", reachable: new Set(reachable) });
+
+const events: ChatEvent[] = [
+  { type: "sent", id: "s0", at: 5, text: "Earlier", to: "p", label: "AD" },
+  { type: "sent", id: "s1", at: 10, text: "Ship the build", to: "p", label: "AD" },
+  { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: "Shipped it." },
+  { type: "sent", id: "s2", at: 30, text: "@DROdio can you look at this?", to: "p", label: "AD", author: ana },
+  { type: "sent", id: "s3", at: 31, text: "@DROdiox isn't you", to: "p", label: "AD", author: ana },
+  { type: "posted", id: "p1", at: 40, file: "g", text: ask("Deploy to production now?") },
+  { type: "agent_chat", id: "a1", at: 50, from: { name: "fern", project: "p" }, to: { name: "DROdio", project: "p" }, text: "Done, and @drodio the logs are in." },
+];
+const after = (i: number) => ({ p: { k: eventKey(events[i]), n: i } });
+
+describe("inboxOf", () => {
+  it("lists questions waiting on you, mentions of you and replies in your threads after the cursor, newest first", () => {
+    const inbox = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(inbox.answer.map((i) => [i.key, i.who])).toEqual([["p1", "AD"]]);
+    expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["a1", "fern"], ["s2", "Ana"]]);
+    // An agent's mention is marked as an agent's, so its row shows the pill its chat line does.
+    expect(inbox.mentions.map((i) => i.agent ?? false)).toEqual([true, false]);
+    expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
+    expect(inbox.answer[0].projectName).toBe("P");
+    expect(inboxCount(inbox)).toBe(4);
+  });
+
+  it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
+    const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
+    expect(inboxUnread(fresh)).toBe(4);
+    const seen = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
+    expect(seen.answer.map((i) => i.fresh)).toEqual([undefined]);
+    expect([inboxCount(seen), inboxUnread(seen)]).toEqual([1, 0]);
+    // A project with no cursor yet has nothing unread, its question included.
+    expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
+  });
+
+  it("what is at or before the cursor has been seen; a question still waits", () => {
+    const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
+    expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
+    expect(inbox.answer.map((i) => i.key)).toEqual(["p1"]);
+  });
+
+  it("a reply that arrives after the cursor is new even when its own clock says it's older", () => {
+    const late: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 7, file: "late", seq: null, is_final: true, text: "Finally done." }];
+    const inbox = inboxOf([project("p")], new Map([["p", late]]), HOST, [], { p: seenAll(events) });
+    expect(inbox.replies.map((i) => [i.key, i.text])).toEqual([["s0", "Finally done."]]);
+  });
+
+  it("a cursor on a line since gone from the thread falls back to how long the thread was, so what came after still shows", () => {
+    // The cursor's line stood where the reply now is; the reply still shows.
+    const now: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 99, file: "z", seq: null, is_final: true, text: "Here it is." }];
+    const inbox = inboxOf([project("p")], new Map([["p", now]]), HOST, ["DROdio"], { p: { k: "bot|gone|bot|1", n: events.length } });
+    expect(inbox.replies.map((i) => i.text)).toEqual(["Here it is."]);
+    expect(inbox.mentions).toEqual([]);
+    expect(firstNew(events, { k: "sent|gone", n: 99 })).toBe(events.length);
+  });
+
+  it("of several new answers to one message, the latest is listed", () => {
+    const two: ChatEvent[] = [...events, { type: "reply", id: "s1", at: 60, file: "again", seq: 2, is_final: true, text: "Shipped again." }];
+    expect(inboxOf([project("p")], new Map([["p", two]]), HOST, [], after(0)).replies.map((i) => i.text)).toEqual(["Shipped again."]);
+  });
+
+  it("an older copy of the thread never moves a cursor back", () => {
+    const saved = seenAll(events);
+    expect(isAhead(events, saved, seenAll(events.slice(0, 3)))).toBe(false);
+    expect(isAhead(events, after(2).p, saved)).toBe(true);
+    expect(isAhead(events, undefined, seenAll(events.slice(0, 1)))).toBe(true);
+  });
+
+  it("room conversation, which the chat never shows, isn't listed", () => {
+    const room: ChatEvent[] = [...events.slice(0, 2), { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: `${ROOM_MARKER}\n@DROdio for the room` }];
+    const inbox = inboxOf([project("p")], new Map([["p", room]]), HOST, ["DROdio"], after(0));
+    expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
+  });
+
+  it("a quiet reply, left for Hands, isn't counted as a reply or a mention unless it's urgent or asks you", () => {
+    const answer = (text: string): ChatEvent[] => [...events.slice(0, 2), { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text }];
+    const counted = (text: string) => inboxCount(inboxOf([project("p")], new Map([["p", answer(text)]]), HOST, ["DROdio"], after(0)));
+    expect(counted(`${QUIET_MARKER}\nSign in on your phone; it's in Hands.`)).toBe(0);
+    expect(counted(`${QUIET_MARKER}\n@DROdio sign in on your phone; it's in Hands.`)).toBe(0);
+    expect(counted(`${QUIET_MARKER}\n${URGENT_MARKER}\nThe build is down.`)).toBe(1);
+    expect(counted(`${URGENT_MARKER}\n${QUIET_MARKER}\n@DROdio the build is down.`)).toBe(1);
+    expect(counted("Shipped it.")).toBe(1);
+    // Only a leading marker makes a reply quiet: one quoted further down is just text.
+    expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
+  });
+
+  it("an answered question leaves; your own messages never count as mentions", () => {
+    const answered: ChatEvent[] = [...events, { type: "sent", id: "s4", at: 60, text: "Yes, deploy. @DROdio note to self", to: "p", label: "AD" }];
+    const inbox = inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], after(0));
+    expect(inbox.answer).toEqual([]);
+    expect(inbox.mentions.map((i) => i.key)).not.toContain("s4");
+  });
+
+  it("a project with no cursor shows nothing new, and one without a loaded thread shows nothing", () => {
+    expect(inboxCount(inboxOf([project("p"), project("q")], new Map([["p", events.slice(0, 4)]]), HOST, ["DROdio"], {}))).toBe(0);
+  });
+
+  it("an answer or question from an agent a message went to is credited to that agent", () => {
+    const toAtlas: ChatEvent[] = [
+      { type: "sent", id: "a1", at: 10, text: "@Atlas tidy the map", to: "p", label: "Atlas", cook: "Atlas" },
+      { type: "reply", id: "a1", at: 20, file: "f", seq: null, is_final: true, text: "Tidied." },
+      { type: "sent", id: "a2", at: 30, text: "@Atlas and the legend?", to: "p", label: "Atlas", cook: "Atlas" },
+      { type: "reply", id: "a2", at: 40, file: "g", seq: null, is_final: true, text: ask("Keep the legend on the left?") },
+    ];
+    const inbox = inboxOf([project("p", ["Atlas"])], new Map([["p", toAtlas]]), HOST, [], { p: { k: "", n: 0 } });
+    expect(inbox.replies.map((i) => i.who)).toEqual(["Atlas"]);
+    expect(inbox.answer.map((i) => i.who)).toEqual(["Atlas"]);
+  });
+});
+
+describe("mentions", () => {
+  it("matches the whole @-name, any case, not a longer name or an email", () => {
+    expect(mentions("hi @drodio.", ["DROdio"])).toBe(true);
+    expect(mentions("@DROdio", ["DROdio"])).toBe(true);
+    expect(mentions("hi @DROdiox", ["DROdio"])).toBe(false);
+    expect(mentions("mail x@DROdio", ["DROdio"])).toBe(false);
+    expect(mentions("hi @Ana", [" "])).toBe(false);
+  });
+});
+
+it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
+});
+
+describe("unreadIn", () => {
+  const thread: ChatEvent[] = [
+    { type: "sent", id: "s1", at: 1, text: "mine", to: "p", label: "AD" },
+    { type: "reply", id: "s1", at: 2, file: "a", seq: 1, is_final: false, text: "working on it" },
+    { type: "reply", id: "s1", at: 3, file: "b", seq: 2, is_final: true, text: "Done." },
+    { type: "sent", id: "s2", at: 4, text: "from Ana", to: "p", label: "AD", author: ana },
+    { type: "agent_chat", id: "a1", at: 5, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Picked it up." },
+    { type: "agent_chat", id: "a2", at: 6, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Hired.", activity: "hired" },
+    { type: "reply", id: "s2", at: 7, file: "c", seq: null, is_final: true, text: `${ROOM_MARKER}\nfor the room` },
+    { type: "agent_chat", id: "a3", at: 8, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Ticket: tidy the map", activity: "ticket" },
+  ];
+  const start = { k: eventKey(thread[0]), n: 0 };
+
+  it("chat counts others' lines the chat shows: final answers and their messages, not progress, room talk or yours", () => {
+    expect(unreadIn(thread, start, HOST, "chat")).toBe(2);
+  });
+
+  it("agents counts what agents said to each other, tickets included, not hires and retirements", () => {
+    expect(unreadIn(thread, start, HOST, "agents")).toBe(2);
+  });
+
+  it("your own steered lines are yours; another person's bot message counts like their message", () => {
+    const steered: ChatEvent = { type: "steered", id: "st", at: 9, text: "also this", to: "p", label: "fern", cook: "fern", entered: true };
+    const botByAna: ChatEvent = { type: "bot", id: "bm", at: 10, alias: "x", role: "me", from: "Ana", text: "@x look", author: ana };
+    const note: ChatEvent = { type: "bot", id: "bn", at: 11, alias: "x", role: "note", from: "x", text: "status" };
+    expect(unreadIn([...thread, steered], seenAll(thread), HOST, "chat")).toBe(0);
+    expect(unreadIn([...thread, botByAna], seenAll(thread), HOST, "chat")).toBe(1);
+    expect(unreadIn([...thread, note], seenAll(thread), HOST, "chat")).toBe(0);
+  });
+
+  it("chat doesn't count a quiet reply or post, but counts an urgent one and an ordinary answer", () => {
+    const quiet: ChatEvent[] = [
+      { type: "sent", id: "q1", at: 20, text: "Publish it", to: "p", label: "AD" },
+      { type: "reply", id: "q1", at: 21, file: "q", seq: null, is_final: true, text: `${QUIET_MARKER}\nNeeds your phone; it's in Hands.` },
+      { type: "posted", id: "q2", at: 22, file: "r", text: `${QUIET_MARKER}\nRenew the domain; it's in Hands.` },
+    ];
+    const from = seenAll(thread);
+    expect(unreadIn([...thread, ...quiet], from, HOST, "chat")).toBe(0);
+    const urgent: ChatEvent = { type: "posted", id: "q3", at: 23, file: "s", text: `${QUIET_MARKER}\n${URGENT_MARKER}\nThe site is down.` };
+    const asks: ChatEvent = { type: "posted", id: "q4", at: 24, file: "t", text: `${QUIET_MARKER}\n${NEEDS_ANSWER_MARKER}\nShip now?` };
+    const plain: ChatEvent = { type: "reply", id: "q1", at: 25, file: "u", seq: null, is_final: true, text: "Published." };
+    expect(unreadIn([...thread, ...quiet, urgent, asks, plain], from, HOST, "chat")).toBe(3);
+  });
+
+  it("a person's message that starts with the quiet marker still counts: only agents' lines can be quiet", () => {
+    const fromAna: ChatEvent = { type: "sent", id: "q5", at: 26, text: `${QUIET_MARKER}\n@DROdio please look`, to: "p", label: "AD", author: ana };
+    expect(unreadIn([...thread, fromAna], seenAll(thread), HOST, "chat")).toBe(1);
+    const inbox = inboxOf([project("p")], new Map([["p", [...thread, fromAna]]]), HOST, ["DROdio"], { p: seenAll(thread) });
+    expect(inbox.mentions.map((i) => i.key)).toEqual(["q5"]);
+  });
+
+  it("a quiet reply the viewer read later stays read, and only what came after counts", () => {
+    const quiet: ChatEvent[] = [...thread, { type: "posted", id: "q1", at: 20, file: "q", text: `${QUIET_MARKER}\nIt's in Hands.` }];
+    const later: ChatEvent[] = [...quiet, { type: "reply", id: "s1", at: 21, file: "v", seq: null, is_final: true, text: "One more thing." }];
+    expect(unreadIn(later, seenAll(quiet), HOST, "chat")).toBe(1);
+    expect(unreadIn(later, seenAll(later), HOST, "chat")).toBe(0);
+  });
+
+  it("nothing counts without a cursor, or once all is seen", () => {
+    expect(unreadIn(thread, undefined, HOST, "chat")).toBe(0);
+    expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);
+  });
+});
+
+it("names a mention from someone invited with no name as an invited person", () => {
+  const nameless = { id: "m-x", name: "", role: "guest" as const };
+  const ev: ChatEvent[] = [{ type: "sent", id: "n1", at: 10, text: "@DROdio look", to: "p", label: "AD", author: nameless }];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["DROdio"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => i.who)).toEqual(["Invited person"]);
+});
+
+it("names a mention from the project's owner with no name as its Owner, never Host", () => {
+  const sam = { id: "m-1", name: "Sam", role: "guest" as const };
+  const ev: ChatEvent[] = [{ type: "sent", id: "n2", at: 10, text: "@Sam look", to: "p", label: "AD", author: { name: "", role: "host" } }];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), sam, ["Sam"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => i.who)).toEqual(["Owner"]);
+});
+
+describe("an Inbox line that opens by naming the viewer", () => {
+  const names = ["DROdio"];
+  it("drops the greeting, however it is written", () => {
+    for (const text of ["@DROdio, should the relay keep frames?", "DROdio: should the relay keep frames?", "drodio — should the relay keep frames?", "  @DROdio\nshould the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe("should the relay keep frames?");
+    // Why they are addressed stays.
+    expect(withoutOwnName("[A] @DROdio should the relay keep frames?", names)).toBe("[A] should the relay keep frames?");
+    expect(withoutOwnName("[A] @DROdio", names)).toBe("[A] @DROdio");
+  });
+  it("keeps text that is about them, names them later, names someone else, or is only their name", () => {
+    for (const text of ["DROdio is right about the relay.", "Ask @DROdio before merging.", "@DROdios, all of you", "@Ana, should the relay keep frames?", "@DROdio", "Should the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe(text);
+    expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
+  });
+});

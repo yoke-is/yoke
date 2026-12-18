@@ -1951,7 +1951,11 @@ printf 'credential remains remote' > "$HOME/signed-in"
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        // Only a hang guard: the loop ends as soon as the URL appears. macOS checks each newly
+        // written executable on its first run, about 1-1.5 s apiece on a loaded Mac, and this
+        // run starts two (the fake claude and the script's own browser stub), so a healthy
+        // run can take 3 s or more.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let attempt = loop {
             let attempt = std::fs::read_to_string(root.join("claude-current"))
                 .ok()
@@ -1997,6 +2001,8 @@ printf 'credential remains remote' > "$HOME/signed-in"
         assert!(!root.join("claude-current").exists());
         assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
     }
+    /// What the fake worker's `df` reports free: 40 GB, well over setup's 6 GB.
+    const FAKE_FREE_KB: u64 = 41_943_040;
     /// Fake worker tools under `home`; each `claude auth login` records its PID and a
     /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
     fn fake_claude_worker(home: &std::path::Path) -> std::path::PathBuf {
@@ -2032,13 +2038,67 @@ IFS= read -r code
         tool("rustc", "#!/bin/sh\nexit 0\n");
         tool("kitchen", "#!/bin/sh\nexit 0\n");
         tool("tmux", "#!/bin/sh\nexit 0\n");
-        let node = std::process::Command::new("/bin/sh")
-            .args(["-c", "command -v node"])
+        // The probe reads free space with `df -Pk "$HOME"`: report a fixed amount, so the tests
+        // don't turn on how full the Mac running them is.
+        tool(
+            "df",
+            &format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho \"disk 99999999 0 {FAKE_FREE_KB} 1% /\"\n"),
+        );
+        // The sign-in runs a real Node script; the probe counts only Node 18 or later as ready.
+        let path = std::env::var("PATH").unwrap_or_default();
+        let node = node_18_on(&path).unwrap_or_else(|| {
+            panic!("these worker tests need Node 18 or later on PATH; none in {path}")
+        });
+        std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
+        root
+    }
+    #[test]
+    fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_claude_worker(dir.path());
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), include_str!("worker/probe.sh"))])
+            .env("HOME", dir.path())
             .output()
             .unwrap();
-        let node = String::from_utf8(node.stdout).unwrap();
-        std::os::unix::fs::symlink(node.trim(), bin.join("node")).unwrap();
-        root
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.lines().any(|l| l == format!("free_kb={FAKE_FREE_KB}")),
+            "{out}"
+        );
+    }
+    /// The first `node` on `path` that worker/probe.sh would count as ready, skipping older ones.
+    fn node_18_on(path: &str) -> Option<std::path::PathBuf> {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("node"))
+            .filter(|node| node.is_file())
+            .find(|node| {
+                std::process::Command::new(node)
+                    .args([
+                        "-e",
+                        "process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            })
+    }
+    #[test]
+    fn the_fake_worker_takes_the_first_node_18_on_path_not_an_older_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let node = |name: &str, code: u8| {
+            let d = dir.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("node"), format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(d.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            d
+        };
+        let (old, new, empty) = (node("v16", 1), node("v22", 0), dir.path().join("none"));
+        let path = std::env::join_paths([&empty, &old, &new]).unwrap();
+        assert_eq!(node_18_on(path.to_str().unwrap()), Some(new.join("node")));
+        assert_eq!(node_18_on(old.to_str().unwrap()), None);
     }
     fn read_pid(path: &std::path::Path) -> i32 {
         std::fs::read_to_string(path)
@@ -2335,10 +2395,13 @@ printf '%s\n' "$!" > "$1/helper""#,
         let claude = dir.path().join("claude");
         std::fs::write(
             &claude,
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
+            "#!/bin/sh\n[ -n \"$TEST_PID_FILE\" ] || exit 0\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS checks a newly written script the first time it runs, which can take over a
+        // second under load; run it once (it exits at once without TEST_PID_FILE) before timing.
+        warm_scripts(&[&claude]);
         // Arm the fixture deadline only after its fake CLI reports starting, independent of scheduling delay.
         let shell = include_str!("worker/supervisor-login.sh");
         let js = shell
@@ -2656,6 +2719,21 @@ printf '%s\n' "$!" > "$1/helper""#,
             .unwrap_or_default()
             .is_empty());
     }
+    /// Run each newly written fake script once, with no arguments or input, so macOS's
+    /// first-run check of a new file isn't counted against a test's deadline. Each fake must
+    /// exit 0 in that case; the caller clears anything it logged.
+    fn warm_scripts(scripts: &[&std::path::Path]) {
+        for script in scripts {
+            let status = std::process::Command::new(script)
+                .env_remove("TEST_PID_FILE")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{script:?} warm-up: {status}");
+        }
+    }
     #[test]
     fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
         use std::os::unix::fs::PermissionsExt;
@@ -2721,17 +2799,31 @@ esac
                 std::fs::Permissions::from_mode(0o755),
             )
             .unwrap();
+            warm_scripts(&[
+                &dir.path().join("ssh"),
+                &dir.path().join("kitchen"),
+                &bin.join("node"),
+            ]);
+            assert!(
+                !engine.exists() && !registered.exists() && !cook.exists(),
+                "the warm-up left an engine, registration or cook marker"
+            );
+            // The fake kitchen logged its no-argument warm-up run.
+            std::fs::remove_file(&log).unwrap();
             let b = Arc::new(bridge);
             let stop = Arc::new(crate::stop::Stop::load(dir.path()));
             let stopper = if mode == "stopped" {
                 let stop = Arc::clone(&stop);
                 let marker = engine.clone();
                 Some(std::thread::spawn(move || {
-                    let until = std::time::Instant::now() + Duration::from_secs(3);
+                    // Only a hang guard: Stop must land while the new engine is starting.
+                    let until = std::time::Instant::now() + Duration::from_secs(30);
                     while !marker.exists() && std::time::Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(10));
                     }
+                    let started = marker.exists();
                     stop.stop("fake worker regression");
+                    started
                 }))
             } else {
                 None
@@ -2743,7 +2835,10 @@ esac
                 Action::Start,
             );
             if let Some(stopper) = stopper {
-                stopper.join().unwrap();
+                assert!(
+                    stopper.join().unwrap(),
+                    "Stop was pressed before the fake engine started"
+                );
             }
             if blocked || mode == "stopped" {
                 assert!(result.is_err());

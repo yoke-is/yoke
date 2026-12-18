@@ -1,16 +1,17 @@
 // The agents panel's Keep improving switch: tasks end with a short look back, and the
 // project's Concierge keeps an improver agent that works the lessons.
 
-import { call, loadProjects, showNotice, state } from "../app";
+import { call, loadProjects, showNotice } from "../app";
 import { tellConcierge } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { improvingMessage } from "../improvingLogic";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 
 /** The switch for `p`; null in a guest's window, which can't change the host's projects. */
 export function keepImproving(p: Project): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (isGuestIn(p.id)) return null;
   const box = h("input", { type: "checkbox", name: "keep-improving" }) as HTMLInputElement;
   box.checked = !!p.improving;
   box.addEventListener("change", () => void setImproving(p, box));
@@ -39,7 +40,8 @@ async function setImproving(p: Project, box: HTMLInputElement) {
     }
     await loadProjects();
     // The Concierge sets up, or takes down, the improver; its reply shows in the thread.
-    const told = await tellConcierge(p, improvingMessage(p, on)).catch(() => false);
+    // Yoke's own setup: a paused Concierge takes it on resuming, without a note to the person.
+    const told = await tellConcierge(p, improvingMessage(p, on), true).catch(() => false);
     if (!told) showNotice(`Keep improving is ${on ? "on" : "off"} for ${p.name}, but the Concierge didn't get the message to ${on ? "set up" : "remove"} the improver.`);
   } finally {
     box.disabled = false;

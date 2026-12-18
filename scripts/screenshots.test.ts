@@ -1,6 +1,9 @@
 import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 it("publishes generated assets in isolation, preserves newer captures and refuses unsafe inputs", () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -21,4 +24,278 @@ it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bu
     "- Not a feature. <!-- demo:elsewhere -->",
   ].join("\n");
   expect(featureDemos(notes)).toEqual({ ids: ["task-pills"], missing: ["- **No picture:** yet."] });
+});
+
+it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
+  const { pointIn } = await import("./screenshots/release-features.mjs");
+  const clip = { x: 100, y: 50, width: 800, height: 450 };
+  expect(pointIn({ x: 480, y: 250, width: 40, height: 50 }, clip)).toEqual({ x: 50, y: 50 });
+  // Half of it is cut off by the picture's left edge: the point is in the half that shows.
+  expect(pointIn({ x: 0, y: 50, width: 200, height: 45 }, clip)).toEqual({ x: 6.3, y: 5 });
+  expect(pointIn({ x: 480, y: 500, width: 40, height: 50 }, clip)).toBeNull();
+  expect(pointIn({ x: 0, y: 250, width: 100, height: 50 }, clip)).toBeNull();
+});
+
+/** A page stand-in: `shows` lists the selectors that match, `later` the ones that appear on a wait. */
+function fakePage(shows: string[], later: string[] = []) {
+  const waited: string[] = [];
+  const page = {
+    locator: (sel: string) => ({
+      count: async () => (shows.includes(sel) ? 1 : 0),
+      first: () => ({
+        waitFor: async () => {
+          waited.push(sel);
+          if (later.includes(sel)) shows.push(sel);
+          if (!shows.includes(sel)) throw Error(`Timeout waiting for ${sel}`);
+        },
+      }),
+    }),
+  };
+  return { page, waited };
+}
+
+it("waits for the framed element and every step's control before the picture is taken", async () => {
+  const { ready } = await import("./screenshots/release-features.mjs");
+  const steps = [{ text: "a", at: ".drawer .pick" }, { text: "b", at: ".drawer .who" }];
+  const { page, waited } = fakePage([".drawer"], [".drawer .pick", ".drawer .who"]);
+  await ready(page, ".drawer", steps);
+  expect(waited).toEqual([".drawer", ".drawer .pick", ".drawer .who"]);
+});
+
+it("says the marked element was redrawn, and to frame by a stable selector, when its mark is gone", async () => {
+  const { ready } = await import("./screenshots/release-features.mjs");
+  const { page } = fakePage([".drawer .task-assignee"]);
+  await expect(ready(page, "[data-release-frame]", [])).rejects.toThrow(/redrew.*stable/);
+  await expect(ready(fakePage([".drawer"]).page, ".drawer", [{ text: "Pick someone", at: ".pick" }])).rejects.toThrow(/"Pick someone" \(\.pick\) never showed/);
+});
+
+it("gives every scene two or more steps, so any of them can be demoed in a release", async () => {
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const short = Object.entries(SCENES).filter(([, s]) => (s.steps?.length ?? 0) < 2).map(([id]) => id);
+  expect(short).toEqual([]);
+});
+
+it("keeps --all, the check of every scene, away from the bundled release pictures", () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  for (const args of [["--all"], ["--all", "--out", "src/assets/whats-new/release"], ["--all", "--out", "x", "--version", "1.2.3"]]) {
+    expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
+  }
+}, 30_000);
+
+/** Whether a template piece builds a class name: a `class="` attribute still open in the template's
+ *  text so far, or the template's value used as a `class`/`className` property, a `.className =`
+ *  assignment or a `classList` argument (through parentheses, a ?: branch, `+`, `||` or `??`). */
+function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
+  const template = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
+  if (!ts.isTemplateExpression(template)) return false;
+  // The template's text up to and including this piece.
+  let upTo = template.head.text;
+  for (const span of template.templateSpans) {
+    if (node === template.head) break;
+    upTo += "${}" + span.literal.text;
+    if (span.literal === node) break;
+  }
+  if (/class="[^"]*$/.test(upTo)) return true;
+  let use: ts.Node = template;
+  for (;;) {
+    const up = use.parent;
+    if (ts.isParenthesizedExpression(up)) use = up;
+    else if (ts.isConditionalExpression(up) && up.condition !== use) use = up;
+    else if (ts.isBinaryExpression(up) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(up.operatorToken.kind)) use = up;
+    else break;
+  }
+  const at = use.parent;
+  if (ts.isPropertyAssignment(at)) return /^["']?class(Name)?["']?$/.test(at.name.getText());
+  if (ts.isBinaryExpression(at)) return [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken].includes(at.operatorToken.kind) && /\.className$/.test(at.left.getText());
+  if (ts.isCallExpression(at)) {
+    const callee = at.expression.getText();
+    return /\.classList\.(add|toggle|replace)$/.test(callee) || (/\.setAttribute$/.test(callee) && at.arguments[0]?.getText().slice(1, -1) === "class");
+  }
+  return false;
+}
+
+/** The text of every string and template piece in a source file, with the property each sits under. */
+function literals(file: string, text: string): { text: string; key?: string; head?: boolean; cls?: boolean }[] {
+  const out: { text: string; key?: string; head?: boolean; cls?: boolean }[] = [];
+  const visit = (node: ts.Node) => {
+    const parent = node.parent;
+    const key = parent && ts.isPropertyAssignment(parent) && parent.initializer === node ? parent.name.getText() : undefined;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push({ text: node.text, key });
+    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) out.push({ text: node.text, head: true, cls: classContext(node) });
+    else if (ts.isTemplateTail(node)) out.push({ text: node.text });
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return out;
+}
+
+/** The class prefix a template piece ends in, such as `lane-` in `lane lane-${col}`, when it builds a class. */
+const classPrefix = (l: { text: string; head?: boolean; cls?: boolean }) =>
+  l.head && l.cls && /\S$/.test(l.text) ? l.text.split(/\s+/).pop()!.replace(/^.*class="/, "") : undefined;
+
+it("counts a template's prefix as a class only where it builds one", () => {
+  const prefixes = (code: string) => literals("x.ts", code).map(classPrefix).filter(Boolean);
+  expect(prefixes("h('div', { class: `lane lane-${k}` });")).toEqual(["lane-"]);
+  expect(prefixes("el.innerHTML = `<div class=\"lane ${a} tone-${t}\">`;")).toEqual(["tone-"]);
+  expect(prefixes("el.innerHTML = `<b>${n}</b><i class=\"tone-${t}\">${x}</i>`;")).toEqual(["tone-"]);
+  expect(prefixes("h('i', { class: on ? `x-${k}` : 'x' });")).toEqual(["x-"]);
+  expect(prefixes("el.className += ` v-${k}`; el.setAttribute('class', `u-${k}`);")).toEqual(["v-", "u-"]);
+  expect(prefixes("el.className = base + ` y-${k}`;")).toEqual(["y-"]);
+  expect(prefixes("el.classList.add(`z-${k}`);")).toEqual(["z-"]);
+  expect(prefixes("const id = `msg-${k}`; el.dataset.msg = `mem-${k}`;")).toEqual([]);
+  expect(prefixes("h('i', { class: `w-${k}` ? 'a' : 'b' });")).toEqual([]);
+});
+
+it("points every scene at classes the app still draws", async () => {
+  // A class renamed or removed in src/ strands its scene until the next release needs it; the
+  // full capture only runs in a non-required job, so check the names here, in the required one.
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const src = join(root, "src");
+  // Only TypeScript draws elements; a CSS rule can outlive the element it styled.
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+  const tokens = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const f of files) {
+    for (const l of literals(f, readFileSync(join(src, f), "utf8"))) {
+      const words = l.text.split(/\s+/).filter(Boolean);
+      // "a b" in a class string, or ".a" / "x.a > .b" in a selector string.
+      for (const w of words) {
+        tokens.add(w);
+        for (const [, cls] of w.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) tokens.add(cls);
+      }
+      // `lane-${col}`: the fixed text right before the hole ends in the class's prefix.
+      const prefix = classPrefix(l);
+      if (prefix) prefixes.add(prefix);
+    }
+  }
+  const drawn = (cls: string) => tokens.has(cls) || (cls.includes("-") && prefixes.has(cls.slice(0, cls.lastIndexOf("-") + 1)));
+  // Selectors: each step's control, and every other literal in the scenes file (run() and its
+  // helpers), less what's said to the reader and module paths.
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const path = join(root, "scripts/screenshots/release-scenes.mjs");
+  const selectors = [
+    ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+  ];
+  const missing = new Set<string>();
+  for (const at of selectors) {
+    for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) if (!drawn(cls)) missing.add(`.${cls} (${at})`);
+  }
+  expect([...missing]).toEqual([]);
+});
+
+/**
+ * Pages for captureScene. Each entry of `reloads` says what that page does while its scene runs:
+ * nothing, reload and break the scene's next call (as Playwright does), or reload quietly.
+ */
+function scenePages(reloads: ("no" | "breaks" | "quiet" | "hash")[], { lateListener = false } = {}) {
+  const opened: string[] = [], closed: number[] = [];
+  const open = async (query: string) => {
+    const n = opened.push(query) - 1;
+    const heard: Record<string, ((f: unknown) => void)[]> = {};
+    const main = { url: () => `http://127.0.0.1/dev/mock.html?${query}` };
+    const emit = (event: string) => (heard[event] ?? []).forEach((fn) => fn(main));
+    return {
+      n,
+      on: (event: string, fn: (f: unknown) => void) => (heard[event] ??= []).push(fn),
+      mainFrame: () => main,
+      url: () => main.url(),
+      sceneStep: () => {
+        if (reloads[n] === "no") return;
+        // As Playwright reports them: a URL change within the page is a navigation with no new document.
+        if (reloads[n] === "hash") return emit("framenavigated");
+        // A reload that began before the listener was on goes unheard.
+        if (!lateListener) { emit("framenavigated"); emit("domcontentloaded"); }
+        if (reloads[n] === "breaks") throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
+      },
+      evaluate: async () => false,
+      locator: () => ({ count: async () => 1, first: () => ({ waitFor: async () => {} }) }),
+      context: () => ({ close: async () => { closed.push(n); } }),
+    };
+  };
+  type Page = Awaited<ReturnType<typeof open>>;
+  const scene = { query: "members=2", steps: [], run: async ({ page }: { page: Page }) => { page.sceneStep(); return { selector: ".window" }; } };
+  const shoot = async (page: Page, id: string) => ({ id, page: page.n });
+  return { open, scene, shoot, opened, closed };
+}
+
+describe("captureScene", () => {
+  let said: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { said = vi.spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { said.mockRestore(); });
+
+  it("takes a scene again from a fresh page when the page navigated while it ran", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened, closed } = scenePages(["breaks", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+    expect(opened).toEqual(["members=2", "members=2"]);
+    expect(closed.sort()).toEqual([0, 1]);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/waiting-to-join: the page navigated .*trying once more/);
+  });
+
+  it("counts a navigation the listener missed, from the error it caused", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["breaks", "no"], { lateListener: true });
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("keeps no picture taken after a quiet reload: the reloaded page lost what the scene did", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("names the navigation when the second try has one too", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["breaks", "breaks"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: .*Execution context was destroyed.*\(the page navigated to http:\/\/127\.0\.0\.1\/dev\/mock\.html\?members=2 while the scene ran\)/);
+    expect(opened).toHaveLength(2);
+  });
+
+  it("still takes a scene again when a redraw dropped what frame() marked", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open: plain, shoot, opened } = scenePages(["no", "no"]);
+    // The first page marked something and lost the mark; the second keeps it.
+    const open = async (query: string) => {
+      const page = await plain(query);
+      const lost = page.n === 0;
+      return { ...page, evaluate: async () => true, locator: () => ({ count: async () => (lost ? 0 : 1), first: () => ({ waitFor: async () => {} }) }) };
+    };
+    const redraws = { query: "", steps: [], run: async ({ page }: { page: { n: number } }) => {
+      if (page.n === 0) throw Error("Timeout waiting for [data-release-frame]");
+      return { selector: "[data-release-frame]" };
+    } };
+    await expect(captureScene("redraw", redraws, open, shoot)).resolves.toEqual({ id: "redraw", page: 1 });
+    expect(opened).toHaveLength(2);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
+  });
+
+  it("says once that the page navigated when a quiet reload spoils both tries", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: the page navigated to \S+members=2 while the scene ran$/);
+  });
+
+  it("keeps a picture when the URL only changed within the page", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["hash"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 0 });
+    expect(opened).toHaveLength(1);
+  });
+
+  it("fails without trying again when the page never opened", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    let opens = 0;
+    const open = async () => { opens++; throw Error("page.goto: net::ERR_ABORTED; maybe frame was detached because of a navigation"); };
+    await expect(captureScene("gone", { query: "", steps: [], run: async () => ({ selector: ".window" }) }, open, async () => ({}))).rejects.toThrow(/^Scene gone: page\.goto/);
+    expect(opens).toBe(1);
+  });
+
+  it("fails a scene whose control is really missing without trying again", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, shoot, opened } = scenePages(["no", "no"]);
+    const missing = { query: "", steps: [], run: async () => { throw Error("Timeout waiting for .gone"); } };
+    await expect(captureScene("gone", missing, open, shoot)).rejects.toThrow(/^Scene gone: Timeout waiting for \.gone$/);
+    expect(opened).toHaveLength(1);
+  });
 });

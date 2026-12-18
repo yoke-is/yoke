@@ -1,0 +1,207 @@
+// Runs the tests that use what you changed, instead of every test:
+//
+//   npm run test:affected                  for what changed since origin/main, committed or not
+//   npm run test:affected -- --list        name the tests without running them
+//   npm run test:affected -- --base REF    compare with REF instead of origin/main
+//
+// A test is picked when it changed, when it uses a changed file, or when it uses a file that uses
+// one. A file uses what it imports; a test or script also uses the files it names; a Rust module
+// uses the modules it names and the files it embeds. Tests that read whole folders are always
+// picked. So are Rust's `every_` tests, some of which read the whole source, whenever any Rust test
+// is. A change to a package, a build setting or the test setup picks everything. The rest is left
+// to CI.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix as path } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+/** How many uses away from the change a test may be. */
+const STEPS = 2;
+const RUST = "src-tauri/src/";
+
+const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
+const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
+const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
+const isRelay = (f) => f.startsWith("relay/");
+const isPhone = (f) => f.startsWith("src-tauri-ios/");
+const readsFolders = (text) => /readdirSync|import\.meta\.glob|ls-files|grep -r.* src-tauri |scripts\/tests\/\*/.test(text);
+const runsAllUi = (f) => /^(package(-lock)?\.json|\.nvmrc|tsconfig[^/]*\.json|vite[^/]*\.config\.ts|scripts\/vitest-slot\.mjs)$/.test(f);
+const runsAllRust = (f) => /^(src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri[^/]*\.json|capabilities\/.+)|\.cargo\/.+|rust-toolchain(\.toml)?)$/.test(f);
+
+/** A Rust file's top-level module, which its tests' names start with. */
+const moduleOf = (f) => (f.startsWith(RUST) && f.endsWith(".rs") && !isBinary(f) ? `rust:${f.slice(RUST.length).split("/")[0].replace(/\.rs$/, "")}` : undefined);
+
+/** `users`: for each file and Rust module, the files and modules that use it. `modules`: for each
+ *  file, the modules it is compiled into. A module's tests count apart from it ("rust:chat tests"),
+ *  since what only they use can't break the modules that use this one. `read` gives a file's text. */
+function usesIn(files, read) {
+  const all = new Set(files), byName = new Map(), users = new Map(), modules = new Map();
+  const add = (map, key, value) => map.set(key, (map.get(key) ?? new Set()).add(value));
+  for (const f of files) add(byName, path.basename(f), f);
+  for (const f of files) {
+    if (!/\.(ts|tsx|mjs|js|css|py|sh|rs)$/.test(f)) continue;
+    const text = read(f), beside = (spec) => path.join(path.dirname(f), spec);
+    if (f.endsWith(".rs")) {
+      const module = moduleOf(f);
+      if (!module) continue;
+      add(modules, f, module);
+      const [code, ...tests] = text.split(/#\[cfg\((?:all\()?test\b[^\]]*\]\s*(?=(?:pub(?:\(\w+\))? )?mod \w+ \{)/);
+      for (const [part, user] of [[code, module], [tests.join(""), `${module} tests`]]) {
+        for (const m of part.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"/g)) add(modules, beside(m[1]), user);
+        const said = part.replace(/\/\/[^\n]*/g, "");
+        for (const m of said.matchAll(/(?:(?:crate|super)::)+(\w+)|(?<![\w:])(\w+)::/g)) add(users, `rust:${m[1] ?? m[2]}`, user);
+        for (const m of said.matchAll(/(?:crate|super)::\{([^;]*?)\};/g)) for (const [name] of m[1].matchAll(/\w+/g)) add(users, `rust:${name}`, user);
+      }
+      continue;
+    }
+    for (const m of text.matchAll(/(?:from|import|import\()\s*["'`](\.{1,2}\/[^"'`]+)["'`]|@import\s+["']([^"']+)["']/g)) {
+      const at = beside((m[1] ?? m[2]).replace(/\?.*$/, ""));
+      const found = ["", ".ts", ".tsx", ".mjs", ".js", "/index.ts"].map((end) => at + end).find((g) => all.has(g));
+      if (found) add(users, found, f);
+    }
+    if (!isUiTest(f) && !/^(scripts|dev)\//.test(f)) continue;
+    // Any word with an extension. One that starts with a slash comes after a variable, which can hold
+    // the repository's root or this file's folder. Any other can be just the end of a path.
+    for (const [word] of text.replace(/\$\w+/g, " ").matchAll(/[\w@./-]*[\w-]\.[A-Za-z]\w*/g)) {
+      const name = path.normalize(word).replace(/^(\.{0,2}\/)+/, "");
+      const named = word.startsWith("/") ? [name, beside(`.${word}`)].filter((g) => all.has(g)) : [...(byName.get(path.basename(name)) ?? [])].filter((g) => g === name || g.endsWith(`/${name}`));
+      for (const g of named) add(users, g, f);
+    }
+  }
+  return { users, modules };
+}
+
+/** The tests that use the files in `changed`, and the changed files no test was found for. */
+export function pick(files, read, changed) {
+  const { users, modules } = usesIn(files, read);
+  const reach = (from) => {
+    const reached = new Set(from.flatMap((f) => [f, ...(modules.get(f) ?? [])]));
+    let edge = [...reached];
+    for (let step = 0; step < STEPS; step++) {
+      edge = [...new Set(edge.flatMap((u) => [...(users.get(u) ?? [])]))].filter((u) => !reached.has(u));
+      for (const u of edge) reached.add(u);
+    }
+    return reached;
+  };
+  const reached = reach(changed), exists = new Set(files.map(moduleOf));
+  const tests = (is) => files.filter((f) => is(f) && (reached.has(f) || readsFolders(read(f))));
+  const rust = [...new Set([...reached].map((u) => u.replace(/ tests$/, "")))].filter((u) => exists.has(u)).map((u) => u.slice("rust:".length)).sort();
+  // These are compiled only into the voice build, so the usual one would pass without testing them.
+  const voice = new Set([...read(`${RUST}lib.rs`).matchAll(/#\[cfg\(feature = "voice"\)\]\s*(?:pub )?mod (\w+);/g)].map((m) => m[1]));
+  const changedHere = new Set(changed.map(moduleOf));
+  const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || u.startsWith("rust:"));
+  return {
+    ui: changed.some(runsAllUi) ? "all" : tests(isUiTest),
+    shell: tests(isShellTest),
+    rust: changed.some(runsAllRust) ? "all" : rust.filter((m) => !voice.has(m)),
+    voice: rust.filter((m) => voice.has(m) && changedHere.has(`rust:${m}`)),
+    voiceLeftToCi: rust.filter((m) => voice.has(m) && !changedHere.has(`rust:${m}`)),
+    binaries: changed.some(isBinary),
+    relay: [...reached].some(isRelay),
+    phone: changed.some(isPhone),
+    untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
+  };
+}
+
+/** The filters that make cargo run the tests of `modules`: it runs each test whose name contains
+ *  one. The crate root's own tests have no module in their names, so each is named in full. */
+export function rustFilters(modules, read) {
+  const root = modules.includes("lib") ? read(`${RUST}lib.rs`) : "";
+  const own = [...root.matchAll(/#\[(?:tokio::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async )?fn (\w+)/g)].map((m) => `tests::${m[1]}`);
+  return [...modules.filter((m) => m !== "lib").map((m) => `${m}::`), ...own.filter((name) => !name.startsWith("tests::every_")), "every_"];
+}
+
+/** The files that differ from where this branch left `base`, including uncommitted and deleted
+ *  ones, and every file here. Null when `base` isn't a commit in this checkout. */
+function changedSince(root, base) {
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
+  const names = (...args) => git(...args).split("\0").filter(Boolean);
+  let from;
+  try { from = git("merge-base", base, "HEAD").trim(); } catch { return null; }
+  const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
+  return { from, changed, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+}
+
+/** What to do when this checkout has no packages installed: `npm ci`, or, as that installs software,
+ *  a link to the packages of another worktree whose lockfile is byte for byte the same. */
+function installAdvice(root) {
+  const lockOf = (dir) => (existsSync(join(dir, "package-lock.json")) ? readFileSync(join(dir, "package-lock.json")) : null);
+  const own = lockOf(root);
+  let twin;
+  if (own) {
+    let listed = "";
+    try { listed = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch {}
+    twin = listed.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
+      .find((dir) => dir !== root && existsSync(join(dir, "node_modules")) && lockOf(dir)?.equals(own));
+  }
+  const link = twin ? ` Or link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${twin}/node_modules' node_modules` : "";
+  return `\nThis checkout has no node_modules, so the UI tests can't load: run \`npm ci\` here, then this again.${link}`;
+}
+
+function main() {
+  const { values } = parseArgs({ options: { base: { type: "string", default: "origin/main" }, list: { type: "boolean", default: false } } });
+  const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  const since = changedSince(root, values.base);
+  if (!since) {
+    console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
+    return 2;
+  }
+  const { from, changed, files } = since;
+  if (!changed.length) {
+    console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
+    return 0;
+  }
+  const texts = new Map();
+  const read = (f) => {
+    if (!texts.has(f)) texts.set(f, existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
+    return texts.get(f);
+  };
+  const picked = pick(files, read, changed);
+  // A deleted file counts as changed, but there is nothing left of it to run.
+  const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
+  const ui = here(picked.ui), shell = here(picked.shell);
+
+  const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
+  console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
+  say("UI test files", ui, here(files.filter(isUiTest)).length);
+  say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
+  say("Script tests", shell, here(files.filter(isShellTest)).length);
+  if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
+  if (picked.relay) console.log("Relay: all of its tests");
+  const left = [...picked.voiceLeftToCi.map((m) => `${m} (needs the voice build)`), ...(picked.phone ? ["src-tauri-ios (needs the phone page built)"] : [])];
+  if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
+  if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
+  console.log("The rest is left to CI.");
+  if (values.list) return 0;
+
+  const failed = [];
+  const run = (name, cwd, command, ...args) => {
+    console.log(`\n$ ${[command, ...args.slice(0, 9), ...(args.length > 9 ? [`… ${args.length - 9} more`] : [])].join(" ")}`);
+    if (spawnSync(command, args, { cwd: join(root, cwd), stdio: "inherit" }).status !== 0) failed.push(name);
+  };
+  // Quiet about the tests that pass, of which there can be a thousand. One that fails still says why.
+  const cargo = (name, args, filters = []) => run(name, "src-tauri", "../scripts/cargo-slot.sh", "test", ...args, "--", "--quiet", ...filters);
+  const usual = ["--features", "dev-tools,update-e2e"];
+  if ((ui === "all" || ui.length) && !existsSync(join(root, "node_modules"))) {
+    console.log(installAdvice(root));
+    failed.push("UI tests");
+  } else if (ui === "all") run("UI tests", "", "npm", "--silent", "test");
+  else if (ui.length) run("UI tests", "", "npm", "--silent", "test", "--", ...ui);
+  for (const f of shell) run(f, "", "bash", f);
+  if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", "--", "npm", "test");
+  else if (picked.relay) {
+    console.log("\nThe relay has packages of its own, which aren't installed: run `npm ci` in relay/, then this again.");
+    failed.push("relay tests");
+  }
+  if (picked.rust === "all") cargo("Rust tests", usual);
+  else {
+    if (picked.rust.length) cargo("Rust tests", ["--lib", ...usual], rustFilters(picked.rust, read));
+    if (picked.binaries) cargo("Rust binaries' tests", ["--bins", ...usual]);
+  }
+  if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : "\nEverything picked passed.");
+  return failed.length ? 1 : 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main();

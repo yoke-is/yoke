@@ -121,16 +121,90 @@ const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
 // .so, .zip) are left out, so "Yoke.app" or "install.sh" stays text.
 // .info and .to are left out too: agents write "cfg.info" and "go.to" as code more often than as
 // sites. A heuristic, not a guarantee: code such as "Object.is" with no call still links.
-const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|page|site|blog|news|edu|gov";
+export const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|page|site|blog|news|edu|gov";
 // An optional port; then no further name characters, no "(" (a call such as Object.is(a, b)), no
 // "@" (an email's local part) and no ":digit" (a malformed port is never linked without it).
 const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?::\\d{1,5})?(?!\\.?[\\p{L}\\p{N}_-]|[(@]|:\\d)`, "iuy");
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
-const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
+// A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
+const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+
+/** The marker at the start of a fenced code line. */
+export function codeFenceMarker(line: string): string | undefined {
+  return FENCE.exec(line)?.[1];
+}
+
+export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
+
+/** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */
+export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
+
+/**
+ * Where `text`'s code is, by offset, in order: each fenced block (its fence lines and the lines
+ * between, to the end when it never closes) and each inline code span, found in each paragraph the
+ * way {@link parseInline} finds them: escapes skipped, a run of backticks closed by the next run of its length.
+ */
+export function codeRanges(text: string): CodeRange[] {
+  const out: CodeRange[] = [];
+  const add = (start: number, end: number, kind: CodeRange["kind"]) => {
+    if (end > start) out.push({ start, end, kind });
+  };
+  let fence: string | undefined;
+  let para = null as { start: number; end: number } | null;
+  const flush = () => {
+    if (!para) return;
+    const s = text.slice(para.start, para.end);
+    const scan = newScan(s);
+    for (let i = 0; i < s.length; ) {
+      if (s[i] === "\\" && PUNCT.test(s[i + 1] ?? "")) {
+        i += 2;
+        continue;
+      }
+      if (s[i] !== "`") {
+        i++;
+        continue;
+      }
+      let n = 1;
+      while (s[i + n] === "`") n++;
+      const end = codeEnd(scan, i, n);
+      if (end === -1) {
+        i += n;
+        continue;
+      }
+      const at = para.start + i;
+      add(at, at + n, "tick");
+      add(at + n, para.start + end - n, "code");
+      add(para.start + end - n, para.start + end, "tick");
+      i = end;
+    }
+    para = null;
+  };
+  let start = 0;
+  for (const line of text.split("\n")) {
+    const end = start + line.length;
+    // A block's lines take their line breaks, so the block draws as one piece.
+    const withBreak = Math.min(end + 1, text.length);
+    if (fence) {
+      const closes = closesCodeFence(line, fence);
+      add(start, closes ? end : withBreak, closes ? "tick" : "code");
+      if (closes) fence = undefined;
+    } else if ((fence = codeFenceMarker(line))) {
+      flush();
+      add(start, withBreak, "tick");
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      para = { start: para?.start ?? start, end };
+    }
+    start = end + 1;
+  }
+  flush();
+  return out;
+}
 
 type Item = { kind: "ul" | "ol"; start: number; text: string };
 
@@ -200,7 +274,7 @@ function parseBlocks(src: string): Block[] {
       flushList();
       const marker = fence[1] ?? "```";
       const body: string[] = [];
-      for (i++; i < lines.length && !(lines[i] ?? "").trim().startsWith(marker); i++) body.push(lines[i] ?? "");
+      for (i++; i < lines.length && !closesCodeFence(lines[i] ?? "", marker); i++) body.push(lines[i] ?? "");
       const lang = fence[2] ?? "";
       blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
       continue;

@@ -1,9 +1,17 @@
 import "../deploy.css";
 import { call, render, setView } from "../app";
-import { sendMessage } from "../chat";
+import { sendMessage, threadTurns } from "../chat";
+import { stop } from "../stop";
 import { button, h } from "../dom";
+import { isRoomConversation, stripMarkers, type Turn } from "../thread";
+import { markdown } from "./markdownView";
 import type { Project } from "../logic";
-import { reloadPreview, sitePreview } from "./sitePreview";
+import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { reloadCi, starterCi } from "./starterCi";
+import { COST } from "../knightwatchSettings";
+import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
+import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -12,6 +20,8 @@ export interface DeployDiscovery {
   warnings: string[];
   needs_instructions: boolean;
   knightwatch?: KnightwatchReview[];
+  open_pulls?: OpenPull[] | null;
+  head_checks?: HeadChecks | null;
 }
 export interface KnightwatchReview {
   pr: number;
@@ -27,35 +37,208 @@ export interface KnightwatchReview {
 const KW_LABEL = { approved: "Approved", changes_requested: "Changes requested", failed: "Review failed" } as const;
 const short = (sha: string) => sha.slice(0, 7);
 
-/** A stale verdict is for an older commit, and an unchecked one may be: either shows as that, never as its old verdict. */
-export function knightwatchSection(reviews: KnightwatchReview[]): HTMLElement | null {
-  if (!reviews.length) return null;
-  return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews" },
+/** A stale verdict is for an older commit, and an unchecked one may be: either shows as that, never as its old verdict.
+ *  With `ask`, every open pull request is listed, with what its review is doing and a way to ask for one. */
+export function knightwatchSection(reviews: KnightwatchReview[], ask: Ask | null = null): HTMLElement | null {
+  const pulls = ask?.pulls ?? null;
+  if (!reviews.length && !ask) return null;
+  const savedRow = (r: KnightwatchReview) => h("li", { "data-pr": String(r.pr) }, rowHead(r.pr, savedState(r)), ...verdict(r));
+  const rows = pulls
+    ? [...pulls.map(pull => {
+      const saved = reviews.find(r => r.pr === pull.number);
+      // The pull request's head as just read decides whether the verdict is still about it.
+      return pullRow(pull, saved && { ...saved, current_head: pull.head, stale: saved.reviewed_sha !== pull.head, unchecked: false }, ask!);
+    }), ...reviews.filter(r => !pulls.some(pull => pull.number === r.pr)).map(savedRow)]
+    : reviews.map(savedRow);
+  return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews", ...(ask ? { "data-project": ask.project } : {}) },
     h("h3", {}, "Knightwatch reviews"),
     h("p", {}, "Saved by the Knightwatch CLI on this project's Mac. The newest review of each pull request."),
-    h("ul", {}, ...reviews.map(r => h("li", { "data-pr": String(r.pr) },
-      h("div", { class: "deploy-kw-head" }, h("strong", {}, `PR #${r.pr}`),
-        h("span", { class: `deploy-kw-state ${r.stale ? "stale" : r.unchecked ? "unchecked" : r.state}` }, r.stale ? "Stale" : r.unchecked ? "Unchecked" : KW_LABEL[r.state])),
-      h("p", {}, r.stale && r.current_head
-        ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
-        : r.unchecked
-          ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
-          : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
-      !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", { class: "deploy-kw-probes-label" }, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
-      !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
-    ))));
+    ...(ask ? askNotes(ask) : []),
+    h("ul", {}, ...rows));
 }
-type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string };
+
+const rowHead = (pr: number, [cls, label]: [string, string], title?: string, action?: HTMLElement | null) =>
+  h("div", { class: "deploy-kw-head" }, h("strong", {}, `PR #${pr}`), title ? h("span", { class: "deploy-kw-title" }, title) : null,
+    h("span", { class: `deploy-kw-state ${cls}` }, label), action ?? null);
+const savedState = (r: KnightwatchReview): [string, string] => r.stale ? ["stale", "Stale"] : r.unchecked ? ["unchecked", "Unchecked"] : [r.state, KW_LABEL[r.state]];
+
+function verdict(r: KnightwatchReview): (HTMLElement | null)[] {
+  return [
+    h("p", {}, r.stale && r.current_head
+      ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
+      : r.unchecked
+        ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
+        : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
+    !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", { class: "deploy-kw-probes-label" }, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
+    !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
+  ];
+}
+
+/** A finished verdict on the current commit needs no button: the CLI would only answer it again. */
+function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HTMLElement {
+  const current = saved && !saved.stale && saved.state !== "failed";
+  const busy = pull.review === "pending" || pull.review === "running";
+  const state: [string, string] = pull.review === "running" ? ["running", "Reviewing"]
+    : pull.review === "pending" ? ["pending", "Waiting"]
+    : pull.review === "failed" && !current ? ["failed", KW_LABEL.failed]
+    : saved ? savedState(saved) : ["none", "No verdict"];
+  const sending = ask.asking === pull.number;
+  const go = !busy && !current && ask.mode !== "off" && ask.setup?.ready
+    ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
+  if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
+  return h("li", { "data-pr": String(pull.number) },
+    rowHead(pull.number, state, pull.title, go),
+    ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
+      : pull.review === "pending" ? [h("p", { role: "status" }, ask.setup && !ask.setup.ready ? "Starts once setup is done." : "Waiting for its turn. Reviews run one at a time.")]
+      : pull.review === "failed" && !current ? [h("p", {}, "The last review of this commit didn't finish, so there is no verdict.")]
+      : saved ? verdict(saved) : [h("p", {}, `No saved review was found. The pull request is at ${short(pull.head)}.`)]));
+}
+
+function askNotes(ask: Ask): (HTMLElement | null)[] {
+  const error = ask.error ? h("p", { role: "alert" }, ask.error) : null;
+  if (ask.mode === "off") return [h("p", {}, "Knightwatch is off for this project. Turn it on in Settings to ask for a review."), error];
+  if (!ask.pulls) return [error];
+  const setup = ask.setup;
+  const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
+  install.disabled = ask.installing;
+  return [
+    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
+    setup && !setup.ready ? h("div", { class: "deploy-warning" }, h("strong", {}, "Setup needed"), h("ul", {}, ...setup.missing.map(m => h("li", {}, m))), setup.installed ? null : install) : null,
+    !setup && !error ? h("p", { role: "status" }, "Checking setup…") : null,
+    error,
+    ask.pulls.length ? null : h("p", {}, "No open pull requests."),
+  ];
+}
+type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
+  /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
+  /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
+/** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
+export const NOTE_POLL_MS = 20_000;
+export const NOTE_POLL_TRIES = 30;
+
+/** After the request is sent, read the note until it is there, so the answer shows in the tab
+ *  without a Refresh. Only the note: the rest of the tab's reads (GitHub's among them) aren't
+ *  repeated for it. Quiet: a failed read just waits for the next one. */
+function watchNote(p: Project, state: Loaded) {
+  clearInterval(state.watching);
+  let tries = 0;
+  let reading = false;
+  state.watching = setInterval(() => {
+    // The global stop ends it; a read still out is never doubled.
+    if (stop.state?.stopped || ++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
+    if (reading) return;
+    reading = true;
+    void call<string | null>("deploy_note_read", { id: p.id }).then((note) => {
+      if (!note || !state.value) return;
+      clearInterval(state.watching);
+      // A note that couldn't be read, or was too long, when the tab opened is there now.
+      const warnings = state.value.warnings.filter((w) => !w.startsWith("The deployment note "));
+      state.value = { ...state.value, instructions: note, needs_instructions: false, warnings };
+      state.sent = false;
+      render();
+    }, () => {}).finally(() => (reading = false));
+  }, NOTE_POLL_MS);
+}
+
+/** The person writes the note themselves: how it ships, or a link to where that is written down. */
+function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+  const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
+  box.value = state.draft ?? "";
+  box.addEventListener("input", () => (state.draft = box.value));
+  const save = button(state.saving ? "Saving…" : "Save note", () => {
+    const text = box.value.trim();
+    if (!text) return box.focus();
+    state.saving = true;
+    state.saveError = undefined;
+    render();
+    call("deploy_note_save", { id: p.id, text }).then(
+      () => { state.draft = undefined; refresh(); },
+      (e) => { state.saveError = (e as { message?: string })?.message ?? String(e); },
+    ).finally(() => { state.saving = false; render(); });
+  }, "deploy-note-save");
+  save.disabled = !!state.saving;
+  return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
+    h("summary", {}, "Or write it yourself"),
+    h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
+    box, save,
+    state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
+}
+/** Send `text` as the note in place of `previous`, the note shown: empty text clears it. */
+function changeNote(p: Project, state: Loaded, refresh: () => void, text: string, previous: string | null, undo: string | undefined) {
+  const left = text ? `${text.trim()}\n` : null;
+  if (state.changing) return;
+  state.changing = true;
+  state.changeError = undefined;
+  render();
+  call("deploy_note_save", { id: p.id, text, ...(previous === null ? {} : { previous }) }).then(
+    () => { state.editing = undefined; state.undo = undo === undefined ? undefined : { was: undo, left }; refresh(); },
+    (e) => { state.changeError = (e as { message?: string })?.message ?? String(e); },
+  ).finally(() => { state.changing = false; render(); });
+}
+
+/** The saved note, with its links working, and Edit and Clear. */
+function savedNote(p: Project, note: string, state: Loaded, refresh: () => void): HTMLElement {
+  const busy = !!state.changing;
+  const error = state.changeError ? h("p", { role: "alert" }, state.changeError) : null;
+  const head = [h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment")];
+  if (state.editing !== undefined) {
+    const box = h("textarea", { class: "deploy-note-text", rows: "8", "aria-label": "Deployment note" }) as HTMLTextAreaElement;
+    box.value = state.editing;
+    box.readOnly = busy;
+    box.addEventListener("input", () => (state.editing = box.value));
+    const save = button(busy ? "Saving…" : "Save note", () => {
+      const text = box.value.trim();
+      if (!text) return box.focus();
+      changeNote(p, state, refresh, text, note, note);
+    }, "deploy-note-save");
+    const cancel = button("Cancel", () => { state.editing = undefined; state.changeError = undefined; render(); }, "deploy-note-cancel");
+    save.disabled = cancel.disabled = busy;
+    return h("section", { class: "deploy-note" }, ...head, box, h("div", { class: "deploy-note-actions" }, save, cancel), error);
+  }
+  const edit = button("Edit", () => { state.editing = note.trim(); state.changeError = undefined; render(); }, "deploy-note-edit");
+  const clear = button(busy ? "Clearing…" : "Clear", () => changeNote(p, state, refresh, "", note, note), "deploy-note-clear");
+  edit.disabled = clear.disabled = busy;
+  return h("section", { class: "deploy-note" }, ...head,
+    h("div", { class: "deploy-note-body" }, ...markdown(note, undefined, undefined, "", undefined, p.id)),
+    h("div", { class: "deploy-note-actions" }, edit, clear), error);
+}
+
+/** Undo for the last edit or clear, only while the note is still the one that change left: a note
+ *  written since, by the Concierge or anyone, is never replaced by it. */
+function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | null): HTMLElement | null {
+  const last = state.undo;
+  if (!last || now !== last.left) return null;
+  const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, last.was, last.left, undefined), "deploy-note-undo");
+  undo.disabled = !!state.changing;
+  const status = h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
+  // With no note there is no note section to say why an Undo failed, so it is said here.
+  return now === null && state.changeError ? h("div", {}, status, h("p", { role: "alert" }, state.changeError)) : status;
+}
+
+/** The Concierge's final reply to the newest request to document deployment, if one has come. */
+export function conciergeReply(turns: Turn[], projectId: string): string | null {
+  for (const turn of [...turns].reverse()) {
+    if (turn.to !== projectId || turn.cook || turn.bot || turn.cancelled || turn.text !== REQUEST) continue;
+    const reply = [...turn.replies].reverse().find(r => r.isFinal && !r.note && !isRoomConversation(r.text) && stripMarkers(r.text).trim());
+    return reply ? stripMarkers(reply.text).trim() : null;
+  }
+  return null;
+}
+
 const loaded = new Map<string, Loaded>();
 const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.md explaining the production target, release/deploy steps, how to verify what is live, and any required human action. Cite the source files you checked. Do not deploy, release, install anything or change credentials. If the process is unknown, say so rather than inventing commands.";
 
 async function refresh(p: Project, state: Loaded) {
   reloadPreview(p);
+  reloadCi(p);
+  reloadAsk(p, () => void refresh(p, state));
+  reloadShipping(p);
   state.loading = true;
   state.error = undefined;
   render();
   try {
     state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id });
+    reloadPullCount(p.id, state.value.repository);
     state.sent = false;
   }
   catch { state.error = "Couldn't inspect this project's deployment process. Check the project's connection and GitHub sign-in, then try again."; }
@@ -76,35 +259,53 @@ export function deployView(p: Project): HTMLElement {
 /** Kept separate from loading so each visible state can be exercised without a backend. */
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
+  const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
-  const ask = button(state.sending ? "Sending…" : state.sent ? "View request in Chat" : "Ask Concierge to document deployment", () => {
-    if (state.sent) { setView("chat"); return; }
-    if (state.sending || state.loading) return;
+  const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
+    if (state.sent || state.sending || state.loading) return;
     state.sending = true;
     state.sendError = undefined;
     render();
     void sendMessage(p, REQUEST).then(ok => {
       state.sent = ok;
-      if (ok) setView("chat");
+      if (ok) {
+        watchNote(p, state);
+        setView("chat");
+      }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
       .finally(() => { state.sending = false; render(); });
   }, "deploy-document");
   ask.disabled = state.sending || state.loading;
+  const showAsk = value?.needs_instructions && !state.sent;
+  const reply = conciergeReply(threadTurns(p.id), p.id);
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
-    h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
-    sitePreview(p),
+    h("header", { class: "deploy-title" },
+      h("div", { class: "deploy-title-row" },
+        h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
+        retry),
+      showAsk ? ask : null,
+      value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
+      state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
+      value?.needs_instructions ? writeNote(p, state, refresh) : null),
+    sitePreview(p, value?.head_checks),
+    starterCi(p),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
     state.error ? h("p", { role: "alert" }, state.error) : null,
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
     value ? h("div", {},
-      h("p", { class: "deploy-explanation" }, "Recent GitHub evidence identifies shipping methods. It does not prove that a pull request is live. Candidates need verification."),
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
-      knightwatchSection(value.knightwatch ?? []),
-      value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,
-      value.needs_instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Document how this project ships"), h("p", {}, "The Concierge can investigate and write .yoke/deploy.md. This request does not deploy anything. Refresh after the agent reports the file is written."), ask, state.sendError ? h("p", { role: "alert" }, state.sendError) : null) : null,
+      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
+      knightwatchSection(value.knightwatch ?? [], reviews),
+      undoNote(p, state, refresh, value.instructions),
+      value.instructions ? savedNote(p, value.instructions, state, refresh) : null,
     ) : null,
+    reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
+      h("h3", {}, "Concierge's reply"),
+      h("p", {}, "Its final answer in Chat to the request to document deployment."),
+      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id))) : null,
+    shippingSection(p),
   );
 }

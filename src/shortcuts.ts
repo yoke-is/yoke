@@ -3,13 +3,20 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
+import { admittedOwner, guestHere } from "./role";
+import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
+import { escapeAccountMenu } from "./components/accountMenu";
+import { escapeProfile } from "./profile";
+import { focusSettingsSearch } from "./settings";
+import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -21,7 +28,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return false;
+  if (!p || (guestHere() && (view === "memory" || (view === "deploy" && !admittedOwner(p.id))))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -30,7 +37,16 @@ function show(view: View): boolean {
 function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
-  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus();
+  return true;
+}
+
+/** A screenshot into the message box on screen, as its button takes one; ⌘⇧2 reaches it from any app. */
+function captureAnywhere(): boolean {
+  const p = selectedProject();
+  if (!p || guestHere()) return false;
+  show("chat");
+  void screenshot(p);
   return true;
 }
 
@@ -49,7 +65,8 @@ function replacePalette(): true {
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
-  if (!p || state.role === "guest" || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (!p || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (guestHere() && (browserGuest || !admittedOwner(p.id))) return false;
   openDialog(kind, p.id);
   return true;
 }
@@ -59,7 +76,8 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
-  swarms: () => host({ kind: "kitchens" }),
+  "settings-search": () => state.mode.kind === "settings" && focusSettingsSearch(),
+  back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
   chat: () => show("chat"),
@@ -67,15 +85,19 @@ const ACTIONS: Record<string, () => boolean> = {
   memory: () => show("memory"),
   deploy: () => show("deploy"),
   "message-box": focusComposer,
-  "new-project": () => host({ kind: "add" }),
+  "new-project": () => {
+    setMode({ kind: "add" });
+    return true;
+  },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
+  // The visible Speak mute control owns this shortcut.
   "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".read-aloud-toggle");
+    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
     toggle?.click();
     return !!toggle;
   },
+  screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
     confirmEmergencyStop(() => void stopAll("button"));
@@ -130,7 +152,7 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
  *  stay up for hours, so it doesn't count. */
 const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
 
-/** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
+/** Escape leaves a full-window panel (Settings, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
   // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
@@ -142,10 +164,12 @@ function closePanel(e: KeyboardEvent): boolean {
     render();
     return true;
   }
-  if (escapeReport() || escapeWhatsNew()) return true;
+  if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  // Escape in the drawing surface cancels the current tool or selection.
+  if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
   if (closeSidePanel()) return true;
-  if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
+  if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
 }
@@ -158,6 +182,9 @@ export function installShortcuts(): () => void {
     if (e.isComposing) return;
     const s = shortcutFor(e);
     if (!s || s.id === "close-panel") return;
+    // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
+    // menu, nothing should move.
+    if (s.id === "back" && (editable(e.target) || shownPopup())) return;
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;
@@ -176,7 +203,7 @@ export function installShortcuts(): () => void {
     console.error("Menu shortcuts unavailable", error);
     return () => {};
   };
-  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet)];
+  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet), listen("capture-anywhere", () => !disposed && run("screenshot", "menu")).catch(quiet)];
   return () => {
     if (disposed) return;
     disposed = true;

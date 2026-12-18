@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -51,9 +52,61 @@ def wait_ready(child, log, port, timeout):
     raise TimeoutError("Vite did not announce readiness before the startup deadline")
 
 
-def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None):
+def server_log(log, limit=8192):
+    """The end of the dev server's output, for a failed check: a reload Vite sent the page shows there."""
+    try:
+        size = os.fstat(log.fileno()).st_size
+        text = os.pread(log.fileno(), limit, max(0, size - limit)).decode(errors="replace").strip()
+    except OSError:
+        return
+    if text:
+        print(f"Dev server output{' (its end)' if size > limit else ''}:\n{text}", file=sys.stderr, flush=True)
+
+
+def chromium_path(repo):
+    """The Chromium build the repo's pinned playwright-core launches, or "" when it can't say."""
+    probe = "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())"
+    try:
+        found = subprocess.run(["node", "--input-type=module", "-e", probe], cwd=repo,
+                               capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def browser_hint(path, env):
+    # `npx playwright install` fetches the latest Playwright's browsers, not this pin's.
+    if env.get("CHROME") or env.get("CHROME_PATH") or not path or Path(path).exists():
+        return None
+    return (f"playwright-core's Chromium is not installed ({path}). Headless checks that use it "
+            "will fail; install it with: npx playwright-core install chromium")
+
+
+@contextlib.contextmanager
+def slot(label):
+    """Hold one of this Mac's heavy-work slots (scripts/slot.sh), waiting for one to come free."""
+    command = ["bash", str(Path(__file__).with_name("slot.sh")), "--hold", "--label", label]
+    # In a session of its own, so a Ctrl-C doesn't give the slot back before the cleanup is done.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as holder:
+        try:
+            # It prints "held" once it has a slot or has given up waiting; either way the run goes on.
+            holder.stdout.readline()
+            # A check that asks slot.sh for a slot itself uses this one, or it would wait for its own.
+            os.environ["YOKE_SLOT_HELD"] = str(holder.pid)
+            yield
+        finally:
+            # Gives the slot back, or stops waiting for one. If this process is killed instead, the
+            # holder's stdin closes, and it keeps no slot after that.
+            holder.terminate()
+
+
+def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None):
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
+    if server_command is None and not (repo / "node_modules/vite/bin/vite.js").is_file():
+        print(f"Vite is missing from {repo / 'node_modules'}; run npm ci in {repo} first.",
+              file=sys.stderr)
+        return 1
     if port is None:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -65,18 +118,21 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
     server = checker = None
     log = tempfile.TemporaryFile()
     try:
-        server = subprocess.Popen(argv, cwd=repo, stdin=subprocess.DEVNULL,
+        server = subprocess.Popen(argv, cwd=site or repo, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
         wait_ready(server, log, port, startup_timeout)
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
-        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, "YOKE_MOCK_URL": url},
+        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **(env or {}), "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         result = checker.wait(timeout=timeout)
+        if result != 0:
+            server_log(log)
         return result if result >= 0 else 128 - result
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
+        server_log(log)
         return 124
     except (OSError, RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
@@ -87,11 +143,40 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         log.close()
 
 
+def compare(repo, command, base, **options):
+    """Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
+
+    The check script still runs from this checkout; only the page Vite serves comes from `base`,
+    exported to a temporary folder that shares this checkout's node_modules. The after run's
+    status is the result: a before run may fail where the change is missing."""
+    found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+                           capture_output=True, text=True)
+    if found.returncode != 0:
+        print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
+        return 1
+    after = check(repo, command, env={"SHOT_TAG": "after"}, **options)
+    with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
+        archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
+        untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
+        archive.stdout.close()
+        if archive.wait() != 0 or untar.returncode != 0:
+            print(f"--base {base}: couldn't export its files", file=sys.stderr)
+            return 1
+        if (repo / "node_modules").exists():
+            os.symlink(repo / "node_modules", Path(folder) / "node_modules")
+        print(f"Before ({base}):", flush=True)
+        before = check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"}, **options)
+    print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    return after
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--timeout", type=float, default=120, help="check deadline, in seconds")
     parser.add_argument("--startup-timeout", type=float, default=30)
+    parser.add_argument("--base", metavar="REF",
+                        help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -105,8 +190,16 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
+    hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
+    if hint:
+        print(hint, file=sys.stderr, flush=True)
     try:
-        return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
+        # Taken before any deadline starts, so waiting for a slot can't time a check out.
+        with slot(f"check-ui {args.repo.resolve()}"):
+            if args.base:
+                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                               startup_timeout=args.startup_timeout)
+            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)

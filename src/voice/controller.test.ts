@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
+import { FINAL_WAIT_MS, joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -48,7 +48,7 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
       listener = cb;
       return () => (listener = null);
     },
-    log: (kind, data) => void logged.push(Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind),
+    log: (kind, data, thread) => void logged.push((Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind) + (thread ? ` @${thread}` : "")),
   };
   return {
     backend,
@@ -71,7 +71,7 @@ function prefs(mode: Mode, autoSend = true) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean } = {}) {
+async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean; thread?: () => string | undefined } = {}) {
   const fb = fakeBackend(o);
   let now = 1_000_000;
   const sent: string[] = [];
@@ -83,6 +83,7 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
     now: () => now,
     prefs: prefs(mode, o.autoSend ?? true),
     inFront: o.inFront,
+    thread: o.thread,
   });
   await c.init();
   await flush();
@@ -257,6 +258,39 @@ describe("Speak mode", () => {
     expect(sent).toEqual(["Ship it."]);
   });
 
+  it("reading Auto-send again, for a project that keeps it off, ends a countdown under way", async () => {
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    let now = 1_000_000;
+    let there = false;
+    const own = prefs("speak");
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => void sent.push(t),
+      now: () => now,
+      prefs: { ...own, get: (k) => (there && k === "yoke.voice.autoSend" ? "false" : own.get(k)) },
+    });
+    await c.init();
+    await flush();
+    const wait = (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100;
+        c.tick();
+      }
+    };
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    there = true;
+    c.reloadAutoSend();
+    expect([c.view().autoSend, c.view().countdown]).toEqual([false, null]);
+    wait(60_000);
+    expect(sent).toEqual([]);
+    there = false;
+    c.reloadAutoSend();
+    expect(c.view().autoSend).toBe(true);
+  });
+
   it("leaving Speak closes the mic", async () => {
     const { c, fb } = await setup("speak");
     c.setMode("send");
@@ -391,7 +425,7 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual(["Okay. Ship the memo."]);
   });
 
-  it("shows the countdown in the listening bar with no hint beside it", async () => {
+  it("shows the countdown with the immediate-send affordance", async () => {
     const { c, fb, advance } = await setup("speak");
     expect(barState(c.view()).hint).toBe("");
     fb.emit({ type: "partial", text: "Ship the memo." });
@@ -399,7 +433,8 @@ describe("hands-free sends (yoke-07q)", () => {
     const counting = barState(c.view());
     expect(counting.tone).toBe("counting");
     expect(counting.hint).toBeUndefined();
-    expect(counting.caption).toMatch(/^Sending in \d s$/);
+    expect(counting.caption).toMatch(/^Sending in \d+s$/);
+    expect(counting.sendNow).toBe(true);
     advance(1_000);
     expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
   });
@@ -474,6 +509,17 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual([]);
     expect(fb.logged.filter((l) => l.startsWith("countdown-")).map((l) => l.split(" ")[0])).toEqual(["countdown-arm", "countdown-stale"]);
     expect(c.view().countdown).toBeNull();
+  });
+
+  it("names the thread on the line of a countdown that sends, and on no other", async () => {
+    let thread = "01PROJECTA";
+    const { fb, sent, advance } = await setup("speak", { thread: () => thread });
+    fb.emit({ type: "partial", text: "Ship the memo to Bob now." });
+    fb.emit({ type: "speech-end" });
+    thread = "01PROJECTB";
+    advance(15_000);
+    expect(sent).toEqual(["Ship the memo to Bob now."]);
+    expect(fb.logged.filter((l) => l.includes("@"))).toEqual(["countdown-fire @01PROJECTB"]);
   });
 
   it("logs a timeline of names and counts, never the words", async () => {
@@ -893,7 +939,7 @@ describe("Push to talk", () => {
   it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
     const { c, fb, sent } = await setup("ptt");
     expect(fb.calls).not.toContain("start");
-    expect(barState(c.view()).caption).toBe("Hold ⌘ to talk");
+    expect(barState(c.view()).caption).toBe("Hold Fn to talk");
     c.pttDown();
     await flush();
     expect(fb.calls).toContain("start");
@@ -1076,6 +1122,14 @@ describe("Push to talk", () => {
     await holdSaying(c, fb, "Yeah.", advance);
     expect(sent).toEqual([]);
     expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("names the thread on a push-to-talk release", async () => {
+    const { c, fb, sent, advance } = await setup("ptt", { thread: () => "01PROJECTA" });
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+    expect(fb.logged).toContain('ptt-release {"words":5,"ms":1500} @01PROJECTA');
+    expect(fb.logged.filter((l) => l.includes("@"))).toHaveLength(1);
   });
 
   it("words that arrive after the release, before the last of them, are judged with the hold", async () => {
@@ -1672,4 +1726,114 @@ describe("answers marked as room conversation", () => {
     expect(c.view().mode).toBe("send");
     expect(c.view().notice).toBeNull();
   });
+});
+
+describe("read-aloud capture pause", () => {
+  it("restarts a spoken countdown after playback ends", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Please keep this complete spoken request." });
+    fb.emit({ type: "speech-end" });
+    c.setPlayback(true); await flush();
+    advance(20_000); expect(sent).toEqual([]);
+    fb.emit({ type: "final", text: "" }); c.setPlayback(false); await flush();
+    expect(c.view().countdown).not.toBeNull();
+    advance(20_000); expect(sent).toEqual(["Please keep this complete spoken request."]);
+    c.destroy();
+  });
+  it("keeps the draft and rejects playback transcripts until a fresh mic session", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    const playback = (on: boolean) => (c as unknown as { setPlayback?: (active: boolean) => void }).setPlayback?.(on);
+    c.typed("Keep this draft.");
+    playback(true); await flush();
+    fb.emit({ type: "interim", text: "Yoke's reply" });
+    fb.emit({ type: "partial", text: "Yoke's reply", voice: { matched: false, score: 0.1 } });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().held).toBeNull(); expect(c.view().interim).toBe("");
+    expect(c.view().draft).toBe("Keep this draft.");
+    expect(fb.calls.filter(x => x === "stop")).toHaveLength(1);
+    advance(20_000); expect(sent).toEqual([]);
+    fb.emit({ type: "final", text: "Yoke’s final echoed reply." });
+    expect(c.view().draft).toBe("Keep this draft.");
+    playback(false); await flush();
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+    expect(c.view().listening).toBe(true);
+    fb.emit({ type: "partial", text: "My next words." });
+    expect(c.view().draft).toBe("Keep this draft. My next words.");
+    c.destroy();
+  });
+  it("restarts capture after the bounded wait when the stopped backend emits no final", async () => {
+    const { c, fb } = await setup("speak");
+    vi.useFakeTimers();
+    try {
+      c.setPlayback(true); await vi.advanceTimersByTimeAsync(0);
+      c.setPlayback(false); await vi.advanceTimersByTimeAsync(0);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS - 1);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+      expect(c.view().listening).toBe(true);
+    } finally { c.destroy(); vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+  it("keeps the person's Send-mode choice when playback ends", async () => {
+    const { c, fb } = await setup("speak");
+    const playback = (on: boolean) => (c as unknown as { setPlayback?: (active: boolean) => void }).setPlayback?.(on);
+    playback(true); await flush(); fb.emit({ type: "final", text: "" });
+    c.setMode("send"); playback(false); await flush();
+    expect(c.view().mode).toBe("send"); expect(c.view().listening).toBe(false);
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+    c.destroy();
+  });
+});
+
+it("commits the stopped capture before allowing automatic reply playback", async () => {
+  const { c, fb } = await setup("speak");
+  fb.emit({ type: "speaking", speaking: true });
+  fb.emit({ type: "interim", text: "My trailing words." });
+  let ready = false;
+  const pending = c.prepareAutomaticReply().then(ok => { ready = ok; });
+  await flush();
+  expect(fb.calls.at(-1)).toBe("stop");
+  expect(ready).toBe(false);
+  fb.emit({ type: "partial", text: "My trailing words." });
+  fb.emit({ type: "final", text: "My trailing words." });
+  await pending;
+  expect(ready).toBe(true);
+  expect(c.view().draft).toBe("My trailing words.");
+  c.setPlayback(true);
+  fb.emit({ type: "partial", text: "An echoed reply." });
+  expect(c.view().draft).toBe("My trailing words.");
+  c.setPlayback(false); c.releaseAutomaticReply(); await flush();
+  expect(c.view().listening).toBe(true);
+  c.destroy();
+});
+
+it("bounds automatic preparation when the stopped capture emits no final", async () => {
+  const { c, fb } = await setup("speak");
+  vi.useFakeTimers();
+  try {
+    let ready = false;
+    const pending = c.prepareAutomaticReply().then(ok => { ready = ok; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).toBe(false);
+    await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS);
+    await pending;
+    expect(ready).toBe(true);
+    c.releaseAutomaticReply(); await vi.advanceTimersByTimeAsync(0);
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+  } finally { c.destroy(); vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+it("restarts the pending spoken countdown after an automatic reply", async () => {
+  const { c, fb, sent, advance } = await setup("speak");
+  fb.emit({ type: "partial", text: "Please keep this complete spoken request." });
+  fb.emit({ type: "speech-end" });
+  expect(c.view().countdown).not.toBeNull();
+  const pending = c.prepareAutomaticReply(); await flush();
+  fb.emit({ type: "final", text: "" }); await pending;
+  c.setPlayback(true); advance(20_000); expect(sent).toEqual([]);
+  c.setPlayback(false); c.releaseAutomaticReply(); await flush();
+  expect(c.view().countdown).not.toBeNull();
+  advance(20_000); expect(sent).toEqual(["Please keep this complete spoken request."]);
+  c.destroy();
 });

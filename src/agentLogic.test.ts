@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -184,8 +184,8 @@ describe("statusLight", () => {
     const css = readFileSync(new URL("./agents.css", import.meta.url), "utf8");
     const fill = (re: RegExp) => css.match(re)?.[1];
     for (const tone of ["ok", "idle", "blocked", "problem"] as const) {
-      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
-      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--\\w+\\))`));
+      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--[\\w-]+\\))`));
+      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--[\\w-]+\\))`));
       expect([tone, square]).toEqual([tone, mark]);
       expect(mark).toBeTruthy();
     }
@@ -358,6 +358,18 @@ describe("an agent's task bead", () => {
     expect(taskBead({ name: "other", active: "t9" }, tickets, known, undefined)).toBeNull();
   });
 
+  it("takes the task a room shares for the agent first, when the board knows it", () => {
+    const claims = new Map([["panel", "yoke-9rp"]]);
+    expect(taskBead({ name: "panel", active: "t9", task: "yoke-131" }, undefined, known, claims)).toBe("yoke-131");
+    expect(taskBead({ name: "panel", active: "t9", task: "yoke-gone" }, undefined, known, claims)).toBe("yoke-9rp");
+  });
+
+  it("gives a guest the task's title, else just Working, never a ticket id", () => {
+    expect(guestWorkingLine({ state: "busy" }, " Detect speech ")).toBe("Detect speech");
+    expect(guestWorkingLine({ state: "busy" }, undefined)).toBe("Working");
+    expect(guestWorkingLine({ state: "idle" }, "Detect speech")).toBe("");
+  });
+
   it("maps each assignee to the in-progress bead they updated last", () => {
     const b = (id: string, status: string, assignee: string | null, updated_at: string | null) => ({ id, status, assignee, updated_at });
     const claims = claimsOf([
@@ -435,5 +447,21 @@ describe("inYokeWords", () => {
 
   it("applies to the live view's last report", () => {
     expect(liveHeader({ busy: false, ticket: null, seconds: null, lastReport: "Cook clocked out" })).toBe("Waiting for work · last did agent stopped");
+  });
+});
+
+describe("rowTask", () => {
+  const panelIds = new Set(["yoke-7k2.4"]);
+  it("keeps the agent's own project's task first", () => {
+    expect(rowTask("site-1", "yoke-7k2.4: Detect", "site", "yoke", panelIds)).toEqual({ bead: "site-1", project: "site" });
+  });
+  it("finds another Mac's agent's ticket id among the panel's tasks", () => {
+    expect(rowTask(null, "yoke-7k2.4: Detect when speech starts", "imac", "yoke", panelIds)).toEqual({ bead: "yoke-7k2.4", project: "yoke" });
+  });
+  it("finds nothing for an unknown id, no ticket, the panel's own row, or no panel", () => {
+    expect(rowTask(null, "yoke-9zz: Other", "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
   });
 });

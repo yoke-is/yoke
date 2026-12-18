@@ -1,56 +1,114 @@
-// The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a new Claude or
+// The toolbar's dialogs: Invite people's "Share the <name> project" (the project's room) and "Add agent" (a new Claude or
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
 import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
-import { button, h } from "../dom";
+import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
+import { admittedOwner, isGuestIn, ownProjects } from "../role";
+import { ownerLinks, ownerPeople } from "../guestOwner";
+import { browserGuest } from "../platform";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
+import { noteLatest } from "./team";
+import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
-import { Plus } from "lucide";
+import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
+import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
+import { jobsForm } from "./jobsDialog";
+import { autonomyForm } from "./autonomyDialog";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
-type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
+type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
+  | { kind: "session"; project: string; name: string }
+  | { kind: "jobs"; project: string }
+  | { kind: "autonomy"; project: string; cook: string; shown: string }
+  | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
+let sessionEl: HTMLElement | null = null;
+let jobsEl: HTMLElement | null = null;
+let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
+/** The control that opened the dialog, which gets focus back when it closes. */
+let opener: HTMLElement | null = null;
 
-/** `bead`: Invite people opened from that card's canvas, so the link opens on it. */
-export function openDialog(kind: "invite" | "bots", project: string, bead?: string) {
-  open = { kind, project, bead };
+/** What has focus, or else the control being clicked: WebKit doesn't focus a button on click. */
+function noteOpener() {
+  const at = document.activeElement;
+  const clicked = window.event?.target;
+  opener = at instanceof HTMLElement && at !== document.body ? at : clicked instanceof Element ? clicked.closest<HTMLElement>("button, select, a[href], input, textarea") : null;
+}
+
+/** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
+export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+  const guest = isGuestIn(project);
+  if (guest && (browserGuest || !admittedOwner(project))) return;
+  noteOpener();
+  open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
   render();
   const p = selectedProject();
-  if (kind === "invite" && p?.id === project) prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
 export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
+  noteOpener();
   open = { kind: "instructions", project, cook, shown, reset };
   instructionsEl = null;
   invite = null;
   render();
 }
 
-export function closeDialog() {
-  if (!open) return;
-  open = botsEl = instructionsEl = null;
+/** The project's jobs: editable by the host and an admitted Owner, read by everyone else in it. */
+export function openJobs(project: string) {
+  noteOpener();
+  open = { kind: "jobs", project };
+  jobsEl = null;
   invite = null;
   render();
+}
+
+/** An agent's own autonomy, from its ⋯ menu: the owner's. */
+export function openAutonomy(project: string, cook: string, shown: string) {
+  noteOpener();
+  open = { kind: "autonomy", project, cook, shown };
+  autonomyEl = null;
+  invite = null;
+  render();
+}
+
+export function openSessionSetup(project: string, name: string) {
+  noteOpener();
+  open = { kind: "session", project, name };
+  sessionEl = null;
+  render();
+  document.querySelector<HTMLSelectElement>(".dialog .session-setup select")?.focus();
+}
+
+export function closeDialog() {
+  if (!open) return;
+  open = botsEl = instructionsEl = sessionEl = jobsEl = autonomyEl = null;
+  invite = null;
+  const back = opener;
+  opener = null;
+  render();
+  // Unless what closed it moved focus on purpose.
+  if (back && (!document.activeElement || document.activeElement === document.body)) focusAgain(back);
 }
 
 // Capture: it runs before the live view's own Escape, which then sees the key handled.
@@ -78,23 +136,84 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
-  if (!open || !p || p.id !== open.project) {
+  const guest = p && isGuestIn(p.id);
+  const owner = p && !browserGuest ? admittedOwner(p.id) : null;
+  // Everyone in a project may read its jobs; the form itself says who may change them. An
+  // admitted Owner also invites people and adds agents, through the host's app.
+  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
+    opener = null;
     return (open = null);
   }
   if (open.kind === "invite") {
     if (invite?.open !== open) {
       const body = h("div", {});
-      invite = { open, body, el: modal("Invite people", body) };
+      invite = { open, body, el: modal(`Share the ${p.name} project`, body) };
     }
-    invite.body.replaceChildren(roomFacts(p, open.bead));
+    const at = { room: p.id, name: p.name };
+    invite.body.replaceChildren(...(owner ? [ownerPeople(at, owner.member), ownerLinks(at)] : [roomFacts(p, open.bead, open.canvas)]));
     return invite.el;
   }
   if (open.kind === "instructions") {
     const o = open;
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
-  return (botsEl ??= modal("Add agent", addAgentForm(p)));
+  if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
+  if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
+  if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
+  return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+}
+
+/** An admitted Owner's Add agents: a Claude or Codex agent the host's app starts on the host's Mac,
+ *  under the host's agent login, in the project's folder. Accounts, folders, models, sessions and
+ *  Plow chats are the host's own, so they stay in the host's Add agents. */
+function ownerAddAgentForm(p: Project): HTMLElement {
+  const st = state.status.get(p.id);
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
+  const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  let backend: HireBackend = "claude";
+  const tiles = AGENT_TYPES.flatMap((t) => {
+    if (t.action.kind !== "hire") return [];
+    const runtime = t.action.backend;
+    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
+      backend = runtime;
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
+      name.focus();
+    }, "type-tile");
+    b.setAttribute("aria-pressed", String(runtime === backend));
+    return [b];
+  });
+  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
+  const out = h("div", { class: "hire-status", role: "status" });
+  const say = (text: string) => out.replaceChildren(h("p", { class: "notice" }, text));
+  let busy = false;
+  const form = h("form", { class: "hire", "aria-label": "New agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const n = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
+    busy = add.disabled = true;
+    out.replaceChildren(h("p", { class: "muted" }, `Asking the host's Yoke to add ${n}…`));
+    try {
+      const added = await call<string>("guest_hire", { id: p.id, name: n, backend });
+      taken.add(added);
+      name.value = nextCookName(taken);
+      say(`Added ${added} on the host's Mac. It shows under Agents when it's ready.`);
+    } catch (err) {
+      say(message(err));
+    } finally {
+      busy = add.disabled = false;
+    }
+  });
+  return h(
+    "div",
+    { class: "add-agent" },
+    h("p", { class: "help" }, `For ${p.name}. The host's Yoke starts it on their Mac and their agent login, and notes that you asked.`),
+    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
+    form,
+  );
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
@@ -202,6 +321,19 @@ function addAgentForm(p: Project): HTMLElement {
     accountTile.setAttribute("aria-description", "Sign in to another plan");
     kinds.push(h("li", {}, accountTile));
   }
+  const session = button(
+    [h("span", { class: "product-icon" }, icon(SquareTerminal, 22)), h("span", { class: "label" }, "Session"), h("span", { class: "blurb" }, "Connect")],
+    () => {
+      if (session.getAttribute("aria-pressed") === "true") return;
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === session));
+      hireBox.replaceChildren(connectSessionForm(p));
+      hireBox.querySelector("input")?.focus();
+    },
+    "type-tile type-session",
+  );
+  session.setAttribute("aria-description", "Connect a session you run yourself");
+  tiles.push(session);
+  kinds.push(h("li", {}, session));
   return h(
     "div",
     { class: "add-agent" },
@@ -218,8 +350,8 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
-  for (const pending of reserved) taken.add(pending);
-  for (const project of state.projects) {
+  for (const pending of [...reserved, ...sessionNames(p.id)]) taken.add(pending);
+  for (const project of ownProjects()) {
     for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
   }
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
@@ -259,16 +391,19 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
   const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
+  const model = modelPicker(p, backend);
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
     account?.el ?? null,
+    model.el,
     h("div", { class: "actions" }, add),
     out,
   );
   if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
+  if (backend === "claude" && p.kitchen.host === "local") void offerClaudePointer(p, form);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -281,14 +416,16 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
       const on = account?.chosen() ?? null;
-      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}) });
+      const chosen = model.chosen();
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}), ...chosen });
+      const how = modelText(chosen.model, chosen.effort);
       if (r.state === "hired") {
         // Added on purpose: auto-retire leaves it be until the human says otherwise.
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
         name.value = nextCookName(taken);
-        say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
+        say(`Added ${n}${on ? ` on ${on.text}` : ""}${how ? ` (${how})` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
         reserved.delete(n);
         out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
@@ -301,6 +438,51 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     }
   });
   return { el: form, startSignin: () => account?.start() };
+}
+
+/** For a Claude agent in a folder with only AGENTS.md: one button writes a CLAUDE.md pointing at it,
+ * logged in the project's chat with Undo. Shown only when Yoke finds that folder so. */
+async function offerClaudePointer(p: Project, form: HTMLElement) {
+  try {
+    if (!(await call<boolean>("claude_pointer_offer", { id: p.id }))) return;
+  } catch {
+    return;
+  }
+  const note = h("p", { class: "help" }, CLAUDE_POINTER.why);
+  const write = button(CLAUDE_POINTER.button, async () => {
+    write.disabled = true;
+    write.textContent = CLAUDE_POINTER.busy;
+    try {
+      await call<ProjectAction>("point_claude_md", { id: p.id });
+      row.replaceChildren(h("p", { class: "notice" }, CLAUDE_POINTER.done));
+      void noteLatest(p.id);
+    } catch (e) {
+      note.textContent = message(e);
+      write.disabled = false;
+      write.textContent = CLAUDE_POINTER.button;
+    }
+  }, "btn");
+  const row = h("div", { class: "claude-pointer" }, note, h("div", { class: "actions" }, write));
+  form.querySelector(".actions")?.before(row);
+}
+
+/** Add agent's model and effort: the runtime's own default unless the person picks one. The
+ * project's last choice for this runtime is picked to start with. */
+function modelPicker(p: Project, backend: HireBackend): { el: HTMLElement; chosen: () => { model?: string; effort?: string } } {
+  const model = h("select", { name: "model", "aria-label": "Model" }, h("option", { value: "" }, "Default"));
+  const effort = h("select", { name: "effort", "aria-label": "Effort" }, h("option", { value: "" }, "Default"));
+  void call<ModelOffer | null>("agent_models", { id: p.id, backend })
+    .then((o) => {
+      if (!o || !Array.isArray(o.models) || !Array.isArray(o.efforts)) return;
+      model.append(...o.models.map((m) => h("option", { value: m }, modelLabel(m))));
+      effort.append(...o.efforts.map((e) => h("option", { value: e }, effortLabel(e))));
+      if (o.saved.model && o.models.includes(o.saved.model)) model.value = o.saved.model;
+      if (o.saved.effort && o.efforts.includes(o.saved.effort)) effort.value = o.saved.effort;
+    })
+    // Without the list the runtime's defaults are still offered.
+    .catch(() => {});
+  const el = h("div", { class: "row model-pick" }, h("label", {}, h("span", {}, "Model"), model), h("label", {}, h("span", {}, "Effort"), effort));
+  return { el, chosen: () => ({ ...(model.value ? { model: model.value } : {}), ...(effort.value ? { effort: effort.value } : {}) }) };
 }
 
 /** Agents with work on each account, across this Mac's kitchens as last refreshed. */
@@ -443,9 +625,10 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
       case "starting":
         return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
       case "open": {
-        const copy = button("Copy link", () => {
-          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
-        }, "btn");
+        const copyLabel = document.createTextNode("Copy link");
+        const copy = button([icon(Link, 14), copyLabel], () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copyLabel.data = "Link copied"), () => (copyLabel.data = "Couldn't copy"));
+        }, "btn link-action");
         const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch(() => (open.textContent = "Couldn't open: copy the link")), "btn primary");
         const parts: Node[] = [note];
         if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));

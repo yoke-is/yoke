@@ -8,16 +8,18 @@ import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { AgentPrompt } from "../promptLogic";
+import { liveCook, openLive } from "./liveView";
+import { isGuestIn } from "../role";
 
-export function promptCards(p: Project): HTMLElement[] {
-  if (state.role === "guest") return [];
+export function promptCards(p: Project, beforeOpenLive?: () => void): HTMLElement[] {
+  if (isGuestIn(p.id)) return [];
   const list = prompts.open.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
-  const cards = list.map((ask) => card(p, ask));
+  const cards = list.map((ask) => card(p, ask, beforeOpenLive));
   return note ? [...cards, h("p", { class: "prompt-note", role: "status" }, note)] : cards;
 }
 
-function card(p: Project, ask: AgentPrompt): HTMLElement {
+function card(p: Project, ask: AgentPrompt, beforeOpenLive?: () => void): HTMLElement {
   const st = state.status.get(p.id);
   const role = st && typeof st === "object" && "agents" in st ? (st.agents.find((a) => a.name === ask.agent)?.role ?? "") : "";
   const who = agentName(p, { name: ask.agent, role }, agents.aliases[p.id]);
@@ -30,14 +32,26 @@ function card(p: Project, ask: AgentPrompt): HTMLElement {
     h("h3", {}, `${who} is waiting on you`),
     about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
     h("p", { class: "question" }, ask.question),
-    h(
+    ask.options?.length ? h(
       "div",
       { class: "options" },
-      ...(ask.options ?? []).map((label, i) => {
+      ...ask.options.map((label, i) => {
         const b = button(`${i + 1}. ${label}`, () => void answerPrompt(p, ask, i + 1), "btn");
         b.disabled = sending;
         return b;
       }),
+    ) : h(
+      "div",
+      { class: "options" },
+      h("p", { class: "cut-off" }, ask.multi_select
+        ? `This question takes several answers, so it can't be answered from here. Open ${who}'s terminal from the live view to tick them and submit.`
+        : `The start of this prompt is off the agent's screen, so it can't be answered from here. Open ${who}'s terminal from the live view to read all of it and answer.`),
+      button("Open live view", () => {
+        beforeOpenLive?.();
+        // openLive closes the view that's already open.
+        const live = liveCook();
+        if (live?.project !== p.id || live.cook !== ask.agent) openLive(p, ask.agent);
+      }, "btn"),
     ),
   );
 }

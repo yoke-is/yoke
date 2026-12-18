@@ -22,7 +22,7 @@ const EXPECT_CHARS: usize = 40;
 /// Longest `--expect` text taken from a prompt's screen.
 const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
-const MAX_LINE: usize = 500;
+pub(crate) const MAX_LINE: usize = 500;
 
 /// Project id → cook name → display name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -130,10 +130,62 @@ pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
     parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
 }
 
+/// Who sees the agent's screen when a line is typed into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// Nobody is looking at it (a steer from the chat): a line and Enter typed over a
+    /// question would answer it, so a permission the person never read could be granted.
+    /// Refused while the screen shows a question or the agent is blocked.
+    Unseen,
+    /// The person is looking at the screen in the live view and types what they mean, an
+    /// answer included.
+    Seen,
+}
+
+/// Whether `lines` end in a question a typed line would answer and Escape would decline: an
+/// option prompt, or a `(y/n)`-style question.
+pub(crate) fn at_question(lines: &[String]) -> bool {
+    crate::asks::prompt(lines).is_some() || yes_no_question(lines)
+}
+
+/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+/// Lines below the question, such as an input box and a footer, can take several. Output that
+/// only mentions y/n also matches: refusing to type is the safe side of that mistake.
+fn yes_no_question(lines: &[String]) -> bool {
+    static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(10)
+        .any(|l| re.is_match(l))
+}
+
+/// How the person's own name for `cook` in `project` reads, else its kitchen name.
+pub(crate) fn cook_label(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    Ok(load_aliases(b.store())?
+        .projects
+        .get(&project.id)
+        .and_then(|names| names.get(cook))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| cook.to_string()))
+}
+
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
 /// expected text is on screen, so a line just read from the screen is the
-/// expectation.
-pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<Typed> {
+/// expectation. `Typing::Unseen` refuses, before any key, when that screen
+/// can't be read, shows a question or belongs to a blocked agent: each
+/// refusal is worded for the person. Best effort: a question drawn after the
+/// read and before the typing isn't seen.
+pub fn type_line(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    text: &str,
+    typing: Typing,
+) -> Result<Typed> {
     check_cook(cook)?;
     let text = text.trim();
     if text.is_empty() {
@@ -147,7 +199,32 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     let k = b.kitchen_of(project)?;
     // No retry: a failed call may still have typed, and a second try would
     // type the line twice.
-    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+    let screen = b
+        .kitchen_call(&k.host, &k.name, &["peek", "--", cook])
+        .and_then(|out| parse_screen(&out));
+    if typing == Typing::Unseen {
+        let label = || cook_label(b, project, cook).unwrap_or_else(|_| cook.to_string());
+        match &screen {
+            Err(e) => {
+                eprintln!(
+                    "yoke: couldn't read {cook}'s screen in {} before typing: {e}",
+                    project.id
+                );
+                return Err(BridgeError::Refused(format!(
+                    "Couldn't read {}'s screen, so nothing was typed. Try again.",
+                    label()
+                )));
+            }
+            Ok(s) if s.state == "blocked" || at_question(&s.lines) => {
+                return Err(BridgeError::Refused(format!(
+                    "{} is waiting on a question or is blocked, so a typed line could answer it. Answer it first.",
+                    label()
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
+    let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
         return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
     };
@@ -236,7 +313,7 @@ const SIGNED_OUT: i32 = 12;
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
-const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
@@ -253,7 +330,8 @@ exit 0
 /// Start a new cook in `project`'s kitchen with the default instructions
 /// ([`crate::instructions::hire`]), after checking what would make it fail in a way
 /// the human can fix. `account` is a saved account's id (see [`crate::accounts`]); none,
-/// or this Mac's own login, hires on that login.
+/// or this Mac's own login, hires on that login. `profile` carries the model and effort
+/// Add agent chose ([`crate::agent_models::profile`]).
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
@@ -261,19 +339,29 @@ pub fn hire(
     folder: &str,
     backend: &str,
     account: Option<&str>,
+    profile: &Profile,
 ) -> Result<Hire> {
-    hire_in(
+    let hire = hire_in(
         b,
         project,
         (name, folder, backend, account),
-        &Profile::default(),
+        profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
-    )
+    )?;
+    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
+    if hire == Hire::Hired {
+        if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
+            eprintln!("yoke: couldn't clear {name}'s earlier autonomy: {e}");
+        }
+    }
+    Ok(hire)
 }
 
-/// How a Claude cook starts besides its name, folder and account, when it takes over from
-/// another: the other's kitchen role, model and effort, or its own instructions.
+/// How a cook starts besides its name, folder and account: the model and effort Add agent
+/// chose or, for a Claude cook taking over from another, the other's kitchen role, model and
+/// effort, or its own instructions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     /// A role in kitchen's roles folder, which brings its own instructions.
@@ -301,6 +389,127 @@ pub fn hire_as(
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
+}
+
+/// Whose name is being changed, so [`name_taken_by`] doesn't count their own names against them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Renaming<'a> {
+    /// The agent with this kitchen name.
+    Agent(&'a str),
+    /// The project's Concierge (the swarm's `sous`).
+    Concierge,
+}
+
+/// Whether `name` already means someone in `project`, ignoring case: a Concierge or an `@project`
+/// handle (any project's, since those are found first), an agent in `roster` or its display name,
+/// or a connected session.
+pub(crate) fn name_taken(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+) -> Result<bool> {
+    name_taken_by(store, project, roster, name, None)
+}
+
+/// [`name_taken`], leaving out the names of whoever is `renaming`.
+pub(crate) fn name_taken_by(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+    renaming: Option<Renaming>,
+) -> Result<bool> {
+    let concierge = renaming == Some(Renaming::Concierge);
+    let aliases = load_aliases(store)?;
+    let aliases = aliases.projects.get(&project.id);
+    let projects = store.load_projects()?.unwrap_or_default();
+    let reserved_project = projects.iter().any(|p| {
+        let handle = p
+            .name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let own_chief = concierge && p.id == project.id;
+        (!own_chief && name.eq_ignore_ascii_case(&p.chief)) || name.eq_ignore_ascii_case(&handle)
+    });
+    let session = crate::session_members::names(store, &project.id)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name));
+    let concierge_name = name.eq_ignore_ascii_case(crate::bridge::CHIEF_OF_STAFF)
+        || name.eq_ignore_ascii_case("Concierge")
+        || name.eq_ignore_ascii_case(&project.chief);
+    Ok((concierge_name && !concierge)
+        || reserved_project
+        || session
+        || roster.iter().any(|a| {
+            let own = match renaming {
+                Some(Renaming::Agent(cook)) => a.name == cook,
+                Some(Renaming::Concierge) => a.name == crate::bridge::CHIEF_OF_STAFF,
+                None => false,
+            };
+            !own && (a.name.eq_ignore_ascii_case(name)
+                || aliases
+                    .and_then(|aliases| aliases.get(&a.name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name)))
+        }))
+}
+
+/// The project's agents, or when its swarm can't be read, every agent Yoke keeps a display name for
+/// there: renaming works while a swarm is unreachable and keeps clear of the names Yoke has. An
+/// agent with no display name isn't known then, so its kitchen name isn't checked.
+fn roster_for_rename(
+    b: &KitchenBridge,
+    project: &Project,
+) -> Result<Vec<crate::bridge::AgentState>> {
+    if let Ok(status) = b.status(project) {
+        return Ok(status.agents);
+    }
+    let aliases = load_aliases(b.store())?;
+    Ok(aliases
+        .projects
+        .get(&project.id)
+        .into_iter()
+        .flat_map(|names| names.keys())
+        .map(|cook| crate::bridge::AgentState {
+            name: cook.clone(),
+            ..Default::default()
+        })
+        .collect())
+}
+
+/// Give `cook` in `project` the display name `alias` (blank goes back to its kitchen name), refusing
+/// a name someone else in the project already has.
+pub fn rename(b: &KitchenBridge, project: &Project, cook: &str, alias: &str) -> Result<Aliases> {
+    check_cook(cook)?;
+    let wanted = alias.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Agent(cook));
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    set_alias(b.store(), &project.id, cook, wanted)
+}
+
+/// Name `project`'s Concierge `chief` (blank goes back to "Concierge"), refusing a name someone
+/// else in the project already has.
+pub fn rename_concierge(b: &KitchenBridge, project: &Project, chief: &str) -> Result<Project> {
+    let wanted = chief.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Concierge);
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    Ok(b.store().set_chief(&project.id, chief)?)
+}
+
+pub(crate) fn name_taken_text(name: &str) -> String {
+    format!("{name} is already used or reserved here: choose another name.")
 }
 
 /// [`hire`] with kitchen's root folder and the Keychain check passed in.
@@ -332,32 +541,8 @@ fn hire_in(
         })
     };
     let roster = b.status(project)?;
-    let aliases = load_aliases(b.store())?;
-    let aliases = aliases.projects.get(&project.id);
-    let projects = b.store().load_projects()?.unwrap_or_default();
-    let reserved_project = projects.iter().any(|p| {
-        let handle = p
-            .name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
-    });
-    if name.eq_ignore_ascii_case("sous")
-        || name.eq_ignore_ascii_case("Concierge")
-        || name.eq_ignore_ascii_case(&project.chief)
-        || reserved_project
-        || roster.agents.iter().any(|a| {
-            a.name.eq_ignore_ascii_case(name)
-                || aliases
-                    .and_then(|aliases| aliases.get(&a.name))
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
-        })
-    {
-        return problem(format!(
-            "{name} is already used or reserved here: choose another name."
-        ));
+    if name_taken(b.store(), project, &roster.agents, name)? {
+        return problem(name_taken_text(name));
     }
     let account = match accounts::saved_id(account) {
         None => None,
@@ -386,7 +571,7 @@ fn hire_in(
             };
             if !signed_in {
                 return problem(
-                    format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
+                    format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
                 );
             }
             Some(acc)
@@ -456,9 +641,11 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
+        // A project added after the person said yes is trusted here, before its first agent.
+        accounts::trust_folder(b.store(), folder);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -686,17 +873,64 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The hint Claude Code and Codex both show on their working line while a turn runs.
+const INTERRUPT_HINT: &str = "esc to interrupt";
+
+/// Whether the screen shows an agent in the middle of a turn: its working line, among the last
+/// lines (above the input box and footer), offers Escape. Older output that merely quotes the
+/// hint scrolls above them.
+pub fn mid_turn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .any(|l| l.contains(INTERRUPT_HINT))
+}
+
+/// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
+/// the working line's interrupt hint is on screen, so an agent whose turn already ended gets
+/// no key.
+pub fn press_escape(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={INTERRUPT_HINT}"),
+            "--",
+            cook,
+            "Escape",
+        ],
+    )?;
+    Ok(())
+}
+
+/// What runs `cook` (`claude`, `codex`), if its kitchen says.
+fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
+    agents.iter().find(|a| a.name == cook)?.backend.clone()
+}
+
+fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState> {
+    b.status(project).map(|s| s.agents).unwrap_or_default()
+}
+
 /// The numbered choice each of `cooks` is stopped at, if any. A cook whose
 /// screen can't be read is left out: the next read tries again.
 pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
     for c in cooks {
         check_cook(c)?;
     }
+    let agents = std::cell::OnceCell::new();
     Ok(cooks
         .iter()
         .filter_map(|c| {
             let screen = peek(b, project, c, false).ok()?;
-            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+            let p = asks::prompt(&screen.lines)?
+                .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
+            Some(asks::prompt_ask(&project.id, c, &p))
         })
         .collect())
 }
@@ -726,11 +960,17 @@ pub fn answer_prompt(
 ) -> Result<Answered> {
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
-    let Some(p) =
-        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    let Some(p) = asks::prompt(&screen.lines)
+        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
+        .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
     else {
         return Ok(Answered::Gone);
     };
+    if p.multi_select {
+        return Err(BridgeError::Invalid(
+            "This question takes several answers. Answer it in the agent's terminal, from the live view.".into(),
+        ));
+    }
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
@@ -1071,12 +1311,40 @@ mod tests {
     }
 
     #[test]
+    fn mid_turn_reads_each_backends_working_line_above_its_input_and_footer() {
+        let screen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Claude Code: working line, a two-line input box with a queued message, footer.
+        assert!(mid_turn(&screen(&[
+            "● Editing src/api.rs",
+            "✻ Working… (12s · ↓ 1.2k tokens · esc to interrupt)",
+            "",
+            "  ⎿ queued: also run the tests",
+            "╭──────────────────────────────╮",
+            "│ > and the docs               │",
+            "│   too                        │",
+            "╰──────────────────────────────╯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            "  ? for shortcuts",
+            "  k/eng1 | eng | t1",
+        ])));
+        // Codex.
+        assert!(mid_turn(&screen(&[
+            "• Running cargo test",
+            "Working (3s • esc to interrupt)",
+            "",
+            "› Ask Codex to do anything",
+            "  ⏎ send   ⌃J newline   ⌃T transcript",
+        ])));
+        assert!(!mid_turn(&screen(&["✻ Done.", "> ", "? for shortcuts"])));
+    }
+
+    #[test]
     fn type_line_expects_the_screen_then_presses_enter() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             assert!(
-                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ")
+                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ", Typing::Seen)
                     .unwrap()
                     .sent
             );
@@ -1151,6 +1419,61 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_prompt_with_its_top_off_screen_is_shown_but_never_pressed() {
+        // Claude Code's prompt without the rule that opens it, as on a short screen.
+        let cut = [
+            " │  && step 12 of a long command && git push origin main",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ];
+        for (backend, offered) in [("claude", false), ("codex", true)] {
+            let status = serde_json::json!({"kitchen_id": "k", "agents": [
+                {"name": "eng1", "role": "eng", "state": "busy", "backend": backend}]});
+            let rig = Rig::with_status(&status.to_string());
+            let p = rig.project("box", "chef", "/work/chef");
+            show(&rig, &cut);
+            let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+            assert_eq!(found[0].question, "Do you want to proceed?");
+            assert_eq!(!found[0].options.is_empty(), offered, "{backend}");
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1);
+            assert_eq!(answer.is_ok(), offered, "{backend}");
+            // An id from before the prompt was cut off doesn't get through either.
+            let whole = asks::prompt(&cut.map(String::from)).unwrap();
+            let id = asks::prompt_ask(&p.id, "eng1", &whole).id;
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1).unwrap();
+            assert_eq!(answer == Answered::Pressed, offered, "{backend}");
+            let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
+            assert_eq!(presses > 0, offered, "{backend}");
+        }
+    }
+
+    #[test]
+    fn answer_refuses_a_multi_select_question_with_its_reason() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let rule = "─".repeat(60);
+        show(
+            &rig,
+            &[
+                &rule,
+                "  Which colours do you like?",
+                "  ❯ 1. [ ] Red",
+                "    2. [ ] Blue",
+            ],
+        );
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
+            "{err:?}"
+        );
+        assert!(!rig.calls().iter().any(|c| c[0] == "press"));
+    }
+
+    #[test]
     fn answer_presses_the_number_only_while_that_same_prompt_is_up() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
@@ -1207,12 +1530,12 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for bad in ["  ", "one\ntwo"] {
             assert!(matches!(
-                type_line(&rig.bridge, &p, "eng1", bad),
+                type_line(&rig.bridge, &p, "eng1", bad, Typing::Seen),
                 Err(BridgeError::Invalid(_))
             ));
         }
         assert!(matches!(
-            type_line(&rig.bridge, &p, "../x", "hi"),
+            type_line(&rig.bridge, &p, "../x", "hi", Typing::Seen),
             Err(BridgeError::Invalid(_))
         ));
         assert!(rig.calls().is_empty());
@@ -1222,7 +1545,7 @@ mod tests {
     fn type_line_keeps_a_leading_dash_a_value() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        type_line(&rig.bridge, &p, "eng1", "--force").unwrap();
+        type_line(&rig.bridge, &p, "eng1", "--force", Typing::Seen).unwrap();
         let calls = rig.calls();
         assert_eq!(&calls[1][4..], &["--", "eng1", "--force"]);
         assert_eq!(calls[2][3], "--expect=--force");
@@ -1232,13 +1555,17 @@ mod tests {
     fn type_line_says_when_enter_failed_and_never_types_twice() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap();
+        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now", Typing::Seen).unwrap();
         assert!(!t.sent);
         assert!(t.detail.unwrap().contains("expected text not found"));
         assert_eq!(t.kind.as_deref(), Some("failed"));
         assert_eq!(error_kind(&BridgeError::Timeout("x".into())), "timeout");
-        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").is_err());
-        assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
+        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now", Typing::Seen).is_err());
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "fine", Typing::Seen)
+                .unwrap()
+                .sent
+        );
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();
         assert_eq!(types, 3, "one type per attempt");
     }
@@ -1269,11 +1596,94 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_no_question_is_seen_under_a_footer() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for q in [
+            "Overwrite? (y/n)",
+            "Continue [Y/n]",
+            "Trust host (yes/no/[fingerprint])?",
+            "Apply? [y/n/a]",
+            "ok y/n",
+        ] {
+            assert!(
+                yes_no_question(&lines(&[
+                    q,
+                    "",
+                    "╭────╮",
+                    "│ >  │",
+                    "╰────╯",
+                    "? for shortcuts"
+                ])),
+                "{q}"
+            );
+        }
+        for not in [
+            "Analyzing...",
+            "syncing/notes",
+            "why/no-op.rs",
+            "yesterday/now",
+        ] {
+            assert!(!yes_no_question(&lines(&[not])), "{not}");
+        }
+    }
+
+    #[test]
+    fn unseen_typing_never_types_over_a_question_or_into_a_blocked_agent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let refused = |screen: &str| {
+            std::fs::write(rig.dir.path().join("peek.json"), screen).unwrap();
+            let e = type_line(&rig.bridge, &p, "eng1", "y", Typing::Unseen).unwrap_err();
+            assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+            e.to_string()
+        };
+        for screen in [
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+            r#"{"agent":"eng1","state":"busy","lines":["Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+            r#"{"agent":"eng1","state":"blocked","lines":["  k/eng1 | eng | t1"]}"#,
+        ] {
+            assert!(
+                refused(screen).starts_with("eng1 is waiting on a question"),
+                "{screen}"
+            );
+        }
+        assert!(refused("not json").starts_with("Couldn't read eng1's screen"));
+        // A peek that fails outright (kitchen, ssh) is the same refusal, never its raw error.
+        std::fs::remove_file(rig.dir.path().join("peek.json")).unwrap();
+        let e = type_line(&rig.bridge, &p, "failpeek", "y", Typing::Unseen).unwrap_err();
+        assert!(
+            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")
+                && !d.contains("no running kitchen")),
+            "{e:?}"
+        );
+        assert!(
+            rig.calls().iter().all(|c| c[0] == "peek"),
+            "no key was sent: {:?}",
+            rig.calls()
+        );
+        // The live view's person sees the question, and their answer goes.
+        std::fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "y", Typing::Seen)
+                .unwrap()
+                .sent
+        );
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|c| c[0] == "type" && c.last().unwrap() == "y"));
+    }
+
+    #[test]
     fn type_line_refuses_an_empty_screen() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
-            type_line(&rig.bridge, &p, "blank", "hi"),
+            type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
             Err(BridgeError::Failed(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
@@ -1520,8 +1930,9 @@ mod tests {
             .store()
             .rename_project(&other.id, "Cedar 2", None)
             .unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
         let folder = rig.dir.path().to_str().unwrap();
-        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2"] {
+        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2", "dragon"] {
             assert!(
                 matches!(
                     hire_t(&rig, &p, name, folder, "codex", None).unwrap(),
@@ -1531,6 +1942,26 @@ mod tests {
             );
         }
         assert!(!rig.calls().iter().any(|args| args[0] == "hire"));
+    }
+
+    #[test]
+    fn a_damaged_session_list_keeps_add_agent_available() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let folder = rig.dir.path().to_str().unwrap();
+        let p = rig.project(LOCAL, "chef", folder);
+        let file = rig.bridge.store().dir().join("session-members.json");
+        std::fs::write(&file, "{").unwrap();
+
+        assert_eq!(
+            hire_t(&rig, &p, "Finch", folder, "codex", None).unwrap(),
+            Hire::Hired
+        );
+        assert!(rig.calls().iter().any(|args| {
+            args.first().is_some_and(|arg| arg == "hire")
+                && args.last().is_some_and(|arg| arg == "Finch")
+        }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
     }
 
     #[test]
@@ -1709,9 +2140,19 @@ mod tests {
                 "eng1"
             ]
         );
+        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
+        );
+        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
+            .unwrap()
+            .unwrap();
+        let key = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(
+            c["projects"][key.to_str().unwrap()]["hasTrustDialogAccepted"],
+            true
         );
         let v: serde_json::Value = read_json(&rig.dir.path().join("kroot/kitchen.json"))
             .unwrap()
@@ -1745,7 +2186,8 @@ mod tests {
         let remote = rig.project("box", "chef", "/work/chef");
         let folder = rig.dir.path().to_str().unwrap().to_string();
         saved(&rig, "01cdx", "codex", false, true);
-        saved(&rig, "01acc", "claude", false, true);
+        let acc = saved(&rig, "01acc", "claude", false, true);
+        accounts::set_trust(rig.bridge.store(), "01acc", true, &[]).unwrap();
         saved(&rig, "01out", "claude", false, false);
         let problem = |h: Result<Hire>| match h.unwrap() {
             Hire::Problem { message, .. } => message,
@@ -1790,6 +2232,11 @@ mod tests {
         ));
         assert!(hire_t(&rig, &local, "eng1", &folder, "claude", Some("nope")).is_err());
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "hire").count(), 0);
+        // Refused before anything changed: not even the folder's trust on the account that said yes.
+        let c: serde_json::Value = read_json(&Path::new(&acc).join(".claude.json"))
+            .unwrap()
+            .unwrap();
+        assert!(c.get("projects").is_none(), "{c}");
     }
 
     #[test]
@@ -1923,6 +2370,101 @@ mod tests {
         assert_eq!(
             &rig.calls()[0],
             &["peek", "--kitchen", "chef", "--full", "--", "eng1"]
+        );
+    }
+
+    /// A project with agents Atlas (shown as Maple) and eng1, a Concierge called AD, a connected
+    /// session Dragon and another project called Cedar 2, whose Concierge is Oak.
+    fn crowded() -> (Rig, Project) {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"Atlas","role":"eng","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "ad", "/");
+        let store = rig.bridge.store();
+        let p = store.set_chief(&p.id, "AD").unwrap();
+        set_alias(store, &p.id, "Atlas", "Maple").unwrap();
+        let other = rig.project("box", "other", "/");
+        store.rename_project(&other.id, "Cedar 2", None).unwrap();
+        store.set_chief(&other.id, "Oak").unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        (rig, p)
+    }
+
+    #[test]
+    fn renaming_an_agent_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in [
+            "maple",
+            "ATLAS",
+            "ad",
+            "Concierge",
+            "sous",
+            "cedar-2",
+            "oak",
+            "dragon",
+        ] {
+            let e = rename(&rig.bridge, &p, "eng1", name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        let names = load_aliases(rig.bridge.store()).unwrap().projects[&p.id].clone();
+        assert_eq!(names, BTreeMap::from([("Atlas".into(), "Maple".into())]));
+    }
+
+    #[test]
+    fn an_agent_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        for (name, shown) in [
+            ("maple", Some("maple")),
+            ("Atlas", None),
+            ("Birch", Some("Birch")),
+            ("", None),
+        ] {
+            rename(&rig.bridge, &p, "Atlas", name).unwrap();
+            let a = load_aliases(store).unwrap();
+            let got = a.projects.get(&p.id).and_then(|n| n.get("Atlas"));
+            assert_eq!(got.map(String::as_str), shown, "{name}");
+        }
+        rename(&rig.bridge, &p, "eng1", "Builder").unwrap();
+    }
+
+    #[test]
+    fn renaming_the_concierge_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in ["eng1", "Maple", "atlas", "cedar-2", "Oak", "DRAGON"] {
+            let e = rename_concierge(&rig.bridge, &p, name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        assert_eq!(rig.bridge.store().get_project(&p.id).unwrap().chief, "AD");
+    }
+
+    #[test]
+    fn the_concierge_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        for (name, chief) in [
+            ("ad", "ad"),
+            ("Concierge", "Concierge"),
+            ("sous", "sous"),
+            ("Juniper", "Juniper"),
+            ("", ""),
+        ] {
+            let got = rename_concierge(&rig.bridge, &p, name).unwrap();
+            assert_eq!(got.chief, chief, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_swarm_still_keeps_renames_clear_of_saved_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        let p = store
+            .modify_project(&p.id, |p| p.kitchen.host = "down".into())
+            .unwrap();
+        let e = rename_concierge(&rig.bridge, &p, "Maple").unwrap_err();
+        assert_eq!(e.to_string(), name_taken_text("Maple"));
+        assert_eq!(
+            rename_concierge(&rig.bridge, &p, "Juniper").unwrap().chief,
+            "Juniper"
         );
     }
 }

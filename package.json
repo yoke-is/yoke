@@ -1,17 +1,22 @@
 {
   "name": "yoke",
   "private": true,
-  "version": "0.1.17",
+  "version": "0.1.26",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --config vite.web.config.ts && mv -f dist-web/web.html dist-web/index.html && node scripts/check-web-build.mjs",
     "test": "vitest run",
+    "test:affected": "node scripts/test-affected.mjs",
     "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts",
     "tauri": "tauri"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-barcode-scanner": "^2.5.3",
     "@tauri-apps/plugin-dialog": "^2",
@@ -27,6 +32,7 @@
     "@tauri-apps/cli": "2.13.0",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "21.0.4",
     "playwright-core": "1.61.1",
     "typescript": "^5.6",

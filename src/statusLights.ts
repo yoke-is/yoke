@@ -10,6 +10,8 @@ import { waitingOnYou } from "./thread";
 import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
+import { askingToJoin, waitingToJoin } from "./room";
+import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -24,12 +26,12 @@ const timeouts = new Map<string, number>();
 
 export function lightOf(p: Project): Light | null {
   const facts = {
-    waiting: waitingNames(p),
+    waiting: [...waitingNames(p), ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)),
+    questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)),
     inProgress: chat.inProgress.get(p.id),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),

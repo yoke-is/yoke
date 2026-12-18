@@ -114,6 +114,18 @@ pub struct Config {
     /// Credit-based AI is on by default; this preference survives an empty balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_ai_enabled: bool,
+    /// Allow proactive reviews for projects with Keep improving enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backlog_sweep: bool,
+    /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub natural_speech: bool,
+    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_reply_review: bool,
+    /// Project id to the existing cook the owner picked to handle incoming chat.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub front_desks: BTreeMap<String, String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
@@ -130,9 +142,24 @@ pub struct Config {
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
+    /// The percent of an account's limit at which the watcher moves its running agents to
+    /// another of the person's accounts; 0 is off, and unset is the default (90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_at: Option<u8>,
 }
 
 impl Config {
+    /// The switch threshold in percent, or `None` when the host turned it off. One Settings
+    /// doesn't offer (a hand-edited file) counts as unset, so Settings shows what is in force.
+    pub fn switch_at(&self) -> Option<u8> {
+        use crate::limit_move::{SWITCH_AT_CHOICES, SWITCH_AT_DEFAULT};
+        match self.switch_at.filter(|p| SWITCH_AT_CHOICES.contains(p)) {
+            None => Some(SWITCH_AT_DEFAULT),
+            Some(0) => None,
+            Some(p) => Some(p),
+        }
+    }
+
     /// Tick or untick a project's Memory: ticking sends its chat, its agents' conversations and
     /// their terminal-session transcripts.
     pub fn set_sparkle(&mut self, project: &str, on: bool) {
@@ -214,6 +241,9 @@ pub enum ActionKind {
     Added,
     /// Moved off a shared kitchen to its own. Undo points it back at `before`.
     OwnTeam,
+    /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
+    /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
+    ClaudePointer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -229,6 +259,9 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
+    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     #[serde(default)]
     pub undone: bool,
     /// The person closed its Undo with Done; it stays in the log.
@@ -244,6 +277,8 @@ struct ActionsFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preview_cleanup: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -390,18 +425,25 @@ impl Store {
         write_json(&self.path("allocation-announced.json"), a)
     }
 
-    /// `None` until the first save: that is the first-run signal.
-    pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
-        Ok(read_json::<ProjectsFile>(&self.path("projects.json"))?.map(|f| f.projects))
+    fn load_projects_file(&self) -> io::Result<Option<ProjectsFile>> {
+        read_json(&self.path("projects.json"))
     }
 
+    fn save_projects_file(&self, file: &ProjectsFile) -> io::Result<()> {
+        write_json(&self.path("projects.json"), file)
+    }
+
+    /// `None` until the first save: that is the first-run signal.
+    pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
+        Ok(self.load_projects_file()?.map(|file| file.projects))
+    }
+
+    /// Preserve pending preview cleanup when replacing the project list.
+    /// The caller holds `Store::lock` across reading and saving the list.
     pub fn save_projects(&self, projects: &[Project]) -> io::Result<()> {
-        write_json(
-            &self.path("projects.json"),
-            &ProjectsFile {
-                projects: projects.to_vec(),
-            },
-        )
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        file.projects = projects.to_vec();
+        self.save_projects_file(&file)
     }
 
     pub fn load_seed(&self) -> io::Result<Option<Vec<SeedProject>>> {
@@ -415,7 +457,7 @@ impl Store {
         kitchen: KitchenRef,
     ) -> io::Result<Project> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
             id: new_id(),
             name: name.trim().to_string(),
@@ -427,8 +469,8 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
-        all.push(p.clone());
-        self.save_projects(&all)?;
+        file.projects.push(p.clone());
+        self.save_projects_file(&file)?;
         Ok(p)
     }
 
@@ -440,8 +482,9 @@ impl Store {
         change: impl FnOnce(&mut Project),
     ) -> io::Result<Project> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
-        let slot = all
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let slot = file
+            .projects
             .iter_mut()
             .find(|x| x.id == id)
             .ok_or_else(|| not_found(id))?;
@@ -449,7 +492,7 @@ impl Store {
         change(&mut p);
         validate(&p)?;
         *slot = p.clone();
-        self.save_projects(&all)?;
+        self.save_projects_file(&file)?;
         Ok(p)
     }
 
@@ -485,14 +528,43 @@ impl Store {
 
     /// Forget a project. Never touches its folder.
     pub fn remove_project(&self, id: &str) -> io::Result<()> {
+        self.remove_project_record(id, None)
+    }
+
+    /// Forget a project and record a local project's preview cleanup in the same write.
+    pub fn remove_project_with_preview_cleanup(&self, id: &str, relay: &str) -> io::Result<()> {
+        self.remove_project_record(id, Some(relay))
+    }
+
+    fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
-        let before = all.len();
-        all.retain(|p| p.id != id);
-        if all.len() == before {
-            return Err(not_found(id));
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let project = file
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if let Some(relay) = relay.filter(|_| project.is_local()) {
+            file.preview_cleanup.insert(id.into(), relay.into());
         }
-        self.save_projects(&all)
+        file.projects.retain(|p| p.id != id);
+        self.save_projects_file(&file)
+    }
+
+    pub fn pending_preview_cleanup(&self) -> io::Result<BTreeMap<String, String>> {
+        Ok(self
+            .load_projects_file()?
+            .unwrap_or_default()
+            .preview_cleanup)
+    }
+
+    pub fn finish_preview_cleanup(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        if file.preview_cleanup.remove(id).is_some() {
+            self.save_projects_file(&file)?;
+        }
+        Ok(())
     }
 
     /// Every logged action, oldest first.
@@ -562,6 +634,19 @@ impl Store {
             .find(|p| p.id == id)
             .ok_or_else(|| not_found(id))
     }
+}
+
+/// Keep a local project with id `id` in the store at `dir`, for a test whose room names it.
+#[cfg(test)]
+pub(crate) fn keep_test_project(dir: &Path, id: &str) {
+    let store = Store::new(dir.to_path_buf());
+    let kitchen = KitchenRef {
+        host: LOCAL.into(),
+        name: String::new(),
+    };
+    let mut project = store.add_project(id, "/work/p", kitchen).unwrap();
+    project.id = id.into();
+    store.save_projects(&[project]).unwrap();
 }
 
 pub fn new_id() -> String {
@@ -655,6 +740,7 @@ mod tests {
                 host: LOCAL.into(),
                 name: "old".into(),
             }),
+            file: None,
             after: KitchenRef {
                 host: LOCAL.into(),
                 name: "new".into(),
@@ -766,6 +852,44 @@ mod tests {
             ""
         );
         assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn forgetting_keeps_local_preview_cleanup_until_it_finishes() {
+        let (d, s) = store();
+        let kept = s.add_project("Kept", "/tmp/kept", local("kept")).unwrap();
+        let gone = s.add_project("Gone", "/tmp/gone", local("gone")).unwrap();
+        let remote = s
+            .add_project(
+                "Remote",
+                "/tmp/remote",
+                KitchenRef {
+                    host: "imac".into(),
+                    name: "remote".into(),
+                },
+            )
+            .unwrap();
+        let relay = "https://relay.example";
+
+        assert!(s.pending_preview_cleanup().unwrap().is_empty());
+        s.remove_project_with_preview_cleanup(&gone.id, relay)
+            .unwrap();
+        s.remove_project_with_preview_cleanup(&remote.id, relay)
+            .unwrap();
+        s.save_projects(std::slice::from_ref(&kept)).unwrap();
+        s.rename_project(&kept.id, "Still here", None).unwrap();
+
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        let projects = reopened.load_projects().unwrap().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "Still here");
+        assert_eq!(
+            reopened.pending_preview_cleanup().unwrap(),
+            BTreeMap::from([(gone.id.clone(), relay.into())])
+        );
+        reopened.finish_preview_cleanup(&gone.id).unwrap();
+        assert!(s.pending_preview_cleanup().unwrap().is_empty());
+        assert_eq!(s.load_projects().unwrap(), Some(projects));
     }
 
     #[test]

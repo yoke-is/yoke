@@ -3,19 +3,20 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
+use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
+pub(crate) const OPEN_YOKE_URL: &str = "yoke://open";
 /// How long a browser tab can sit before sign-in gives up on it.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
@@ -36,6 +37,12 @@ pub enum LocalUser {
     Unresolved,
 }
 
+/// What a saved session that no longer works reads as; the window asks the person to sign in again.
+pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// Sign out when the Keychain won't let go of the saved sign-in.
+pub const SIGN_OUT_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     NotConfigured(String),
@@ -51,7 +58,7 @@ impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
-            AuthError::SignedOut => write!(f, "signed out; sign in again"),
+            AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
@@ -142,33 +149,26 @@ pub struct Keychain {
     pub service: String,
 }
 
-/// `errSecItemNotFound`.
-const NOT_FOUND: i32 = -25300;
-
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match passwords::get_generic_password(&self.service, "refresh") {
-            Ok(bytes) => String::from_utf8(bytes)
+        match crate::keychain::get(&self.service, "refresh") {
+            Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| "the Keychain item isn't text".into()),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+            Ok(None) => Ok(None),
+            Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
         if token.is_empty() {
             return self.clear();
         }
-        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
-            .map_err(|e| format!("Keychain write failed ({})", e.code()))
+        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+            .map_err(|code| format!("Keychain write failed ({code})"))
     }
     fn clear(&self) -> Result<(), String> {
-        match passwords::delete_generic_password(&self.service, "refresh") {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        }
+        crate::keychain::delete(&self.service, "refresh")
+            .map_err(|code| format!("Keychain delete failed ({code})"))
     }
 }
 
@@ -178,6 +178,8 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Where their photo is: `None` without one, or until `read_profile` has asked.
+    pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
     pub org: Option<String>,
     /// That org's name, for display. Clerk puts names in the token only when two or more
@@ -235,7 +237,8 @@ impl Auth {
         wait: Duration,
         cancel: &AtomicBool,
     ) -> Result<Person, AuthError> {
-        let grant = authorize(&self.cfg, open, wait, cancel)?;
+        let done = self.relay.as_deref().map(signed_in_page);
+        let grant = authorize(&self.cfg, open, wait, cancel, done.as_deref())?;
         self.exchange(grant)
     }
 
@@ -320,6 +323,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                photo: None,
                 org,
                 org_name,
             });
@@ -366,7 +370,9 @@ impl Auth {
         clear(&person.user_id).map_err(AuthError::Account)?;
         // Signed out here either way: a refresh token Clerk didn't hear revoked is still
         // deleted from this Mac's Keychain.
-        let _ = self.revoke();
+        if let Ok(Some(rt)) = self.vault.get() {
+            let _ = self.revoke(&rt);
+        }
         self.forget()
     }
 
@@ -403,27 +409,62 @@ impl Auth {
         }
     }
 
-    /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
-    pub fn sign_out(&mut self) -> Result<(), AuthError> {
-        let revoked = self.revoke();
-        self.forget()?;
-        revoked
+    /// A current token of `expected`'s, refused once someone else is signed in.
+    pub fn token_of(&mut self, expected: &str) -> Result<String, AuthError> {
+        self.confirm(expected)?;
+        self.access_token()
     }
 
-    fn revoke(&mut self) -> Result<(), AuthError> {
-        match self.vault.get().map_err(AuthError::Failed)? {
-            Some(rt) => self
-                .http
-                .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
-                .send_form(&[
-                    ("token", rt.as_str()),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", self.cfg.client_id.as_str()),
-                ])
-                .map(|_| ())
-                .map_err(why),
+    /// `expected` changed their own name or photo and Clerk now holds `kept`, which is who they are
+    /// here from now on. Refused, like any account action, once someone else is signed in.
+    pub fn edited(&mut self, expected: &str, kept: Profile) -> Result<Person, AuthError> {
+        let mut person = self.confirm(expected)?;
+        // Empty is someone who never set a name: they keep showing as they did.
+        if !kept.name.is_empty() {
+            person.name = kept.name;
+        }
+        person.photo = kept.photo;
+        self.person = Some(person.clone());
+        Ok(person)
+    }
+
+    /// Clerk, asked about the person this Mac knew as `before`, holds `kept`. Taken in like an edit,
+    /// except when they have saved one since they were asked about: that is newer, so it stays.
+    pub fn found(&mut self, before: &Person, kept: Profile) -> Result<Person, AuthError> {
+        let now = self.confirm(&before.user_id)?;
+        if now != *before {
+            return Ok(now);
+        }
+        self.edited(&before.user_id, kept)
+    }
+
+    /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
+    /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
+    /// session is still whole, so it isn't revoked either and "still signed in" stays true.
+    pub fn sign_out(&mut self) -> Result<(), AuthError> {
+        // A read the Keychain refuses only skips the revoke: clearing may still work.
+        let saved = self.vault.get().ok().flatten();
+        if self.vault.clear().is_err() {
+            return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
+        }
+        self.access = None;
+        self.person = None;
+        match saved {
+            Some(rt) => self.revoke(&rt),
             None => Ok(()),
         }
+    }
+
+    fn revoke(&self, rt: &str) -> Result<(), AuthError> {
+        self.http
+            .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
+            .send_form(&[
+                ("token", rt),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", self.cfg.client_id.as_str()),
+            ])
+            .map(|_| ())
+            .map_err(why)
     }
 
     fn forget(&mut self) -> Result<(), AuthError> {
@@ -518,11 +559,12 @@ const ORG_NAME_CHARS: usize = 100;
 /// How long the chip's org name may hold up reading who is signed in.
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The org the person picked on Clerk's consent screen, from the access token's claims.
-fn sub_claim(jwt: &str) -> Option<String> {
+/// The subject claimed by the access token; the relay still verifies the token.
+pub(crate) fn sub_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("sub")?.as_str().map(String::from)
 }
 
+/// The org the person picked on Clerk's consent screen, from the access token's claims.
 fn org_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("org_id")?.as_str().map(String::from)
 }
@@ -582,12 +624,20 @@ fn dec(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The relay's "Signed in" page, where the browser goes once the callback has its code, so the
+/// tab it leaves open doesn't show this Mac's loopback address.
+fn signed_in_page(relay: &str) -> String {
+    format!("{}/signed-in", relay.trim_end_matches('/'))
+}
+
 /// Open the browser on Clerk and wait for the one callback: `(code, verifier, redirect_uri)`.
+/// `done`: where to send the browser after a good callback; `None` answers on the loopback page.
 fn authorize(
     cfg: &Config,
     open: impl FnOnce(&str) -> Result<(), String>,
     wait: Duration,
     cancel: &AtomicBool,
+    done: Option<&str>,
 ) -> Result<(String, String, String), AuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
@@ -605,7 +655,7 @@ fn authorize(
         return Err(AuthError::Cancelled);
     }
     open(&url).map_err(AuthError::Failed)?;
-    let code = await_callback(&listener, &state, Instant::now() + wait, cancel)?;
+    let code = await_callback(&listener, &state, Instant::now() + wait, cancel, done)?;
     Ok((code, verifier, redirect))
 }
 
@@ -614,11 +664,12 @@ fn await_callback(
     state: &str,
     deadline: Instant,
     cancel: &AtomicBool,
+    done: Option<&str>,
 ) -> Result<String, AuthError> {
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
     loop {
-        let mut stream = match l.accept() {
+        let stream = match l.accept() {
             Ok((s, _)) => s,
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock && cancel.load(Ordering::SeqCst) =>
@@ -638,16 +689,38 @@ fn await_callback(
         };
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut stream = Answered(stream);
         let mut line = String::new();
-        let _ = BufReader::new(&stream).read_line(&mut line);
+        {
+            // One budget for the whole request, so a slow or idle client (a browser's
+            // preconnect sends nothing) holds the loop no longer than before.
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut request = BufReader::new(&stream.0);
+            let _ = request.read_line(&mut line);
+            // Read the headers too, up to the blank line: closing with any of the request
+            // still unread makes the kernel reset the connection, and the browser can lose
+            // the reply.
+            let mut header = String::new();
+            while line.ends_with('\n') {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() || stream.0.set_read_timeout(Some(left)).is_err() {
+                    break;
+                }
+                header.clear();
+                match request.read_line(&mut header) {
+                    Ok(n) if n > 0 && !header.trim_end().is_empty() => {}
+                    _ => break,
+                }
+            }
+        }
         let target = line.split_whitespace().nth(1).unwrap_or("");
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let mut reply = |status: &str, text: &str| {
-            let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
-            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+        let mut reply = |status: &str, text: &str, head: &str| {
+            let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title>{head}<p style=\"font:16px system-ui;margin:3em\">{text}</p>");
+            let _ = write!(stream.0, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
         };
         if path != "/callback" {
-            reply("404 Not Found", "Not found.");
+            reply("404 Not Found", "Not found.", "");
             continue;
         }
         let param = |k: &str| {
@@ -661,16 +734,28 @@ fn await_callback(
             reply(
                 "400 Bad Request",
                 "This sign-in didn't start in this copy of Yoke. Start again from Yoke.",
+                "",
             );
             return Err(AuthError::Refused("state mismatch".into()));
         }
         if let Some(code) = param("code").filter(|c| !c.is_empty()) {
-            reply("200 OK", "Signed in to Yoke. You can close this tab.");
+            // A relay address with a control character in it can't go in a header.
+            match done.filter(|u| !u.chars().any(char::is_control)) {
+                Some(url) => {
+                    let _ = write!(stream.0, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                None => reply(
+                    "200 OK",
+                    &format!("Signed in. Back to Yoke. <a href=\"{OPEN_YOKE_URL}\">Open Yoke</a>"),
+                    &format!("<meta http-equiv=\"refresh\" content=\"0; url={OPEN_YOKE_URL}\">"),
+                ),
+            }
             return Ok(code);
         }
         reply(
             "400 Bad Request",
             "Sign-in didn't finish. Go back to Yoke to try again.",
+            "",
         );
         return Err(AuthError::Refused(
             param("error")
@@ -679,6 +764,26 @@ fn await_callback(
                 .take(60)
                 .collect(),
         ));
+    }
+}
+
+/// A loopback connection that has been answered. Dropping it ends the reply with a FIN and
+/// reads what the browser still sends until it closes too (for a second at most), so the
+/// close is never a reset that could cost the browser the reply.
+struct Answered(TcpStream);
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+        let _ = self.0.set_read_timeout(Some(Duration::from_millis(250)));
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut sink = [0u8; 4096];
+        while Instant::now() < until {
+            match self.0.read(&mut sink) {
+                Ok(n) if n > 0 => {}
+                _ => break,
+            }
+        }
     }
 }
 
@@ -779,7 +884,8 @@ fn browser_grant(
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
-    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag));
+    let done = signed_in_page(&crate::relay::base());
+    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag, Some(&done)));
     release_pending(&flag);
     grant
 }
@@ -838,6 +944,33 @@ pub fn remove_mac(
     with(|a| a.remove_mac(expected, clear))
 }
 
+pub fn token_of(expected: &str) -> Result<String, AuthError> {
+    with(|a| a.token_of(expected))
+}
+
+/// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
+/// back what Clerk then holds. The lock isn't held while it asks, so a slow upload holds up
+/// nothing else that needs the sign-in.
+pub fn edit_profile(
+    expected: &str,
+    change: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let token = token_of(expected)?;
+    let kept = change(&token).map_err(AuthError::Account)?;
+    with(|a| a.edited(expected, kept))
+}
+
+/// Find out `expected`'s own name and photo: `ask` gets them from the relay with a current token.
+/// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
+pub fn read_profile(
+    expected: &str,
+    ask: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let (token, before) = with(|a| Ok((a.token_of(expected)?, a.confirm(expected)?)))?;
+    let kept = ask(&token).map_err(AuthError::Account)?;
+    with(|a| a.found(&before, kept))
+}
+
 pub fn delete_account(
     expected: &str,
     delete: impl FnOnce(&str) -> Result<(), String>,
@@ -847,8 +980,31 @@ pub fn delete_account(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Sign this process in as `name` with `token`, keeping the Keychain out of it: for a test that
+    /// has a process of its own, since the session is the whole process's.
+    pub(crate) fn sign_in_as(name: &str, token: &str) {
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "client_yoke".into(),
+        };
+        let mut a = Auth::new(nowhere, Box::new(Mem::default()));
+        a.access = Some(Access {
+            token: token.into(),
+            renew_at: SystemTime::now() + Duration::from_secs(3600),
+        });
+        a.person = Some(Person {
+            user_id: sub_claim(token).unwrap(),
+            name: name.into(),
+            email: String::new(),
+            photo: None,
+            org: org_claim(token),
+            org_name: None,
+        });
+        *AUTH.lock().unwrap() = Some(a);
+    }
 
     #[test]
     fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
@@ -1101,6 +1257,7 @@ mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
             }
@@ -1114,6 +1271,132 @@ mod tests {
             chal
         );
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+    }
+
+    #[test]
+    fn a_finished_sign_in_sends_the_browser_off_the_loopback_address() {
+        let full = |url: String| {
+            std::thread::spawn(move || {
+                let rest = url.strip_prefix("http://").unwrap();
+                let (host, path) = rest.split_once('/').unwrap();
+                let mut s = TcpStream::connect(host).unwrap();
+                write!(s, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            })
+        };
+        let wait = || Instant::now() + Duration::from_secs(5);
+        // With a page to go to, the browser is sent there instead of staying on 127.0.0.1.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-1&state=s1"
+        ));
+        let done = Some("https://relay.test/signed-in");
+        let code = await_callback(&l, "s1", wait(), &AtomicBool::new(false), done).unwrap();
+        assert_eq!(code, "c-1");
+        let out = browser.join().unwrap();
+        assert!(out.starts_with("HTTP/1.1 303 See Other\r\n"), "{out}");
+        assert!(
+            out.contains("\r\nLocation: https://relay.test/signed-in\r\n"),
+            "{out}"
+        );
+        // Without one, the loopback page still offers to open the app.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-2&state=s2"
+        ));
+        await_callback(&l, "s2", wait(), &AtomicBool::new(false), None).unwrap();
+        let out = browser.join().unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(
+            out.contains("http-equiv=\"refresh\" content=\"0; url=yoke://open\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("<a href=\"yoke://open\">Open Yoke</a>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\r\nReferrer-Policy: no-referrer\r\n"),
+            "{out}"
+        );
+        // An address that would split the header stays on the loopback page.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-3&state=s3"
+        ));
+        let bad = Some("https://relay.test/x\r\nSet-Cookie: a=b");
+        await_callback(&l, "s3", wait(), &AtomicBool::new(false), bad).unwrap();
+        assert!(browser.join().unwrap().starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(
+            signed_in_page("https://relay-staging.yoke.is/"),
+            "https://relay-staging.yoke.is/signed-in"
+        );
+    }
+
+    #[test]
+    fn a_browser_whose_headers_arrive_late_still_reads_the_whole_reply() {
+        // The request line first and its headers a moment later, as a slow or busy client
+        // sends them: replying and closing with those still unread would reset the connection.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET /callback?code=c-9&state=s9 HTTP/1.1\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = write!(
+                s,
+                "Host: 127.0.0.1:{port}\r\nUser-Agent: test\r\nAccept: text/html\r\n\r\n"
+            );
+            // Time for a reset, if one comes, to land before the reply is read.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut out = String::new();
+            s.read_to_string(&mut out).map(|_| out)
+        });
+        let wait = Instant::now() + Duration::from_secs(5);
+        let code = await_callback(&l, "s9", wait, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(code, "c-9");
+        let out = browser
+            .join()
+            .unwrap()
+            .expect("the reply reads without a reset");
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains("Signed in. Back to Yoke."), "{out}");
+    }
+
+    #[test]
+    fn an_idle_preconnect_holds_the_callback_up_for_one_read_budget_only() {
+        // A browser may open a connection it never sends on, before the real callback.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let browser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                s,
+                "GET /callback?code=c-8&state=s8 HTTP/1.1\r\nHost: x\r\n\r\n"
+            )
+            .unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+        });
+        let start = Instant::now();
+        let wait = start + Duration::from_secs(20);
+        let code = await_callback(&l, "s8", wait, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(code, "c-8");
+        // One 5 s budget plus the short drain; reading headers on its own timeout took 10 s.
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        browser.join().unwrap();
+        drop(idle);
     }
 
     #[test]
@@ -1197,6 +1480,65 @@ mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.sign_out(),
+            Err(AuthError::Account(SIGN_OUT_KEPT.into()))
+        );
+        // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
+        // window keeps showing who it is.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
+    fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
+        #[derive(Clone, Default)]
+        struct Unreadable(Mem);
+        impl Vault for Unreadable {
+            fn get(&self) -> Result<Option<String>, String> {
+                Err("denied".into())
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                self.0.clear()
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Unreadable::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.sign_out(), Ok(()));
+        assert_eq!(vault.0.get().unwrap(), None);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1333,6 +1675,83 @@ mod tests {
             Err(AuthError::SignedOut)
         );
         assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_token_is_handed_out_only_for_the_person_it_was_asked_for() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(
+            auth.token_of("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(auth.token_of("user_1").unwrap().starts_with("h."));
+    }
+
+    #[test]
+    fn an_edited_name_shows_at_once_and_never_on_someone_elses_sign_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let before = auth.person().unwrap().unwrap();
+        let kept = |name: &str| Profile {
+            name: name.into(),
+            photo: None,
+        };
+        // Someone else signed in while the relay was saving it.
+        assert_eq!(
+            auth.edited("user_other", kept("OTHER")),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(before.clone()));
+        let after = auth.edited("user_1", kept("JANE")).unwrap();
+        assert_eq!(
+            after,
+            Person {
+                name: "JANE".into(),
+                ..before
+            }
+        );
+        assert_eq!(auth.person().unwrap(), Some(after.clone()));
+        // Someone with no name in Clerk keeps showing as they did.
+        assert_eq!(auth.edited("user_1", kept("")), Ok(after));
+    }
+
+    #[test]
+    fn a_profile_read_never_undoes_an_edit_saved_while_it_was_being_read() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let held = |name: &str, photo: Option<&str>| Profile {
+            name: name.into(),
+            photo: photo.map(String::from),
+        };
+        let asked = auth.person().unwrap().unwrap();
+        assert_eq!(asked.photo, None, "not asked yet");
+        let found = auth.found(&asked, held("Jane Doe", Some("old"))).unwrap();
+        assert_eq!(found.photo.as_deref(), Some("old"));
+        assert_eq!(auth.person().unwrap(), Some(found.clone()));
+        // Asked again, and the photo is removed before the answer comes.
+        let edited = auth.edited("user_1", held("JANE", None)).unwrap();
+        assert_eq!(
+            auth.found(&found, held("Jane Doe", Some("old"))),
+            Ok(edited.clone())
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited.clone()));
+        // Someone else signed in meanwhile: nothing of the first person's lands on them.
+        let first = Person {
+            user_id: "user_other".into(),
+            ..edited.clone()
+        };
+        assert_eq!(
+            auth.found(&first, held("OTHER", Some("theirs"))),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited));
     }
 
     #[test]

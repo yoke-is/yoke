@@ -1,55 +1,36 @@
-// A message's "More" menu: open its text in the Grok or Codex desktop app.
-import { Ellipsis } from "lucide";
+// A message's "More" menu contains Library and desktop draft actions.
+import { Ellipsis, Library } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
+import { agentTypeIcon } from "./agentTypeIcon";
 import { toast } from "./toast";
 import { messagePill } from "./messageReference";
-import { copyButton } from "./copyButton";
+import { copyButton, writeClipboard } from "./copyButton";
 import "../reply.css";
 
 const MENU_NAME: Record<DesktopApp, string> = { grok: "Grok", codex: "Codex" };
-const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };
+const deps = { call, copy: writeClipboard, toast };
 
 /** Open `app` with `text`, telling the user what happened. */
-export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, text, deps);
-
-/** Open `app` with what `text` gives once it's ready (a message's images are fetched first). */
-async function draft(app: DesktopApp, text: string | Promise<string>) {
-  let ready: string;
-  try {
-    ready = await text;
-  } catch {
-    toast("Couldn't load this message's images, so it wasn't drafted. Try again.");
-    return;
-  }
-  await openIn(app, ready);
-}
+export const openIn = (app: DesktopApp, text: string | Promise<string> | null) => openInApp(app, text, deps);
 
 export interface MessageMenuReference {
   key: string;
   show: (key: string) => void;
-  /** Starts a reply that quotes this message. */
-  reply?: () => void;
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null): HTMLElement {
   const item = (app: DesktopApp) => {
-    const b = button(MENU_NAME[app], () => (close(), void draft(app, text())), "item");
+    const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
+    b.dataset.app = app;
     b.setAttribute("role", "menuitem");
     b.setAttribute("aria-label", `Draft in ${MENU_NAME[app]}`);
-    b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
+    b.title = "Prepares this message in the desktop app, for you to send there. Long messages go on your clipboard to paste there.";
     return b;
   };
-  // Reply and the id row are built on first open: a long thread has a menu per message.
-  const replyItem = (ref: MessageMenuReference) => {
-    if (!ref.reply) return null;
-    const b = button("Reply", () => (close(), ref.reply!()), "item message-reply");
-    b.setAttribute("role", "menuitem");
-    b.title = "Quote this message in your reply";
-    return b;
-  };
+  // The id row is built on first open: a long thread has a menu per message.
   const idRow = (ref: MessageMenuReference) => {
     const idPill = messagePill(ref.key, (key) => { close(); ref.show(key); });
     const copyId = copyButton(() => `msg-${ref.key.split("#")[0]}`, "Copy message id");
@@ -60,14 +41,19 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
-  // A long thread has one menu per message; explanatory markup is needed only on opening.
+  // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
-    if (!items.querySelector(".draft-more")) {
-      items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft"));
-      items.append(h("details", { class: "draft-more", role: "none" }, h("summary", { role: "menuitem", "aria-label": "About drafting" }, "About drafting"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu.")));
+    if (!items.querySelector(".draft-label")) {
+      items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
+      for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
+      if (addToLibrary) {
+        const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
+        library.setAttribute("role", "menuitem");
+        items.prepend(library);
+      }
     }
-    if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[replyItem(reference), idRow(reference)].filter((n) => n !== null));
+    if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
   });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {

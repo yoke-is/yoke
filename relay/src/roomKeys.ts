@@ -1,0 +1,162 @@
+// A room's key rows and epoch announcements (docs/superpowers/specs/2026-12-16-device-sealed-room-key-design.md,
+// K5, K6a and §6). The relay keeps them and checks only their size and who may write which row:
+// every row and announcement is signed, and the host's app and the devices check the signatures.
+
+/** Each wrap of an epoch key to one device: `(epoch, member, device)` is one row. `host` marks a
+ *  row the host wrote, which a member's own write never replaces. */
+export const ROOM_KEYS_TABLE = `CREATE TABLE IF NOT EXISTS room_keys (
+  epoch INTEGER NOT NULL, member TEXT NOT NULL, device TEXT NOT NULL, wrapped TEXT NOT NULL,
+  signer TEXT NOT NULL, signature TEXT NOT NULL, created INTEGER NOT NULL, host INTEGER NOT NULL,
+  PRIMARY KEY (epoch, member, device))`;
+/** The host's signed announcement of each epoch, kept apart from the 24-hour backlog. */
+export const EPOCHS_TABLE = "CREATE TABLE IF NOT EXISTS epochs (epoch INTEGER PRIMARY KEY, announcement TEXT NOT NULL, created INTEGER NOT NULL)";
+
+/** Rows one request may write. */
+export const ROWS_PER_WRITE = 100;
+/** Rows the host may keep in a room, and rows members may keep there of their own writing: apart,
+ *  so members' rows can't use up the room the host needs for a key change. */
+export const ROOM_ROWS_MAX = 5000;
+export const MEMBERS_ROWS_MAX = 2000;
+/** Rows one member may keep of their own writing. */
+export const MEMBER_ROWS_MAX = 500;
+/** Epochs a room keeps: a key change on each Remove, for a handful of people. */
+export const EPOCHS_MAX = 1000;
+export const MAX_EPOCH = 2 ** 31 - 1;
+
+const B64 = /^[A-Za-z0-9_-]+$/;
+/** A device id: the first 16 bytes of a SHA-256, base64url without padding (K1). */
+const DEVICE = /^[A-Za-z0-9_-]{22}$/;
+const MEMBER = /^user_\w{1,64}$/;
+const SIZES = { wrapped: 1024, signer: 64, signature: 128, announcement: 4096 };
+
+export interface KeyRow {
+  epoch: number;
+  member: string;
+  device: string;
+  wrapped: string;
+  signer: string;
+  signature: string;
+}
+
+export interface StoredRow extends KeyRow {
+  created: number;
+  /** Whether the host wrote it, rather than one of the member's own devices (a K3 hand-over). */
+  host: boolean;
+}
+
+const b64 = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max && B64.test(v);
+export const isEpoch = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MAX_EPOCH;
+export const isDevice = (v: unknown): v is string => typeof v === "string" && DEVICE.test(v);
+export const isMember = (v: unknown): v is string => typeof v === "string" && MEMBER.test(v);
+
+/** The rows of a write's body, exactly their six fields each, or null if any is malformed. */
+export function keyRows(body: unknown): KeyRow[] | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const { rows, ...rest } = body as { rows?: unknown };
+  if (Object.keys(rest).length || !Array.isArray(rows) || !rows.length || rows.length > ROWS_PER_WRITE) return null;
+  const out: KeyRow[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!r || typeof r !== "object" || Array.isArray(r) || Object.keys(r).length !== 6) return null;
+    const { epoch, member, device, wrapped, signer, signature } = r as Record<string, unknown>;
+    if (!isEpoch(epoch) || !isMember(member) || !isDevice(device)) return null;
+    if (!b64(wrapped, SIZES.wrapped) || !b64(signer, SIZES.signer) || !b64(signature, SIZES.signature)) return null;
+    const key = `${epoch}\0${member}\0${device}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    out.push({ epoch, member, device, wrapped, signer, signature });
+  }
+  return out;
+}
+
+/** An announcement's body: one base64url string, the signed announcement the host's app made. */
+export function announcement(body: unknown): string | null {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1) return null;
+  const a = (body as { announcement?: unknown }).announcement;
+  return b64(a, SIZES.announcement) ? a : null;
+}
+
+export type WriteResult = "ok" | "not_member" | "not_yours" | "no_epoch" | "row_held" | "too_many";
+
+/** Writes `rows` as `writer`, all or none. The host writes rows for itself and any admitted member.
+ *  Anyone else writes only rows for their own member id and an epoch the host has announced (a hand-
+ *  over passes on keys a device already holds), never replaces a row the host wrote or another
+ *  member's, and keeps at most MEMBER_ROWS_MAX rows of their own. `admitted` says whether
+ *  a member id is the host or an admitted member now: call it with no await between it and here. */
+export function writeKeyRows(
+  storage: DurableObjectStorage, writer: string, isHost: boolean, rows: KeyRow[], admitted: (member: string) => boolean,
+): WriteResult {
+  const sql = storage.sql;
+  for (const r of rows) {
+    if (!isHost && r.member !== writer) return "not_yours";
+    if (!admitted(r.member)) return "not_member";
+    if (!isHost && !sql.exec("SELECT 1 FROM epochs WHERE epoch = ?", r.epoch).toArray().length) return "no_epoch";
+  }
+  const now = Date.now();
+  try {
+    return storage.transactionSync(() => write(sql, writer, isHost, rows, now));
+  } catch (e) {
+    if (e instanceof Rollback) return e.result;
+    throw e;
+  }
+}
+
+function write(sql: SqlStorage, writer: string, isHost: boolean, rows: KeyRow[], now: number): WriteResult {
+  for (const r of rows) {
+    const had = sql
+      .exec<{ host: number }>("SELECT host FROM room_keys WHERE epoch = ? AND member = ? AND device = ?", r.epoch, r.member, r.device)
+      .toArray()[0];
+    if (!isHost && had?.host) return rollback("row_held");
+    sql.exec(
+      `INSERT INTO room_keys (epoch, member, device, wrapped, signer, signature, created, host) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (epoch, member, device) DO UPDATE SET wrapped = excluded.wrapped, signer = excluded.signer,
+         signature = excluded.signature, created = excluded.created, host = excluded.host`,
+      r.epoch, r.member, r.device, r.wrapped, r.signer, r.signature, now, isHost ? 1 : 0,
+    );
+  }
+  const count = (where: string, ...args: SqlStorageValue[]) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM room_keys WHERE ${where}`, ...args).one().n;
+  if (isHost && count("host = 1") > ROOM_ROWS_MAX) return rollback("too_many");
+  if (!isHost && (count("host = 0") > MEMBERS_ROWS_MAX || count("host = 0 AND member = ?", writer) > MEMBER_ROWS_MAX)) return rollback("too_many");
+  return "ok";
+}
+
+/** Thrown inside a transaction to undo its writes; `writeKeyRows` turns it back into its result. */
+class Rollback extends Error {
+  constructor(readonly result: WriteResult) {
+    super(result);
+  }
+}
+function rollback(result: WriteResult): never {
+  throw new Rollback(result);
+}
+
+/** The rows of `member`, of one of their devices when `device` is given, oldest epoch first. */
+export function readKeyRows(sql: SqlStorage, member: string | undefined, device: string | undefined): StoredRow[] {
+  return sql
+    .exec<Omit<StoredRow, "host"> & { host: number }>(
+      `SELECT epoch, member, device, wrapped, signer, signature, created, host FROM room_keys
+       WHERE (?1 IS NULL OR member = ?1) AND (?2 IS NULL OR device = ?2) ORDER BY epoch, member, device`,
+      member ?? null, device ?? null,
+    )
+    .toArray()
+    .map((r) => ({ ...r, host: r.host === 1 }));
+}
+
+/** Stores the announcement of `epoch`. The same announcement again is fine (a retry); another one for
+ *  an epoch already announced is refused, since an epoch's key is fixed once it is announced. */
+export function putEpoch(sql: SqlStorage, epoch: number, text: string): "created" | "same" | "taken" | "too_many" {
+  const had = sql.exec<{ announcement: string }>("SELECT announcement FROM epochs WHERE epoch = ?", epoch).toArray()[0];
+  if (had) return had.announcement === text ? "same" : "taken";
+  if (sql.exec<{ n: number }>("SELECT count(*) AS n FROM epochs").one().n >= EPOCHS_MAX) return "too_many";
+  sql.exec("INSERT INTO epochs (epoch, announcement, created) VALUES (?, ?, ?)", epoch, text, Date.now());
+  return "created";
+}
+
+export function readEpochs(sql: SqlStorage): { epoch: number; announcement: string }[] {
+  return sql.exec<{ epoch: number; announcement: string }>("SELECT epoch, announcement FROM epochs ORDER BY epoch").toArray();
+}
+
+/** A removed member's rows go with them (§6). */
+export function forgetMemberKeys(sql: SqlStorage, member: string) {
+  sql.exec("DELETE FROM room_keys WHERE member = ?", member);
+}

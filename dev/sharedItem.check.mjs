@@ -1,0 +1,292 @@
+// Run against the local relay and fake Clerk, never a deployed room.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+const [relay, fixture] = process.argv.slice(2);
+const base = new URL(relay);
+assert.equal(base.protocol, "http:");
+assert.equal(base.hostname, "127.0.0.1");
+const read = (file) => readFile(join(fixture, file), "utf8");
+const { token: host, org } = JSON.parse(await read("host.json"));
+const { guest: browserGuest, visitor: browserVisitor } = JSON.parse(await read("browser.json"));
+const guest = /^export YOKE_TEST_GUEST_TOKEN=(.+)$/m.exec(await read("app.env"))?.[1];
+assert.ok(guest, "fake Clerk issued a desktop guest token");
+
+async function request(path, status, { method = "GET", token, body } = {}) {
+  const headers = new Headers();
+  if (token) headers.set("authorization", "Bearer " + token);
+  if (body) headers.set("content-type", "application/json");
+  const response = await fetch(new URL(path, base), {
+    method, headers, body: body && JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, status, `${method} ${path}`);
+  return response;
+}
+
+async function makeShare(root, visibility, item) {
+  const id = randomBytes(16).toString("hex");
+  const key = randomBytes(32);
+  const path = `${root}/shares/${id}`;
+  const refresh = async (text) => {
+    const nonce = randomBytes(12);
+    const aes = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]);
+    const bytes = new TextEncoder().encode(JSON.stringify(text));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aes, bytes);
+    return Buffer.concat([nonce, Buffer.from(cipher)]).toString("base64url");
+  };
+  await request(path, 201, { method: "POST", token: host, body: { visibility, sealed: await refresh(item) } });
+  const room = root.split("/").at(-1);
+  return { path, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base), refresh };
+}
+
+async function browserAs(browser, token) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 820 } });
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === base.origin) return route.continue();
+    if (!token || url.origin !== "https://fake-clerk.test" || !url.pathname.startsWith("/npm/")) return route.abort();
+    // The real relay verifies the fake Clerk session. Only the third-party browser library is stood in.
+    return route.fulfill({
+      contentType: "application/javascript",
+      headers: { "access-control-allow-origin": "*" },
+      body: `window.Clerk = {
+        load: async () => {},
+        user: { firstName: "Fixture" },
+        organization: { id: "org_fake" },
+        session: { id: "sess_fixture", getToken: async () => ${JSON.stringify(token)} },
+        redirectWithAuth: async (url) => { location.href = url; }
+      };`,
+    });
+  });
+  return context;
+}
+
+async function signIn(page, label = "Sign in to Yoke") {
+  const popup = page.context().waitForEvent("page");
+  await page.getByText(label, { exact: true }).click();
+  const auth = await popup;
+  await auth.getByRole("button", { name: "Continue", exact: true }).click();
+  try {
+    await auth.waitForURL("**/token", { timeout: 8000 });
+    assert.equal(new URL(auth.url()).origin, base.origin, "the sign-in handoff stays on the relay");
+    // The item tab answers, so the tab the reader is looking at shows the next step, not a dead end.
+    await auth.getByRole("heading", { name: "Signed in", exact: true }).waitFor({ timeout: 8000 });
+  } catch (error) {
+    throw new Error(`The local sign-in tab did not hand back a session (${auth.url()}): ` + await auth.locator("body").innerText(), { cause: error });
+  }
+  return auth;
+}
+
+/** The sign-in tab offers what the item tab offers: the same links for a member, its note otherwise. */
+async function assertHandBack(auth, page) {
+  const links = await page.locator("nav a:not([data-sign-in])").evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute("href")]));
+  if (links.length) {
+    await auth.getByRole("link", { name: "Open in app" }).waitFor();
+    const shown = await auth.locator("nav a").evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute("href")]));
+    assert.deepEqual(shown, links, "the sign-in tab offers the item tab's destinations");
+  } else {
+    const note = await page.locator('[role="status"]').innerText();
+    assert.ok(note, "the item tab says why it offers nothing");
+    await auth.getByText(note, { exact: true }).waitFor();
+    assert.equal(await auth.locator("nav a").count(), 0);
+  }
+}
+
+const JOIN = "Join this project to take part";
+
+/** Post never sends for a non-member: it opens the join prompt, and the draft stays in the box. */
+async function pressPost(page, draft) {
+  await page.getByRole("textbox", { name: "Reply" }).fill(draft);
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  const prompt = page.getByRole("dialog", { name: JOIN });
+  await prompt.waitFor();
+  return prompt;
+}
+
+async function assertDestination(page, room, item) {
+  const target = new URLSearchParams({ room, kind: item.kind, id: item.id });
+  const mac = page.getByRole("link", { name: "Open in app" });
+  await mac.waitFor();
+  assert.equal(await mac.getAttribute("href"), "yoke://shared-item?" + target);
+  const web = page.getByRole("link", { name: "Open in browser" });
+  const app = await page.locator("main").getAttribute("data-web-app");
+  if (app) assert.equal(await web.getAttribute("href"), app + "/#" + target);
+  else assert.equal(await web.count(), 0, "browser handoff stays hidden while the browser app is disabled");
+}
+
+const { room } = await (await request("/api/rooms", 201, {
+  method: "POST", token: host, body: { org, kind: "project", guest_scope: "project" },
+})).json();
+const root = `/api/rooms/${room}`;
+let browser;
+try {
+  const { secret } = await (await request(root + "/invites", 201, { method: "POST", token: host, body: {} })).json();
+  const { member } = await (await request(root + "/redeem", 201, {
+    method: "POST", token: guest, body: { invite: secret },
+  })).json();
+  await request(`${root}/members/${member}/admit`, 204, { method: "POST", token: host });
+
+  const publicItem = { kind: "task", id: "fixture-2.5", title: "Public fixture task", text: "One selected item. <strong>Literal text.</strong>" };
+  const privateItem = { kind: "message", id: "fixture-msg#1", title: "Members fixture message", text: "Only admitted readers see this." };
+  const publicShare = await makeShare(root, "anyone", publicItem);
+  const privateShare = await makeShare(root, "members", privateItem);
+
+  browser = await chromium.launch();
+  const anonymous = await (await browserAs(browser)).newPage();
+  const shell = await anonymous.goto(publicShare.url.href);
+  assert.match(shell.headers()["cache-control"], /no-store/);
+  assert.equal(shell.headers()["referrer-policy"], "no-referrer");
+  assert.ok(!(await shell.text()).includes(publicItem.text), "initial HTML has no decrypted item");
+  await anonymous.getByText(publicItem.text, { exact: true }).waitFor();
+  // Yoke for Mac decides whether the reader may open it, so the app button needs no sign-in here.
+  const openApp = anonymous.getByRole("link", { name: "Open in app" });
+  assert.equal(await openApp.getAttribute("href"), "yoke://shared-item?" + new URLSearchParams({ room, kind: publicItem.kind, id: publicItem.id }));
+  assert.ok(await openApp.evaluate((a) => a.closest("header") !== null && !!(a.closest("header").compareDocumentPosition(document.querySelector("article")) & Node.DOCUMENT_POSITION_FOLLOWING)), "Open in app sits at the top, above the message");
+  assert.equal(await anonymous.locator("strong").filter({ hasText: "Literal text." }).count(), 0);
+  assert.equal(await anonymous.getByText(privateItem.text).count(), 0);
+  assert.ok(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits the phone width");
+  const directory = process.env.YOKE_SCREENSHOTS || join(tmpdir(), "yoke-shared-item-check");
+  await mkdir(directory, { recursive: true });
+  await anonymous.screenshot({ path: join(directory, "public.png") });
+  // On a wider screen Open in app sits at the top right, beside the title.
+  await anonymous.setViewportSize({ width: 1100, height: 700 });
+  const [title, button] = await Promise.all([anonymous.locator("h1").boundingBox(), openApp.boundingBox()]);
+  assert.ok(button.x > title.x + title.width - 1 && button.y < title.y + title.height, "Open in app is to the right of the title, on its line");
+  await anonymous.screenshot({ path: join(directory, "public-desktop.png") });
+  await anonymous.setViewportSize({ width: 390, height: 820 });
+
+  const signedOut = await pressPost(anonymous, "Count me in");
+  await signedOut.getByText("Only project members can post here.", { exact: false }).waitFor();
+  const signUp = signedOut.getByRole("link", { name: "Sign up", exact: true });
+  const logIn = signedOut.getByRole("link", { name: "Log in", exact: true });
+  const handoff = await signUp.getAttribute("href");
+  assert.match(handoff, /^\/s\/auth\/[0-9a-f]{32}$/);
+  assert.equal(await logIn.getAttribute("href"), handoff + "#log-in", "Log in opens the same handoff on Log in");
+  assert.equal(await signUp.evaluate((a) => getComputedStyle(a).backgroundColor), "rgb(255, 178, 0)", "Sign up is the amber action");
+  await anonymous.screenshot({ path: join(directory, "join-signed-out.png") });
+  await signedOut.getByRole("button", { name: "Not now" }).click();
+  await signedOut.waitFor({ state: "hidden" });
+  assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).inputValue(), "Count me in");
+  // The handoff serves the sign-in page itself, so #log-in reaches it. Clerk isn't loaded for this
+  // reader, so the page never mounts and the mark stays in the address to be read.
+  const loginTab = anonymous.context().waitForEvent("page");
+  await (await pressPost(anonymous, "Count me in")).getByRole("link", { name: "Log in", exact: true }).click();
+  const login = await loginTab;
+  await login.waitForLoadState("domcontentloaded");
+  assert.equal(new URL(login.url()).hash, "#log-in");
+  assert.equal(new URL(login.url()).pathname, handoff);
+  await login.close();
+  await anonymous.getByText("Finish in the new tab, then return here.", { exact: true }).waitFor();
+  assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
+
+  const updated = { ...publicItem, text: "Updated fixture task snapshot." };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(updated) } });
+  await anonymous.reload();
+  await anonymous.getByText(updated.text).waitFor();
+
+  const memberPage = await (await browserAs(browser, browserGuest)).newPage();
+  await memberPage.goto(privateShare.url.href);
+  await memberPage.getByText("Sign in to Yoke", { exact: true }).waitFor();
+  assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
+  const memberAuth = await signIn(memberPage);
+  await memberPage.getByText(privateItem.text).waitFor();
+  await assertDestination(memberPage, room, privateItem);
+  await assertHandBack(memberAuth, memberPage);
+  assert.equal(await memberPage.getByRole("button", { name: "Request to join" }).count(), 0, "a member isn't offered a request to join");
+  await memberPage.screenshot({ path: join(directory, "members.png") });
+  await memberAuth.screenshot({ path: join(directory, "members-sign-in-tab.png") });
+
+  // With a browser app, a reader who isn't signed in reaches it by signing in from Open in browser.
+  if (await anonymous.locator("main").getAttribute("data-web-app")) {
+    const publicMember = await (await browserAs(browser, browserGuest)).newPage();
+    await publicMember.goto(publicShare.url.href);
+    const publicAuth = await signIn(publicMember, "Open in browser");
+    await assertDestination(publicMember, room, updated);
+    await assertHandBack(publicAuth, publicMember);
+    await publicAuth.screenshot({ path: join(directory, "open-in-browser-sign-in-tab.png") });
+    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
+    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+  }
+
+  // A member who typed before signing in keeps the draft, read-only, with where to post it.
+  const draftMember = await (await browserAs(browser, browserGuest)).newPage();
+  await draftMember.goto(publicShare.url.href);
+  await pressPost(draftMember, "Already on it");
+  await signIn(draftMember, "Log in");
+  await assertDestination(draftMember, room, updated);
+  const kept = draftMember.getByRole("textbox", { name: "Reply" });
+  assert.equal(await kept.inputValue(), "Already on it");
+  assert.equal(await kept.isEditable(), false);
+  await draftMember.getByText("To post it, open this item in Yoke.", { exact: false }).waitFor();
+  assert.equal(await draftMember.getByRole("button", { name: "Post" }).count(), 0);
+
+  const outsider = await (await browserAs(browser, browserVisitor)).newPage();
+  await outsider.goto(privateShare.url.href);
+  const outsiderAuth = await signIn(outsider);
+  await outsider.getByText(
+    "Ask the person who sent the link to admit you to the project, or request to join.", { exact: true },
+  ).waitFor({ timeout: 5000 });
+  // A members-only item they can't open still offers the request, beside the links.
+  await outsider.getByRole("button", { name: "Request to join" }).waitFor();
+  await assertHandBack(outsiderAuth, outsider);
+  await outsiderAuth.screenshot({ path: join(directory, "not-member-sign-in-tab.png") });
+  assert.equal(await outsider.getByText(privateItem.text).count(), 0);
+  await outsider.screenshot({ path: join(directory, "not-member.png") });
+  await outsider.goto(publicShare.url.href);
+  await outsider.getByText(updated.text).waitFor();
+  await pressPost(outsider, "Can I help?");
+  await signIn(outsider, "Sign up");
+  // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
+  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a project member, so it can't open this item in the browser.").waitFor();
+  await outsider.getByRole("link", { name: "Open in app" }).waitFor();
+  assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
+  await outsider.getByText(updated.text).waitFor();
+  assert.equal(await outsider.getByRole("link", { name: "Open in browser" }).count(), 0);
+  const notMember = await pressPost(outsider, "Can I help?");
+  await notMember.getByText("This account isn't a member of the project.", { exact: false }).waitFor();
+  assert.equal(await notMember.getByRole("link", { name: "Sign up" }).count(), 0, "a signed-in reader isn't asked to sign up");
+  await outsider.screenshot({ path: join(directory, "join-not-member.png") });
+  // Request to join records one request for this account, which the host reads.
+  await notMember.getByRole("button", { name: "Request to join" }).click();
+  await notMember.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  assert.equal(await notMember.getByRole("button", { name: "Request to join" }).count(), 0, "one request, then no button");
+  await outsider.screenshot({ path: join(directory, "join-requested.png") });
+  const { requests } = await (await request(root + "/join-requests", 200, { token: host })).json();
+  assert.equal(requests.length, 1, "the host sees one request");
+  assert.equal(requests[0].status, "open");
+  assert.equal(requests[0].share, publicShare.path.split("/").at(-1), "it names the item it came from");
+  await notMember.getByRole("button", { name: "Not now" }).click();
+  // Back on the members-only item, signed in again, the page says they already asked.
+  await outsider.goto(privateShare.url.href);
+  await signIn(outsider);
+  await outsider.getByText("Requested: the owners will see it in Yoke.", { exact: true }).waitFor();
+  assert.equal(await outsider.getByRole("button", { name: "Request to join" }).count(), 0, "already asked: no second request");
+  await outsider.screenshot({ path: join(directory, "already-requested.png") });
+
+  const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
+  await anonymous.reload();
+  await anonymous.getByText(older.text).waitFor();
+  assert.equal(await anonymous.getByRole("link", { name: "Open in app" }).count(), 0);
+
+  await request(publicShare.path, 204, { method: "DELETE", token: host });
+  await request(publicShare.path, 404);
+  await anonymous.reload();
+  await anonymous.getByText("This shared item is unavailable.", { exact: false }).waitFor();
+  assert.equal(await anonymous.getByText(updated.text).count(), 0);
+  assert.equal(await anonymous.getByRole("textbox", { name: "Reply" }).count(), 0, "nothing to reply to");
+  await anonymous.screenshot({ path: join(directory, "revoked.png") });
+  await request(privateShare.path, 204, { method: "DELETE", token: host });
+  await request(privateShare.path, 404, { token: browserGuest });
+  await memberPage.reload();
+  await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, join prompt on Post (signed out and signed-in non-member), Request to join recorded for the host and shown as already asked, public fallback, older snapshot, both links revoked.");
+  console.log("Screenshots in " + directory);
+} finally {
+  await browser?.close();
+  await request(root, 204, { method: "DELETE", token: host });
+}

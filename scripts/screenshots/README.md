@@ -61,7 +61,12 @@ from a clean checkout:
 python3 scripts/check-ui.py -- node scripts/screenshots/release-features.mjs --version X.Y.Z
 ```
 
+Pull requests that touch the UI run every scene (`--all --out DIR` instead of `--version`), so a renamed
+label fails there instead of at the next release.
+
 It reads `docs/releases/vX.Y.Z.md`, refuses bullets with no ID or no scene, and replaces
 `src/assets/whats-new/release/` with that release's images and `captures.json`. A capture shows
-only in the release it was taken for; other releases keep their animated demos. `--notes` and
+only in the release it was taken for; other releases keep their animated demos. Each scene's
+`steps` (two or more) become the cards that walk through the enlarged picture: the script finds each
+step's control and records where it is in the picture, and fails when it isn't there. `--notes` and
 `--out` let you try it against a draft without touching the bundled folder.

@@ -2,10 +2,12 @@
 // per-project brief (active tickets' first lines, each cook's last report).
 
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
+import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
+import { ownProjects } from "./role";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -15,6 +17,8 @@ export interface Brief {
 export const agents = {
   /** Project id → cook → display name. */
   aliases: {} as Record<string, Record<string, string>>,
+  frontDesks: {} as Record<string, string>,
+  updatingFrontDesk: new Set<string>(),
   briefs: new Map<string, Brief>(),
 };
 
@@ -24,6 +28,31 @@ export async function loadAliases() {
     render();
   } catch (e) {
     console.warn("yoke: agent names", e);
+  }
+}
+
+export async function loadFrontDesks() {
+  try {
+    agents.frontDesks = (await call<Record<string, string> | null>("front_desks")) ?? {};
+    render();
+  } catch (e) {
+    console.warn("yoke: front desks", e);
+  }
+}
+
+export async function chooseFrontDesk(project: string, cook: string) {
+  if (agents.updatingFrontDesk.has(project)) return;
+  agents.updatingFrontDesk.add(project);
+  render();
+  try {
+    await call("set_front_desk", { id: project, cook: cook || null });
+    if (cook) agents.frontDesks[project] = cook;
+    else delete agents.frontDesks[project];
+  } catch (e) {
+    showNotice((e as UiError).message);
+  } finally {
+    agents.updatingFrontDesk.delete(project);
+    render();
   }
 }
 
@@ -73,6 +102,7 @@ export function keepAgent(project: string, cook: string, keep: boolean) {
   if (keep) autoRetire.kept.add(clockKey(project, cook));
   else autoRetire.kept.delete(clockKey(project, cook));
   saveAutoRetire(autoRetire);
+  void Promise.resolve(call("autoscale_kept", { kept: [...autoRetire.kept] })).catch(() => showNotice("Keep was saved here, but automatic staffing could not be updated. Use Stop until staffing settings are available again."));
   render();
 }
 
@@ -83,10 +113,14 @@ export async function sweepIdle(now = Date.now()) {
   sweeping = true;
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
-  const onScreen = () => JSON.stringify([state.projects.map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since])]);
+  const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
   const before = onScreen();
+  try {
+    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string } }[] }>("autoscale_state");
+    autoRetire.staffed = new Set(staffing?.enabled ? staffing.managed.map(m => clockKey(m.change.project, m.change.name)) : []);
+  } catch { /* Keep the last known staffing clocks while the backend is unavailable. */ }
   await Promise.allSettled(
-    state.projects.map(async (p) => {
+    ownProjects().map(async (p) => {
       const publish = statusWriter(p.id);
       const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
       publish(st);
@@ -107,7 +141,7 @@ export async function sweepIdle(now = Date.now()) {
   );
   sweeping = false;
   if (said.length) showNotice(said.join(" · "));
-  else if (onScreen() !== before) render();
+  else if (onScreen() !== before) render(SOON);
 }
 
 export function startAutoRetire() {
@@ -129,7 +163,7 @@ export async function refreshBrief(project: string): Promise<boolean> {
   try {
     agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
     failedAt.delete(project);
-    render();
+    render(SOON);
     return true;
   } catch (e) {
     failedAt.set(project, Date.now());

@@ -68,7 +68,7 @@ vi.mock("../app", () => ({
   render: vi.fn(),
   setMode: (m: unknown) => setMode(m),
   setView: (v: unknown) => setView(v),
-  state: { projects: [], role: "host" },
+  state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
 }));
 
 const { focusMemory, memoryView, resetMemory, leaveMemory } = await import("./memoryView");
@@ -85,7 +85,8 @@ async function drawn(): Promise<HTMLElement> {
   return el;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  (await import("./chatTaskPanel")).clearChatTask();
   resetMemory();
   forgetFails = false;
   holdFeedback = null;
@@ -103,21 +104,23 @@ describe("the Memory view", () => {
     expect(el.textContent).toContain("Kept while paused");
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Open Settings")).toBe(true);
   });
-  it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
+  it("opens a saved memory's task over Memory and jumps to its source message in Chat", async () => {
     const { chat } = await import("../chat");
+    const { chatTask } = await import("./chatTaskPanel");
     chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
     try {
       const el = await drawn();
       const row = el.querySelector('[data-id="mem:crawl-cap"]')!;
       const task = row.querySelector<HTMLButtonElement>(".bead-pill")!;
       expect(task.textContent).toContain("task-44");
+      setView.mockClear();
       task.click();
-      expect(setView).toHaveBeenLastCalledWith("board");
-      expect(openBead).toHaveBeenCalledWith("srch-44");
+      expect(chatTask(p.id)).toBe("srch-44");
+      expect(setView).not.toHaveBeenCalled();
       const epic = [...row.querySelectorAll<HTMLButtonElement>(".bead-pill")].find((pill) => pill.textContent?.includes("epic-41"))!;
       expect(epic).toBeDefined();
       epic.click();
-      expect(openBead).toHaveBeenLastCalledWith("srch-41");
+      expect(chatTask(p.id)).toBe("srch-41");
       const message = row.querySelector<HTMLButtonElement>(".msg-pill")!;
       expect(message.textContent).toBe("msg-m1");
       message.click();
@@ -678,6 +681,7 @@ it("keeps newer typing back to the original value while a save is pending", asyn
 describe("Memory map navigation", () => {
   it("refocuses from rows, routes destination pills, and closes the detail panel back to the project", async () => {
     const { chat } = await import("../chat");
+    const { chatTask } = await import("./chatTaskPanel");
     const { leaveMemory } = await import("./memoryView");
     const before = saved;
     saved = [{ key: "cap", text: "Cap srch-44", priority: 1, said: { by: "Pat", at: 1000, message: "source" } }];
@@ -694,9 +698,10 @@ describe("Memory map navigation", () => {
       el.querySelector<HTMLButtonElement>('[data-node="bead:srch-44"]')!.click();
       el = draw();
       expect(active(el)).toBe("bead:srch-44");
+      setView.mockClear();
       el.querySelector<HTMLButtonElement>('.mem-map-detail .bead-pill')!.click();
-      expect(setView).toHaveBeenLastCalledWith("board");
-      expect(openBead).toHaveBeenLastCalledWith("srch-44");
+      expect(chatTask(p.id)).toBe("srch-44");
+      expect(setView).not.toHaveBeenCalled();
       leaveMemory();
       el = await drawn();
       expect(active(el)).toBe("bead:srch-44");

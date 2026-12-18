@@ -23,7 +23,11 @@ command per block; flag such a step where an in-app button would do.
   graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
   itself, or that calls a model API, is in the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
-  and automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`).
+  automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
+  and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
+  retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
+  records changes with Undo. Yoke still does not call model APIs.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
@@ -41,12 +45,43 @@ command per block; flag such a step where an in-app button would do.
    way to see whether it landed.
 4. **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
    (`src/contrast.test.ts`). Amber is for marks and fills, never for text.
+5. **A precheck that can't tell doesn't block.** An optional check before an action (is the
+   person signed in, is a tool installed) stops the action only on clear evidence of the
+   problem. When the status is unknown, unreadable, or the check itself fails, the real
+   action runs and its own error is what the person sees. Test the signed-in, signed-out,
+   unreadable and failing-check cases with stub commands, never the person's machine.
+   A check that guards access or safety still fails closed.
+6. **Trace the calls behind a removed control.** List the functions its setup and handlers
+   called and find their remaining callers. When the last caller goes away, name what does
+   the work now or explain why it can be retired. The old Read aloud menu, for example,
+   loaded saved voice and speed and refreshed the Mac voice list.
+7. **A click's action runs for that click only.** When a press starts something that
+   publishes, sends or spends and a sign-in can interrupt it, the sign-in's continuation
+   may finish minutes later. Gate the side effect itself, not only its last step (a
+   clipboard copy), on that press's own attempt still being current, so finishing a
+   sign-in never acts without a fresh press. Test it with the continuation run later:
+   capture the callback the sign-in stub receives and call it after the test has moved
+   on. A stub that calls it at once hides the bug.
+8. **A route is tested with its real caller's credential.** A relay route accepts only
+   the credentials it verifies: the desktop app's OAuth token (`verifyToken`), a web page's
+   Clerk session for the sign-in origin (`verifyPreviewSession`), a link's own secret. Its
+   tests call it the way the client that will use it signs in, not with whatever token
+   the test helpers make by default. When a route is built ahead of its client (a later
+   change adds the web page that calls it), the change names that client's credential and
+   tests it, or a green suite can hide a route every real call is refused by.
 
 ## Checks
 
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
-`cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
-with them green.
+`cargo test` and `cargo clippy -D warnings` for both feature sets. On a pull request only
+the Linux jobs run, Rust formatting and Linux clippy among them: the macOS build, test and
+clippy jobs first run in the merge queue (see the comment at the top of `jobs:`). So a green
+PR says the Rust builds and lints outside macOS-only code and the voice feature, and nothing
+about its tests. When the diff touches `src-tauri/`, and above all when it adds
+`#[cfg(target_os = "macos")]` tests, run the Rust test and lint commands in `AGENTS.md`
+(CI's own, through `scripts/cargo-slot.sh`) on the PR head locally and cite the result,
+adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust
+change doesn't pass review while they fail.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even

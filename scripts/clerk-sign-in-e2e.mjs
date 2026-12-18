@@ -16,6 +16,7 @@
 //            the bare /sign-in can render while the real flow lands somewhere else.
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
+// YOKE_E2E_TEAM=<team name> (app): when the page asks a person in several teams which one, pick it.
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
@@ -24,8 +25,10 @@
 // only by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
 // never printed; the path is checked before the browser starts, the file must not exist yet, and
 // you delete it when done. Access tokens are short-lived: run the smoke before "exp".
+// app and join answer the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
+// that the browser lands there on its own.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
-// 5 probe did not reach the Yoke page.
+// 5 probe did not reach the Yoke page, 6 the browser did not land on the relay's /signed-in page.
 import http from "node:http";
 import { accessSync, constants, lstatSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -47,6 +50,28 @@ export function signInStart(mode, relay, authorize) {
   return mode === "join" ? authorize : `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
 }
 
+/** Where auth.rs signed_in_page sends the browser once the callback has its code. */
+export function signedInPage(relay) {
+  return `${relay.replace(/\/$/, "")}/signed-in`;
+}
+
+/** What relay/src/sign-in.ts shows there (the test checks). */
+export const SIGNED_IN_TEXT = "Signed in. Back to Yoke.";
+
+/** The loopback's answer to a callback with a code, as auth.rs writes it: 303 to the signed-in page. */
+export function callbackAnswer(relay) {
+  return { status: 303, headers: { location: signedInPage(relay), "content-length": "0", connection: "close" } };
+}
+
+/** Whether the browser itself ended on the relay's signed-in page, showing its text. A page fetched by
+ *  something else and shown under another address doesn't count. */
+export function landingVerdict({ url, relay, text }) {
+  const want = signedInPage(relay);
+  if (url !== want) return { pass: false, why: `ended on ${url}, not ${want}` };
+  if (!(text ?? "").includes(SIGNED_IN_TEXT)) return { pass: false, why: `the page doesn't say "${SIGNED_IN_TEXT}"` };
+  return { pass: true, why: `landed on ${want}` };
+}
+
 /** Only a staging or local relay, a Clerk development instance and, unless it only probes, a test-mode address. */
 export function checkTarget({ relay, issuer, email }, mode) {
   const r = new URL(relay);
@@ -56,6 +81,12 @@ export function checkTarget({ relay, issuer, email }, mode) {
     throw new Error("YOKE_CLERK_ISSUER must be a Clerk development instance (https://<name>.clerk.accounts.dev)");
   if (mode !== "probe" && !/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
     throw new Error("use a Clerk test-mode address (name+clerk_test@domain)");
+}
+
+/** How to send a Frontend API request with a Testing Token: as is, redirects included, so the browser
+ *  follows Clerk's redirect to the loopback and on to the relay itself. */
+export function testingFetch(url, token) {
+  return { url: withTestingToken(url, token), maxRedirects: 0 };
 }
 
 /** A Frontend API request URL carrying a Clerk Testing Token. */
@@ -140,6 +171,108 @@ const getJson = async (url, init) => {
   try { return JSON.parse(text); } catch { return { error: `HTTP ${r.status}`, error_description: "non-JSON answer" }; }
 };
 
+/** Send every Frontend API call of `ctx` with a Clerk Testing Token, and waive the bot check in
+ *  the answers, as @clerk/testing does. */
+export async function useTestingTokens(ctx, issuer, secret) {
+  checkSecret(secret);
+  // Testing tokens are short-lived: mint one, and a fresh one when it is within 20 s of expiring.
+  let t = null, minting = null;
+  const mint = async () => {
+    const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+    if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
+    const now = Date.now() / 1000;
+    // A missing expiry counts as a minute; single-flight minting keeps skew from minting per request.
+    t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : now + 60 };
+    log("TESTING TOKEN minted");
+    return t.token;
+  };
+  const token = async () => {
+    if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
+    return (minting ??= mint().finally(() => (minting = null)));
+  };
+  const redact = (e) => String(e?.message ?? e).split("\n")[0].replace(/__clerk_testing_token=[^&\s]*/g, "__clerk_testing_token=…").slice(0, 120);
+  await token();
+  // Every Frontend API call carries the token, and the bot check is waived in the answers.
+  await ctx.route(`${issuer}/v1/**`, async (route) => {
+    let tok, res;
+    try { tok = await token(); } catch (e) {
+      // Nothing was sent: let the request go as the page made it.
+      log("TESTING TOKEN not added:", redact(e));
+      return void (await route.continue().catch(() => {}));
+    }
+    // A page load goes on with the token, and the browser follows its redirects itself: WebKit
+    // can't fulfill a redirect, and a page needs no captcha waiver.
+    if (route.request().isNavigationRequest())
+      return void (await route.continue({ url: withTestingToken(route.request().url(), tok) }).catch(() => {}));
+    try { res = await route.fetch(testingFetch(route.request().url(), tok)); } catch (e) {
+      // It may have reached Clerk: fail it rather than send it twice.
+      log("TESTING TOKEN request failed:", redact(e));
+      return void (await route.abort().catch(() => {}));
+    }
+    // Sent once already: never resend; answer with Clerk's response, rewritten if possible.
+    try {
+      const json = /json/.test(res.headers()["content-type"] ?? "");
+      await route.fulfill(json ? { response: res, body: waiveCaptcha(await res.text()) } : { response: res });
+    } catch (e) {
+      log("TESTING TOKEN rewrite failed:", redact(e));
+      await route.fulfill({ response: res }).catch((e2) => log("TESTING TOKEN answer lost:", redact(e2)));
+    }
+  });
+}
+
+/** Fill in the relay's hosted page as a person would (email, code, names, team, Continue as, consent)
+ *  until `finished()` or two minutes pass. `team` names the team to pick when the page asks; without
+ *  it the page's own choice stays. Gives the steps it took. */
+export async function driveHostedPage(page, { relay, email, shot, team }, finished) {
+  // Act once per form step: resubmitting gets the instance to answer 429.
+  const done = new Set();
+  const deadline = Date.now() + 120000;
+  let last = "";
+  const alert = async () => (await page.locator('[role="alert"]').first().innerText().catch(() => "")).trim();
+  while (!finished() && Date.now() < deadline) {
+    await page.waitForTimeout(1500);
+    const u = new URL(page.url());
+    const text = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
+    const key = `${short(u.href)}|${text.slice(0, 60)}`;
+    if (key !== last) { last = key; log("PAGE", short(u.href), "::", text.slice(0, 160)); await shot(u.hostname.split(".")[0] + u.pathname.replace(/\//g, "_")); }
+    if (u.origin === new URL(relay).origin) try {
+      let btn = page.locator('form button[type="submit"]').first();
+      if (!(await btn.count())) btn = page.locator('button[type="submit"]').first();
+      if (!(await btn.count())) { if (!done.has("nobutton")) { done.add("nobutton"); log("WAIT no submit button on", short(u.href)); } continue; }
+      if (await btn.isDisabled({ timeout: 1000 })) {
+        // A disabled button under an error is the page giving up, not the page working.
+        const said = await alert();
+        if (said) { log("STUCK", said); break; }
+        continue;
+      }
+      const step = async (name, fill) => {
+        if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
+        await fill(); await btn.click({ timeout: 5000 }); done.add(name); log("ACT", name); return "acted";
+      };
+      let r = null;
+      if (await page.locator('input[name="email"]').count()) r = await step("email", () => page.locator('input[name="email"]').fill(email));
+      else if (await page.locator('input[name="code"]').count()) r = await step("code", () => page.locator('input[name="code"]').fill(TEST_CODE));
+      else if (await page.locator('input[name="first_name"]').count())
+        r = await step("names", async () => { await page.locator('input[name="first_name"]').fill("QA"); await page.locator('input[name="last_name"]').fill("Tester").catch(() => {}); });
+      else if (await page.locator('input[name="team"]').count())
+        r = await step("team", async () => { if (team) await page.getByLabel(team, { exact: true }).check(); });
+      else if (/Continue as/.test(text)) r = await step("continue", async () => {});
+      if (r === "stop") break;
+      continue;
+    } catch (e) {
+      // The page re-rendered under us (navigation between steps): poll again.
+      if (page.isClosed()) throw e;
+      log("RETRY", String(e?.message ?? e).split("\n")[0].slice(0, 120));
+      continue;
+    }
+    const allow = page.getByRole("button", { name: /^(Allow|Authorize|Continue)$/i });
+    if (/\.accounts\.dev$/.test(u.hostname) && (await allow.count()) && !done.has("consent")) {
+      done.add("consent"); log("ACT consent:", await allow.first().innerText()); await allow.first().click();
+    }
+  }
+  return done;
+}
+
 async function main([mode, ...rest]) {
   const [email, profile, prefix] = mode === "probe" ? [undefined, ...rest] : rest;
   if (!["app", "join", "orgless", "probe"].includes(mode) || !profile || !prefix) {
@@ -164,48 +297,7 @@ async function main([mode, ...rest]) {
   let server = null;
   try {
     const secret = process.env.CLERK_SECRET_KEY;
-    if (secret) {
-      checkSecret(secret);
-      // Testing tokens are short-lived: mint one, and a fresh one when it is within 20 s of expiring.
-      let t = null, minting = null;
-      const mint = async () => {
-        const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
-        if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
-        const now = Date.now() / 1000;
-        // A missing expiry counts as a minute; single-flight minting keeps skew from minting per request.
-        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : now + 60 };
-        log("TESTING TOKEN minted");
-        return t.token;
-      };
-      const token = async () => {
-        if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
-        return (minting ??= mint().finally(() => (minting = null)));
-      };
-      const redact = (e) => String(e?.message ?? e).split("\n")[0].replace(/__clerk_testing_token=[^&\s]*/g, "__clerk_testing_token=…").slice(0, 120);
-      await token();
-      // Every Frontend API call carries the token, and the bot check is waived in the answers.
-      await ctx.route(`${issuer}/v1/**`, async (route) => {
-        let tok, res;
-        try { tok = await token(); } catch (e) {
-          // Nothing was sent: let the request go as the page made it.
-          log("TESTING TOKEN not added:", redact(e));
-          return void (await route.continue().catch(() => {}));
-        }
-        try { res = await route.fetch({ url: withTestingToken(route.request().url(), tok) }); } catch (e) {
-          // It may have reached Clerk: fail it rather than send it twice.
-          log("TESTING TOKEN request failed:", redact(e));
-          return void (await route.abort().catch(() => {}));
-        }
-        // Sent once already: never resend; answer with Clerk's response, rewritten if possible.
-        try {
-          const json = /json/.test(res.headers()["content-type"] ?? "");
-          await route.fulfill(json ? { response: res, body: waiveCaptcha(await res.text()) } : { response: res });
-        } catch (e) {
-          log("TESTING TOKEN rewrite failed:", redact(e));
-          await route.fulfill({ response: res }).catch((e2) => log("TESTING TOKEN answer lost:", redact(e2)));
-        }
-      });
-    }
+    if (secret) await useTestingTokens(ctx, issuer, secret);
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     const origins = new Set();
     page.on("framenavigated", (f) => {
@@ -278,63 +370,29 @@ async function main([mode, ...rest]) {
         callback = code ? { code } : { error: `${u.searchParams.get("error") ?? "missing code"} ${u.searchParams.get("error_description") ?? ""}`.trim() };
         log("CALLBACK", code ? "code received" : `error=${callback.error}`);
       }
-      res.writeHead(200, { "content-type": "text/html" }).end("<h1>Signed in. Return to Yoke.</h1>");
+      if (u.searchParams.get("code")) {
+        const a = callbackAnswer(relay);
+        return void res.writeHead(a.status, a.headers).end();
+      }
+      res.writeHead(400, { "content-type": "text/html" }).end("<h1>Sign-in didn't finish.</h1>");
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const redirect = `http://127.0.0.1:${server.address().port}/callback`;
     log("AUTHORIZE", `${issuer}/oauth/authorize (redirect_uri ${redirect})`);
     await page.goto(signInStart(mode, relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
 
-    // Act once per form step: resubmitting gets the instance to answer 429.
-    const done = new Set();
-    const deadline = Date.now() + 120000;
-    let last = "";
-    const alert = async () => (await page.locator('[role="alert"]').first().innerText().catch(() => "")).trim();
-    while (!callback && Date.now() < deadline) {
-      await page.waitForTimeout(1500);
-      const u = new URL(page.url());
-      const text = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
-      const key = `${short(u.href)}|${text.slice(0, 60)}`;
-      if (key !== last) { last = key; log("PAGE", short(u.href), "::", text.slice(0, 160)); await shot(u.hostname.split(".")[0] + u.pathname.replace(/\//g, "_")); }
-      if (u.origin === new URL(relay).origin) try {
-        let btn = page.locator('form button[type="submit"]').first();
-        if (!(await btn.count())) btn = page.locator('button[type="submit"]').first();
-        if (!(await btn.count())) { if (!done.has("nobutton")) { done.add("nobutton"); log("WAIT no submit button on", short(u.href)); } continue; }
-        if (await btn.isDisabled({ timeout: 1000 })) {
-          // A disabled button under an error is the page giving up, not the page working.
-          const said = await alert();
-          if (said) { log("STUCK", said); break; }
-          continue;
-        }
-        const step = async (name, fill) => {
-          if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
-          await fill(); await btn.click({ timeout: 5000 }); done.add(name); log("ACT", name); return "acted";
-        };
-        let r = null;
-        if (await page.locator('input[name="email"]').count()) r = await step("email", () => page.locator('input[name="email"]').fill(email));
-        else if (await page.locator('input[name="code"]').count()) r = await step("code", () => page.locator('input[name="code"]').fill(TEST_CODE));
-        else if (await page.locator('input[name="first_name"]').count())
-          r = await step("names", async () => { await page.locator('input[name="first_name"]').fill("QA"); await page.locator('input[name="last_name"]').fill("Tester").catch(() => {}); });
-        else if (/Continue as/.test(text)) r = await step("continue", async () => {});
-        if (r === "stop") break;
-        continue;
-      } catch (e) {
-        // The page re-rendered under us (navigation between steps): poll again.
-        if (page.isClosed()) throw e;
-        log("RETRY", String(e?.message ?? e).split("\n")[0].slice(0, 120));
-        continue;
-      }
-      const allow = page.getByRole("button", { name: /^(Allow|Authorize|Continue)$/i });
-      if (/\.accounts\.dev$/.test(u.hostname) && (await allow.count()) && !done.has("consent")) {
-        done.add("consent"); log("ACT consent:", await allow.first().innerText()); await allow.first().click();
-      }
-    }
+    await driveHostedPage(page, { relay, email, shot, team: process.env.YOKE_E2E_TEAM }, () => !!callback);
+    // After the callback the browser goes on to the relay's signed-in page, as it does for the app.
+    if (callback?.code) await page.waitForURL(signedInPage(relay), { timeout: 30000 }).catch(() => {});
     await shot("final");
     log("ORIGINS", JSON.stringify([...origins]));
     if (!callback?.code) {
       log("RESULT FAIL", callback ? `callback error: ${callback.error}` : `no callback; final page ${short(page.url())}`);
       return 2;
     }
+    const landed = landingVerdict({ url: page.url(), relay, text: await page.locator("body").innerText().catch(() => "") });
+    log(landed.pass ? "LANDED" : "RESULT FAIL", landed.why);
+    if (!landed.pass) return 6;
 
     const tok = await getJson(`${issuer}/oauth/token`, {
       method: "POST",

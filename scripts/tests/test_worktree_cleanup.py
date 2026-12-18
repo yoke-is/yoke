@@ -326,6 +326,11 @@ class ReaderTest(unittest.TestCase):
                 reader.snapshot()
 
     def test_real_git_ignores_only_the_verified_owned_quarantine_during_revalidation(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split():
+            os.environ.pop(name, None)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)

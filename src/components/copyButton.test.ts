@@ -8,15 +8,16 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 const writeText = vi.fn(async (_t: string) => {});
 Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-const reply = "<!-- yoke:room-conversation -->\nRun this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->";
+const replyBody = "<!-- yoke:needs-answer -->\n<!-- yoke:agent-chat -->\nRun this:\n\n```sh\nnpm test\n```\n\nThen **ship** it.\n\n<!-- yoke:ticket\nsubject: Offline\nsummary: shows offline\n-->";
+const reply = `_Unreviewed: its reviewer is unavailable._\n\n${replyBody}`;
 
-async function view() {
+async function view(text = reply) {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   app.state.projects = [p];
   chat.threads.set("p", [
     { type: "sent", id: "m1", at: 1, text: "@help why is *this* offline?", to: "p", label: "Concierge" },
-    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: reply },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text },
   ]);
   return chatView(p as never);
 }
@@ -30,6 +31,55 @@ async function copyFrom(btn: HTMLButtonElement) {
 describe("copy on hover", () => {
   beforeEach(() => writeText.mockClear());
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable.", tooltip: "Unreviewed: its reviewer is unavailable." },
+    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer edits it, the edit will take its place here." },
+  ])("keeps attention and hides $label metadata from the message body", async ({ label, notice, tooltip }) => {
+    const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
+    const { quoteText } = await import("../replyLogic");
+    const { replyQuote } = await import("./replyQuote");
+    const { prepareSpeech } = await import("../speech/prepare");
+    const { chat } = await import("../chat");
+    const { reviewBadge } = await import("./reviewBadge");
+    expect(reviewBadge("An ordinary reply.")).toBeNull();
+    const text = `_${notice}_\n\n${replyBody}`;
+    const el = await view(text);
+    expect(needsAnswer(text)).toBe(true);
+    expect(waitingOnYou(chat.threads.get("p")!, HOST, new Set())).toBe(1);
+    const body = el.querySelector(".reply-body")!;
+    const badge = el.querySelector(".who .review-badge");
+    expect(badge?.textContent).toBe(label);
+    expect(badge?.getAttribute("title")).toBe(tooltip);
+    const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text }, null);
+    const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
+    const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied, prepareSpeech(body).map(p => p.text).join(" ")];
+    for (const surface of [el.textContent!, ...readable]) {
+      expect(surface).not.toContain("<!--");
+      expect(surface).not.toContain("yoke:");
+    }
+    for (const surface of readable) expect(surface).not.toContain(label);
+  });
+
+  it("shows a reviewer's edit as the reply, with the note and the original on its Reviewed pill", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "_Shown before review._\n\nMerged." },
+      { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge.\n\n<!-- yoke:reviews m1.md -->" },
+    ]);
+    const el = chatView(p as never);
+    const replies = el.querySelectorAll(".msg:not(.me) .reply-body");
+    expect([...replies].map((r) => r.textContent!.trim())).toEqual(["Queued to merge."]);
+    const badges = [...el.querySelectorAll(".who .review-badge")];
+    expect(badges.map((b) => b.textContent)).toEqual(["Reviewed"]);
+    expect(badges[0].getAttribute("title")).toBe("Reviewer’s note: it is only queued\n\nOriginal reply:\nMerged.");
+    expect(badges[0].getAttribute("tabindex")).toBe("0");
+    expect(badges[0].getAttribute("aria-description")).toBe(badges[0].getAttribute("title"));
+    expect(await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!)).toBe("Queued to merge.");
+  });
 
   it("strips the hidden yoke markers from a reply's Markdown source", async () => {
     const { copyableReply } = await import("./copyButton");

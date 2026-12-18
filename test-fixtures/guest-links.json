@@ -1,0 +1,20 @@
+[
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc_-1", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/caf%C3%A9-tools/collaborator/{room}#k={key}&i=abc_-1&r=collaborator&n=Caf%C3%A9%20Tools", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/caf%C3%A9-tools/editor/{room}#k={key}&i=abc_-1", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/arcanist/owner/{room}#k={key}&i=abc&r=owner&relay=https://relay-staging.yoke.is", "relay":"https://relay-staging.yoke.is"},
+  {"link":"yoke://join/{room}#k={key}&i=abc", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}/#i=abc&k={key}&b=yoke-7k2.6", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&r=viewer&relay=https://relay-staging.yoke.is", "relay":"https://relay-staging.yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&relay=https://evil.example", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&relay=&relay=https://relay-staging.yoke.is", "relay":"https://relay-staging.yoke.is"},
+  {"link":"https://yoke.is/join/{room}", "relay":null},
+  {"link":"https://yoke.is/join/xyz#k={key}&i=a", "relay":null},
+  {"link":"https://yoke.is/join/project%2Fname/owner/{room}#k={key}&i=a", "relay":null},
+  {"link":"https://yoke.is/join/project%0A/owner/{room}#k={key}&i=a", "relay":null},
+  {"link":"https://yoke.is/join/arcanist/invalid/{room}#k={key}&i=a", "relay":null},
+  {"link":"ftp://yoke.is/join/{room}#k={key}&i=a", "relay":null},
+  {"link":"https://yoke.is/join/{room}#k=short&i=a", "relay":null},
+  {"link":"https://yoke.is/join/{room}#k={key}", "relay":null},
+  {"link":"http://yoke.is/join/{room}#k={key}&i=a", "relay":null}
+]

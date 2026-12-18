@@ -6,6 +6,7 @@ import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { answerFailed, promptCandidates, type AgentPrompt } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
+import { isGuestIn } from "./role";
 
 export const prompts = {
   /** Each project's prompts, as last read. */
@@ -33,7 +34,7 @@ const reading = new Set<string>();
 
 /** Read the prompts on the screens of `st`'s agents that may be at one. */
 export async function readPrompts(p: Project, st: KitchenStatus) {
-  if (state.role === "guest" || reading.has(p.id)) return;
+  if (isGuestIn(p.id) || reading.has(p.id)) return;
   const cooks = promptCandidates(st.agents);
   const mine = bump(p.id);
   let found: AgentPrompt[] = [];

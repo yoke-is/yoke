@@ -1,0 +1,248 @@
+/** Your inbox across every project: what waits on your answer, where someone @-named you, and what
+ *  came back in your own threads since you last looked. "Since you last looked" is a read cursor per
+ *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
+ *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
+ *  threads given are the backend's saved copies, which only grow. */
+import { eventKey, isQuiet, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+
+export interface InboxItem {
+  project: string;
+  projectName: string;
+  /** The message to open in the project's chat; a reply carries the id of the message it answers. */
+  key: string;
+  at: number;
+  who: string;
+  text: string;
+  /** An agent wrote it to another agent, so no reviewer read it. */
+  agent?: true;
+  /** It @-mentions the viewer and they haven't opened it: the key opening it marks opened. */
+  mention?: string;
+  /** Who to @-name to answer a question: the agent or bot that asked; none for the Concierge. */
+  asker?: string;
+  /** A question waiting on the viewer that came after their read cursor, so they haven't seen it.
+   *  Mentions and replies are listed only when they came after it, so they need no mark. */
+  fresh?: true;
+}
+
+export interface Inbox {
+  answer: InboxItem[];
+  mentions: InboxItem[];
+  replies: InboxItem[];
+}
+
+export interface InboxProject {
+  id: string;
+  name: string;
+  /** The project's Concierge, for its messages. */
+  concierge: string;
+  /** The agents the viewer can write to there (see `waitingAsks`). */
+  reachable: ReadonlySet<string>;
+}
+
+/** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
+ *  empty) and that event's place in the thread, in case it is later gone from it. */
+export interface Cursor {
+  k: string;
+  n: number;
+}
+
+/** Project id → its cursor. */
+export type Cursors = Record<string, Cursor>;
+
+const patterns = new Map<string, RegExp>();
+
+/** Whether `text` @-names any of `names`, as a whole name. */
+export function mentions(text: string, names: readonly string[]): boolean {
+  return names.some((n) => {
+    const name = n.trim();
+    if (!name) return false;
+    let re = patterns.get(name);
+    if (!re) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(`(^|[^\\w@])@${escaped}(?![\\w-])`, "i");
+      patterns.set(name, re);
+    }
+    return re.test(text);
+  });
+}
+
+/** `text` without a greeting of the viewer at its start ("@Dan, ", "[A] @Dan: " keeping its "[A]",
+ *  "Dan - "): the
+ *  Inbox is the viewer's own, so a line that opens by naming them says nothing. Text that only
+ *  mentions them later, or is nothing but their name, is kept as it is. */
+export function withoutOwnName(text: string, names: readonly string[]): string {
+  for (const n of names) {
+    const name = n.trim();
+    if (!name) continue;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // "@Dan please" or "Dan, please"; a bare "Dan is right" is about them, not to them.
+    const re = new RegExp(`^\\s*(\\[[ARCI]\\]\\s*)?(?:@${escaped}(?![\\w-])\\s*[,:—–-]?|${escaped}(?![\\w-])\\s*[,:—–-])\\s+`, "i");
+    // An [A], [R], [C] or [I] says why they are addressed, so it stays.
+    const rest = text.replace(re, (_, letter?: string) => (letter ? `${letter.trim()} ` : ""));
+    if (rest !== text && rest.replace(/^\[[ARCI]\]/i, "").trim()) return rest;
+  }
+  return text;
+}
+
+/** The key of a thread's last event. */
+export function lastKey(events: readonly ChatEvent[]): string {
+  return events.length ? eventKey(events[events.length - 1]) : "";
+}
+
+/** The cursor that marks all of `events` seen. */
+export function seenAll(events: readonly ChatEvent[]): Cursor {
+  return { k: lastKey(events), n: Math.max(0, events.length - 1) };
+}
+
+/** Where new events start: just after the cursor's event. When that event is gone from the thread,
+ *  new ones start where it was: one may show again, but none is hidden. */
+export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
+  if (cursor.k === "") return 0;
+  for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;
+  return Math.min(Math.max(0, cursor.n), events.length);
+}
+
+/** Whether `next` marks more of `events` seen than `saved`: an older copy of the thread, drawn
+ *  late, must not move a cursor back. */
+export function isAhead(events: readonly ChatEvent[], saved: Cursor | undefined, next: Cursor): boolean {
+  return !saved || firstNew(events, next) > firstNew(events, saved);
+}
+
+/** The viewer wrote this event themselves. */
+function writtenBy(e: ChatEvent, viewer: Author): boolean {
+  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me")) return false;
+  const by = e.author ?? { name: "", role: "host" as const };
+  return by.role === viewer.role && (by.role === "host" || (!!by.id && by.id === viewer.id));
+}
+
+/**
+ * The viewer's inbox. A project with no cursor shows nothing new (see `startCursors`). Questions
+ * waiting on the viewer show whatever the cursor says; an item is listed once, in the first section
+ * it belongs to. Room conversation, which the chat never shows, is left out. Newest first.
+ */
+export function inboxOf(
+  projects: readonly InboxProject[],
+  threads: ReadonlyMap<string, readonly ChatEvent[]>,
+  viewer: Author,
+  names: readonly string[],
+  read: Readonly<Cursors>,
+): Inbox {
+  const out: Inbox = { answer: [], mentions: [], replies: [] };
+  const listed = new Set<string>();
+  const add = (to: InboxItem[], item: InboxItem) => {
+    const k = `${item.project}|${item.key}`;
+    if (listed.has(k)) return;
+    listed.add(k);
+    to.push(item);
+  };
+  for (const p of projects) {
+    const events = (threads.get(p.id) ?? []) as ChatEvent[];
+    // Each of the viewer's own messages, by id: who answers it is the agent or bot it went to.
+    const mine = new Map<string, string>();
+    const sentTo = new Map<string, string>();
+    const cookOf = new Map<string, string>();
+    for (const e of events) {
+      if (e.type === "sent" && e.cook) {
+        sentTo.set(e.id, e.label);
+        cookOf.set(e.id, e.cook);
+      }
+      if (writtenBy(e, viewer)) mine.set(e.id, e.type === "sent" ? (e.cook ? e.label : p.concierge) : e.type === "bot" ? e.alias : p.concierge);
+    }
+    const who = (e: ChatEvent): string | null => {
+      switch (e.type) {
+        case "sent":
+          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Invited person" : "Owner");
+        case "reply":
+          return sentTo.get(e.id) ?? p.concierge;
+        case "posted":
+          return p.concierge;
+        case "bot":
+          return e.role === "bot" ? e.from || e.alias : e.role === "me" ? e.author?.name?.trim() || "Owner" : null;
+        case "agent_chat":
+          return e.from.name;
+        default:
+          return null;
+      }
+    };
+    const item = (e: ChatEvent & { text: string }, by: string): InboxItem =>
+      ({ project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text, ...(e.type === "agent_chat" ? { agent: true as const } : {}) });
+    const asker = (e: ChatEvent): string | undefined =>
+      e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
+    const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
+    const unseen = new Set(events.slice(from));
+    for (const e of waitingAsks(events, viewer, p.reachable)) {
+      if (!("text" in e)) continue;
+      const by = asker(e);
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(e) ? { fresh: true as const } : {}) });
+    }
+    if (!(p.id in read)) continue;
+    // Newest first, so of several answers to one message the latest is the one listed.
+    for (let i = events.length - 1; i >= from; i--) {
+      const e = events[i];
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer)) continue;
+      const by = who(e);
+      if (!by) continue;
+      if (mentions(e.text, names)) add(out.mentions, item(e, by));
+      const answers = (e.type === "reply" && e.is_final) || (e.type === "bot" && e.role === "bot");
+      if (answers && mine.has(e.id)) add(out.replies, item(e, e.type === "bot" ? by : mine.get(e.id)!));
+    }
+  }
+  for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);
+  return out;
+}
+
+/** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
+
+/** Cursors for projects that have none yet: read up to their last event, so only what comes after
+ *  shows. Returns the cursors to add, or null when every loaded project has one. */
+export function startCursors(projects: readonly { id: string }[], threads: ReadonlyMap<string, readonly ChatEvent[]>, read: Readonly<Cursors>): Cursors | null {
+  const add: Cursors = {};
+  for (const p of projects) {
+    if (p.id in read || !threads.has(p.id)) continue;
+    add[p.id] = seenAll(threads.get(p.id) ?? []);
+  }
+  return Object.keys(add).length ? add : null;
+}
+
+/** How many items the sidebar counts: each one once. */
+export function inboxCount(inbox: Inbox): number {
+  return inbox.answer.length + inbox.mentions.length + inbox.replies.length;
+}
+
+/** How many of the inbox's items the viewer hasn't seen yet: every mention and reply, and the
+ *  questions that came after their read cursor. Zero means they've looked at all of it. */
+export function inboxUnread(inbox: Inbox): number {
+  return inbox.answer.filter((i) => i.fresh).length + inbox.mentions.length + inbox.replies.length;
+}
+
+/** What a sidebar count counts in a thread: "chat", the lines the project chat shows from others;
+ *  "agents", what the project's agents said to each other (the agent-to-agent chat log). */
+export type UnreadKind = "chat" | "agents";
+
+/** The key a thread's agent-to-agent cursor is kept under, apart from its chat's. */
+export const agentsCursor = (project: string) => `${project}#agents`;
+
+/** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
+ *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count,
+ *  nor in the chat a quiet line, which was left for Hands. */
+export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
+  if (!cursor) return 0;
+  let n = 0;
+  for (let i = firstNew(events, cursor); i < events.length; i++) {
+    const e = events[i];
+    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (kind === "agents") {
+      if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
+      continue;
+    }
+    // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
+    // the agents' own conversation.
+    if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e)) continue;
+    if (e.type === "reply" && !e.is_final) continue;
+    if (e.type === "bot" && e.role === "note") continue;
+    n++;
+  }
+  return n;
+}

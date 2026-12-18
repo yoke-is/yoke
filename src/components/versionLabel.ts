@@ -1,15 +1,16 @@
-// The version in the sidebar's corner. Clicking it shows this version's notes and checks for an update; a ready
-// update offers "Update now", there and in a prompt in the window. Unless Settings
+// Yoke's version and updates, as the sidebar's account menu shows them: this version's notes, a check for an
+// update, and "Update now" once one is ready, there and in a prompt in the window. Unless Settings
 // turns it off, the backend checks soon after launch, about hourly and after a wake.
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
-import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
-import { helpLink } from "./helpCard";
+import { Check } from "lucide";
+import { icon } from "./icons";
+import { menuFocusKey } from "./menuFocus";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 type WhatsNew = { version: string; notes: string };
@@ -26,6 +27,12 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let unlistenReady: (() => void) | null = null;
 const unavailable: UpdateSafety = { draft: true, recording: true, dialog: true, replying: true, editing: true, focused: false };
 let readSafety: () => UpdateSafety = () => unavailable;
+/** Install updates automatically: restart into a ready update once agents are at a good stopping point. */
+function setAutomatic(on: boolean) {
+  automatic = on;
+  lastActivity = Date.now();
+  try { localStorage.setItem(AUTO_RESTART_KEY, String(on)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
+}
 function readPreference() {
   try { automatic = localStorage.getItem(AUTO_RESTART_KEY) === "true"; } catch { automatic = false; }
 }
@@ -82,8 +89,9 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     document.addEventListener(type, event => {
       lastActivity = Date.now();
       const target = event.target;
-      if (type === "input" && target instanceof HTMLTextAreaElement) {
-        target.toggleAttribute("data-update-draft", !!target.value.trim());
+      // A chat box answers as a textarea does.
+      if (type === "input" && (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.matches(".vc-text")))) {
+        target.toggleAttribute("data-update-draft", !!(target as HTMLTextAreaElement).value.trim());
       }
     }, { capture: true, passive: true, signal });
   }
@@ -190,11 +198,7 @@ export function updatePrompt(): HTMLElement | null {
   };
   const checkbox = h("input", { type: "checkbox" });
   checkbox.checked = automatic;
-  checkbox.addEventListener("change", () => {
-    automatic = checkbox.checked;
-    lastActivity = Date.now();
-    try { localStorage.setItem(AUTO_RESTART_KEY, String(automatic)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
-  });
+  checkbox.addEventListener("change", () => setAutomatic(checkbox.checked));
   return h(
     "div",
     { class: "update-prompt", role: "dialog", "aria-label": "Update ready" },
@@ -205,15 +209,35 @@ export function updatePrompt(): HTMLElement | null {
   );
 }
 
-export function versionLabel(): HTMLElement | null {
-  if (!updates.version) return null;
+/** True while a downloaded update waits for a restart. */
+export const updateReady = () => updateNote(updates.state).restart;
+
+/** The account menu's update section: the version and what the last check found, What's new,
+ *  Check for updates (Update now once one is ready) and the automatic-restart choice. Empty
+ *  until the version is read. `close` shuts the menu for items that open something else. */
+export function updateMenuItems(close: () => void): HTMLElement[] {
+  if (!updates.version) return [];
   const note = updateNote(updates.state);
-  return h(
-    "div",
-    { class: "version-row" },
-    withContext(button(`v${updates.version}`, () => { updates.dismissed = null; void showWhatsNew(true); void checkForUpdate(); }, "version"), controlContext("What's new, and check for a newer version of Yoke")),
-    note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null,
-    note.restart ? button("Update now", () => void restartToUpdate(), "restart") : null,
-    helpLink(),
-  );
+  const auto = button([h("span", { class: "tick" }, automatic ? icon(Check, 14) : null), "Install updates automatically"], () => {
+    setAutomatic(!automatic);
+    render();
+  }, "item check-item");
+  auto.setAttribute("role", "menuitemcheckbox");
+  auto.setAttribute("aria-checked", String(automatic));
+  menuFocusKey(auto, "auto-update");
+  return [
+    h("div", { class: "menu-version" }, h("span", {}, `Yoke v${updates.version}`), note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null),
+    menuFocusKey(menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }), "whats-new"),
+    // One place for both, so focus stays on it when Check for updates turns into Update now.
+    menuFocusKey(note.restart
+      ? menuItem("Update now", () => { close(); void restartToUpdate(); })
+      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }), "update"),
+    auto,
+  ];
+}
+
+function menuItem(label: string, onClick: () => void): HTMLButtonElement {
+  const b = button(label, onClick, "item");
+  b.setAttribute("role", "menuitem");
+  return b;
 }

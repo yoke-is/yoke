@@ -14,6 +14,17 @@ export function addForm(): HTMLElement {
     "This project gets its own swarm: lead agent, agents, beads and thread.",
   );
   const errors = h("ul", { class: "errors" });
+  const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
+  const cancel = button("Cancel", () => setMode({ kind: "view" }), "btn");
+  // Preparing the swarm can take a while and can't be stopped: show it, keep the form as it was
+  // sent, and don't add the same project twice.
+  const busy = (on: boolean) => {
+    submit.disabled = cancel.disabled = on;
+    submit.textContent = on ? "Adding…" : "Add project";
+    for (const field of [name, folder, host]) field.readOnly = on;
+    pick.disabled = on || isRemote(host.value);
+    form.setAttribute("aria-busy", String(on));
+  };
 
   const pick = withContext(
     button("Choose…", async () => {
@@ -45,8 +56,8 @@ export function addForm(): HTMLElement {
       h(
         "div",
         { class: "actions" },
-        h("button", { type: "submit", class: "btn primary" }, "Add project"),
-        button("Cancel", () => setMode({ kind: "view" }), "btn"),
+        submit,
+        cancel,
       ),
     ),
     controlContext("Form for adding a project: name, Mac and folder; its own swarm is prepared automatically"),
@@ -61,8 +72,10 @@ export function addForm(): HTMLElement {
     };
     const errs = validateNewProject(f);
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));
-    if (errs.length) return;
-    const err = await addProject(f);
+    if (errs.length || submit.disabled) return;
+    busy(true);
+    const err = await addProject(f, () => form.isConnected);
+    busy(false);
     if (err) errors.replaceChildren(h("li", {}, err.message));
   });
   return form;

@@ -16,6 +16,7 @@ const base: VoiceView = {
   starting: false,
   listening: true,
   speaking: false,
+  outputPlaying: false,
   pttHeld: false,
   micFailed: false,
   levels: [],
@@ -101,9 +102,9 @@ describe("levelHeight", () => {
 
 describe("countdownLabel", () => {
   it("rounds up to whole seconds and never shows 0", () => {
-    expect(countdownLabel(1_200)).toBe("Sending in 2 s");
-    expect(countdownLabel(2_000)).toBe("Sending in 2 s");
-    expect(countdownLabel(10)).toBe("Sending in 1 s");
+    expect(countdownLabel(1_200)).toBe("Sending in 2s");
+    expect(countdownLabel(2_000)).toBe("Sending in 2s");
+    expect(countdownLabel(10)).toBe("Sending in 1s");
   });
 });
 
@@ -122,4 +123,10 @@ describe("heldLine", () => {
     const once = heldLine({ ...base, held: { text: "Bye, five.", count: 1, unchecked: "measure" } });
     expect(once).toBe("Couldn't check the latest was your voice. Held, not sent: “Bye, five.”");
   });
+});
+
+it("shows responding or muted from actual output playback", () => {
+  const speaking = { ...base, outputPlaying: true, listening: false };
+  expect(barState(speaking)).toMatchObject({ caption: "Responding", tone: "responding", levels: false });
+  expect(barState(speaking, true)).toMatchObject({ caption: "Muted", tone: "responding", levels: false });
 });

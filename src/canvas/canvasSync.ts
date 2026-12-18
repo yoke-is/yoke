@@ -9,6 +9,9 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
+import { MAX_BYTES, PART_CHARS } from "./wire";
+
+export { MAX_BYTES, PART_CHARS } from "./wire";
 
 /** The fields of an Excalidraw element this code reads; the rest travels as is. */
 export interface El {
@@ -42,10 +45,6 @@ export interface Incoming extends Part {
   role?: "owner" | "collaborator" | "viewer";
 }
 
-/** Base64 characters per part (the Rust side refuses more). */
-export const PART_CHARS = 160_000;
-/** The largest message, decoded. */
-export const MAX_BYTES = 1024 * 1024;
 /** The most one change or catch-up carries, in messages of at most MAX_BYTES:
  *  about 70 relay frames, a seventh of the backlog the relay keeps for canvases. */
 export const SHARED_MAX = 8 * 1024 * 1024;
@@ -53,9 +52,9 @@ export const SHARED_MAX = 8 * 1024 * 1024;
 export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
-export const TOO_BIG = "An image over 1 MB isn't shared live, so the room didn't get this change. A smaller image will go.";
+export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the project didn't get this change. A smaller image will go.";
 /** A change past SHARED_MAX. */
-export const CHANGE_TOO_BIG = "This change is over 8 MB, so the room didn't get it. Paste fewer images at once.";
+export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
 
@@ -310,7 +309,7 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
-export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the room keeps its own copy.`;
+export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
 
 /** How long a guest waits for the host to say which canvases a bead has. */
 export const LIST_MS = 8000;
@@ -548,7 +547,7 @@ export class CanvasRoom {
     return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
-      if (!/no room|haven't joined/i.test(message)) this.problem(`The room didn't take a canvas change: ${message}`);
+      if (!/no room|haven't joined/i.test(message)) this.problem(`The shared project didn't take a canvas change: ${message}`);
     });
   }
 }

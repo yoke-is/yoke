@@ -1,11 +1,12 @@
 // Clerk sign-in as the app shows it: the Sign in step that Create room, Invite and
-// Join pass through, and the chip naming who is signed in and to which organization.
+// Join pass through, and the account actions the sidebar's account menu offers.
 // Hosting projects on this Mac never asks for it.
 
-import { call, render } from "./app";
+import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { browserGuest } from "./platform";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -26,7 +27,6 @@ let person: Person | null | undefined;
 let pending: { what: string; then: () => void; requireOrganization: boolean } | null = null;
 let waiting = false;
 let error: string | null = null;
-let menuOpen = false;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
 let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
@@ -72,6 +72,15 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   checkAvailable();
 }
 
+/** When the backend says the saved session no longer works, forget the person and show the
+ *  Sign in step; `then` retries the action once it succeeds. False for any other error. */
+export function signInAgain(e: unknown, what: string, then: () => void, requireOrganization = false): boolean {
+  if ((e as UiError)?.kind !== "auth") return false;
+  person = null;
+  signedIn(what, then, requireOrganization);
+  return true;
+}
+
 async function signIn() {
   if (waiting) return;
   waiting = true;
@@ -96,7 +105,7 @@ async function signIn() {
 }
 
 function cancel() {
-  if (waiting) void call("auth_cancel_sign_in").catch(() => {});
+  if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
   pending = null;
   error = null;
   render();
@@ -104,7 +113,7 @@ function cancel() {
 
 /** What a failed account action says: the backend's own words for an account failure, which
  *  are written to be shown, and fixed words for anything else, which might not be. */
-function accountFailure(e: unknown): string {
+export function accountFailure(e: unknown): string {
   const err = e as Partial<UiError> | null;
   return err?.kind === "account" && err.message ? err.message : "Couldn't finish. Check your connection, then try again.";
 }
@@ -144,7 +153,10 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, and has Sparkle delete everything it keeps for your Memory. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this." +
+              (browserGuest
+                ? " It signs you out and deletes this browser's project history and any unsent messages."
+                : " It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac."),
           )
         : h(
             "p",
@@ -173,15 +185,24 @@ async function finishAccount() {
   } catch (e) {
     a.error = accountFailure(e);
     // A deletion that got through can still fail at the last local step: show who is signed in now.
-    person = await call<Person | null>("auth_person").catch(() => person ?? null);
+    await rereadPerson();
   } finally {
     a.busy = false;
     render();
   }
 }
 
-function openAccount(action: "remove" | "delete", owner: string) {
-  menuOpen = false;
+/** Who the backend says is signed in now; unchanged when it can't say. */
+export async function rereadPerson() {
+  person = await call<Person | null>("auth_person").catch(() => person ?? null);
+}
+
+/** The signed-in person after an edit to their own account; ignored once it is someone else. */
+export function personEdited(p: Person) {
+  if (person?.user_id === p.user_id) person = p;
+}
+
+export function openAccount(action: "remove" | "delete", owner: string) {
   account = { action, owner, agreed: false, busy: false, error: null };
   render();
 }
@@ -213,36 +234,32 @@ export function signInOverlay(): HTMLElement | null {
   );
 }
 
-async function signOut() {
-  menuOpen = false;
-  await call("auth_sign_out").catch(() => {});
-  person = null;
+export async function signOut() {
+  try {
+    await call("auth_sign_out");
+    person = null;
+  } catch (e) {
+    // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
+    await rereadPerson();
+    // Only an account error is worded for people; anything else gets plain words.
+    if (person) showNotice((e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.");
+  }
   welcomeName = null;
   render();
 }
 
-/** Who is signed in, with Sign out; nothing when signed out. */
-export function personChip(): HTMLElement | null {
-  if (!person) return null;
-  const p = person;
-  const chip = button([h("b", {}, shownName(p)), h("span", { class: "sub" }, "Signed in")], () => { welcomeName = null; menuOpen = !menuOpen; render(); }, "person-chip");
-  chip.setAttribute("title", p.email);
-  chip.setAttribute("aria-expanded", String(menuOpen));
-  return h(
-    "div",
-    { class: "person" },
-    welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null,
-    menuOpen
-      ? h(
-          "div",
-          { class: "person-menu", role: "menu" },
-          button("Sign out", () => void signOut(), "link"),
-          button("Remove this Mac", () => openAccount("remove", p.user_id), "link"),
-          button("Delete account", () => openAccount("delete", p.user_id), "link"),
-        )
-      : null,
-    chip,
-  );
+/** "Welcome, Ana" after a sign-in, until the account row is first clicked. */
+export function welcomeLine(): HTMLElement | null {
+  return welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null;
+}
+
+export function clearWelcome() {
+  welcomeName = null;
+}
+
+/** The Sign in step on its own, from the account row. */
+export function startSignIn() {
+  signedIn("sign in", () => {});
 }
 
 /** For tests: forget the session and any step on screen. */
@@ -251,7 +268,7 @@ export function resetSignIn() {
   welcomeName = null;
   loading = null;
   pending = null;
-  waiting = menuOpen = false;
+  waiting = false;
   account = null;
   error = null;
   available = undefined;

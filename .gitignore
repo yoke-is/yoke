@@ -7,8 +7,9 @@
 *.swp
 
 # Dependencies and builds
-node_modules/
+node_modules
 dist/
+dist-web/
 build/
 target/
 *.log
@@ -36,3 +37,11 @@ src-tauri/binaries/
 # Yoke for iPhone: the built page, and the Xcode project `tauri ios init` generates (CI makes it fresh)
 dist-mobile/
 src-tauri-ios/gen/
+
+# Beads: the task tracker is private and lives outside this repo
+.beads/
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

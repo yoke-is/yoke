@@ -1,0 +1,109 @@
+import { createWebAuth, type WebAuthConfig, type WebAuthEnv } from './auth';
+import { BrowserStore } from './store';
+import { createGuestBridge, installBridge } from './tauri';
+import { parseLink, takeFragment, type GuestEnv } from './guest';
+import { forgetTold } from '../toldKey';
+
+const JOIN_AFTER_SIGN_IN = 'yoke.web.pendingInvite';
+
+export function takeSignInInvite(session: WebAuthEnv['session']) {
+  const invite = session.getItem(JOIN_AFTER_SIGN_IN);
+  session.removeItem(JOIN_AFTER_SIGN_IN);
+  return invite;
+}
+
+export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv, transport: Omit<GuestEnv, 'token' | 'stale'>, trusted: string[], confirm: (message: string) => Promise<boolean>, store?: BrowserStore, initialInvite?: string | null) {
+  const storage = store ?? await BrowserStore.open();
+  const auth = createWebAuth(config, authEnv);
+  const sub = () => authEnv.session.getItem('yoke.sub') ?? '';
+  let stale = false;
+  const bridge = createGuestBridge(storage, { ...transport, token: force => auth.getAccessToken(force), stale: () => { stale = true; void auth.answer('auth_sign_out'); } }, sub, config.relay, trusted);
+  auth.storageHooks(async person => { if (!stale) await storage.signOut(person); stale = false; bridge.drop(); }, async person => !await storage.valid(person));
+  auth.onSignedOut(() => bridge.drop());
+  if (sub()) { await bridge.check(); await bridge.recoverPending(); }
+  async function adopt(person: { user_id: string; name: string; email: string }) {
+    let expected: string | undefined;
+    for (;;) {
+      const outcome = await storage.signIn({ sub: person.user_id, name: person.name || person.email || 'another person', signedIn: true }, expected);
+      if (!outcome.confirm) {
+        if (outcome.previous) authEnv.channel?.postMessage({ type: 'signed-out', sub: outcome.previous });
+        await bridge.recoverPending();
+        return person;
+      }
+      if (!await confirm(`This browser has ${outcome.old!.name}'s projects. Signing in as ${person.name} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {
+        stale = true; await auth.answer('auth_sign_out');
+        throw { kind: 'auth', message: `Choose Use a different account on the sign-in page to sign in as ${outcome.old!.name}, or use another browser profile.` };
+      }
+      expected = outcome.confirm;
+    }
+  }
+  let joinLink = initialInvite === undefined && typeof location !== 'undefined' ? takeFragment(location, history) : initialInvite ?? null;
+  let selectedInvite: string | null = null;
+  const invoke = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
+    if (cmd === 'take_join_link') { const link = joinLink; joinLink = null; return link as T; }
+    if (cmd === 'web_prepare_invite') {
+      selectedInvite = null;
+      const link = String(args.link).trim();
+      parseLink(link, config.relay, trusted, true);
+      selectedInvite = link;
+      return undefined as T;
+    }
+    if (cmd === 'guest_join') {
+      const joined = await bridge.invoke<T>(cmd, args);
+      selectedInvite = null;
+      return joined;
+    }
+    if (cmd === 'auth_sign_in') {
+      takeSignInInvite(authEnv.session);
+      if (selectedInvite) authEnv.session.setItem(JOIN_AFTER_SIGN_IN, selectedInvite);
+      try { return await auth.answer(cmd, args) as T; }
+      catch (error) { takeSignInInvite(authEnv.session); throw error; }
+    }
+    if (cmd === 'auth_cancel_sign_in') {
+      selectedInvite = null;
+      takeSignInInvite(authEnv.session);
+    }
+    if (cmd === 'auth_sign_out' || cmd === 'web_forget') {
+      const forget = cmd === 'web_forget';
+      const signedIn = sub();
+      let snapshot = await storage.snapshot();
+      const owner = snapshot.record?.sub ?? '';
+      if (owner && signedIn !== owner && (signedIn || !forget)) return undefined as T;
+      const detail = forget
+        ? "Forget this browser's projects and keys? Single-use links can't be reopened."
+        : "Project keys stay in this browser. Use Forget this browser's projects on a shared computer.";
+      for (;;) {
+        const loss = `${snapshot.unsent} unsent ${snapshot.unsent === 1 ? 'message' : 'messages'} will be lost.`;
+        if (!await confirm(`${loss} ${detail}`)) return undefined as T;
+        const ended = await auth.signOut((person, clear) => {
+          if ((person ?? '') !== signedIn) return Promise.resolve(false);
+          return storage.signOut(owner, forget, snapshot.fingerprint, () => {
+            // Consent still matches the stored rooms and outbox in this transaction.
+            clear();
+            if (forget) forgetTold();
+            selectedInvite = null;
+            joinLink = null;
+            takeSignInInvite(authEnv.session);
+          });
+        });
+        if (ended) {
+          if (forget && !signedIn && owner) {
+            bridge.drop();
+            authEnv.channel?.postMessage({ type: 'signed-out', sub: owner });
+          }
+          return (forget ? true : undefined) as T;
+        }
+        snapshot = await storage.snapshot();
+        if ((snapshot.record?.sub ?? '') !== owner || sub() !== signedIn) return undefined as T;
+      }
+    }
+    if (cmd.startsWith('auth_')) return await auth.answer(cmd, args) as T;
+    return bridge.invoke<T>(cmd, args);
+  };
+  installBridge({ invoke, listen: bridge.listen });
+  return {
+    ...bridge, invoke, auth, store: storage,
+    restoreInvite: (link: string | null) => { joinLink = link; },
+    finishSignIn: async (url: URL) => { bridge.drop(); return adopt(await auth.finishSignIn(url)); },
+  };
+}

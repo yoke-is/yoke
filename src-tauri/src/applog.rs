@@ -1,5 +1,5 @@
 //! The log file: every line the app logs (stderr, through `report::record`) also goes to
-//! ~/Library/Logs/is.yoke.app/yoke.log, with secrets removed before it reaches the disk. The file rolls
+//! ~/Library/Logs/is.yoke.app/yoke.log (see [`dir`] for a dev build's), with secrets removed before it reaches the disk. The file rolls
 //! over to yoke.1.log at `MAX_BYTES`. At launch the previous run's last lines go back into the ring, so
 //! a report sent after a crash or a restart still carries them. A panic is written as it happens,
 //! not left to the stderr tee, which may not get to it before the process ends.
@@ -98,7 +98,7 @@ impl LogFile {
     }
 }
 
-/// Local time to the second, e.g. "2026-12-11 21:50:07".
+/// Local time to the second with its UTC offset, e.g. "2026-12-11 21:50:07 +0800".
 fn stamp() -> String {
     // SAFETY: localtime_r and strftime fill buffers this function owns, of the sizes given.
     unsafe {
@@ -109,7 +109,7 @@ fn stamp() -> String {
         let n = libc::strftime(
             buf.as_mut_ptr().cast(),
             buf.len(),
-            c"%Y-%m-%d %H:%M:%S".as_ptr(),
+            c"%Y-%m-%d %H:%M:%S %z".as_ptr(),
             &tm,
         );
         String::from_utf8_lossy(&buf[..n]).into_owned()
@@ -118,17 +118,30 @@ fn stamp() -> String {
 
 static LOG: OnceLock<LogFile> = OnceLock::new();
 
+/// Where this build's logs go: the installed app's `~/Library/Logs/is.yoke.app`; a dev build's
+/// `is.yoke.app.dev` beside it; with `YOKE_DATA_DIR` set, `logs` in that folder. So a second
+/// copy never writes into, rolls over, or reports the installed app's log.
+pub fn dir() -> PathBuf {
+    dir_for(
+        std::env::var_os("YOKE_DATA_DIR"),
+        tauri::is_dev(),
+        &crate::store::home(),
+    )
+}
+
+fn dir_for(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathBuf {
+    match chosen.filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d).join("logs"),
+        None if dev => home.join("Library/Logs/is.yoke.app.dev"),
+        None => home.join("Library/Logs/is.yoke.app"),
+    }
+}
+
 /// Open the log file, put the previous run's last lines back in the ring, and log panics. Call once,
 /// at the start of `run()`, before `report::capture_stderr`.
 pub fn start() {
     let home = std::env::var("HOME").ok();
-    let Some(dir) = home
-        .as_ref()
-        .map(|h| Path::new(h).join("Library/Logs/is.yoke.app"))
-    else {
-        return;
-    };
-    let Ok(log) = LogFile::open(&dir, home.clone()) else {
+    let Ok(log) = LogFile::open(&dir(), home.clone()) else {
         return;
     };
     let earlier = log.tail(CARRY_LINES);
@@ -169,6 +182,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dev_build_or_a_chosen_data_dir_logs_apart_from_the_installed_app() {
+        let home = tempfile::tempdir().unwrap();
+        let installed = dir_for(None, false, home.path());
+        assert_eq!(installed, home.path().join("Library/Logs/is.yoke.app"));
+        let dev = dir_for(None, true, home.path());
+        let data = home.path().join("scratch");
+        let chosen = dir_for(Some(data.clone().into()), false, home.path());
+        assert_eq!(chosen, data.join("logs"));
+        assert_eq!(dir_for(Some("".into()), false, home.path()), installed);
+        // The installed app's log, with a line in it, and its last lines as it left them.
+        LogFile::open(&installed, None)
+            .unwrap()
+            .write("installed", true);
+        let before = std::fs::read(installed.join("yoke.log")).unwrap();
+        for d in [&dev, &chosen] {
+            assert_ne!(d, &installed);
+            let log = LogFile::open(d, None).unwrap();
+            assert!(
+                log.tail(CARRY_LINES).is_empty(),
+                "no earlier lines but its own"
+            );
+            log.write("scratch", true);
+        }
+        assert_eq!(std::fs::read(installed.join("yoke.log")).unwrap(), before);
+    }
+
+    #[test]
     fn lines_reach_the_file_timestamped_and_redacted() {
         let dir = tempfile::tempdir().unwrap();
         let log = LogFile::open(dir.path(), Some("/Users/pat".into())).unwrap();
@@ -185,8 +225,14 @@ mod tests {
             text.ends_with(" yoke: sent with Authorization: «redacted»\n"),
             "{text}"
         );
+        // "2026-12-11 21:50:07 +0800": local time with its UTC offset.
         assert_eq!(text.as_bytes()[4], b'-');
-        assert_eq!(text.find(" yoke:"), Some(19));
+        let zone = &text[20..25];
+        assert!(
+            zone.starts_with(['+', '-']) && zone[1..].bytes().all(|b| b.is_ascii_digit()),
+            "{text}"
+        );
+        assert_eq!(text.find(" yoke:"), Some(25));
     }
 
     #[test]

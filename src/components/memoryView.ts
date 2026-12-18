@@ -4,9 +4,11 @@
 import "../memory.css";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
+import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
@@ -17,8 +19,11 @@ import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
+import { libraryRefsIn } from "../libraryRefLogic";
+import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
+import { beadsRead } from "../beadsReads";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -158,6 +163,7 @@ async function load(p: Project, redraw = true) {
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
+  const read = beadsRead();
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>("memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
@@ -170,7 +176,7 @@ async function load(p: Project, redraw = true) {
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
-  if (beads.status === "fulfilled") noteBeads(p.id, beads.value);
+  if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
   if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();
@@ -413,7 +419,12 @@ export function memoryView(p: Project): HTMLElement {
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node), (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null), history);
+  const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
+    (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
+    (text) => isGuestIn(p.id) ? [text] : libraryRuns(p.id, text),
+    (id) => isGuestIn(p.id) ? null : libraryPill(p.id, id),
+  );
+  const body = h("div", { class: "mem-body" }, map, history);
   return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
@@ -499,7 +510,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
     revealFocus();
   };
   const edit_ = button(
-    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text)],
+    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, ...libraryTitles(p.id, it.text))],
     open,
     "mem-open",
   );
@@ -507,7 +518,9 @@ function savedRow(p: Project, it: Item): HTMLElement {
   const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
   remove.disabled = deleting.has(draftKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
-  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
+  const items = libraryRefsIn(it.text);
+  const libs = items.length ? h("div", { class: "mem-libs" }, ...items.map((id) => libraryPill(p.id, id))) : null;
+  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), libs, memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -551,7 +564,7 @@ function editor(p: Project, it: Item): HTMLElement {
 }
 
 function head(kinds: { key: string; label: string }[]): HTMLElement {
-  const group = h("div", { class: "mem-filter", role: "group", "aria-label": "History author" });
+  const group = h("div", { class: "sub-seg mem-filter", role: "group", "aria-label": "History author" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
       filter = f.key;
@@ -565,7 +578,7 @@ function head(kinds: { key: string; label: string }[]): HTMLElement {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kindPicker(kinds), by);
+  return h("div", { class: "sub-bar mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kindPicker(kinds), by);
 }
 
 /** Narrow History to one moment kind; shown once there is more than one kind to choose from. */
@@ -584,11 +597,15 @@ function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
 const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
+/** The project's saved memories as its pills last read them; a new read is a new list. */
+export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
+
 const asking = new Set<string>();
 export const PILL_MS = 30_000;
 
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
+  if (isGuestIn(project)) return undefined;
   const got = forPills.get(project);
   const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
@@ -597,7 +614,7 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
     .then((list) => {
       forPills.set(project, { list, read: Date.now() });
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render();
+      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
@@ -632,6 +649,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
+    ...(it.libraryItem && !isGuestIn(project) ? [libraryPill(project, it.libraryItem)] : []),
     ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];

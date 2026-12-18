@@ -1,5 +1,6 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
+import { jsonWithin } from "./body";
 
 export interface SparkleEnv {
   /** Worker secret; never sent to a device or kept in a room. */
@@ -20,7 +21,9 @@ export async function memory(request: Request, env: Env, path: string): Promise<
 
   const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
-    const body = await request.json<{ operation?: unknown; seconds?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ operation?: unknown; seconds?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     if (typeof body?.operation !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(body.operation)) return json({ error: "invalid_operation" }, 400);
     if (path === "/authorize" && (typeof body.seconds !== "number" || !Number.isSafeInteger(body.seconds) || body.seconds < 1 || body.seconds > 2000)) return json({ error: "invalid_allowance" }, 400);
     try {
@@ -47,7 +50,7 @@ export async function memory(request: Request, env: Env, path: string): Promise<
     }
     const member = `${base.href.replace(/\/$/, "")}/partner/members/${person.user}`;
     const send = (url: string, method: string, body?: unknown, id?: string) => fetch(url, {
-      method, redirect: "error", signal: AbortSignal.timeout(15_000),
+      method, redirect: "manual", signal: AbortSignal.timeout(15_000),
       headers: { "X-API-Key": env.SPARKLE_PARTNER_KEY!, "content-type": "application/json", ...(id ? { "Idempotency-Key": id } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -59,7 +62,10 @@ export async function memory(request: Request, env: Env, path: string): Promise<
     const suffix = single ? `/keys/${single[1]}` : "/keys";
     const removed = await send(`${member}${suffix}`, "DELETE");
     // A single key already revoked is gone; don't make a device retry its removal forever.
-    if (!removed.ok && !(single && removed.status === 404)) return json({ error: "memory_unavailable" }, 502);
+    if (!removed.ok && !(single && removed.status === 404)) {
+      void removed.body?.cancel().catch(() => {});
+      return json({ error: "memory_unavailable" }, 502);
+    }
     return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
   } catch {
     // Neither an upstream body nor an exception may expose either key to the app or a log.

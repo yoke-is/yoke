@@ -43,7 +43,7 @@ describe("the board's layout", () => {
   const kids = [
     { ...beads[0], id: "e-1.1", parent: "e-1", status: "closed" },
     { ...beads[0], id: "e-1.2", parent: "e-1", status: "closed" },
-    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress" },
+    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress", assignee: "eng1" },
   ];
 
   it("stacks the epics in a column left of the status lanes, and an epic filters them", async () => {
@@ -51,7 +51,9 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const main = el.querySelector(".board-main")!;
     expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
-    expect(el.querySelector(".board-main")!.previousElementSibling).toBeNull();
+    // Only the Show: Epics, Tasks row comes before them.
+    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-kinds");
+    expect(el.querySelector(".board-kinds")!.previousElementSibling).toBeNull();
     expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
     el.querySelector<HTMLElement>(".epic")!.click();
     expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["e-1.1", "e-1.2", "e-1.3"]);
@@ -76,7 +78,7 @@ describe("the board's layout", () => {
     expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
     const mark = pill.querySelector<SVGElement>("svg.epic-mark")!;
-    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(mark.style.color).toBe("var(--ok, #2a8f52)");
     expect(pill.title).toContain("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
     const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);
@@ -123,6 +125,12 @@ describe("the board's layout", () => {
     expect(board.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
     expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
+    // A column's pills stack in one grid that sizes them all to the widest; an empty column has none.
+    for (const col of board.querySelectorAll(".status-col")) {
+      const pills = col.querySelectorAll(".task-id-pill").length;
+      expect(col.querySelectorAll(":scope > .pills")).toHaveLength(pills ? 1 : 0);
+      expect(col.querySelectorAll(":scope > .pills > .task-id-pill")).toHaveLength(pills);
+    }
     expect(pill.textContent).toContain("task-1.1");
     expect(pill.title).toContain("Make the button blue");
     expect(pill.querySelector(".pill-size")?.textContent).toBe("S");
@@ -290,7 +298,7 @@ describe("epic rank", () => {
     failOn = "e-a=2";
     pick("e-b", 0);
     pick("e-c", 0);
-    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change epic-a"));
     await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
     expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
     expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);

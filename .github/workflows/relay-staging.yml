@@ -1,0 +1,78 @@
+name: Relay staging deploy
+
+# Shipped 0.1.x apps talk to relay-staging.yoke.is, so a relay change merged to main goes live
+# there from main itself instead of waiting for someone to deploy by hand. Staging only: the deploy
+# is relay/package.json's deploy:staging (the top-level, staging Worker), never --env production,
+# and the token in the relay-staging environment can deploy only the staging Worker.
+on:
+  push:
+    branches: [main]
+    paths:
+      - relay/**
+      - src/invitePath.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, in merge order; a newer merge replaces one still waiting.
+concurrency:
+  group: relay-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A manual run from another branch would put that branch's relay on staging.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: relay-staging
+    # The token goes only to the steps below that name it, never to npm ci's install scripts.
+    steps:
+      - id: token
+        name: Check for the staging deploy token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::notice title=Relay staging not deployed::The relay-staging environment has no CLOUDFLARE_API_TOKEN secret yet, so this merge was not deployed. Deploy by hand (relay/README.md) until it is set."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # npm ci's install scripts run next: leave no GitHub token in .git/config.
+          persist-credentials: false
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - if: steps.token.outputs.ready == 'true'
+        working-directory: relay
+        run: npm ci
+      - if: steps.token.outputs.ready == 'true'
+        working-directory: relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Optional: wrangler finds the account itself when the token may list accounts.
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy:staging
+      # The health route doesn't name the commit; this only shows staging still answers.
+      - if: steps.token.outputs.ready == 'true'
+        name: Staging answers after the deploy
+        run: curl -fsS --retry 6 --retry-all-errors --retry-delay 5 https://relay-staging.yoke.is/api/health
+      - if: steps.token.outputs.ready == 'true'
+        name: Staging Room storage answers after the deploy
+        run: |
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          # The Room reads storage before returning no_room for this unused ID.
+          status=$(curl -sS --connect-timeout 5 --max-time 10 -o "$body" -w '%{http_code}' \
+            https://relay-staging.yoke.is/api/rooms/00000000000000000000000000000000/members)
+          if [ "$status" != 404 ] || ! jq -e '.error == "no_room"' "$body" >/dev/null; then
+            echo "::error title=Staging Room storage check failed::Expected 404 no_room, got HTTP $status."
+            exit 1
+          fi
+          echo "Staging Room storage returned 404 no_room."

@@ -8,12 +8,13 @@ type Listen = <T>(event: string, fn: (e: { payload: T }) => void) => Promise<() 
 
 type WordEvent = { id: string; start: number; len: number };
 type DoneEvent = { id: string };
+type LevelEvent = { id: string; level: number };
 type ErrorEvent = { id: string; message: string };
 
 const message = (err: unknown) => (err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err));
 
 /** The Mac's speaker also previews a voice: it says a fixed line the core holds, uncharged. */
-export type MacSpeaker = Speaker & { preview(voice: string | null, rate: number): Promise<void> };
+export type MacSpeaker = Speaker & { preview(voice: string | null, rate: number): Promise<void>; settled(): Promise<unknown> };
 
 export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
   let current: { id: string; on: SpeakHandlers } | null = null;
@@ -26,6 +27,9 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
   const subscribe = () =>
     (subscribed ??= Promise.all([
       listen<WordEvent>("tts_word", (e) => mine(e.payload.id)?.word(e.payload.start, e.payload.len)),
+      listen<LevelEvent>("tts_level", ({ payload }) => {
+        if (Number.isFinite(payload.level)) mine(payload.id)?.level?.(Math.max(0, Math.min(1, payload.level)));
+      }),
       listen<DoneEvent>("tts_done", (e) => {
         const on = mine(e.payload.id);
         if (!on) return;
@@ -54,7 +58,7 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
         .then(() => {
           // Stopped or replaced while the listeners were being set up: say nothing.
           if (!mine(id)) return;
-          return call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last });
+          return call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last, ...(u.muted ? { muted: true } : {}) });
         })
         .catch((err) => {
           const live = mine(id);
@@ -67,6 +71,7 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
       current = null;
       stopping = call("tts_stop").catch((err) => console.error("read aloud stop", err));
     },
+    settled: () => stopping,
     async preview(voice, rate) {
       current = null;
       await stopping;

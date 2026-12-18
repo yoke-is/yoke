@@ -135,10 +135,20 @@ impl Threads {
             index.add(event, thread);
         }
         index.read = read;
+        // After the lines are read: a cancellation is recorded while its request is held, so one
+        // that is read and not held here has its receipt written.
+        let prefix = format!("{thread}/");
+        let busy: HashSet<String> = self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|key| key.strip_prefix(&prefix).map(str::to_string))
+            .collect();
         let requests = std::mem::take(&mut index.requests);
         let states = requests
             .iter()
-            .map(|(id, at)| self.request_state(thread, index, id, *at))
+            .map(|(id, at)| self.request_state(index, id, *at, busy.contains(id)))
             .collect();
         index.requests = requests;
         Ok(states)
@@ -146,16 +156,11 @@ impl Threads {
 
     fn request_state(
         &self,
-        thread: &str,
         index: &mut RequestIndex,
         id: &str,
         at: u64,
+        busy: bool,
     ) -> AgentRequestState {
-        let busy = self
-            .cancelling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&format!("{thread}/{id}"));
         let resend_id = index.resends.get(id).cloned();
         let state = if index.finished.contains(id) {
             "finished"
@@ -309,6 +314,10 @@ impl Threads {
                     target.chief.trim()
                 };
                 let cook = (to.project == thread && to.name != chief).then_some(to.name.as_str());
+                let route = self.dispatch_ticket(message).and_then(|id| {
+                    crate::limit_move::ticket_route(bridge.store(), &target.id, &id)
+                });
+                let cook = route.as_ref().map(|r| r.cook.as_str()).or(cook);
                 {
                     let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
                     if !self
@@ -329,9 +338,13 @@ impl Threads {
                     )?;
                 }
                 let quoted = format!("Agent request from {}: {}", from.name, text);
-                let confirmed = bridge
-                    .cancel_to_sous(&target, message, &quoted, cook)
-                    .is_ok();
+                let told = if to.session {
+                    let notice = crate::bridge::cancel_notice(message, &quoted, None);
+                    crate::session_inbox::cancel(bridge, &target, &to.name, message, &notice)
+                } else {
+                    bridge.cancel_to_sous(&target, message, &quoted, cook)
+                };
+                let confirmed = told.is_ok();
                 crate::store::write_json(&self.cancellation_path(message), &confirmed)?;
                 Ok(())
             }
@@ -343,6 +356,7 @@ impl Threads {
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
+    use crate::session_inbox::tests::{inbox, take};
 
     fn setup() -> (Rig, Project, Threads, String) {
         let rig = Rig::new();
@@ -365,6 +379,21 @@ mod tests {
         let result = threads.outbox(&rig.bridge, &source.id).unwrap();
         let id = result.agent_requests[0].id.clone();
         (rig, source, threads, id)
+    }
+    /// What AD asks in a new outbox file; returns the request's id.
+    fn ask(rig: &Rig, p: &Project, t: &Threads, file: &str, text: &str) -> String {
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        let request = serde_json::json!({"from": "AD", "text": text});
+        fs::write(out.join(file), format!("{}\n{request}", agent::MARKER)).unwrap();
+        let requests = t.outbox(&rig.bridge, &p.id).unwrap().agent_requests;
+        requests.last().unwrap().id.clone()
+    }
+    /// `setup`, then a request to Dragon, a session connected to AD's project.
+    fn session_setup() -> (Rig, Project, Threads, String) {
+        let (rig, p, t, _) = setup();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        let id = ask(&rig, &p, &t, "dragon.md", "@Dragon check the build");
+        (rig, p, t, id)
     }
     fn uncertain(t: &Threads, id: &str) {
         fs::remove_file(t.dir.join("agent-dispatches").join(format!("{id}.json"))).unwrap();
@@ -450,6 +479,17 @@ mod tests {
     }
 
     #[test]
+    fn a_request_held_in_one_thread_is_not_held_in_another() {
+        let (_rig, p, t, id) = setup();
+        fs::remove_file(t.dispatch_path(&id)).unwrap();
+        let other = t.agent_enter("another", &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "sending");
+        drop((other, held));
+    }
+
+    #[test]
     fn cancel_notifies_the_target_once_and_survives_restart() {
         let (rig, p, t, id) = setup();
         assert!(state(&t, &p, &id).can_cancel);
@@ -506,6 +546,76 @@ mod tests {
         assert_eq!(state(&reopened, &p, &id).state, "cancel_requested");
         assert!(!state(&reopened, &p, &id).can_poll);
         assert_eq!(tickets(&rig), 2);
+    }
+
+    #[test]
+    fn cancelling_a_sessions_request_takes_it_back_or_tells_the_session() {
+        let (rig, p, t, waiting) = session_setup();
+        // Stop is on: cancelling still works.
+        let cancel = |id: &str| {
+            let act = AgentAction::Cancel;
+            t.agent_action(&rig.bridge, &p.id, id, act, true, false, &|| false)
+                .unwrap();
+            state(&t, &p, id).state
+        };
+        assert_eq!(inbox(&rig, &p, "Dragon").len(), 1);
+        assert_eq!(cancel(&waiting), "cancel_requested");
+        assert!(inbox(&rig, &p, "Dragon").is_empty());
+
+        let taken = ask(&rig, &p, &t, "site.md", "@Dragon check the site");
+        take(&rig, &p, "Dragon", &format!("{taken}.json"));
+        assert_eq!(cancel(&taken), "cancel_requested");
+        let left = inbox(&rig, &p, "Dragon");
+        let [(file, notice)] = &left[..] else {
+            panic!("expected one notice, got {left:?}")
+        };
+        assert_eq!(file, &format!("{taken}.cancelled.json"));
+        assert_eq!(notice["type"], "cancelled");
+        assert_eq!(notice["id"], taken);
+        let text = notice["text"].as_str().unwrap();
+        assert!(
+            text.contains("> Agent request from AD: @Dragon check the site"),
+            "{text}"
+        );
+
+        // It may have had this one and cleared it away, so it is told.
+        let unsure = ask(&rig, &p, &t, "app.md", "@Dragon check the app");
+        uncertain(&t, &unsure);
+        take(&rig, &p, "Dragon", &format!("{unsure}.json"));
+        let read = rig.dir.path().join(".yoke/sessions").join(&p.id);
+        fs::remove_file(read.join(format!("Dragon/inbox/read/{unsure}.json"))).unwrap();
+        assert_eq!(cancel(&unsure), "cancel_requested");
+        let left = inbox(&rig, &p, "Dragon");
+        assert_eq!(left.last().unwrap().0, format!("{unsure}.cancelled.json"));
+        // The swarm's Concierge hears of none of them: its one ticket is AP's from `setup`.
+        assert_eq!(tickets(&rig), 1);
+
+        let unreachable = ask(&rig, &p, &t, "docs.md", "@Dragon check the docs");
+        let sessions = rig.dir.path().join(".yoke/sessions");
+        fs::remove_dir_all(&sessions).unwrap();
+        fs::write(&sessions, "").unwrap();
+        assert_eq!(cancel(&unreachable), "cancel_unconfirmed");
+    }
+
+    #[test]
+    fn a_request_sent_to_a_session_again_says_so_in_its_inbox() {
+        let (rig, p, t, id) = session_setup();
+        uncertain(&t, &id);
+        let act = AgentAction::Resend;
+        t.agent_action(&rig.bridge, &p.id, &id, act, true, true, &|| true)
+            .unwrap();
+        let again = state(&t, &p, &id).resend_id.unwrap();
+        let left = inbox(&rig, &p, "Dragon");
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert_eq!(left[1].0, format!("{again}.json"));
+        assert_eq!(left[1].1["resend_of"], id);
+        let context = left[1].1["context"].as_str().unwrap();
+        assert!(
+            context.contains(&format!("deliberately resent msg-{id}")),
+            "{context}"
+        );
+        assert_eq!(state(&t, &p, &again).state, "open");
+        assert_eq!(tickets(&rig), 1);
     }
 
     #[test]

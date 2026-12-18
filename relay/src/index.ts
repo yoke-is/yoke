@@ -1,25 +1,35 @@
-import { authLogo, signInPage, type SignInEnv } from "./sign-in";
+import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
-import { speech } from "./speech";
+import { speech, type SpeechEnv } from "./speech";
+import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
-import { joinResponse } from "./join";
+import { ownProfile } from "./profile";
+import { joinResponse, webAppForRelay } from "./join";
+import { inviteRoom } from "../../src/invitePath";
+import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
+import { previewAccess, previewLogin } from "./deployAccess";
+import { verifyHostingCheck } from "./hostingCheck";
+import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
+import { jsonWithin } from "./body";
 
-export { Room, CreditAccount, Directory, Mailbox };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
+  WEB_JOIN_RELAY?: string;
+  WEB_STAGING_INVITES?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -37,7 +47,9 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
+  const readBody = await jsonWithin<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>(request);
+  if (readBody instanceof Response) return readBody;
+  const body = readBody.body;
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
@@ -50,7 +62,7 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -89,7 +101,7 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -105,7 +117,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   if (!token) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `own-org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   try {
-    const org = await ownOrg(env, token.user);
+    const org = await ownOrg(env, token.user, token.issuer);
     return json({ org: org.id, name: org.name });
   } catch (e) {
     if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
@@ -114,10 +126,22 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(request.url);
-    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
+const handler = {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    const { origin, pathname, search } = new URL(request.url);
+    const sharedItem = pathname.match(/^\/s\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
+    if (sharedItem && request.method === "GET") return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY));
+    const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
+    if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
+    const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
+    if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
+    const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
+    if (preview) {
+      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
+      return previewAccess(request, env, preview[2], preview[1] === "grants");
+    }
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
     // The app shows room controls only when this names a protocol it speaks.
@@ -146,26 +170,41 @@ export default {
 
     if (pathname === "/api/credits") return credits(request, env);
 
-    if (pathname === "/api/account") return deleteAccount(request, env);
+    if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
     if (pathname.startsWith("/api/memory/")) return memory(request, env, pathname.slice("/api/memory".length));
 
-    if (pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
+    if (pathname === "/api/speech" || pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
-    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length));
+    if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
     if (m) {
+      // Asking to join needs no invite, so each address gets a budget of asks across every room.
+      if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
+        const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
       const url = new URL(request.url);
       url.pathname = m[2];
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse();
+    if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {
+      const stagingInvites = origin === "https://yoke.is" && env.WEB_STAGING_INVITES === "true";
+      return joinResponse(env.WEB_JOIN_RELAY || (stagingInvites ? "https://relay-staging.yoke.is" : undefined));
+    }
 
     return json({ error: "not_found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;
+
+export default {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return browserAccess(request, () => handler.fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<Env>;

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
+import { optionTexts, peoplePicker, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
 
 const openDialog = vi.fn();
 vi.mock("./components/dialogs", () => ({ openDialog: (...a: unknown[]) => openDialog(...a) }));
@@ -17,7 +18,7 @@ async function setup(over: Partial<typeof task> = {}, members: { id: string; nam
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return members.length ? { online: true, hold: false, members, held: [] } : null;
+    if (cmd === "room_view") return members.length ? { online: true, members, held: [] } : null;
     if (cmd === "bead_write") {
       const write = args!.write as { kind: string; assignee: string };
       if (write.kind === "assignee") bead = { ...bead, assignee: write.assignee || null };
@@ -30,44 +31,68 @@ async function setup(over: Partial<typeof task> = {}, members: { id: string; nam
   await vi.waitFor(() => expect(el.querySelector(".card, .epic")).not.toBeNull());
   await openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer dl")).not.toBeNull());
-  const pick = () => el.querySelector<HTMLSelectElement>(".drawer select.assignee-pick");
-  return { el, call, pick };
+  const pick = () => el.querySelector<HTMLInputElement>(".drawer input.assignee-pick");
+  return { el, call, pick, renameFromBoard: (title: string) => { bead = { ...bead, title }; } };
 }
-const options = (s: HTMLSelectElement | null) => [...(s?.options ?? [])].map((o) => o.textContent);
 
 it("offers the host and + Invite people while the host is the only person", async () => {
   const { pick } = await setup();
-  await vi.waitFor(() => expect(options(pick())).toEqual(["Nobody", "DROdio", "+ Invite people"]));
-  expect(pick()!.value).toBe("");
+  await vi.waitFor(() => expect(optionTexts(pick())).toEqual(["DROdio", "+ Invite people"]));
+  expect(selectedPerson(pick())).toBeUndefined();
+});
+
+it("keeps the draft, caret and keyboard choice when a poll redraws the picker", async () => {
+  const { pick, call, renameFromBoard } = await setup({}, [{ id: "1", name: "Bo", admitted: true }]);
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("Bo"));
+  const first = pick()!;
+  first.focus();
+  first.value = "o";
+  first.setSelectionRange(0, 1, "backward");
+  first.dispatchEvent(new Event("input"));
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+  first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+  const choice = first.getAttribute("aria-activedescendant");
+  expect(choice).toMatch(/-Bo$/);
+
+  renameFromBoard("Renamed during the poll");
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(pick()).not.toBe(first));
+  expect(document.activeElement).toBe(pick());
+  expect(pick()!.value).toBe("o");
+  expect(pick()!.selectionStart).toBe(0);
+  expect(pick()!.selectionEnd).toBe(1);
+  expect(pick()!.selectionDirection).toBe("backward");
+  expect(pick()!.getAttribute("aria-activedescendant")).toBe(choice);
+  pick()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", {
+    id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "Bo" },
+  }));
 });
 
 it("assigns the task to the person picked, with an Undo", async () => {
   const { pick, call, el } = await setup();
-  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
-  pick()!.value = "DROdio";
-  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
+  selectPerson(pick(), "DROdio");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "DROdio" } }));
   await vi.waitFor(() => expect(el.textContent).toContain("Assigned to DROdio."));
-  expect(pick()!.value).toBe("DROdio");
+  expect(selectedPerson(pick())).toBe("DROdio");
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "" } }));
 });
 
 it("+ Invite people opens the invite and leaves the assignee as it was", async () => {
   const { pick, call } = await setup();
-  await vi.waitFor(() => expect(options(pick())).toContain("+ Invite people"));
-  const invite = [...pick()!.options].find((o) => o.textContent === "+ Invite people")!;
-  pick()!.value = invite.value;
-  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("+ Invite people"));
+  selectPerson(pick(), "+ Invite people", "");
   await vi.waitFor(() => expect(openDialog).toHaveBeenCalledWith("invite", "p"));
-  expect(pick()!.value).toBe("");
+  expect(selectedPerson(pick())).toBeUndefined();
   expect(call).not.toHaveBeenCalledWith("bead_write", expect.objectContaining({ write: expect.objectContaining({ kind: "assignee" }) }));
 });
 
 it("lists the room's admitted people instead of the invite", async () => {
   const { pick } = await setup({ assignee: "cl-106" }, [{ id: "1", name: "Sam", admitted: true }, { id: "2", name: "Kim", admitted: false }]);
-  await vi.waitFor(() => expect(options(pick())).toEqual(["Nobody", "DROdio", "Sam", "cl-106"]));
-  expect(pick()!.value).toBe("cl-106");
+  await vi.waitFor(() => expect(optionTexts(pick())).toEqual(["DROdio", "Sam", "cl-106"]));
+  expect(selectedPerson(pick())).toBe("cl-106");
 });
 
 it("a guest sees who has the task, not a picker", async () => {
@@ -78,44 +103,42 @@ it("a guest sees who has the task, not a picker", async () => {
 
 it("Undo puts back the person who had the task before", async () => {
   const { pick, call, el } = await setup({ assignee: "cl-106" });
-  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
-  expect(pick()!.value).toBe("cl-106");
-  pick()!.value = "DROdio";
-  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
+  expect(selectedPerson(pick())).toBe("cl-106");
+  selectPerson(pick(), "DROdio");
   await vi.waitFor(() => expect(el.textContent).toContain("Assigned to DROdio."));
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "cl-106" } }));
-  await vi.waitFor(() => expect(pick()!.value).toBe("cl-106"));
+  await vi.waitFor(() => expect(selectedPerson(pick())).toBe("cl-106"));
 });
 
 it("waits while a pick is saved, and puts back what bd held if it fails", async () => {
   const { pick, call, el } = await setup({ assignee: "cl-106" });
-  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
   const original = call.getMockImplementation()!;
   let fail: (e: unknown) => void = () => {};
   call.mockImplementation(((cmd: string, args?: Record<string, unknown>) =>
     cmd === "bead_write" ? new Promise((_, rej) => (fail = rej)) : original(cmd, args)) as never);
-  pick()!.value = "DROdio";
-  pick()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(pick()!.disabled).toBe(true));
-  expect(pick()!.value).toBe("DROdio");
+  selectPerson(pick(), "DROdio");
+  await vi.waitFor(() => expect(pick()!.readOnly).toBe(true));
+  expect(selectedPerson(pick())).toBe("DROdio");
+  expect(peoplePicker(pick())!.querySelector<HTMLButtonElement>('button[aria-label="Remove DROdio from Responsible"]')!.disabled).toBe(true);
   fail({ kind: "failed", message: "bd is busy" });
-  await vi.waitFor(() => expect(pick()!.disabled).toBe(false));
-  expect(pick()!.value).toBe("cl-106");
-  expect(el.textContent).toContain("Couldn't change demo-1: bd is busy");
+  await vi.waitFor(() => expect(pick()!.readOnly).toBe(false));
+  expect(selectedPerson(pick())).toBe("cl-106");
+  expect(el.textContent).toContain("Couldn't change task-1: bd is busy");
 });
 
 it("the host can pick an assignee for a task already in progress", async () => {
   const { pick } = await setup({ assignee: null, status: "in_progress" });
-  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
 });
 
 it("+ Invite people keeps showing an assignee whose name differs only in case", async () => {
   const { pick } = await setup({ assignee: "drodio" });
-  await vi.waitFor(() => expect(options(pick())).toContain("+ Invite people"));
-  expect(pick()!.value).toBe("DROdio");
-  pick()!.value = [...pick()!.options].find((o) => o.textContent === "+ Invite people")!.value;
-  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("+ Invite people"));
+  expect(selectedPerson(pick())).toBe("DROdio");
+  selectPerson(pick(), "+ Invite people", "");
   await vi.waitFor(() => expect(openDialog).toHaveBeenCalled());
-  expect(pick()!.value).toBe("DROdio");
+  expect(selectedPerson(pick())).toBe("DROdio");
 });

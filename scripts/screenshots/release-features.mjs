@@ -1,6 +1,7 @@
 // Real app captures for one release's What's new: each feature bullet's <!-- demo:ID --> gets a
 // picture of that feature, taken in dev/mock.html with synthetic data (never the desktop app).
 // YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
+// With --all --out DIR instead of --version: every scene, to check that they still work.
 import { chromium } from 'playwright-core';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -28,15 +29,115 @@ export function featureDemos(notes) {
   return { ids, missing };
 }
 
+/** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
+export function pointIn(box, clip) {
+  const along = (at, size, from, length) => {
+    const start = Math.max(at, from), end = Math.min(at + size, from + length);
+    return end - start < 2 ? null : Math.round((((start + end) / 2 - from) / length) * 1000) / 10;
+  };
+  const x = along(box.x, box.width, clip.x, clip.width), y = along(box.y, box.height, clip.y, clip.height);
+  return x === null || y === null ? null : { x, y };
+}
+
+/**
+ * Waits for what a scene framed and for every control its steps point at, before the picture is
+ * taken: measured() reads the steps with locator.all(), which doesn't wait. An element frame()
+ * marked can be replaced when the page redraws (a panel that loads its task, a dialog that
+ * fetches), and the mark goes with it, so that case says to frame by a stable selector instead.
+ */
+export async function ready(page, selector, steps = []) {
+  try {
+    await page.locator(selector).first().waitFor();
+  } catch (e) {
+    if (!selector.includes('[data-release-frame]')) throw e;
+    throw Error(`The element frame() marked is gone: the page redrew it after the scene marked it. Return a stable selector (a class) instead of frame(), and wait for what loads. (${e.message})`, { cause: e });
+  }
+  for (const { text, at } of steps) {
+    try {
+      await page.locator(at).first().waitFor();
+    } catch (e) {
+      throw Error(`"${text}" (${at}) never showed: ${e.message}`, { cause: e });
+    }
+  }
+}
+
+/** A scene's notes, each with the point in the picture where the control it's about was found. */
+async function measured(page, steps, clip) {
+  const out = [];
+  for (const { text, at } of steps) {
+    let point = null;
+    for (const el of await page.locator(at).all()) {
+      // What's in the control, not its whole row: a short line of text leaves most of a wide row
+      // empty. A control with nothing in it (a divider, a field) has only its own box.
+      const box = await el.evaluate((e) => {
+        const inside = document.createRange();
+        inside.selectNodeContents(e);
+        const r = [inside.getBoundingClientRect(), e.getBoundingClientRect()].find((b) => b.width > 2 && b.height > 2);
+        return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+      });
+      if ((point = box && pointIn(box, clip))) break;
+    }
+    if (!point) throw Error(`Nothing in the picture for "${text}" (${at})`);
+    out.push({ text, ...point });
+  }
+  return out;
+}
+
+/**
+ * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
+ * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
+ * reload throws away everything the scene did, and a picture taken after one can't be trusted), or
+ * a redraw dropped what frame() marked. A control that's really missing fails both times.
+ */
+export async function captureScene(id, scene, open, shoot, retried = false) {
+  let page, navigated = null;
+  try {
+    page = await open(scene.query);
+    // A new document only: a URL change within the page (pushState, a hash) keeps what the scene did.
+    page.on('domcontentloaded', () => { navigated ??= page.url(); });
+    const { selector, pad = 16 } = await scene.run({ page });
+    await ready(page, selector, scene.steps);
+    const shot = await shoot(page, id, selector, pad, scene.steps);
+    if (navigated) throw Error(`the page navigated to ${navigated} while the scene ran`);
+    return shot;
+  } catch (e) {
+    // A navigation that began before the listener was on shows only in the error it causes.
+    if (page && !navigated && /Execution context was destroyed/.test(e.message)) navigated = page.url();
+    let again = null;
+    if (navigated) {
+      again = `the page navigated (to ${navigated}) while the scene ran`;
+    } else {
+      const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
+      if (marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0) {
+        again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
+      }
+    }
+    if (again && !retried) {
+      console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
+      await page.context().close().catch(() => {});
+      page = null;
+      return captureScene(id, scene, open, shoot, true);
+    }
+    throw Error(`Scene ${id}: ${e.message}${navigated && !e.message.startsWith('the page navigated') ? ` (the page navigated to ${navigated} while the scene ran)` : ''}`, { cause: e });
+  } finally {
+    await page?.context().close();
+  }
+}
+
 async function main() {
-  const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' } } });
-  const version = values.version?.replace(/^v/, '');
+  const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' } } });
+  if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
+    throw Error('Pass only --out DIR with --all, and not the bundled release folder: those captures are a check, not a release');
+  }
+  const version = values.all ? 'all' : values.version?.replace(/^v/, '');
   if (!version) throw Error('Pass --version X.Y.Z: the release these captures are for');
   const notesFile = resolve(values.notes ?? join(root, `docs/releases/v${version}.md`));
-  const { ids, missing } = featureDemos(await readFile(notesFile, 'utf8'));
+  const { ids, missing } = values.all ? { ids: Object.keys(SCENES), missing: [] } : featureDemos(await readFile(notesFile, 'utf8'));
   if (missing.length) throw Error(`Give each feature bullet a <!-- demo:ID --> first:\n${missing.join('\n')}`);
   const unscripted = ids.filter((id) => !Object.hasOwn(SCENES, id));
   if (unscripted.length) throw Error(`Add a scene to scripts/screenshots/release-scenes.mjs for: ${unscripted.join(', ')}`);
+  const unexplained = ids.filter((id) => (SCENES[id].steps?.length ?? 0) < 2);
+  if (unexplained.length) throw Error(`Write two or more steps in scripts/screenshots/release-scenes.mjs for: ${unexplained.join(', ')}`);
   const out = resolve(values.out ?? bundled);
   const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
   if (out === bundled && git('status', '--porcelain')) throw Error('Commit source changes before taking bundled release captures');
@@ -61,47 +162,42 @@ async function main() {
           const response = await route.fetch();
           await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
         });
+        // A maintainer's own local dumps (real accounts, beads) never show in a picture.
+        await page.route('**/dev/*.local.*', (route) => route.abort());
         await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-        await page.locator('.window').waitFor();
+        await page.locator('html[data-mock-ready] .window').waitFor();
         return page;
       } catch (e) {
         await context.close();
         throw e;
       }
     };
-    for (const id of ids) {
-      const scene = SCENES[id];
-      let page;
-      try {
-        page = await fresh(scene.query);
-        const { selector, pad = 16 } = await scene.run({ page });
-        const target = page.locator(selector).first();
-        await target.waitFor();
-        await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
-        const box = await target.boundingBox();
-        if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
-        // A 16:9 frame around the feature, inside the window.
-        const view = page.viewportSize();
-        const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
-        const height = Math.round(width * 9 / 16);
-        // Centred when the feature fits; otherwise from its top-left, where a feature starts.
-        const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
-        const x = start(box.x, box.width, width, view.width);
-        const y = start(box.y, box.height, height, view.height);
-        const file = `${id}.png`;
-        await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
-        images.push({ id, file, alt: scene.alt });
-      } catch (e) {
-        throw Error(`Scene ${id}: ${e.message}`, { cause: e });
-      } finally {
-        await page?.context().close();
-      }
-    }
+    // A 16:9 frame around the feature, inside the window.
+    const shoot = async (page, id, selector, pad, steps) => {
+      const target = page.locator(selector).first();
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      const box = await target.boundingBox();
+      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+      const view = page.viewportSize();
+      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+      const height = Math.round(width * 9 / 16);
+      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+      const x = start(box.x, box.width, width, view.width);
+      const y = start(box.y, box.height, height, view.height);
+      const file = `${id}.png`;
+      const clip = { x, y, width, height };
+      // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
+      const measuredSteps = await measured(page, steps, clip);
+      await page.screenshot({ path: join(out, file), clip });
+      return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
+    };
+    for (const id of ids) images.push(await captureScene(id, SCENES[id], fresh, shoot));
   } finally {
     await browser.close();
   }
   await writeFile(join(out, 'captures.json'), JSON.stringify({ version, source: git('rev-parse', 'HEAD'), images }, null, 2) + '\n');
-  console.log(`Captured ${images.length} features for v${version} in ${out}`);
+  console.log(`Captured ${images.length} ${values.all ? 'scenes' : `features for v${version}`} in ${out}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

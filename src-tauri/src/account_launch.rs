@@ -37,7 +37,7 @@ const LAUNCHER_SCRIPT: &str = r#"#!/bin/sh
 svc=$1 id=$2
 shift 2
 if ! tok=$(/usr/bin/security find-generic-password -s "$svc" -a "$id" -w 2>/dev/null) || [ -z "$tok" ]; then
-  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agent in Yoke." >&2
+  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agents in Yoke." >&2
   exit 78
 fi
 export CLAUDE_CODE_OAUTH_TOKEN="$tok"
@@ -194,9 +194,13 @@ pub fn kitchen_root() -> PathBuf {
         .unwrap_or_else(|| home().join(".kitchen"))
 }
 
-/// Name account `id` in the global `kitchen.json` with `launcher`, keeping everything else in
-/// the file. Kitchen requires the file to be private, so it is written mode 600.
-pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Result<()> {
+/// Register the launcher and the folder containing its conversation files, if it overrides
+/// Kitchen's default. The global `kitchen.json` is private.
+pub fn set_kitchen_account(
+    root: &Path,
+    acc: &crate::accounts::Account,
+    launcher: &[String],
+) -> io::Result<()> {
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_else(|| json!({}));
     let obj = v
@@ -208,11 +212,14 @@ pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Re
     let accounts = accounts
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
-    let want = json!({ "launcher": launcher });
-    if accounts.get(id) == Some(&want) {
+    let mut want = json!({ "launcher": launcher });
+    if !acc.keychain {
+        want["config_dir"] = json!(acc.dir);
+    }
+    if accounts.get(&acc.id) == Some(&want) {
         return Ok(());
     }
-    accounts.insert(id.into(), want);
+    accounts.insert(acc.id.clone(), want);
     write_private(&path, &v)
 }
 
@@ -257,6 +264,33 @@ pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
         write_private(&path, &v)?;
     }
     Ok(())
+}
+
+/// The saved account behind each account name in the global `kitchen.json`. Yoke names one by its
+/// id; a person can give one any name there, so a name is matched by the login its launcher uses.
+/// A name whose login Yoke hasn't saved is left out, as is every name when a file can't be read.
+pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> {
+    let file: Value = read_json(&root.join("kitchen.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut saved = crate::accounts::saved(store).unwrap_or_default();
+    saved.retain(|a| a.provider == "claude" && (a.keychain || !a.dir.is_empty()));
+    let names = file["accounts"].as_object().into_iter().flatten();
+    names
+        .filter_map(|(name, entry)| {
+            let launcher = entry["launcher"].as_array()?;
+            let acc = saved.iter().find(|a| {
+                let login = if a.keychain {
+                    a.id.clone()
+                } else {
+                    format!("CLAUDE_CONFIG_DIR={}", a.dir)
+                };
+                launcher.iter().any(|arg| *arg == login)
+            })?;
+            Some((name.clone(), acc.id.clone()))
+        })
+        .collect()
 }
 
 type CookAccounts = BTreeMap<String, BTreeMap<String, Vec<String>>>;
@@ -452,7 +486,11 @@ mod tests {
         )
         .unwrap();
         let argv = launcher_argv(Path::new("/Y/bin/yoke-claude-account"), "01abc");
-        set_kitchen_account(t.path(), "01abc", &argv).unwrap();
+        let acc = serde_json::from_value(json!({
+            "id": "01abc", "provider": "claude", "label": "Work", "dir": "", "keychain": true
+        }))
+        .unwrap();
+        set_kitchen_account(t.path(), &acc, &argv).unwrap();
         let v: Value = read_json(&path).unwrap().unwrap();
         assert_eq!(v["cooks"]["codex"]["env"]["A"], "1");
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
@@ -460,12 +498,44 @@ mod tests {
             v["accounts"]["01abc"]["launcher"],
             json!(["/Y/bin/yoke-claude-account", SERVICE, "01abc"])
         );
+        assert!(v["accounts"]["01abc"].get("config_dir").is_none());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         remove_kitchen_account(t.path(), "01abc").unwrap();
         let v: Value = read_json(&path).unwrap().unwrap();
         assert!(v["accounts"].get("01abc").is_none());
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
+    }
+
+    #[test]
+    fn a_name_in_kitchen_json_leads_to_the_saved_account_its_launcher_signs_in_as() {
+        let (t, s) = store();
+        let saved = json!({ "accounts": [
+            { "id": "01dir", "provider": "claude", "label": "Work", "dir": "/acc/01dir" },
+            { "id": "01key", "provider": "claude", "label": "Home", "dir": "", "keychain": true },
+            { "id": "01cdx", "provider": "codex", "label": "Codex", "dir": "/acc/01cdx" },
+        ]});
+        write_json(&s.dir().join("accounts.json"), &saved).unwrap();
+        let env =
+            |dir: &str| json!({ "launcher": ["/usr/bin/env", format!("CLAUDE_CONFIG_DIR={dir}")] });
+        let file = json!({ "accounts": {
+            "work": env("/acc/01dir"),
+            "01dir": env("/acc/01dir"),
+            "01key": { "launcher": launcher_argv(Path::new("/Y/bin/yoke-claude-account"), "01key") },
+            "someone-elses": env("/acc/elsewhere"),
+            "usual": env(""),
+            "codex": env("/acc/01cdx"),
+            "odd": { "launcher": "claude" },
+        }});
+        std::fs::write(t.path().join("kitchen.json"), file.to_string()).unwrap();
+        let want = [("01dir", "01dir"), ("01key", "01key"), ("work", "01dir")];
+        assert_eq!(
+            kitchen_accounts(&s, t.path()),
+            want.map(|(name, id)| (name.to_string(), id.to_string()))
+                .into()
+        );
+        std::fs::write(t.path().join("kitchen.json"), "{ not json").unwrap();
+        assert!(kitchen_accounts(&s, t.path()).is_empty());
     }
 
     #[test]

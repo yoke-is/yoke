@@ -62,6 +62,7 @@ export interface VoiceView {
   starting: boolean;
   listening: boolean;
   speaking: boolean;
+  outputPlaying: boolean;
   pttHeld: boolean;
   /** Set after a failed start so the mic isn't retried in a loop; cleared by a user action. */
   micFailed: boolean;
@@ -102,6 +103,9 @@ export interface ControllerOptions {
   prefs?: Prefs;
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
+  /** The id of the thread a send goes to now, which the voice log names on the line of a
+   *  countdown or push-to-talk release that sends, so the message can be found after. */
+  thread?: () => string | undefined;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -230,8 +234,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -281,6 +285,7 @@ export class VoiceController {
       starting: false,
       listening: false,
       speaking: false,
+      outputPlaying: false,
       pttHeld: false,
       micFailed: false,
       levels: [],
@@ -394,6 +399,15 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Read Auto-send again: the words now go to another project, which may keep its own. */
+  reloadAutoSend(): void {
+    const on = this.o.prefs?.get(AUTO_KEY) !== "false";
+    if (on === this.s.autoSend) return;
+    this.s.autoSend = on;
+    this.armTimer();
+    this.changed();
+  }
+
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
   retry(): void {
     if (!this.s.available) return;
@@ -427,6 +441,54 @@ export class VoiceController {
 
   sendNow(): void {
     void this.doSend();
+  }
+
+  private preparingReply = false;
+  canStartAutomaticReply(): boolean {
+    return !this.destroyed && this.s.mode === "speak" && this.s.available === true && !this.s.background && this.o.inFront();
+  }
+  /** Close capture and accept its final segment before reply audio can produce an echo. */
+  async prepareAutomaticReply(): Promise<boolean> {
+    if (!this.canStartAutomaticReply()) return false;
+    this.preparingReply = true;
+    this.resumeAfterPlayback ||= this.timer.phase === "counting";
+    this.timer = noteSpeechResumed(this.timer);
+    this.command = null;
+    await this.syncMic();
+    if (this.pendingFinal) { await this.pendingFinal; this.pendingFinal = null; }
+    return this.canStartAutomaticReply();
+  }
+  releaseAutomaticReply(): void {
+    this.preparingReply = false;
+    if (!this.s.outputPlaying && this.resumeAfterPlayback) {
+      this.resumeAfterPlayback = false;
+      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
+    }
+    void this.syncMic();
+  }
+
+  private suppressPlayback = false;
+  private stopForPlayback = false;
+  private resumeAfterPlayback = false;
+  setPlayback(active: boolean): void {
+    if (active === this.s.outputPlaying) return;
+    this.s.outputPlaying = active;
+    if (active) {
+      this.suppressPlayback = true;
+      this.stopForPlayback ||= this.s.listening || this.s.starting;
+      this.resumeAfterPlayback ||= this.timer.phase === "counting";
+      this.timer = noteSpeechResumed(this.timer);
+      this.command = null;
+      this.s.interim = "";
+      this.s.speaking = false;
+      this.s.levels = [];
+    } else if (this.resumeAfterPlayback) {
+      this.resumeAfterPlayback = false;
+      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
+    }
+    void this.syncMic();
+    this.updateCountdown();
+    this.changed();
   }
 
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
@@ -600,7 +662,7 @@ export class VoiceController {
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);
     this.timer = d.state;
-    if (d.action === "fire") this.log("countdown-fire");
+    if (d.action === "fire") this.log("countdown-fire", {}, this.o.thread?.());
     else if (before === "counting" && d.state.phase !== "counting") {
       // Ended by the timer itself (stale after a sleep), not by the user: no cancel line.
       if (d.action === "stale") this.log("countdown-stale");
@@ -618,6 +680,7 @@ export class VoiceController {
   // ---- backend events ----
 
   onEvent(e: VoiceEvent): void {
+    if (this.suppressPlayback && ["level", "speaking", "interim", "partial", "speech-end"].includes(e.type)) return;
     const now = this.o.now();
     switch (e.type) {
       case "level":
@@ -758,7 +821,7 @@ export class VoiceController {
   }
 
   private wantMic(): boolean {
-    if (this.destroyed || !this.s.available || this.s.micFailed) return false;
+    if (this.destroyed || !this.s.available || this.s.micFailed || this.s.outputPlaying || this.preparingReply) return false;
     if (this.s.mode === "speak") return !this.s.muted && !this.s.background;
     if (this.s.mode === "ptt") return this.s.pttHeld;
     return false;
@@ -778,8 +841,14 @@ export class VoiceController {
         const want = this.wantMic();
         // Speak scores each segment's voice; Push to talk doesn't need to.
         const judge = this.s.mode === "speak";
-        const stale = want && this.s.listening && judge && !this.judging;
+        const stale = want && this.s.listening && ((judge && !this.judging) || this.stopForPlayback);
         if (want && !this.s.listening) {
+          if (this.suppressPlayback && this.pendingFinal) {
+            await this.pendingFinal;
+            this.pendingFinal = null;
+            if (!this.wantMic()) { this.resync = true; continue; }
+          }
+          this.suppressPlayback = false;
           this.s.starting = true;
           this.changed();
           try {
@@ -811,6 +880,7 @@ export class VoiceController {
             this.pendingFinal = null;
           }
           this.s.listening = false;
+          this.stopForPlayback = false;
           this.s.speaking = false;
           this.s.levels = [];
           if (this.s.problem?.kind === "silent-mic") this.s.problem = null;
@@ -848,7 +918,7 @@ export class VoiceController {
     // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
     // nothing still sends a typed draft.
     const heard = hold?.heard ?? "";
-    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt });
+    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt }, this.o.thread?.());
     if (heard.trim() && tooShortToAutoSend(heard)) {
       this.log("ptt-held-short");
       return;
@@ -931,8 +1001,8 @@ export class VoiceController {
   }
 
   /** Timeline line for the voice log: an event name and counts, never transcript text. */
-  private log(kind: LogEvent, data: LogData = {}): void {
-    this.o.backend.log?.(kind, data);
+  private log(kind: LogEvent, data: LogData = {}, thread?: string): void {
+    this.o.backend.log?.(kind, data, thread);
   }
 
   /** Returns whether the countdown view changed. */

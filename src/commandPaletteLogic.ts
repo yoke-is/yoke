@@ -1,12 +1,19 @@
+import { conciergeName } from "./agentLogic";
+import type { Project } from "./logic";
+import { authorName, turns, type ChatEvent } from "./thread";
+
 // Searchable destinations; selecting one navigates through the existing UI.
 export type PaletteTarget =
   | { kind: "project"; project: string }
   | { kind: "task"; project: string; task: string }
   | { kind: "agent"; project: string; agent: string }
+  | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
-  | { kind: "action"; action: string };
+  | { kind: "action"; action: string }
+  | { kind: "message"; project: string; key: string };
 export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
 
+const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "agent", "agent-log", "setting", "action"];
 const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 /** All query words must match; exact names precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {
@@ -16,7 +23,7 @@ export function paletteMatches(entries: PaletteEntry[], query: string): PaletteE
     const label = normalized(entry.label);
     const text = normalized(`${entry.label} ${entry.detail} ${entry.keywords ?? ""} ${entry.target.kind}`);
     return { entry, index, matches: words.every((word) => text.includes(word)), rank: !q ? 3 : label === q ? 0 : label.startsWith(q) ? 1 : label.includes(q) ? 2 : 3 };
-  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || ["project", "task", "agent", "setting", "action"].indexOf(a.entry.target.kind) - ["project", "task", "agent", "setting", "action"].indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
+  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || KIND_ORDER.indexOf(a.entry.target.kind) - KIND_ORDER.indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
 }
 
 export const PALETTE_SETTINGS = [
@@ -28,3 +35,72 @@ export const PALETTE_SETTINGS = [
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
 ] as const;
+
+/** A chat message as ⌘K searches it: a turn (`key` its id) or a reply (`turn#n`), as chatView draws them. */
+export interface MessageHit { project: string; key: string; at: number; who: string; text: string }
+interface Indexed extends MessageHit { norm: string }
+
+// Built once per thread array, and again if it grew in place. Threads are append-only: an event
+// is never edited or replaced where it stands.
+const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
+const plain = (s: string) => s.replace(/<!--[\s\S]*?-->/g, " ").replace(/\s+/g, " ").trim();
+
+function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
+  const had = indexes.get(events);
+  if (had?.length === events.length) return had.messages;
+  const out: Indexed[] = [];
+  const add = (key: string, at: number, who: string, raw: string) => {
+    const text = plain(raw);
+    if (text) out.push({ project: p.id, key, at, who, text, norm: normalized(text) });
+  };
+  for (const t of turns(events)) {
+    if (!t.posted) add(t.id, t.at, authorName(t.author), t.text);
+    const answerer = t.bot || t.cook ? t.label : conciergeName(p);
+    for (const [n, r] of t.replies.entries()) if (!r.note) add(`${t.id}#${n}`, r.at, r.from || answerer, r.text);
+  }
+  indexes.set(events, { length: events.length, messages: out });
+  return out;
+}
+
+/** Messages in `threads` holding every word of `query`, newest first, at most `limit`. */
+export function messageMatches(projects: Pick<Project, "id" | "chief">[], threads: Map<string, ChatEvent[]>, query: string, limit = MESSAGE_LIMIT): MessageHit[] {
+  const words = normalized(query.trim()).split(/\s+/).filter(Boolean);
+  if (!words.length || words.join(" ").length < 2) return [];
+  const hits: Indexed[] = [];
+  for (const p of projects) {
+    const events = threads.get(p.id);
+    if (events) for (const m of messagesOf(p, events)) if (words.every((w) => m.norm.includes(w))) hits.push(m);
+  }
+  return hits.sort((a, b) => b.at - a.at).slice(0, limit).map(({ norm: _, ...m }) => m);
+}
+export const MESSAGE_LIMIT = 50;
+
+/** Up to `width` characters of `text` around the first word of `query` it holds, split so the
+ *  match can be marked. Accents and case are ignored, as in matching. */
+export function snippet(text: string, query: string, width = 120): { before: string; match: string; after: string } {
+  const word = normalized(query.trim()).split(/\s+/).filter(Boolean).sort((a, b) => b.length - a.length)[0] ?? "";
+  // Where each character of the normalized text came from in `text`.
+  let norm = "";
+  const from: number[] = [];
+  let i = 0;
+  for (const ch of text) {
+    const n = normalized(ch);
+    norm += n;
+    for (let k = 0; k < n.length; k++) from.push(i);
+    i += ch.length;
+  }
+  // Never cut between the two halves of a character outside the BMP.
+  const whole = (at: number) => (at > 0 && at < text.length && /[\udc00-\udfff]/.test(text[at]) ? at + 1 : at);
+  const j = word ? norm.indexOf(word) : -1;
+  if (j < 0) return { before: text.length > width ? `${text.slice(0, whole(width - 1))}…` : text, match: "", after: "" };
+  const start = from[j];
+  const lastFrom = from[j + word.length - 1];
+  const end = lastFrom + (text.codePointAt(lastFrom)! > 0xffff ? 2 : 1);
+  const lead = Math.min(start, whole(Math.max(0, Math.min(start - 30, text.length - width))));
+  const tail = Math.max(end, whole(Math.min(text.length, Math.max(end, lead + width))));
+  return {
+    before: `${lead > 0 ? "…" : ""}${text.slice(lead, start)}`,
+    match: text.slice(start, end),
+    after: `${text.slice(end, tail)}${tail < text.length ? "…" : ""}`,
+  };
+}

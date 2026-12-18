@@ -1,0 +1,30 @@
+name = "yoke-web-staging"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "app-staging.yoke.is", custom_domain = true }]
+
+[assets]
+directory = "../dist-web"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
+
+[vars]
+RELAY_ORIGIN = "https://relay-staging.yoke.is"
+CLERK_ISSUER = "https://accepted-rattler-8017.clerk.accounts.dev"
+# Public OAuth client used by the staging desktop app.
+CLERK_CLIENT_ID = "22n3rvhAoM1m41nt"
+
+# Production is deployed by hand with --env production. Its client is the live instance's public
+# "Yoke desktop" OAuth client, which has https://app.yoke.is/oauth/callback as a redirect URI.
+[env.production]
+name = "yoke-web"
+workers_dev = false
+routes = [{ pattern = "app.yoke.is", custom_domain = true }]
+
+[env.production.vars]
+RELAY_ORIGIN = "https://yoke.is"
+CLERK_ISSUER = "https://clerk.yoke.is"
+CLERK_CLIENT_ID = "HAdHgrr967Mf769G"

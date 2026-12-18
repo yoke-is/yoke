@@ -1,0 +1,150 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+const railUpdates: { text: string }[][] = [];
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {}, back: () => {} }) }));
+const readNewReply = vi.fn();
+vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
+afterEach(async () => {
+  app.state.status.clear(); app.state.projects = []; app.state.role = "host";
+  const { chat } = await import("../chat");
+  chat.threads.delete("p"); chat.beadIds.delete("p"); chat.beadColumns.delete("p"); chat.live.clear();
+});
+// The chat view pulls in most of the app: load it once, outside any one test's time limit.
+beforeAll(async () => { await import("./chatView"); }, 60_000);
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const agent = (state: "idle" | "busy" | "blocked") => ({ name: "cx-g", role: "cook" as const, backend: "codex", state, active: null });
+const asked = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "p", label: "AD" });
+const answer = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+
+async function setup(events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [agent("idle")] });
+  chat.threads.set("p", events as never);
+  const msg = (key: string) => chatView(project).querySelector<HTMLElement>(`[data-msg="${key}"]`);
+  return { chat, chatView, msg };
+}
+
+it("keeps an answered turn's elements across redraws that change nothing it shows", async () => {
+  const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "Done, see yoke-1")]);
+  const first = msg("a#0");
+  expect(first).not.toBeNull();
+  expect(msg("a#0")).toBe(first);
+  expect(msg("a")).toBe(msg("a"));
+});
+
+it("puts the host's photo on their messages to a guest, also on ones drawn before it loaded", async () => {
+  const { chat, msg } = await setup([
+    { ...asked("a", 1, "Ship it"), author: { name: "DROdio", role: "host" } }, answer("a", 2, "Shipped"),
+    { ...asked("b", 3, "Thanks"), author: { id: "m2", name: "Kim", role: "guest" } }, answer("b", 4, "Any time"),
+  ]);
+  const face = (key: string) => msg(key)!.querySelector(".who .member-avatar");
+  const photo = "data:image/png;base64,ZGFu";
+  let arrive = (_: string) => {};
+  app.call.mockImplementation(((cmd: string) => (cmd === "person_photo" ? new Promise<string>((r) => (arrive = r)) : Promise.resolve(null))) as never);
+  const { viewer } = chat;
+  const joined = app.state.joined;
+  try {
+    // The host sees no avatar on their own messages, nor on a guest's.
+    expect([face("a"), face("b")]).toEqual([null, null]);
+    chat.viewer = { id: "m1", name: "Sam", role: "guest" };
+    Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
+    expect(face("a")!.textContent).toBe("D");
+    expect(face("b")).toBeNull();
+    arrive(photo);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(face("a")!.querySelector("img")?.getAttribute("src")).toBe(photo);
+    // The name beside it says who it is; the picture says nothing more to a screen reader.
+    expect(face("a")!.getAttribute("aria-hidden")).toBe("true");
+    // A host whose Yoke doesn't share who they are, until it is updated. This one has no photo.
+    Object.assign(app.state, { joined: { ...joined, host: null } });
+    expect(face("a")).toBeNull();
+    Object.assign(app.state, { joined: { ...joined, host: { name: "DROdio", photo: null } } });
+    expect(face("a")?.textContent).toBe("D");
+  } finally {
+    chat.viewer = viewer;
+    Object.assign(app.state, { role: "host", joined });
+    app.call.mockImplementation(async () => null);
+  }
+});
+
+it("repaints a kept turn's agent pill when the agent's state changes", async () => {
+  const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "cx-g is on it")]);
+  const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;
+  const before = [...pill.classList].find((c) => c.startsWith("mark-"));
+  app.state.status.set("p", { kitchen_id: "k", agents: [agent("blocked")] });
+  const again = msg("a#0")!;
+  expect(again.querySelector(".agent-pill")).toBe(pill);
+  const after = [...pill.classList].filter((c) => c.startsWith("mark-"));
+  expect(after).toHaveLength(1);
+  expect(after[0]).not.toBe(before);
+  expect(pill.getAttribute("aria-label")).toMatch(/^Live view of cx-g: /);
+});
+
+it("rebuilds every turn when something it is drawn from changes: task ids, the roster, the viewer's role, the thread", async () => {
+  const { chat, msg, chatView } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "Filed yoke-1")]);
+  const first = msg("a#0")!;
+  expect(first.querySelector(".task-id-pill")).toBeNull();
+  // Task ids load: the id becomes a chip.
+  chat.beadIds.set("p", new Set(["yoke-1"]));
+  const withIds = msg("a#0")!;
+  expect(withIds).not.toBe(first);
+  const { beadLabel } = await import("../boardLogic");
+  expect(withIds.querySelector(".task-id-pill .pill-id")?.textContent).toBe(beadLabel("yoke-1"));
+  // The roster loses the agent: its name is plain text again.
+  const named = msg("a")!;
+  expect(named.querySelector(".agent-pill")).not.toBeNull();
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect(msg("a")!.querySelector(".agent-pill")).toBeNull();
+  // Role and thread growth.
+  const kept = msg("a#0")!;
+  app.state.role = "guest";
+  expect(msg("a#0")).not.toBe(kept);
+  app.state.role = "host";
+  const before = msg("a#0")!;
+  chat.threads.set("p", [...chat.threads.get("p")!, asked("b", 3, "next")] as never);
+  expect(chatView(project).querySelector('[data-msg="a#0"]')).not.toBe(before);
+});
+
+it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
+  const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
+  const first = msg("w")!;
+  expect(msg("w")).not.toBe(first);
+});
+
+it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
+  const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
+  railUpdates.length = 0;
+  readNewReply.mockClear();
+  const first = msg("b#0");
+  const second = msg("b#0");
+  expect(second).toBe(first);
+  expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
+  const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
+  // Every final reply, on both draws.
+  expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
+  expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
+});
+
+it("leaves out what was said inside an Inbox card, and shows the message that took it to the main chat", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const card = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?" });
+  const moved = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?", moved: ["c", "c#0"] });
+  const { chat, chatView, msg } = await setup([
+    asked("a", 1, "Ship it"), answer("a", 2, "Shipped"),
+    { ...asked("c", 3, "Why now?"), context: card }, answer("c", 4, "The release waits on it."),
+  ]);
+  expect(msg("a")).not.toBeNull();
+  expect(msg("c")).toBeNull();
+  expect(msg("c#0")).toBeNull();
+  chat.threads.set("p", [...(chat.threads.get("p") ?? []), { ...asked("m", 5, "Taking our discussion to the main chat."), context: moved }] as never);
+  const el = chatView(project);
+  expect(el.querySelector('[data-msg="c"]')).toBeNull();
+  const shown = el.querySelector<HTMLElement>('[data-msg="m"]');
+  expect(shown).not.toBeNull();
+  expect(el.textContent).toContain("From an Inbox card");
+});

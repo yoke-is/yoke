@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
 import type { SparkleEnv } from "./sparkle";
 import { verifyToken, type ClerkEnv } from "./clerk";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -25,6 +26,12 @@ export type DebitResult =
   | { ok: false; error: "invalid_charge" | "operation_conflict" | "insufficient_credits"; balance_units?: number };
 
 type MeterState = { baseline: number; charged: number; organization: string; waived?: number; authorized?: number };
+type SpeechLease = {
+  operation: string; reservation: string; day: string; input_chars: number; billable_chars: number;
+  units_per_char: number; delivered_chars: number; expires: number;
+};
+const SPEECH_DAILY_CHARS = 20_000;
+const SPEECH_LEASE_MS = 60_000;
 
 /** Refunds consume previously waived usage first, so a write-off can never become a cash refund. */
 function measuredCost(meter: MeterState, used: number) {
@@ -47,6 +54,14 @@ export class CreditAccount extends DurableObject {
       balance_units INTEGER NOT NULL CHECK(balance_units >= 0),
       feature TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS speech_usage (
+      period TEXT PRIMARY KEY, chars INTEGER NOT NULL CHECK(chars >= 0)
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS speech_active (
+      slot INTEGER PRIMARY KEY CHECK(slot = 1), operation TEXT NOT NULL, reservation TEXT NOT NULL, day TEXT NOT NULL,
+      input_chars INTEGER NOT NULL, billable_chars INTEGER NOT NULL, units_per_char INTEGER NOT NULL,
+      delivered_chars INTEGER NOT NULL, expires INTEGER NOT NULL
     )`);
   }
 
@@ -96,6 +111,7 @@ export class CreditAccount extends DurableObject {
       if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", `memory:${operation}:reserve`).toArray().length) {
         return { error: "operation_closed" };
       }
+      this.ctx.storage.transactionSync(() => this.recoverSpeech(Date.now()));
       let seconds = Math.min(requestedSeconds, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
       if (!seconds) return { error: "insufficient_credits" };
       if (lease?.state === "closed") {
@@ -334,9 +350,91 @@ export class CreditAccount extends DurableObject {
     return this.latest() ?? this.append("signup", SIGNUP_UNITS, SIGNUP_UNITS, "signup");
   }
 
+  private speechLease(): SpeechLease | undefined {
+    return this.ctx.storage.sql.exec<SpeechLease>("SELECT * FROM speech_active WHERE slot = 1").toArray()[0];
+  }
+
+  private speechUsage(period: string) {
+    return this.ctx.storage.sql.exec<{ chars: number }>("SELECT chars FROM speech_usage WHERE period = ?", period).toArray()[0]?.chars ?? 0;
+  }
+
+  private addSpeechUsage(period: string, chars: number) {
+    this.ctx.storage.sql.exec(`INSERT INTO speech_usage (period, chars) VALUES (?, ?)
+      ON CONFLICT(period) DO UPDATE SET chars = chars + excluded.chars`, period, chars);
+  }
+
+  private settleSpeech(lease: SpeechLease, attempted: boolean) {
+    const refund = (lease.billable_chars - lease.delivered_chars) * lease.units_per_char;
+    if (refund) {
+      const balance = this.initialize().balance_units;
+      this.append(`speech:${lease.operation}:refund`, refund, balance + refund, "read_aloud");
+    }
+    if (!attempted) this.ctx.storage.sql.exec("UPDATE speech_usage SET chars = chars - ? WHERE period = ?", lease.input_chars, lease.day);
+    this.ctx.storage.sql.exec("DELETE FROM speech_active WHERE slot = 1");
+  }
+
+  /** Recover the refundable balance before it can be read or spent after a Worker disconnect. */
+  private recoverSpeech(now: number) {
+    const lease = this.speechLease();
+    if (lease && lease.expires <= now) this.settleSpeech(lease, true);
+  }
+
+  async reserveSpeech(operation: string, reservation: string, inputChars: number, billableChars: number, unitsPerChar: number) {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      this.recoverSpeech(now);
+      const receipt = `speech:${operation}:charge`;
+      if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", receipt).toArray().length) return "operation_closed";
+      if (this.speechLease()) return "speech_busy";
+      const day = new Date(now).toISOString().slice(0, 10);
+      if (this.speechUsage(day) + inputChars > SPEECH_DAILY_CHARS) return "daily_limit";
+      const balance = this.initialize().balance_units;
+      const due = billableChars * unitsPerChar;
+      if (balance < due) return "insufficient_credits";
+      this.append(receipt, -due, balance - due, "read_aloud");
+      this.addSpeechUsage(day, inputChars);
+      this.ctx.storage.sql.exec("INSERT INTO speech_active VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?)",
+        operation, reservation, day, inputChars, billableChars, unitsPerChar, now + SPEECH_LEASE_MS);
+      return null;
+    });
+  }
+
+  /** Called only on the account whose Clerk subject authorized this operation. */
+  async deliverSpeech(reservation: string, billableChars: number) {
+    return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
+      const lease = this.speechLease();
+      if (lease?.reservation !== reservation || lease.delivered_chars + billableChars > lease.billable_chars) return false;
+      this.ctx.storage.sql.exec("UPDATE speech_active SET delivered_chars = delivered_chars + ? WHERE slot = 1", billableChars);
+      return true;
+    });
+  }
+
+  async finishSpeech(reservation: string, attempted: boolean, withheldChars = 0) {
+    this.ctx.storage.transactionSync(() => {
+      const lease = this.speechLease();
+      if (lease?.reservation !== reservation) return;
+      // An abort can leave a ready clip journaled even though the response never took it.
+      lease.delivered_chars = Math.max(0, lease.delivered_chars - withheldChars);
+      this.settleSpeech(lease, attempted || lease.delivered_chars > 0);
+    });
+  }
+
+  /** Used on the singleton budget object, whose name cannot be a Clerk subject. A provider
+   * can bill an attempted call even when audio or alignment is unusable, so this cap is gross. */
+  async spendSpeechBudget(billableChars: number, ceiling: number) {
+    return this.ctx.storage.transactionSync(() => {
+      const month = new Date().toISOString().slice(0, 7);
+      if (billableChars > ceiling - this.speechUsage(month)) return false;
+      this.addSpeechUsage(month, billableChars);
+      return true;
+    });
+  }
+
   /** First authenticated access provisions the signup grant; retries never grant again. */
   async account(before?: number): Promise<{ balance_units: number; units_per_credit: number; entries: Entry[]; next_before: number | null }> {
     return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
       const balance = this.initialize().balance_units;
       const entries = this.ctx.storage.sql.exec<Entry>(
         "SELECT * FROM entries WHERE sequence < ? ORDER BY sequence DESC LIMIT 100",
@@ -345,6 +443,53 @@ export class CreditAccount extends DurableObject {
       return { balance_units: balance, units_per_credit: UNITS_PER_CREDIT, entries,
         next_before: entries.length === 100 ? entries[entries.length - 1].sequence : null };
     });
+  }
+
+  /** Counts a deploy of `project` against this person's quotas before it is uploaded: at most
+   * DEPLOYS_PER_DAY in the UTC `day`, and no project past LIVE_PREVIEWS live ones. The project
+   * counts as live from here, so two deploys at once can't both take the last place; `was_live`
+   * lets a failed upload put it back. A refused deploy isn't counted; one that fails at Cloudflare is. */
+  async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "blocked" | "daily_quota" | "live_quota" }> {
+    if (await this.ctx.storage.get<boolean>("deploys_blocked")) return { ok: false, error: "blocked" };
+    const used = await this.ctx.storage.get<{ day: string; count: number }>("deploys_today");
+    const count = used?.day === day ? used.count : 0;
+    if (count >= DEPLOYS_PER_DAY) return { ok: false, error: "daily_quota" };
+    const live = (await this.ctx.storage.get<string[]>("deploys_live")) ?? [];
+    const wasLive = live.includes(project);
+    if (!wasLive && live.length >= LIVE_PREVIEWS) return { ok: false, error: "live_quota" };
+    await this.ctx.storage.put({ deploys_today: { day, count: count + 1 }, deploys_live: wasLive ? live : [...live, project] });
+    return { ok: true, was_live: wasLive };
+  }
+
+  async isDeployLive(project: string): Promise<boolean> {
+    return ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).includes(project);
+  }
+
+  /** The ids of this person's live previews: a project's, or `<project>.<product>`. */
+  async liveDeploys(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("deploys_live")) ?? [];
+  }
+
+  /** Blocks (or unblocks) this person's deploys; a takedown still works while blocked. */
+  async setDeployBlocked(blocked: boolean): Promise<void> {
+    if (blocked) await this.ctx.storage.put("deploys_blocked", true);
+    else await this.ctx.storage.delete("deploys_blocked");
+  }
+
+  /** Forgets this person's deploy count and live list, once their previews are down. A block
+   * stays: a deleted account's ids aren't reused, and it stops a still-valid token deploying. */
+  async clearDeploys(): Promise<void> {
+    await this.ctx.storage.delete(["deploys_today", "deploys_live"]);
+  }
+
+  async deployBlocked(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
+  }
+
+  /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
+  async setDeployLive(project: string, live: boolean): Promise<void> {
+    const list = ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).filter((p) => p !== project);
+    await this.ctx.storage.put("deploys_live", live ? [...list, project] : list);
   }
 
   /** Atomically debit an immutable, server-assigned usage ID. Retry with the same facts returns
@@ -356,6 +501,7 @@ export class CreditAccount extends DurableObject {
       return { ok: false, error: "invalid_charge" };
     }
     return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
       const balance = this.initialize().balance_units;
       const prior = this.ctx.storage.sql.exec<Entry>("SELECT * FROM entries WHERE operation = ?", charge.operation).toArray()[0];
       if (prior) return prior.delta_units === -charge.amount_units && prior.feature === charge.feature

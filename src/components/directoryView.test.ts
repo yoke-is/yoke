@@ -1,0 +1,218 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+
+const membersFail = vi.hoisted(() => ({ on: false }));
+const app = vi.hoisted(() => ({
+  state: {
+    role: "host",
+    mode: { kind: "people" } as { kind: "people"; person?: string },
+    selected: "p" as string | null,
+    joined: null as Record<string, unknown> | null,
+    projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }, { id: "q", name: "Site", chief: "AS", kitchen: { host: "local", name: "q" } }],
+    status: new Map<string, unknown>([["q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: "kim", this_mac: false } }] }], ["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
+  },
+  call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
+    if (cmd === "host_name") return "DROdio";
+    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members") return [
+      { id: "u1", name: "Sam", admitted: true, role: "owner" },
+      { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
+      { id: "pat", name: "Pat", admitted: false, role: "viewer" },
+    ];
+    if (cmd === "room_view" && args?.id === "q") return { members: [{ id: "kim", name: "Kim", admitted: true, role: "collaborator" }] };
+    if (cmd === "room_view") return { members: [
+      { id: "ana", name: "Ana Lee", admitted: true, role: "owner", photo: "https://img.clerk.com/ana" },
+      { id: "another", name: "Ana Lee", admitted: true, role: "viewer", photo: "https://img.clerk.com/another" },
+    ] };
+    if (cmd === "person_photo") return args?.photo?.endsWith("/another") ? "data:another" : "data:ana";
+    if (cmd === "auth_photo") return "data:me";
+    return null;
+  }),
+  render: vi.fn(),
+  setMode: vi.fn(),
+  selectedProject: () => app.state.projects.find((p) => p.id === app.state.selected),
+}));
+vi.mock("../app", () => app);
+vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
+vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
+vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
+vi.mock("../signin", () => ({ signedInPerson: () => ({ user_id: "u1" }) }));
+const openAgent = vi.hoisted(() => vi.fn());
+const openPerson = vi.hoisted(() => vi.fn());
+vi.mock("./directoryOpen", () => ({ openAgent, openPerson }));
+const shippingSection = vi.hoisted(() => vi.fn((_p: unknown, name: string) => { const s = document.createElement("section"); s.className = "ship-stats"; s.textContent = `Shipped by ${name}`; return s; }));
+vi.mock("./shippingStats", () => ({ shippingSection }));
+
+it("reads the selected project's room once, then lists each person with their roles and agents; an agent row opens it", async () => {
+  const { directoryView } = await import("./directoryView");
+  directoryView();
+  await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+  const el = directoryView();
+  const people = [...el.querySelectorAll("section.dir-person")];
+  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana Lee", "Ana Lee", "mac-user"]);
+  await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "data:another", "M"]));
+  // Signed in, an agent added under this Mac's account is that account's, said plainly.
+  expect(people[3].querySelector("h2 .member-avatar")!.getAttribute("aria-hidden")).toBe("true");
+  expect([...people[3].querySelector("h2")!.childNodes].slice(1).map((n) => n.textContent).join("")).toBe("mac-user (account on this Mac)");
+  expect(people[3].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke on it.");
+  expect(people[3].textContent).not.toContain("Not in any of your projects' rooms");
+  expect(people[0].textContent).toContain("Away");
+  expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: runs the project from this Mac and approves what ships");
+  expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
+  expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
+  expect(people[2].querySelector(".dir-agent")).toBeNull();
+  const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
+  expect(fern.textContent).toContain("Working");
+  expect(fern.textContent).toContain("Yoke: Tidy the map");
+  // The Concierge goes by its project's name for it, under the host.
+  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("AD");
+  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("Concierge");
+  fern.click();
+  expect(openAgent).toHaveBeenCalledWith("p", "fern");
+  expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
+  // The Concierge opens by its runtime name, which the agents panel keys its rows by.
+  people[0].querySelector<HTMLButtonElement>(".dir-agent")!.click();
+  expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
+  // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
+  const rows = [...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
+  expect(rows).toEqual([["AD", "Free", false], ["wren", "Stopped", false], ["lark", "Not taking tickets", true]]);
+});
+
+it("lists only the selected project's people, their role there and their agents in it", async () => {
+  const { directoryView } = await import("./directoryView");
+  app.state.selected = "q";
+  try {
+    // Kim's card shows from her agent at once; her role there once Site's room is read.
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Kim"] .dir-roles')).not.toBeNull());
+    const el = directoryView();
+    expect(el.getAttribute("aria-label")).toBe("People in Site");
+    expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim"]);
+    expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
+      "Owner in Site: runs the project from this Mac and approves what ships",
+      "Collaborator in Site: messages the agents and adds to the Library",
+    ]);
+    expect([...el.querySelectorAll(".dir-agent-name")].map((n) => n.textContent)).toEqual(["AS", "moss"]);
+    expect(el.textContent).not.toContain("Yoke");
+    expect(el.textContent).not.toContain("Ana Lee");
+  } finally { app.state.selected = "p"; }
+});
+
+it("says a joined project's people are the owner's to list, and asks to add a project when there is none", async () => {
+  const { directoryView } = await import("./directoryView");
+  try {
+    app.state.joined = { room: "q" };
+    app.state.selected = "q";
+    const joined = directoryView();
+    expect(joined.getAttribute("aria-label")).toBe("People in Site");
+    expect(joined.querySelector("section.dir-person")).toBeNull();
+    expect(joined.textContent).toBe("People lists the projects you run. Site is run from the project owner's Mac.");
+    app.state.joined = null;
+    app.state.selected = null;
+    const none = directoryView();
+    expect(none.querySelector("section.dir-person")).toBeNull();
+    expect(none.textContent).toBe("Add a project to see who's in it.");
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("lists an admitted Owner's joined project from the host's member list: the host first, then the room, with the viewer as you", async () => {
+  const { directoryView } = await import("./directoryView");
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
+    const el = directoryView();
+    expect(el.getAttribute("aria-label")).toBe("People in Site");
+    expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim", "Sam"]);
+    expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
+      "Owner in Site: runs the project from their Mac and approves what ships",
+      "Collaborator in Site: messages the agents and adds to the Library",
+      "Owner in Site: invites people, sets the project's jobs and edits the Library",
+    ]);
+    expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
+    expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
+    // The Concierge, with no owner recorded, runs on the host's Mac; Kim's agent is hers.
+    expect([...el.querySelectorAll('section[aria-label="DROdio"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["AS"]);
+    expect([...el.querySelectorAll('section[aria-label="Kim"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["moss"]);
+    expect(app.call).toHaveBeenCalledWith("guest_members", { id: "q", act: "list" });
+  } finally {
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("says when the host's app couldn't list the people, and asks again on Try again", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  membersFail.on = true;
+  try {
+    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.selected = "q";
+    await vi.waitFor(() => expect(directoryView().querySelector(".dir-failed")).not.toBeNull());
+    // A person's page says it too, rather than reading for ever.
+    app.state.mode = { kind: "people", person: "id:ana" };
+    expect(directoryView().querySelector(".dir-failed")).not.toBeNull();
+    expect(directoryView().textContent).not.toContain("Reading who's in this project");
+    app.state.mode = { kind: "people" };
+    const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
+    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    membersFail.on = false;
+    note.querySelector("button")!.click();
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+    expect(directoryView().querySelector(".dir-failed")).toBeNull();
+  } finally {
+    membersFail.on = false;
+    app.state.mode = { kind: "people" };
+    app.state.joined = null;
+    app.state.selected = "p";
+  }
+});
+
+it("opens a person's page from their name, and shows that person alone with what they shipped", async () => {
+  const { directoryView, shownPerson } = await import("./directoryView");
+  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(4));
+  const names = [...directoryView().querySelectorAll<HTMLButtonElement>(".dir-person-name")];
+  expect(names.map((n) => n.textContent)).toEqual(["DROdio", "Ana Lee", "Ana Lee", "mac-user"]);
+  // Two people share a name: each name opens its own person's page.
+  names[2].click();
+  expect(openPerson).toHaveBeenLastCalledWith("p", "id:another");
+  expect(shownPerson()).toBeNull();
+  try {
+    app.state.mode = { kind: "people", person: "id:another" };
+    const page = directoryView();
+    expect(page.getAttribute("aria-label")).toBe("Ana Lee in Yoke");
+    expect(page.querySelectorAll("section.dir-person")).toHaveLength(1);
+    expect(page.querySelector(".dir-person-name")).toBeNull();
+    expect(page.querySelector(".dir-roles")!.textContent).toBe("Viewer in Yoke: can look, not act");
+    // Two people are named Ana Lee, and shipped work is counted by name: neither page shows both's.
+    expect(page.querySelector(".ship-stats")).toBeNull();
+    expect(page.querySelector(".dir-shared-name")!.textContent).toBe("More than one person here is named Ana Lee, and shipped work is counted by name, so it isn't shown for either.");
+    expect(shownPerson()).toBe("Ana Lee");
+
+    app.state.mode = { kind: "people", person: "you" };
+    const mine = directoryView();
+    expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
+    expect(mine.textContent).toContain("Away");
+    expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
+    expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
+
+    // A Mac's account has no page of shipping: no one makes it Accountable.
+    shippingSection.mockClear();
+    app.state.mode = { kind: "people", person: `name:${JSON.stringify(["mac-user", "this mac"])}` };
+    expect(directoryView().getAttribute("aria-label")).toBe("mac-user in Yoke");
+    expect(shippingSection).not.toHaveBeenCalled();
+
+    // Someone who has left the room: say so, and go back to everyone.
+    app.state.mode = { kind: "people", person: "id:gone" };
+    const gone = directoryView();
+    expect(gone.textContent).toContain("This person isn't in Yoke now.");
+    expect(shownPerson()).toBeNull();
+    gone.querySelector<HTMLButtonElement>("button")!.click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+  } finally {
+    app.state.mode = { kind: "people" };
+  }
+});

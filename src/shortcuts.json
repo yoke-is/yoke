@@ -1,6 +1,6 @@
 [
   { "id": "settings", "accel": "Cmd+,", "label": "Settings", "group": "App" },
-  { "id": "swarms", "accel": "Cmd+Shift+S", "label": "Swarms", "group": "Go", "menu": "Go" },
+  { "id": "settings-search", "accel": "Cmd+F", "label": "Search Settings, while it is open", "group": "App" },
   { "id": "project-1", "accel": "Cmd+1", "label": "Project 1 in the sidebar", "group": "Go" },
   { "id": "project-2", "accel": "Cmd+2", "label": "Project 2", "group": "Go" },
   { "id": "project-3", "accel": "Cmd+3", "label": "Project 3", "group": "Go" },
@@ -10,6 +10,7 @@
   { "id": "project-7", "accel": "Cmd+7", "label": "Project 7", "group": "Go" },
   { "id": "project-8", "accel": "Cmd+8", "label": "Project 8", "group": "Go" },
   { "id": "project-9", "accel": "Cmd+9", "label": "Project 9", "group": "Go" },
+  { "id": "back", "accel": "Cmd+Left", "label": "Back", "group": "Go" },
   { "id": "previous-project", "accel": "Cmd+[", "label": "Previous Project", "group": "Go", "menu": "Go" },
   { "id": "next-project", "accel": "Cmd+]", "label": "Next Project", "group": "Go", "menu": "Go" },
   { "id": "chat", "accel": "Cmd+Shift+C", "label": "Chat", "group": "View", "menu": "Go" },
@@ -18,9 +19,10 @@
   { "id": "deploy", "accel": "Cmd+Shift+D", "label": "Deploy", "group": "View", "menu": "Go" },
   { "id": "message-box", "accel": "Cmd+L", "label": "Message Box", "group": "View", "menu": "Go" },
   { "id": "new-project", "accel": "Cmd+N", "label": "New Project…", "group": "Project", "menu": "File" },
-  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agent…", "group": "Project", "menu": "File" },
+  { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agents…", "group": "Project", "menu": "File" },
   { "id": "invite", "accel": "Cmd+Shift+I", "label": "Invite People…", "group": "Project", "menu": "File" },
-  { "id": "read-aloud", "accel": "Cmd+Shift+R", "label": "Read Aloud", "group": "App" },
+  { "id": "read-aloud", "accel": "Cmd+Shift+R", "label": "Mute / unmute reply audio in Speak", "group": "App" },
+  { "id": "screenshot", "accel": "Cmd+Shift+2", "label": "Screenshot from any app", "group": "App" },
   { "id": "emergency-stop", "accel": "Cmd+Shift+.", "label": "Emergency Stop…", "group": "App", "menu": "App" },
   { "id": "close-panel", "accel": "Escape", "label": "Close panel", "group": "App" },
   { "id": "shortcuts", "accel": "Cmd+/", "label": "Keyboard Shortcuts", "group": "Help", "menu": "Help" }

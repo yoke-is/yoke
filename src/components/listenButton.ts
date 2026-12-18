@@ -2,16 +2,20 @@
 // part of AI Enabled: no button shows while it is known to be off, and nothing is read until
 // the reply's charge succeeds.
 import { listen } from "@tauri-apps/api/event";
-import { Square, Volume2, type IconNode } from "lucide";
-import { call, render, state } from "../app";
+import { Square, Volume2 } from "lucide";
+import { maskUrl } from "./icons";
+import { call, render } from "../app";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
+import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
 import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
+import { guestHere } from "../role";
 import { followAlong } from "../speech/followAlong";
+import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -19,6 +23,7 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
+onRepliesMuted(muted => player?.setMuted(muted));
 const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
@@ -31,21 +36,30 @@ let announced: string | null = null;
 /** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
 let readingBody: { key: string; body: () => Element | null } | null = null;
 
-/** Every status read's answer, for controls gated on it. */
-const statusListeners = new Set<(s: AiStatus | null) => void>();
-export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+/** Every status read's answer, for controls gated on it, with the read's place in the order reads
+ *  began: compare it with `statusReadsBegun()` to tell an answer from a read begun after a moment. */
+const statusListeners = new Set<(s: AiStatus | null, read: number) => void>();
+export function onAiStatus(fn: (s: AiStatus | null, read: number) => void): () => void {
   statusListeners.add(fn);
   return () => void statusListeners.delete(fn);
 }
 /** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
 export const aiStatusNow = (): AiStatus | null | undefined => status;
+/** How many status reads have begun: a later answer whose read number is greater began after now. */
+export const statusReadsBegun = (): number => reads;
 
 /** The window's one read-aloud player. */
 export function shared(): Player {
   if (player) return player;
-  const p = createPlayer({ speaker, meter: chargeMeter(call) });
+  const p = createPlayer(readAloudSpeakers(speaker, chargeMeter(call), call, () => {
+    const message = "Natural voices are unavailable. Reading with your Mac’s voice.";
+    say(message);
+    toast(message, { silent: true });
+  }));
   p.bindKeys(document);
   onStop(() => p.stop());
+  document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
+  p.subscribe(updateSpeechOutput);
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
@@ -71,7 +85,7 @@ export function readStatus(fresh = false): Promise<boolean> {
       reading = null;
       const now = readAloudOffered(status);
       // Before the stop, so a control turned off by this status can say why.
-      for (const fn of [...statusListeners]) fn(s);
+      for (const fn of [...statusListeners]) fn(s, id);
       if (!now) player?.stop();
       if (was !== now) render();
       return now;
@@ -111,25 +125,24 @@ setVoicePreview((voice, rate) => {
 });
 
 const VOICES_WAIT_MS = 2000;
+/** Settles once the saved voice and speed are loaded, so a reading's first paragraph has them; a
+ *  load that hangs costs only the voice, after VOICES_WAIT_MS. */
+export const voicesReady = () => Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
-/** A Lucide icon as a CSS mask image: the button draws it with one pseudo-element instead of an
- *  SVG per reply, which keeps a long thread's element count down. */
-function maskUrl(node: IconNode): string {
-  const parts = node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`).join("");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${parts}</svg>`;
-  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-}
 document.documentElement.style.setProperty("--listen-icon", maskUrl(Volume2));
 document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square));
 
 function draw(button: HTMLElement, s: PlayerState) {
   const key = button.dataset.listen!;
   const on = playing(s, key);
-  button.setAttribute("aria-label", on ? "Stop" : "Listen");
-  button.dataset.tip = on ? "Stop" : "Listen";
-  button.title = on ? "Stop reading aloud" : "Read this reply aloud (uses your Mac's voice)";
+  // A reading started in Speak with reply audio muted plays silently, and is charged all the same.
+  const muted = on && !!s.muted;
+  const stop = muted ? "Stop (muted)" : "Stop";
+  button.setAttribute("aria-label", on ? stop : "Listen");
+  button.dataset.tip = on ? stop : "Listen";
+  button.title = on ? (muted ? "Stop reading aloud. It's muted and uses credits as usual." : "Stop reading aloud") : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";
@@ -153,7 +166,7 @@ function redraw(s: PlayerState) {
  *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
  *  read and charge). `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestHere()) return null;
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
@@ -171,15 +184,13 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read before each paragraph, so it is loaded before the first;
-    // a load that hangs costs only the voice, after VOICES_WAIT_MS.
-    const voicesReady = Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
-    void Promise.all([readStatus(), voicesReady])
+    const fromSpeak = speakModeActive();
+    void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: fromSpeak && repliesMuted() });
       })
       .finally(() => pending.delete(key));
   });

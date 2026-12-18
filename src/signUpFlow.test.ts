@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
@@ -35,6 +35,15 @@ describe('hosted email sign-in', () => {
     await verifyEmail({ kind: 'sign_up', attempt: { attemptEmailAddressVerification: signup } }, '654321');
     expect(signup).toHaveBeenCalledWith({ code: '654321' });
   });
+  it('resumes only the two exact web callbacks alongside the native clients', () => {
+    const issuer = 'https://clerk.example.test';
+    for (const target of ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback']) {
+      const link = (callback: string) => `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(callback)}`;
+      expect(resumeUrl(link(target), issuer, 'desktop')).toBe(link(target));
+      for (const bad of [target.replace('yoke.is', 'yoke.is.evil.example'), target.replace('https:', 'http:'), target + '/', target + '?next=evil', target.replace('/oauth/callback', '/other')])
+        expect(() => resumeUrl(link(bad), issuer, 'desktop')).toThrow('invalid_resume');
+    }
+  });
   it('resumes only the pinned native client on the configured Clerk issuer', () => {
     const good = 'https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
     expect(resumeUrl(good, 'https://clerk.example.test', 'desktop')).toBe(good);
@@ -56,9 +65,10 @@ describe('hosted email sign-in', () => {
   });
   it("resumes the iPhone app's sign-in, which shares the client and returns to its own URL scheme", () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
-    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&state=s`;
+    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2F%2Foauth%2Fcallback&state=s`;
     expect(resumeUrl(ios, issuer, 'desktop')).toBe(ios);
-    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('%2Foauth%2Fcallback', '%2Fother'), ios.replace('is.yoke.ios%3A', 'is.yoke.ios%3A%2F%2Fevil.test')])
+    // The last one, with a single slash, is a form Clerk won't register.
+    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('oauth%2Fcallback', 'other'), ios.replace('oauth%2Fcallback', 'evil.test%2Foauth%2Fcallback'), ios.replace('%3A%2F%2F', '%3A%2F')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
   it('resumes the redirect each app that shares the client id actually sends', () => {
@@ -66,12 +76,26 @@ describe('hosted email sign-in', () => {
     const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');
     const ios = /pub const REDIRECT: &str = "([^"]+)";/.exec(source('src-tauri-ios/src/auth.rs'))?.[1];
     const desktop = /let redirect = format!\("([^"]+)"\);/.exec(source('src-tauri/src/auth.rs'))?.[1]?.replace('{port}', '50999');
-    expect([ios, desktop]).toEqual(['is.yoke.ios:/oauth/callback', 'http://127.0.0.1:50999/callback']);
+    expect([ios, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'http://127.0.0.1:50999/callback']);
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
     for (const redirect of [ios!, desktop!]) {
       const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
       expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
     }
+  });
+  it("resumes the Mac app's own client, which returns only to the Mac's loopback listener", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const at = (client: string, redirect: string) => `${issuer}/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+    const mac = at('mac', 'http://127.0.0.1:50999/callback');
+    expect(resumeUrl(mac, issuer, 'desktop', 'mac')).toBe(mac);
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'mac')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
+    for (const url of [at('mac', 'is.yoke.ios://oauth/callback'), at('mac', 'https://app.yoke.is/oauth/callback'), mac.replace('client_id=mac', 'client_id=mac&client_id=desktop')])
+      expect(() => resumeUrl(url, issuer, 'desktop', 'mac'), url).toThrow('invalid_resume');
+    // Until the page is told the Mac client, its authorizations are refused like any other client's.
+    expect(() => resumeUrl(mac, issuer, 'desktop')).toThrow('invalid_resume');
+    expect(() => resumeUrl(mac, issuer, 'desktop', '')).toThrow('invalid_resume');
+    // A Mac client set to the shared client's id doesn't narrow the shared client's redirects.
+    expect(resumeUrl(at('desktop', 'is.yoke.ios://oauth/callback'), issuer, 'desktop', 'desktop')).toBe(at('desktop', 'is.yoke.ios://oauth/callback'));
   });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
@@ -142,6 +166,67 @@ describe('automatic first project organization', () => {
     expect(createOrganization).not.toHaveBeenCalled();
     expect(setActive).toHaveBeenCalledWith({ organization: 'org_existing' });
   });
+  // Two tabs can each find no membership and each make a first organization.
+  const own = (id: string, at: number, extra: Record<string, unknown> = {}) =>
+    ({ role: 'org:admin', organization: { id, name: 'Yoke project', createdAt: new Date(at), ...extra } });
+  const racing = (made: Record<string, unknown>, after: unknown[]) => {
+    const getOrganizationMemberships = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: after });
+    return { user: { getOrganizationMemberships }, createOrganization: vi.fn().mockResolvedValue(made), setActive: vi.fn() };
+  };
+  it('takes back its own new organization when another tab made one first, and uses the oldest', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn().mockResolvedValue(undefined) };
+    const clerk = racing(mine, [own('org_mine', 2000), own('org_other', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_other');
+    expect(mine.destroy).toHaveBeenCalledTimes(1);
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_other' });
+  });
+  it('keeps its own new organization when it is the oldest', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn() };
+    const clerk = racing(mine, [own('org_other', 2000), own('org_mine', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_mine');
+    expect(mine.destroy).not.toHaveBeenCalled();
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_mine' });
+  });
+  it('breaks a creation-time tie by id, so both tabs pick the same one', async () => {
+    const a = { id: 'org_a', destroy: vi.fn() }, b = { id: 'org_b', destroy: vi.fn().mockResolvedValue(undefined) };
+    const after = [own('org_b', 1000), own('org_a', 1000)];
+    expect(await ensureOrganization(racing(a, after))).toBe('org_a');
+    expect(await ensureOrganization(racing(b, after))).toBe('org_a');
+    expect(a.destroy).not.toHaveBeenCalled(); expect(b.destroy).toHaveBeenCalledTimes(1);
+  });
+  it('breaks a tie by plain code-point order, as the relay does, in any locale', async () => {
+    for (const [after, first] of [[[own('org_2aB', 1000), own('org_2Ab', 1000)], 'org_2Ab'], [[own('org_b', 1000), own('org_aa', 1000)], 'org_aa']] as const) {
+      const mine = { id: 'org_mine', destroy: vi.fn() };
+      expect(await ensureOrganization(racing(mine, [...after, own('org_mine', 2000)]))).toBe(first);
+    }
+  });
+  it('only weighs Yoke-made organizations the person runs, and still goes on if the take-back fails', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn().mockRejectedValue(new Error('forbidden')) };
+    const theirs = { role: 'org:member', organization: { id: 'org_company', name: 'Yoke project', createdAt: new Date(10) } };
+    const renamed = own('org_renamed', 20, { name: 'Acme' });
+    const clerk = racing(mine, [theirs, renamed, own('org_mine', 3000), own('org_other', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_other');
+    expect(mine.destroy).toHaveBeenCalledTimes(1);
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_other' });
+  });
+  it('goes on with its new organization when the reread fails or does not list it yet', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn() };
+    const failing = { user: { getOrganizationMemberships: vi.fn().mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error('rate limited')) },
+      createOrganization: vi.fn().mockResolvedValue(mine), setActive: vi.fn() };
+    expect(await ensureOrganization(failing)).toBe('org_mine');
+    expect(failing.setActive).toHaveBeenCalledWith({ organization: 'org_mine' });
+    expect(await ensureOrganization(racing(mine, []))).toBe('org_mine');
+    expect(mine.destroy).not.toHaveBeenCalled();
+  });
+  it('names the first organization as the relay does, so each recognizes the other\'s', async () => {
+    // Read from the relay's source: importing it here would typecheck Worker-only code.
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'relay/src/clerk.ts'), 'utf8');
+    const OWN_ORG_NAME = source.match(/export const OWN_ORG_NAME = "([^"]+)";/)?.[1];
+    expect(OWN_ORG_NAME).toBeTruthy();
+    const clerk = racing({ id: 'org_first' }, []);
+    await ensureOrganization(clerk);
+    expect(clerk.createOrganization).toHaveBeenCalledWith({ name: OWN_ORG_NAME });
+  });
   it('fails closed instead of returning to OAuth if organization preparation fails', async () => {
     const clerk = { user: { getOrganizationMemberships: vi.fn().mockRejectedValue(new Error('unavailable')) }, createOrganization: vi.fn(), setActive: vi.fn() };
     await expect(ensureOrganization(clerk)).rejects.toThrow('unavailable');
@@ -153,6 +238,23 @@ it('lets OAuth consent choose when multiple memberships have no active organizat
   const clerk = { user: { getOrganizationMemberships: vi.fn().mockResolvedValue({ data: [{organization:{id:'org_a'}},{organization:{id:'org_b'}}] }) }, createOrganization: vi.fn(), setActive: vi.fn() };
   expect(await ensureOrganization(clerk)).toBeUndefined();
   expect(clerk.createOrganization).not.toHaveBeenCalled(); expect(clerk.setActive).not.toHaveBeenCalled();
+});
+
+describe('which way the page opens', () => {
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://yoke.is/' };
+  afterEach(() => { location.hash = ''; });
+  it('opens on Log in for a link that says #log-in, and on Sign up otherwise', () => {
+    for (const [hash, button, toggle] of [['#log-in', 'Log in', 'or sign up'], ['', 'Sign up', 'or log in']]) {
+      location.hash = hash;
+      document.body.innerHTML = page;
+      mountEmailPage({ client: {} } as any, config);
+      expect([document.querySelector('button')!.textContent, document.querySelector('.switch')!.textContent], hash).toEqual([button, toggle]);
+      expect(location.hash, 'read once, so a reload opens on Sign up').toBe('');
+    }
+    document.querySelector<HTMLAnchorElement>('.switch')!.click();
+    expect(document.querySelector('button')!.textContent).toBe('Log in');
+  });
 });
 
 describe('error reporting', () => {
@@ -368,3 +470,114 @@ describe('continuing a sign-in made on this page', () => {
     expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
 });
+
+describe("signing the Mac in with its own client, which has no consent screen to pick a team on", () => {
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', mac: 'mac', home: 'https://yoke.is/' };
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="new@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const authorize = (client: string) => `https://clerk.example.test/oauth/authorize?client_id=${client}&response_type=code&redirect_uri=${encodeURIComponent('http://127.0.0.1:50999/callback')}`;
+  const two = [{ organization: { id: 'org_a', name: 'Acme' } }, { organization: { id: 'org_b', name: '<b>Globex</b>' } }];
+  const signedIn = (orgs: unknown[] = two, active: string | null = null) => {
+    const clerk: any = {
+      session: { id: 'sess_1' },
+      user: { firstName: 'Sam', fullName: null, primaryEmailAddress: null, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
+      organization: active ? { id: active } : null,
+      setActive: vi.fn(async ({ organization }: { organization?: string }) => { if (organization) clerk.organization = { id: organization }; }),
+      createOrganization: vi.fn(),
+      redirectWithAuth: vi.fn(),
+    };
+    return clerk;
+  };
+  const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  const choices = () => [...document.querySelectorAll<HTMLInputElement>('input[name="team"]')];
+  const resume = (client: string) => history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(authorize(client)));
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; resume('mac'); });
+  afterEach(() => history.replaceState(null, '', '/'));
+
+  it('asks a person in several teams which one, names each as text, and signs into the one picked', async () => {
+    const clerk = signedIn();
+    mountExistingSession(clerk, config);
+    submit();
+    await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(document.querySelector('h1')!.textContent).toBe('Which team should Yoke use?');
+    expect(document.querySelectorAll('label')[1].textContent).toBe('<b>Globex</b>');
+    expect(document.querySelector('b')).toBeNull();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    choices()[1].checked = true;
+    submit();
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith(authorize('mac')));
+    expect(clerk.setActive).toHaveBeenLastCalledWith({ organization: 'org_b' });
+  });
+
+  it('starts on the team already active, and asks the same way right after an email code', async () => {
+    const clerk = signedIn(two, 'org_b');
+    mountExistingSession(clerk, config);
+    submit();
+    await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((c) => c.checked)).toEqual([false, true]);
+
+    document.body.innerHTML = page;
+    const fresh = signedIn();
+    fresh.client = { signIn: { create: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_1' }) }) } };
+    mountEmailPage(fresh, config);
+    submit(); await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    (document.querySelector('input[name="code"]') as HTMLInputElement).value = '424242';
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(choices().map((c) => c.checked)).toEqual([true, false]);
+    expect(fresh.redirectWithAuth).not.toHaveBeenCalled();
+    submit(); await vi.waitFor(() => expect(fresh.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(fresh.setActive).toHaveBeenLastCalledWith({ organization: 'org_a' });
+
+    // Clerk's bounce straight back after the pick goes on without asking again.
+    document.body.innerHTML = page;
+    mountExistingSession(fresh, config);
+    await vi.waitFor(() => expect(fresh.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(choices()).toHaveLength(0);
+  });
+
+  it('does not ask with one team, nor for the shared client, whose consent screen asks', async () => {
+    const one = signedIn([two[0]]);
+    mountExistingSession(one, config);
+    submit(); await vi.waitFor(() => expect(one.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(choices()).toHaveLength(0);
+
+    resume('desktop'); document.body.innerHTML = page;
+    const shared = signedIn();
+    mountExistingSession(shared, config);
+    submit(); await vi.waitFor(() => expect(shared.redirectWithAuth).toHaveBeenCalledWith(authorize('desktop')));
+    expect(choices()).toHaveLength(0);
+    expect(shared.setActive).not.toHaveBeenCalled();
+  });
+
+  it('says so and stays put when the teams cannot be read or the pick cannot be saved', async () => {
+    const unread = signedIn();
+    unread.user.getOrganizationMemberships = vi.fn().mockResolvedValueOnce({ data: two }).mockRejectedValue(new Error('network'));
+    mountExistingSession(unread, config);
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not prepare project access/));
+    expect(unread.redirectWithAuth).not.toHaveBeenCalled();
+
+    document.body.innerHTML = page;
+    const unsaved = signedIn();
+    unsaved.setActive = vi.fn().mockRejectedValue(new Error('network'));
+    mountExistingSession(unsaved, config);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
+    expect(unsaved.redirectWithAuth).not.toHaveBeenCalled();
+    expect(choices()).toHaveLength(2);
+
+    // A pick that saved but couldn't go on is tried again from the same list.
+    document.body.innerHTML = page;
+    const stalled = signedIn();
+    stalled.redirectWithAuth = vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValue(undefined);
+    mountExistingSession(stalled, config);
+    submit(); await vi.waitFor(() => expect(choices()).toHaveLength(2));
+    expect(document.querySelector('.switch')!.textContent).toBe('Use a different account');
+    submit();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not continue with that team/));
+    submit();
+    await vi.waitFor(() => expect(stalled.redirectWithAuth).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe('');
+  });
+});
+

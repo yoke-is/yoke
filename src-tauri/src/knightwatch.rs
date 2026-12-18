@@ -52,11 +52,28 @@ pub fn set_mode(dir: &Path, project: &str, mode: Mode) -> io::Result<Settings> {
     Ok(settings)
 }
 
-/// One open PR as `gh pr list --json number,headRefOid,baseRefOid` reports it.
+/// Drop the modes of projects that no longer exist, so a new project that reuses an id starts
+/// from the default. An unreadable file is left alone, like `set_mode` leaves it.
+pub fn forget_removed(dir: &Path, projects: &[&str]) -> io::Result<()> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = load(dir)?;
+    let before = settings.modes.len();
+    settings
+        .modes
+        .retain(|id, _| projects.contains(&id.as_str()));
+    if settings.modes.len() != before {
+        write_json(&dir.join(FILE), &settings)?;
+    }
+    Ok(())
+}
+
+/// One open PR as `gh pr list --json number,title,headRefOid,baseRefOid` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPr {
     pub number: u64,
+    #[serde(default)]
+    pub title: String,
     pub head_ref_oid: String,
     pub base_ref_oid: String,
 }
@@ -135,6 +152,7 @@ mod tests {
     fn pr(number: u64, head: &str) -> OpenPr {
         OpenPr {
             number,
+            title: String::new(),
             head_ref_oid: head.into(),
             base_ref_oid: "base1".into(),
         }
@@ -192,6 +210,19 @@ mod tests {
             }
         });
         assert_eq!(load(dir.path()).unwrap().modes.len(), 16);
+    }
+
+    #[test]
+    fn a_removed_projects_mode_is_dropped_and_the_rest_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), "kept", Mode::Off).unwrap();
+        set_mode(dir.path(), "gone", Mode::OnRequest).unwrap();
+        forget_removed(dir.path(), &["kept", "new"]).unwrap();
+        let modes = load(dir.path()).unwrap().modes;
+        assert_eq!(modes, BTreeMap::from([("kept".to_string(), Mode::Off)]));
+        fs::write(dir.path().join(FILE), "{").unwrap();
+        assert!(forget_removed(dir.path(), &[]).is_err());
+        assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), "{");
     }
 
     #[test]

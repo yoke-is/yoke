@@ -406,11 +406,13 @@ fn different_attention_and_expiry_remain_visible() {
             name: "Yoke".into(),
             project: p.id.clone(),
             mac: None,
+            session: false,
         },
         to: AgentPeer {
             name: "AP".into(),
             project: p.id.clone(),
             mac: None,
+            session: false,
         },
         text: format!("<!-- yoke:needs-answer -->\n{action}"),
         file: None,
@@ -420,6 +422,7 @@ fn different_attention_and_expiry_remain_visible() {
         activity: None,
         observed: None,
         resend_of: None,
+        thread: None,
     };
     t.recovery_activity(&p.id, &event(1, "Review the prompt"))
         .unwrap();

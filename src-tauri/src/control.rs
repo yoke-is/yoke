@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
 const DONE_MAX: usize = 500;
@@ -237,12 +239,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             return None;
         }
     };
-    let me = host
-        .name()
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+    let me = host.name().trim().to_string();
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -252,9 +249,10 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => {
-                        prompts.extend(asks::prompt(&s).map(|p| asks::prompt_ask(&id, &a.name, &p)))
-                    }
+                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                        let p = p.answerable(|| a.backend.clone());
+                        asks::prompt_ask(&id, &a.name, &p)
+                    })),
                     Err(_) => unread = true,
                 }
             }
@@ -275,15 +273,96 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
     Some(Look { me, projects })
 }
 
-/// Whether `text` @-mentions `me` as a whole name (`@dan`, not `@danielle`).
-fn mentions(text: &str, me: &str) -> bool {
-    let text = text.to_lowercase();
-    let tag = format!("@{me}");
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.match_indices(&tag).any(|(i, _)| {
-        !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + tag.len()..].chars().next().is_some_and(part)
+/// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
+/// name (`@dan`, not `@danielle`), compared as `mentionKey` in src/thread.ts compares them.
+fn mentions(text: &str, name: &str) -> bool {
+    let text = mention_key(text);
+    let part = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || matches!(c, '_' | '-' | '\u{200C}' | '\u{200D}')
+    };
+    handles(name).iter().any(|h| {
+        let tag = format!("@{h}");
+        text.match_indices(&tag).any(|(i, _)| {
+            !text[..i].chars().next_back().is_some_and(part)
+                && !text[i + tag.len()..]
+                    .trim_start_matches(['\u{200C}', '\u{200D}'])
+                    .chars()
+                    .next()
+                    .is_some_and(part)
+        })
     })
+}
+
+/// The handles `personMentions` (src/peopleMentionLogic.ts) makes from `name`, as `mention_key`s:
+/// the whole name with hyphens between its words ("Zoë Smith" is `zoe-smith`), and the first name
+/// up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+/// Known limits: the first name is kept even when someone else in the room shares it, which the
+/// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
+/// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
+fn handles(name: &str) -> Vec<String> {
+    let key = mention_key(name);
+    let word = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || c == '_'
+            || c == '\u{200C}'
+            || c == '\u{200D}'
+    };
+    let words: Vec<&str> = key
+        .split(|c: char| !word(c))
+        .map(|w| {
+            w.trim_start_matches(|c: char| {
+                is_combining_mark(c) || c == '\u{200C}' || c == '\u{200D}'
+            })
+        })
+        .map(|w| w.trim_end_matches(['\u{200C}', '\u{200D}']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out = vec![words.join("-")];
+    if words.len() > 1 && words[0].chars().count() > 1 {
+        out.push(words[0].to_string());
+    }
+    out.retain(|h| !h.is_empty());
+    out
+}
+
+/// `mentionKey` in src/thread.ts: lowercase, with accents gone from Latin letters ("Zoë" is
+/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there. "Latin" here is the
+/// Basic, Latin-1, Extended-A/B and Extended Additional letters, not all of Script=Latin.
+fn mention_key(s: &str) -> String {
+    let latin = |c: char| matches!(c, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
+    let mut out = String::new();
+    let mut after_latin = false;
+    for c in s.nfd() {
+        if is_combining_mark(c) && after_latin {
+            continue;
+        }
+        after_latin = latin(c);
+        out.push(c);
+    }
+    out.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ł' => 'l',
+            'ø' => 'o',
+            'đ' => 'd',
+            'ς' => 'σ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
+/// progress with nobody Responsible goes back to Backlog (In progress would be refused).
+fn undo_column(card: &crate::beads::Bead) -> &str {
+    if card.status == "in_progress" && crate::beads::start_refusal(card).is_some() {
+        return "backlog";
+    }
+    column_of(&card.status)
 }
 
 /// The board column a card in `status` sits in, so a move can be undone.
@@ -303,7 +382,7 @@ fn digest(v: &serde_json::Value) -> u64 {
 
 /// Every byte but the URL's unreserved ones as `%XX`, so a name can't end
 /// or split the fragment.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -681,10 +760,15 @@ impl Control {
                 else {
                     return refuse("No such card on that board.");
                 };
+                if to == "in_progress" {
+                    if let Some(why) = crate::beads::start_refusal(&card) {
+                        return refuse(&why);
+                    }
+                }
                 let r = host.move_card(&project, &bead, &to);
                 if r.is_ok() {
                     self.note = Some(serde_json::json!({
-                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": undo_column(&card)}
                     }));
                 }
                 done(r)
@@ -699,6 +783,12 @@ impl Control {
                 };
                 match a.kind {
                     Kind::Prompt => {
+                        if a.multi_select {
+                            return refuse("This question takes several answers. Answer it on the Mac, in the agent's own terminal.");
+                        }
+                        if a.options.is_empty() {
+                            return refuse("The start of this prompt is off the agent's screen. Answer it on the Mac, in the agent's own terminal.");
+                        }
                         let Some(n) = option.filter(|n| *n >= 1 && *n <= a.options.len()) else {
                             return refuse("Pick one of the options.");
                         };
@@ -707,7 +797,13 @@ impl Control {
                         let now = host
                             .screen(&a.project, &agent)
                             .ok()
-                            .and_then(|s| asks::prompt(&s));
+                            .and_then(|s| asks::prompt(&s))
+                            .map(|p| {
+                                p.answerable(|| {
+                                    let agents = host.agents(&a.project).ok()?;
+                                    agents.into_iter().find(|x| x.name == agent)?.backend
+                                })
+                            });
                         let Some(p) =
                             now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
                         else {
@@ -871,7 +967,8 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            if matches!(e, Event::AgentChat { .. }) {
+            // Phones built before these variants can't decode them.
+            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
             out.push(self.out(
@@ -1163,7 +1260,17 @@ impl Host for AppHost {
             .map_err(|e| e.to_string())
     }
     fn send(&self, project: &str, text: &str) -> Result<(), String> {
-        self.tell(&self.project(project)?, text)
+        self.threads
+            .send_intake_with(
+                &self.bridge,
+                project,
+                &self.project(project)?,
+                text,
+                None,
+                &self.bridge.host_author(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
         let p = self.project(project)?;
@@ -3015,6 +3122,71 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_whose_top_is_off_screen_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // No `backend` in this status: only a known Codex agent keeps its options.
+        h.blocked(" && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No");
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert_eq!(ask["question"], "Do you want to proceed?");
+        assert!(ask.get("options").is_none(), "{ask}");
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert!(h.calls().is_empty());
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_multi_select_question_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n  Which colours do you like?\n  ❯ 1. [ ] Red\n    2. [ ] Blue",
+            "─".repeat(60)
+        ));
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert!(ask.get("options").is_none(), "{ask}");
+        assert_eq!(ask["multi_select"], true);
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(ack.to_string().contains("several answers"), "{ack}");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // The lines in view are the same before and after the rule scrolls off.
+        let cut = " && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+        h.blocked(&format!("{}\n{cut}", "─".repeat(40)));
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        *h.screen.borrow_mut() = cut.into();
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c2", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
     fn an_option_that_isnt_offered_is_refused_and_the_ask_stays_open() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3110,6 +3282,27 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_cant_move_a_task_nobody_holds_to_in_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-1", "title": "Ship", "status": "open", "issue_type": "task", "labels": []},
+            {"id": "yoke-2", "title": "Held", "status": "open", "issue_type": "task", "assignee": "eng1", "labels": []}
+        ]);
+        let start = |b: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": "in_progress"});
+        let out = c.on_frame(cmd(&c, 1, "s1", start("yoke-1")), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(
+            ack["error"].as_str().unwrap().contains("Responsible"),
+            "{ack}"
+        );
+        let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
     fn every_command_is_logged_and_a_move_says_how_to_undo_it() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3125,9 +3318,11 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["command"]["to"], "done");
         assert_eq!(lines[0]["ack"]["status"], "done");
+        // yoke-1 is in progress with nobody on it, which the Board shows in Backlog: the undo
+        // puts it back there, since a move to In progress would be refused.
         assert_eq!(
             lines[0]["undo"],
-            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "in_progress"})
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "backlog"})
         );
         assert_eq!(lines[1]["ack"]["status"], "refused");
         use std::os::unix::fs::PermissionsExt;
@@ -3194,12 +3389,37 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_is_the_whole_name() {
-        assert!(mentions("@Dan can you look?", "dan"));
-        assert!(mentions("thanks, @dan.", "dan"));
-        assert!(!mentions("@danielle can you look?", "dan"));
-        assert!(!mentions("mail me at x@dan.com", "dan"));
-        assert!(!mentions("@dan_bot status", "dan"));
+    fn a_mention_of_the_host_is_one_the_app_shows() {
+        // src/hostMentions.test.ts reads the same cases through the app's own handles, so a handle
+        // rule changed on one side fails the other side's test.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            host: String,
+            text: String,
+            mentions: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/host-mentions.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            assert_eq!(
+                mentions(&case.text, &case.host),
+                case.mentions,
+                "{}",
+                case.name
+            );
+        }
+        assert!(!mentions("@ can you look?", ""));
+    }
+
+    #[test]
+    fn a_mention_key_drops_only_latin_accents() {
+        assert_eq!(
+            mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
+            "zoe dorde lodz soren οδυσ"
+        );
+        assert_eq!(mention_key("प्रिया"), "प्रिया");
     }
 
     #[test]
@@ -3277,6 +3497,9 @@ mod tests {
 
     fn sent(id: &str, text: &str, author: Author) -> Event {
         Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: id.into(),
             at: 1,
             text: text.into(),
@@ -3311,6 +3534,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn reactions_are_not_sent_to_older_phone_clients() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({
+                "type":"reaction", "id":"r", "at":1, "target":"message|m0",
+                "emoji":"👍", "on":true, "author":{"name":"atlas","role":"agent"}
+            }))
+            .unwrap(),
+        );
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
+        assert_eq!(open(&c, events[0])["event"]["type"], "sent");
     }
 
     #[test]

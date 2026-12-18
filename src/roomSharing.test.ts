@@ -1,34 +1,87 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "./logic";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true } }));
 vi.mock("./app", () => app);
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const events = vi.hoisted(() => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
-vi.mock("./signin", () => ({ signedIn: (_purpose: string, action: () => void) => action() }));
-const { roomFacts } = await import("./room");
+vi.mock("./signin", () => ({
+  signedIn: (_purpose: string, action: () => void) => action(),
+  signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
+}));
+const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
+const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
-const openRoom = { online: true, hold: false, members: [], held: [] };
+const openRoom = { online: true, members: [], held: [] };
+/** The dialog with an open room where each Email invite goes out by `how`, as invite i1, then i2 and so on.
+ *  Withdrawing one fails with `fail`, or finds it `used` already. */
+function emails(how: "emailed" | "mail_app", fail?: unknown, used = false) {
+  let n = 0;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") return { how, invite: `i${++n}` };
+    if (cmd === "room_link_revoke" && fail) throw fail;
+    if (cmd === "room_link_revoke") return used;
+    return null;
+  });
+}
+/** The Withdraw button in the row of the invite emailed to `to`. */
+const withdrawButton = (to: string) =>
+  [...document.querySelectorAll(".share-person.invited")]
+    .find((r) => r.querySelector(".share-person-name")?.textContent === to)
+    ?.querySelector<HTMLButtonElement>("button");
 const project = (id: string): Project => ({ id, name: "Site", folder: "/work", kitchen: { host: "local", name: "site" } });
 const find = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
-function mount(p: Project, bead?: string) {
-  const draw = () => document.body.replaceChildren(roomFacts(p, bead));
+/** Email invite's button, whatever it says right now (Sending…, Sent). */
+const sendButton = () => document.querySelector<HTMLButtonElement>("button.share-send")!;
+function mount(p: Project, bead?: string, canvas?: string) {
+  const draw = () => document.body.replaceChildren(roomFacts(p, bead, canvas));
   app.render.mockImplementation(draw);
   draw();
 }
 
-beforeEach(() => { app.call.mockReset(); app.render.mockReset(); });
+/** What each test answers, by command. The app reads the secret links and the invite history
+ *  in one `room_invites` call; tests answer them as "room_links" and "room_history". Like the
+ *  relay, a link made or revoked here shows in the next read. */
+const answers = vi.fn();
+type Made = { id: string; role: string };
+let made: Made[] = [];
+let gone = new Set<string>();
+beforeEach(() => {
+  app.call.mockReset();
+  app.render.mockReset();
+  answers.mockReset();
+  made = [];
+  gone = new Set();
+  app.call.mockImplementation(async (cmd: string, a: { link?: string }) => {
+    if (cmd === "room_link") {
+      const l = (await answers(cmd, a)) as Made | null;
+      if (l) made = [...made.filter((x) => x.role !== l.role), l];
+      return l;
+    }
+    if (cmd === "room_link_revoke") {
+      const r = await answers(cmd, a);
+      if (a.link) gone.add(a.link);
+      return r;
+    }
+    if (cmd !== "room_invites") return answers(cmd, a);
+    const [listed, history] = await Promise.all([answers("room_links", a), answers("room_history", a)]);
+    const kept = ((listed ?? []) as Made[]).filter((l) => !made.some((m) => m.role === l.role));
+    return { links: [...kept, ...made].filter((l) => !gone.has(l.id)), history: history ?? [] };
+  });
+});
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 it("shows a plain sharing error and Retry, retries once, then clears the error on success", async () => {
   let room: typeof openRoom | null = null;
   let attempts = 0;
   let finish!: () => void;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return room;
     if (cmd === "room_create") {
       attempts++;
@@ -50,40 +103,205 @@ it("shows a plain sharing error and Retry, retries once, then clears the error o
   expect(attempts).toBe(2);
   expect(retry!.disabled).toBe(true);
   finish();
-  await vi.waitFor(() => expect(find("Copy invite link")).toBeDefined());
+  await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
   expect(find("Retry")).toBeUndefined();
   expect(document.querySelector(".room-note")).toBeNull();
 });
 
-it("retries a throttled invite with its original card and copies the resulting link", async () => {
+const link = (role: string, joined: number | null = 0) => ({ id: `l-${role}`, role, url: `https://example.test/join/r#k=K&i=${role}`, created: 1, joined });
+const card = (label: string) => [...document.querySelectorAll<HTMLElement>(".share-role")].find((c) => c.querySelector(".share-role-name")?.textContent === label)!;
+const inCard = (label: string, text: string) => [...card(label).querySelectorAll("button")].find((b) => b.textContent === text || b.getAttribute("aria-label") === text);
+const openCard = (label: string) => inCard(label, label)!.click();
+
+it("retries a throttled secret link for its role and copies it opening on the card it was shared from", async () => {
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
   let attempts = 0;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => {
     if (cmd === "room_view") return openRoom;
-    if (cmd === "room_invite") {
+    if (cmd === "room_links") return [];
+    if (cmd === "room_link") {
       if (++attempts === 1) throw throttle;
-      return "https://example.test/invite";
+      return link(a.role);
     }
     return null;
   });
-  const p = project("sharing-throttled-invite");
+  const p = project("sharing-throttled-link");
   mount(p, "card-7");
-  await vi.waitFor(() => expect(find("Copy invite link")).toBeDefined());
-  find("Copy invite link")!.click();
+  await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
+  inCard("Collaborator", "Create secret link")!.click();
   await vi.waitFor(() => expect(find("Retry")).toBeDefined());
   expect(copy).not.toHaveBeenCalled();
   find("Retry")!.click();
-  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/invite"));
-  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invite")).toEqual([
-    ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }], ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }],
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-7"));
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toEqual([
+    ["room_link", { id: p.id, role: "collaborator", name: p.name }], ["room_link", { id: p.id, role: "collaborator", name: p.name }],
   ]);
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Invite link copied"));
+  await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
   expect(find("Retry")).toBeUndefined();
+  expect(card("Collaborator").querySelector<HTMLInputElement>("input.share-url")!.value).toBe("https://example.test/join/r#k=K&i=collaborator&b=card-7");
+});
+
+it("shows each role's link with Copy, Revoke and who joined, and Revoke brings back Create", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner", 2), link("viewer", null)] : null,
+  );
+  const p = project("sharing-links");
+  mount(p);
+  await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+  // Closed, a card with a link shows who joined; its link, copy and Revoke wait until it opens.
+  expect(inCard("Owner", "Revoke")).toBeUndefined();
+  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, can't delete", "Can only view"]);
+  expect(card("Owner").querySelector(".share-joined")!.textContent).toBe("2 joined");
+  expect(card("Viewer").querySelector(".share-joined")).toBeNull();
+  expect(inCard("Collaborator", "Create secret link")).toBeDefined();
+  openCard("Viewer");
+  inCard("Viewer", "Copy Viewer secret link")!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=viewer"));
+  openCard("Owner");
+  expect(card("Viewer").classList.contains("open")).toBe(false);
+  inCard("Owner", "Revoke")!.click();
+  await vi.waitFor(() => expect(inCard("Owner", "Create secret link")).toBeDefined());
+  expect(app.call).toHaveBeenCalledWith("room_link_revoke", { id: p.id, link: "l-owner" });
+  expect(document.querySelector(".room-note")?.textContent).toContain("Owner link revoked.");
+});
+
+it("closes just the role card and reopens the existing secret link", async () => {
+  const ownerLink = link("owner");
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_view" ? openRoom : cmd === "room_links" ? [ownerLink] : null,
+  );
+  mount(project("sharing-reopen-link"));
+  await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+  openCard("Owner");
+  const close = inCard("Owner", "Close Owner link details");
+  expect(close).toBeDefined();
+  close!.click();
+  const share = inCard("Owner", "Share secret link");
+  expect(card("Owner").querySelector(".share-url")).toBeNull();
+  expect(share?.nextElementSibling?.textContent).toBe("No one yet");
+  share!.click();
+  expect(card("Owner").querySelector<HTMLInputElement>(".share-url")?.value).toBe(ownerLink.url);
+  expect(app.call.mock.calls.some(([cmd]) => cmd === "room_link")).toBe(false);
+});
+
+it("a links read that started before Create doesn't undo the new link", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  let answer!: (v: unknown) => void;
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return new Promise((r) => (answer = r));
+    if (cmd === "room_link") return link(a.role);
+    return cmd === "room_act" ? openRoom : null;
+  });
+  mount(project("sharing-race"));
+  // Before the first read answers, no card offers Create.
+  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(3));
+  expect(find("Create secret link")).toBeUndefined();
+  answer([]);
+  await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+  // A second read goes out (the dialog opened again), then the host makes a link.
+  const { prepareInvite } = await import("./room");
+  await prepareInvite(project("sharing-race"));
+  inCard("Viewer", "Create secret link")!.click();
+  await vi.waitFor(() => expect(inCard("Viewer", "Revoke")).toBeDefined());
+  answer([]);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(inCard("Viewer", "Revoke")).toBeDefined();
+});
+
+it("a failed links read keeps the links last read and offers Try again", async () => {
+  let fail = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") {
+      if (fail) throw { kind: "failed", message: "Sharing can't list links right now." };
+      return [link("owner", 1)];
+    }
+    return cmd === "room_act" ? openRoom : null;
+  });
+  const p = project("sharing-read-fails");
+  mount(p);
+  await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+  openCard("Owner");
+  fail = true;
+  const { prepareInvite } = await import("./room");
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(find("Try again")).toBeDefined());
+  expect(document.body.textContent).toContain("Sharing can't list links right now.");
+  expect(inCard("Owner", "Revoke")).toBeDefined();
+  fail = false;
+  find("Try again")!.click();
+  await vi.waitFor(() => expect(find("Try again")).toBeUndefined());
+});
+
+it("a held message from someone not listed yet reads who has joined, once", async () => {
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_view" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : cmd === "room_links" ? [] : cmd === "room_act" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : null,
+  );
+  const p = project("sharing-unlisted");
+  mount(p);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "refresh" }));
+  app.render();
+  app.render();
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_act")).toHaveLength(1);
+});
+
+it("names the stored recipient on a held message, and Approve sends it or Deny declines it", async () => {
+  const p = project("sharing-held-recipient");
+  answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+    ...openRoom,
+    members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
+    held: [{ member: "user_sam", id: "m1", text: "Please review the chart.", cook: "app" }],
+  } : cmd === "room_links" ? [] : null);
+  mount(p);
+  await vi.waitFor(() => expect(find("Approve")).toBeDefined());
+  expect(document.querySelector(".room-held")?.textContent).toContain("Sam → @app");
+  expect(document.body.textContent).toContain("wait for your Approve before any agent starts on them");
+  find("Approve")!.click();
+  expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "approve", member: "user_sam", msg: "m1" });
+  find("Deny")!.click();
+  expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "discard", member: "user_sam", msg: "m1" });
+});
+
+it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
+  let listed = false;
+  const view = () => ({ ...openRoom, members: listed ? [{ id: "user_both", name: "Bo", role: "collaborator", admitted: false }] : [], held: [{ member: "user_both", id: "c1", text: "hi" }] });
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" || cmd === "room_act" ? view() : cmd === "room_links" ? [] : null));
+  const refreshes = (id: string) => app.call.mock.calls.filter(([cmd, a]) => cmd === "room_act" && a.id === id).length;
+  const first = project("sharing-held-a");
+  const second = project("sharing-held-b");
+  mount(first);
+  await vi.waitFor(() => expect(refreshes(first.id)).toBe(1));
+  mount(second);
+  await vi.waitFor(() => expect(refreshes(second.id)).toBe(1));
+  // Listed (opening the dialog reads again), then removed: a new held message reads again,
+  // besides the read that opening the dialog makes.
+  mount(first);
+  listed = true;
+  await prepareInvite(first);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Bo"));
+  expect(refreshes(first.id)).toBe(2);
+  listed = false;
+  await prepareInvite(first);
+  await vi.waitFor(() => expect(refreshes(first.id)).toBe(4));
+});
+
+it("has no Open, Check for guests, Close room or Hold setting: every room asks before a message goes", async () => {
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom } : cmd === "room_links" ? [] : null));
+  const p = project("sharing-plain");
+  mount(p);
+  await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+  const text = document.body.textContent!;
+  for (const gone of ["Open ·", "Check for guests", "Close room", "Hold guest messages", "Works once"]) expect(text).not.toContain(gone);
+  expect(document.querySelector("input[type=checkbox]")).toBeNull();
+  expect(find("Stop holding")).toBeUndefined();
 });
 
 it("does not offer a sharing Retry for an identity refusal", async () => {
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return null;
     if (cmd === "room_create") throw { kind: "failed", message: "Sign out and sign in again." };
     return null;
@@ -95,17 +313,15 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
   expect(find("Retry")).toBeUndefined();
 });
 
-it("tells a host out of the room's organization that it is offline for good, with no invite to copy", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
+it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this room's organization"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
-  expect(find("Copy invite link")).toBeUndefined();
+  expect(find("Create secret link")).toBeUndefined();
 });
 
-it("invites with the role the host picked, keeps that pick across redraws, and shows each member's role", async () => {
-  const copy = vi.fn(async () => {});
-  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+it("keeps the email invite's role pick across redraws, and lists each person with their role", async () => {
   const room = {
     ...openRoom,
     members: [
@@ -114,10 +330,10 @@ it("invites with the role the host picked, keeps that pick across redraws, and s
       { id: "user_c", name: "Cy", admitted: true },
     ],
   };
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_invite" ? "https://example.test/i" : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_links" ? [] : null));
   const p = project("sharing-roles");
   mount(p);
-  await vi.waitFor(() => expect(find("Copy invite link")).toBeDefined());
+  await vi.waitFor(() => expect(document.querySelector("select.room-role")).not.toBeNull());
   const pick = () => document.querySelector<HTMLSelectElement>("select.room-role")!;
   expect([...pick().options].map((o) => o.textContent)).toEqual(["Owner", "Collaborator", "Viewer"]);
   expect(pick().value).toBe("collaborator");
@@ -125,35 +341,261 @@ it("invites with the role the host picked, keeps that pick across redraws, and s
   pick().dispatchEvent(new Event("change"));
   app.render();
   expect(pick().value).toBe("viewer");
-  find("Copy invite link")!.click();
-  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/i"));
-  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, role: "viewer" });
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("They join as Viewer."));
-  const rows = document.body.textContent!;
-  expect(rows).toContain("Ada · Viewer");
-  expect(rows).toContain("Bo · Owner · waiting");
-  // A member listed before roles existed reads as Collaborator.
-  expect(rows).toContain("Cy · Collaborator");
+  const people = [...document.querySelectorAll(".share-person")].map((r) =>
+    [...r.children].map((c) => c.textContent),
+  );
+  // A member listed before roles existed reads as Collaborator; only one still waiting can be admitted.
+  expect(people).toEqual([
+    ["A", "Ada", "Viewer", "Remove"],
+    ["B", "Bo", "Owner", "Admit Bo", "Remove"],
+    ["C", "Cy", "Collaborator", "Remove"],
+  ]);
+  expect(controlContext).toHaveBeenCalledWith("Admit Bo as Owner", p);
 });
 
-it("emails an invite with the picked role through the host's mail app, and asks for an address first", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+it("Email invite is a button that says Sending… while it goes and Sent once the relay emailed it", async () => {
+  let went: (v: { how: string; invite: string }) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") return new Promise((r) => (went = r));
+    return null;
+  });
+  const p = project("sharing-email-button");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const b = () => sendButton();
+  // A button, not a link.
+  expect(b().classList.contains("link")).toBe(false);
+  expect(b().type).toBe("submit");
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  b().focus();
+  b().click();
+  await vi.waitFor(() => expect(b().textContent).toBe("Sending…"));
+  expect(b().getAttribute("aria-disabled")).toBe("true");
+  // The redrawn button keeps a keyboard user's focus.
+  await vi.waitFor(() => expect(document.activeElement).toBe(b()));
+  // A second press while it goes sends nothing more.
+  b().click();
+  went({ how: "emailed", invite: "i1" });
+  await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
+  expect(b().getAttribute("aria-disabled")).toBe("false");
+  expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
+});
+
+it("keeps the next address typed while an invite goes, without saying Sent beside it", async () => {
+  let went: (v: { how: string; invite: string }) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") return new Promise((r) => (went = r));
+    return null;
+  });
+  const p = project("sharing-email-next-draft");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  box().dispatchEvent(new Event("input"));
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sending…"));
+  box().value = "bo@example.com";
+  box().dispatchEvent(new Event("input"));
+  went({ how: "emailed", invite: "i1" });
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
+  expect(box().value).toBe("bo@example.com");
+  expect(sendButton().textContent).toBe("Email invite");
+});
+
+it("clears the address it sent, and Sent goes back to Email invite after a moment", async () => {
+  emails("emailed");
+  const p = project("sharing-email-sent-expires");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  box().dispatchEvent(new Event("input"));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    sendButton().click();
+    for (let i = 0; i < 20 && sendButton().textContent !== "Sent"; i++) await vi.advanceTimersByTimeAsync(0);
+    expect(sendButton().textContent).toBe("Sent");
+    expect(box().value).toBe("");
+    vi.advanceTimersByTime(COPIED_MS - 1);
+    expect(sendButton().textContent).toBe("Sent");
+    vi.advanceTimersByTime(1);
+    expect(sendButton().textContent).toBe("Email invite");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("typing the next address takes Sent away at once", async () => {
+  emails("emailed");
+  const p = project("sharing-email-sent-typing");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sent"));
+  box().value = "b";
+  box().dispatchEvent(new Event("input"));
+  expect(sendButton().textContent).toBe("Email invite");
+  expect(sendButton().classList.contains("sent")).toBe(false);
+});
+
+it("doesn't say Sent when the invite only opened in the mail app, or didn't go", async () => {
+  emails("mail_app");
+  const p = project("sharing-email-mail-app");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
+  expect(sendButton().textContent).toBe("Email invite");
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") throw { kind: "relay", message: "Couldn't open your mail app. Use Copy invite link instead." };
+    return null;
+  });
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't open your mail app."));
+  expect(sendButton().textContent).toBe("Email invite");
+  expect(sendButton().getAttribute("aria-disabled")).toBe("false");
+});
+
+it("sends Email invite on the first click while a role card is open", async () => {
+  emails("mail_app");
+  const p = project("sharing-email-open-card");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  openCard("Viewer");
+  expect(card("Viewer").classList.contains("open")).toBe(true);
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "pat@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "pat@example.com", role: "collaborator" }));
+  // The click outside the cards still closes the open one.
+  await vi.waitFor(() => expect(card("Viewer").classList.contains("open")).toBe(false));
+});
+
+it("opens an invite with the picked role in the host's mail app, and asks for an address first", async () => {
+  emails("mail_app");
   const p = project("sharing-email");
   mount(p, "card-2");
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
   const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
   pick.value = "owner";
   pick.dispatchEvent(new Event("change"));
-  find("Email invite")!.click();
+  sendButton().click();
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
-  find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
+  sendButton().click();
+  const sent = () => document.querySelector(".share-sent")?.textContent;
+  const invited = () => [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
+  await vi.waitFor(() => expect(sent()).toBe("Mail opened for ada@example.com"));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
+  expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""]]);
+  // It stays: through redraws and the next sharing action, which clears the dialog's note.
+  app.render();
+  sendButton().click();
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(sent()).toBe("Mail opened for bo@example.com"));
+  expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""], ["bo@example.com", "Owner", "Mail opened", ""]]);
+  expect(document.querySelector(".room-note")).toBeNull();
+  // The same address again is another invite, and the first one's link still works: both stay.
+  pick.value = "viewer";
+  pick.dispatchEvent(new Event("change"));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(invited()).toEqual([
+    ["ada@example.com", "Owner", "Mail opened", ""],
+    ["bo@example.com", "Owner", "Mail opened", ""],
+    ["ada@example.com", "Viewer", "Mail opened", ""],
+  ]));
+});
+
+it("withdraws an emailed invite from its row, so its link stops working", async () => {
+  emails("emailed");
+  const p = project("sharing-email-withdraw");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const sent = () => document.querySelector(".share-sent")?.textContent;
+  const rows = () => [...document.querySelectorAll(".share-person.invited .share-person-name")].map((c) => c.textContent);
+  for (const to of ["ada@example.com", "bo@example.com"]) {
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = to;
+    sendButton().click();
+    await vi.waitFor(() => expect(sent()).toBe(`Emailed to ${to}`));
+  }
+  const withdraw = (to: string) => withdrawButton(to)!;
+  // An earlier one: its own invite goes, and the line about the latest stays.
+  withdraw("ada@example.com").click();
+  await vi.waitFor(() => expect(rows()).toEqual(["bo@example.com"]));
+  expect(app.call).toHaveBeenCalledWith("room_link_revoke", { id: p.id, link: "i1" });
+  expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com no longer works.");
+  expect(sent()).toBe("Emailed to bo@example.com");
+  // The latest: its line goes too, rather than saying it was emailed as if it still worked.
+  withdraw("bo@example.com").click();
+  await vi.waitFor(() => expect(rows()).toEqual([]));
+  expect(app.call).toHaveBeenCalledWith("room_link_revoke", { id: p.id, link: "i2" });
+  expect(sent()).toBeUndefined();
+});
+
+it("keeps an invite's row when it couldn't be withdrawn, and says so", async () => {
+  emails("emailed", throttle);
+  mount(project("sharing-email-withdraw-fails"));
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
+  withdrawButton("ada@example.com")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain(message));
+  expect(withdrawButton("ada@example.com")).toBeDefined();
+  expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com");
+});
+
+it("says when someone had already used the invite it withdraws, since that doesn't take them out", async () => {
+  emails("emailed", undefined, true);
+  mount(project("sharing-email-withdraw-used"));
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
+  withdrawButton("ada@example.com")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com was already used. To take out whoever used it, use Remove under People."));
+  expect(withdrawButton("ada@example.com")).toBeUndefined();
+});
+
+it("says the invite was emailed when Yoke sent it itself", async () => {
+  emails("emailed");
+  const p = project("sharing-email-sent");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
+  const invited = [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
+  expect(invited).toEqual([["ada@example.com", "Collaborator", "Emailed", ""]]);
+});
+
+it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  const p = project("sharing-canvas");
+  mount(p, "card-2", "c2");
+  await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
+  inCard("Collaborator", "Create secret link")!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
+  await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  emails("mail_app");
   const p = project("sharing-email-draft");
   mount(p);
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
@@ -167,7 +609,429 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
   expect(document.activeElement).toBe(box());
   box().value = "ada@example.com";
   box().dispatchEvent(new Event("input"));
-  find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("open in your mail app"));
+  // The relay makes the invite, then the mail app doesn't open: the history shows the invite,
+  // the address stays typed, and nothing says Mail opened.
+  const invite = { id: "once", role: "collaborator", reusable: false, created: Date.now(), expires: Date.now() + 86_400_000, status: "active", revoked: null, by: "host", revoked_by: null, people: [] };
+  let made = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_history") return made ? [invite] : [];
+    if (cmd === "room_invite_email") {
+      made = true;
+      throw { kind: "failed", message: "Couldn't open your mail app. Use Copy invite link instead." };
+    }
+    return null;
+  });
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
+  expect(box().value).toBe("ada@example.com");
+  expect(document.querySelector(".share-sent")).toBeNull();
+  // Sent again, and this time the mail app opens.
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
+  sendButton().click();
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
   expect(box().value).toBe("");
+});
+
+describe("copying a secret link", () => {
+  /** The browser's clipboard as WebKit has it: `write` takes items whose text may still be coming. */
+  function clipboard() {
+    const written: Promise<string>[] = [];
+    class Item { constructor(readonly data: Record<string, Promise<Blob>>) {} }
+    const write = vi.fn(async (items: Item[]) => {
+      const text = items[0].data["text/plain"].then((b) => b.text());
+      written.push(text);
+      await text;
+    });
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("ClipboardItem", Item);
+    vi.stubGlobal("navigator", { clipboard: { write, writeText } });
+    return { written, write, writeText };
+  }
+
+  it("Create starts the clipboard write in the click, before the relay answers, then shows Copied", async () => {
+    const clip = clipboard();
+    let answer!: (l: unknown) => void;
+    answers.mockImplementation(async (cmd: string) =>
+      cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? new Promise((r) => (answer = r)) : null,
+    );
+    mount(project("copy-in-click"));
+    await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+    inCard("Viewer", "Create secret link")!.click();
+    // WebKit refuses a write that starts after the relay's answer: it must already be under way.
+    expect(clip.write).toHaveBeenCalledTimes(1);
+    answer(link("viewer"));
+    await expect(clip.written[0]).resolves.toBe("https://example.test/join/r#k=K&i=viewer");
+    await vi.waitFor(() => expect(card("Viewer").querySelector(".share-copied")?.textContent).toBe("Copied"));
+    expect(card("Viewer").classList.contains("open")).toBe(true);
+    expect(clip.writeText).not.toHaveBeenCalled();
+    expect(document.querySelector(".room-note")).toBeNull();
+  });
+
+  it("the copy icon copies at once and shows a check that a redraw keeps, then goes back", async () => {
+    const clip = clipboard();
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    mount(project("copy-icon"));
+    await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+    openCard("Owner");
+    expect(inCard("Owner", "Owner")!.getAttribute("aria-expanded")).toBe("true");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      inCard("Owner", "Copy Owner secret link")!.click();
+      expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
+      // The dialog redraws often: the check is kept outside the card.
+      document.body.replaceChildren(roomFacts(project("copy-icon")));
+      expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
+      vi.advanceTimersByTime(COPIED_MS - 1);
+      expect(card("Owner").querySelector(".share-copied")).not.toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(card("Owner").querySelector(".share-copied")).toBeNull();
+      expect(inCard("Owner", "Copy Owner secret link")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a copy that works clears an earlier Couldn't copy", async () => {
+    const clip = clipboard();
+    clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    mount(project("copy-twice"));
+    await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+    openCard("Owner");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      inCard("Owner", "Copy Owner secret link")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy");
+      inCard("Owner", "Copy Owner secret link")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(card("Owner").querySelector(".share-copied")).not.toBeNull();
+      expect(document.querySelector(".room-note")).toBeNull();
+      vi.advanceTimersByTime(COPIED_MS);
+      expect(card("Owner").querySelector(".share-copied")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a refused write after Create falls back to a plain write, and says so when that fails too", async () => {
+    const clip = clipboard();
+    clip.write.mockRejectedValueOnce(new Error("NotAllowedError"));
+    clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
+    answers.mockImplementation(async (cmd: string, a: { role: string }) =>
+      cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
+    );
+    mount(project("create-copy-refused"));
+    await vi.waitFor(() => expect(inCard("Owner", "Create secret link")).toBeDefined());
+    inCard("Owner", "Create secret link")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy. Select the link and copy it."));
+    expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
+    expect(card("Owner").classList.contains("open")).toBe(true);
+    expect(card("Owner").querySelector(".share-copied")).toBeNull();
+    expect(document.body.textContent).not.toContain("NotAllowed");
+  });
+
+  it("without ClipboardItem, Create copies with a plain write", async () => {
+    const copy = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    answers.mockImplementation(async (cmd: string, a: { role: string }) =>
+      cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
+    );
+    mount(project("create-plain-write"));
+    await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+    inCard("Viewer", "Create secret link")!.click();
+    await vi.waitFor(() => expect(card("Viewer").querySelector(".share-copied")?.textContent).toBe("Copied"));
+    expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=viewer");
+  });
+
+  it("a link the relay doesn't make ends the started write with nothing copied", async () => {
+    const clip = clipboard();
+    answers.mockImplementation(async (cmd: string) => {
+      if (cmd === "room_link") throw { kind: "failed", message: "Sharing can't make links right now." };
+      return cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null;
+    });
+    mount(project("create-fails"));
+    await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+    inCard("Viewer", "Create secret link")!.click();
+    await expect(clip.written[0]).rejects.toEqual({ kind: "failed", message: "Sharing can't make links right now." });
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Sharing can't make links right now."));
+    expect(clip.writeText).not.toHaveBeenCalled();
+  });
+
+  it("says so when the clipboard refuses, and a click outside the cards closes the open one", async () => {
+    const clip = clipboard();
+    clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError: The request is not allowed"));
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    mount(project("copy-refused"));
+    await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+    openCard("Owner");
+    inCard("Owner", "Copy Owner secret link")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy. Select the link and copy it."));
+    expect(document.body.textContent).not.toContain("NotAllowed");
+    document.querySelector<HTMLElement>(".share-card h3")!.click();
+    expect(card("Owner").classList.contains("open")).toBe(false);
+  });
+});
+
+it("lists every invite with who made it, where it stands and who joined, and reads it again after a revoke", async () => {
+  const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  let revoked = false;
+  const room = { ...openRoom, members: [{ id: "user_bo", name: "Bo", admitted: true }, { id: "user_cy", name: "Cy", admitted: false }, { id: "user_ana", name: "Ana", admitted: true }] };
+  const history = () => [
+    { id: "l-owner", role: "owner", reusable: true, created: dec(14), expires: null, status: revoked ? "revoked" : "active", revoked: revoked ? dec(15) : null, by: { owner: "user_ana" }, revoked_by: revoked ? "host" : null, people: ["user_bo", "user_cy", "user_gone"] },
+    { id: "once", role: "viewer", reusable: false, created: dec(10), expires: dec(17), status: "expired", revoked: null, by: null, revoked_by: null, people: [] },
+  ];
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_links") return revoked ? [] : [link("owner", 2)];
+    if (cmd === "room_history") return history();
+    if (cmd === "room_link_revoke") return void (revoked = true);
+    return null;
+  });
+  const p = project("sharing-history");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (2)"));
+  const fold = document.querySelector<HTMLDetailsElement>(".share-history")!;
+  expect(fold.open).toBe(false);
+  fold.open = true;
+  fold.dispatchEvent(new Event("toggle"));
+  const rows = () => [...document.querySelectorAll(".share-invite")].map((r) => r.textContent);
+  expect(rows()).toEqual([
+    "Owner secret linkOpen · never expiresMade by Ana · Dec 14BoIn the projectCyWaiting for Admit",
+    "Viewer single-use inviteExpired Dec 17Made Dec 10",
+  ]);
+  openCard("Owner");
+  inCard("Owner", "Revoke")!.click();
+  await vi.waitFor(() => expect(rows()[0]).toContain("Revoked Dec 15 by you"));
+  // Unfolded stays unfolded across the redraw.
+  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
+});
+
+it("reads the invites again when they changed during a read, and says so when they can't load", async () => {
+  let answer!: (v: unknown) => void;
+  let reads = 0;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_history") {
+      if (++reads === 1) return new Promise((r) => (answer = r));
+      throw { message: "Sharing is busy right now." };
+    }
+    return null;
+  });
+  const p = project("sharing-history-stale");
+  mount(p);
+  await vi.waitFor(() => expect(reads).toBe(1));
+  // A change while the first read is out: its answer may be from before it.
+  await prepareInvite(p);
+  answer([]);
+  await vi.waitFor(() => expect(reads).toBe(2));
+  // A failed read: the error and Try again show under the cards, and no history that may be
+  // out of date.
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
+  expect(document.querySelector(".share-history")).toBeNull();
+});
+
+it("shows each person as the room has them now, and forgets the history when the room goes", async () => {
+  const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  let room: typeof openRoom | null = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: false }] as never[] };
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_history") return [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_cy"] }];
+    return null;
+  });
+  const p = project("sharing-history-live");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyWaiting for Admit"));
+  // Admitted: the row names them as the room has them now, from the room's members.
+  room = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: true }] as never[] };
+  find("Admit Cy")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyIn the project"));
+  // Sharing stopped, then shared again: the new room's history is still being read, and
+  // nothing of the old room's shows meanwhile.
+  const old = [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }];
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_history" ? old : cmd === "room_links" ? [] : null));
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(find("Invite someone to this project")).toBeDefined());
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_history" ? new Promise(() => {}) : null,
+  );
+  find("Invite someone to this project")!.click();
+  // One read feeds the cards and the history: while it is out, the cards wait too.
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
+  expect(document.querySelector(".share-history")).toBeNull();
+});
+
+it("drops a links read error that arrives after the room went", async () => {
+  let fail!: (e: unknown) => void;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return new Promise((_, reject) => (fail = reject));
+    if (cmd === "room_history") return [];
+    return null;
+  });
+  const p = project("sharing-links-late-error");
+  mount(p);
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  // The room goes while the read is out; its failure then belongs to no room.
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_act" ? null : cmd === "room_history" ? [] : null));
+  await prepareInvite(p);
+  fail({ message: "The old room's links failed." });
+  await new Promise((r) => setTimeout(r));
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? new Promise(() => {}) : cmd === "room_history" ? [] : null,
+  );
+  find("Invite someone to this project")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
+  expect(document.body.textContent).not.toContain("The old room's links failed.");
+});
+
+it("reads the history again when someone joins, and hides it while a read is failing", async () => {
+  const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  let room = { ...openRoom, members: [] as never[] };
+  let used = false;
+  let failing = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_history") {
+      if (failing) throw { message: "Sharing is busy right now." };
+      return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: used ? "used" : "active", revoked: null, by: "host", revoked_by: null, people: used ? ["user_dee"] : [] }];
+    }
+    return null;
+  });
+  const p = project("sharing-history-joined");
+  mount(p);
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-invite-state")?.textContent).toBe("Open · expires Dec 21"));
+  // Dee opens the invite: the room tells the window, which reads the room, and so the history.
+  watchRooms();
+  const changed = events.listen.mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
+  used = true;
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[] };
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("UsedMade by you · Dec 14DeeWaiting for Admit"));
+  // With Share closed nothing draws it, so a room change reads nothing; opened again, it reads.
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  app.render.mockImplementation(() => {});
+  await changed({ payload: p.id });
+  await new Promise((r) => setTimeout(r));
+  expect(reads()).toBe(before);
+  app.render.mockImplementation(() => document.body.replaceChildren(roomFacts(p)));
+  app.render();
+  await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  failing = true;
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[] };
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
+  expect(document.querySelector(".share-invite")).toBeNull();
+  // Try again: the old rows stay hidden while it runs, and the button says so.
+  let answer!: () => void;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_history") return new Promise((_, reject) => (answer = () => reject({ message: "Still busy." })));
+    return [];
+  });
+  find("Try again")!.click();
+  await vi.waitFor(() => expect(find("Trying…")?.disabled).toBe(true));
+  expect(document.querySelector(".share-invite")).toBeNull();
+  answer();
+  await vi.waitFor(() => expect(find("Try again")).toBeDefined());
+  // Someone joins while the read is failing: no read until Try again, so a struggling relay
+  // isn't asked on every change.
+  failing = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    // Eve came through an invite of her own: a single-use invite lets in one person.
+    if (cmd === "room_history")
+      return [
+        { id: "twice", role: "viewer", reusable: false, created: dec(15), expires: dec(22), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_eve"] },
+        { id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee"] },
+      ];
+    return [];
+  });
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
+  const failedAt = reads();
+  await changed({ payload: p.id });
+  await new Promise((r) => setTimeout(r));
+  expect(reads()).toBe(failedAt);
+  find("Try again")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("EveWaiting for Admit"));
+  expect(reads()).toBe(failedAt + 1);
+});
+
+it("a room made from Share reads its invites again when someone joins it", async () => {
+  let room: typeof openRoom | null = null;
+  let joined = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return room;
+    if (cmd === "room_create") return (room = { ...openRoom });
+    if (cmd === "room_history") return joined ? [{ id: "l", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_fay"] }] : [];
+    return null;
+  });
+  const p = project("sharing-history-first-share");
+  mount(p);
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  joined = true;
+  room = { ...openRoom, members: [{ id: "user_fay", name: "Fay", admitted: true }] as never[] };
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
+});
+
+it("a guest removed from the room leaves the card's count and the history at once", async () => {
+  let removed = false;
+  const row = { id: "l-viewer", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null };
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return { ...openRoom, members: removed ? [] : [{ id: "user_dee", name: "Dee", admitted: true }] };
+    if (cmd === "room_links") return [link("viewer", removed ? 0 : 1)];
+    if (cmd === "room_history") return [{ ...row, people: removed ? [] : ["user_dee"] }];
+    return null;
+  });
+  const p = project("sharing-history-removed");
+  mount(p);
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-joined")?.textContent).toBe("1 joined"));
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  // Dee is removed (here, or while the host was away): the room tells the window, and Share
+  // reads the invites again with the room.
+  removed = true;
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-joined")?.textContent).toBe("No one yet"));
+  // One room change, one read.
+  await new Promise((r) => setTimeout(r, 20));
+  expect(reads()).toBe(before + 1);
+  expect(document.querySelector(".share-invite")?.textContent).not.toContain("Dee");
+});
+
+it("opening Share again after a failed read drops the error and reads once more", async () => {
+  let failing = true;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_history" && failing) throw { message: "Sharing is busy right now." };
+    return [];
+  });
+  const p = project("sharing-reopen-after-failure");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  failing = false;
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")).toBeNull());
+  await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  // Once the refresh and the read have settled, still one: no second read follows.
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+  expect(reads()).toBe(before + 1);
 });
