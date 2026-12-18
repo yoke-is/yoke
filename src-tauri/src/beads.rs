@@ -354,6 +354,12 @@ pub(crate) fn show_checked(
     Ok(BeadDetail { bead, comments })
 }
 
+/// One bead's comments, oldest first.
+pub fn comments(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<Comment>> {
+    check_bead_id(id)?;
+    parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)
+}
+
 /// One project's comment times: per task, the comment count last read and the newest comment's
 /// time. Saved in `comment-times/<project id>.json`, so a launch reads only the tasks whose count
 /// moved. They count for the host and folder they were read from, and nowhere else. A comment

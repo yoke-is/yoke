@@ -29,6 +29,8 @@ pub enum State {
 pub enum Why {
     Accountable,
     Informed,
+    /// They sent a chat message that a comment on it cites: their ask was added to it.
+    Asked,
 }
 
 /// A task that became blocked or done, and still is. Its title and people are as of the last look.
@@ -53,6 +55,10 @@ pub struct Changes {
     was: BTreeMap<String, Option<State>>,
     /// The last change's `at`, also once it has left `latest`.
     at: u64,
+    /// For each task in `latest`, the chat messages its plain comments cite (`asked_in`): asks
+    /// added to it after it was filed. Read once, when it changes, and kept on this Mac.
+    #[serde(default)]
+    asks: BTreeMap<String, Vec<String>>,
 }
 
 /// Whom a project's tasks concern, as kept on the host's Mac.
@@ -68,6 +74,8 @@ pub struct Picks {
 /// What the host's app has of a project at one look.
 pub struct Look<'a> {
     pub beads: &'a [Bead],
+    /// For the tasks `Changes::due` named, the chat messages their plain comments cite.
+    pub asks: &'a BTreeMap<String, Vec<String>>,
     pub picks: &'a Picks,
     /// The project's thread.
     pub events: &'a [Event],
@@ -75,10 +83,49 @@ pub struct Look<'a> {
     pub member_names: &'a crate::accountable::MemberNames,
 }
 
+/// The chat messages that comments cite as asks, in order: a comment that starts `Log: ` is an
+/// agent's status note, so what it names isn't someone's ask.
+pub fn asked_in<'t>(comments: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+    let mut asks: Vec<String> = Vec::new();
+    for text in comments
+        .into_iter()
+        .filter(|t| !t.trim_start().starts_with("Log: "))
+    {
+        for m in CITED.captures_iter(text) {
+            if !asks.iter().any(|a| *a == m[1]) {
+                asks.push(m[1].to_string());
+            }
+        }
+    }
+    asks
+}
+
+static CITED: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+
 impl Changes {
+    /// The tasks that `note` would find newly blocked or done in `beads`: the ones whose comments
+    /// to read before it, which is slow, so the room reads them unlocked.
+    pub fn due(&self, beads: &[Bead]) -> Vec<String> {
+        let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        (beads.iter())
+            .filter(|b| b.issue_type != "epic")
+            .filter(|b| {
+                let now = state(b, &by_id);
+                now.is_some() && self.was.get(&b.id).is_some_and(|was| *was != now)
+            })
+            .map(|b| b.id.clone())
+            .collect()
+    }
+
     /// Adds what became blocked or done since the last look, and brings the rest up to date.
     pub fn note(&mut self, look: &Look, now: u64) {
         let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        self.asks.extend(
+            look.asks
+                .iter()
+                .map(|(id, asks)| (id.clone(), asks.clone())),
+        );
         let states: HashMap<&str, Option<State>> = (look.beads)
             .iter()
             .filter(|b| b.issue_type != "epic")
@@ -92,7 +139,7 @@ impl Changes {
             }
             let b = by_id[c.id.as_str()];
             c.title.clone_from(&b.title);
-            c.tell = look.concerned(b, &by_id);
+            c.tell = look.concerned(b, &by_id, self.asks.get(&c.id));
             !c.tell.is_empty()
         });
         for b in look.beads {
@@ -102,7 +149,7 @@ impl Changes {
             if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
                 continue;
             }
-            let tell = look.concerned(b, &by_id);
+            let tell = look.concerned(b, &by_id, self.asks.get(&b.id));
             if tell.is_empty() {
                 continue;
             }
@@ -117,6 +164,8 @@ impl Changes {
         }
         let old = self.latest.len().saturating_sub(KEPT);
         self.latest.drain(..old);
+        let latest = &self.latest;
+        self.asks.retain(|id, _| latest.iter().any(|c| c.id == *id));
         self.was = (states.into_iter())
             .map(|(id, state)| (id.to_string(), state))
             .collect();
@@ -164,8 +213,14 @@ impl<'a> Look<'a> {
         message_author(self.events, id)
     }
 
-    /// The members to tell of `b`, with Accountable taking precedence over Informed.
-    fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
+    /// The members to tell of `b`, with Accountable taking precedence over Informed, and Informed
+    /// over having sent one of the messages in `asks`.
+    fn concerned(
+        &self,
+        b: &Bead,
+        by_id: &HashMap<&str, &Bead>,
+        asks: Option<&Vec<String>>,
+    ) -> BTreeMap<String, Why> {
         let picks = self.picks;
         let author = |id: &str| self.author(id);
         let accountable = crate::accountable::person_for(
@@ -196,12 +251,20 @@ impl<'a> Look<'a> {
                 Entry::Name(_) => None,
             })
             .collect();
+        // A person's message carries their room id; the host's carries none.
+        let asked_by: std::collections::BTreeSet<&str> = (asks.into_iter().flatten())
+            .filter_map(|id| self.author(id))
+            .filter(|by| !by.id.is_empty())
+            .map(|by| by.id.as_str())
+            .collect();
         let mut tell = BTreeMap::new();
         for m in self.members.iter().filter(|m| m.admitted) {
             if accountable.is_some_and(|person| person.id == m.id) {
                 tell.insert(m.id.clone(), Why::Accountable);
             } else if informed_ids.contains(m.id.as_str()) {
                 tell.insert(m.id.clone(), Why::Informed);
+            } else if asked_by.contains(m.id.as_str()) {
+                tell.insert(m.id.clone(), Why::Asked);
             }
         }
         tell
@@ -231,6 +294,8 @@ mod tests {
         members: Vec<Member>,
         picks: Picks,
         events: Vec<Event>,
+        /// Each task's comments, read as the room reads them: only for the tasks `due` names.
+        comments: BTreeMap<String, Vec<String>>,
         changes: Changes,
         now: u64,
     }
@@ -250,6 +315,7 @@ mod tests {
                     lists: tasks.iter().map(|t| (t.to_string(), ana.clone())).collect(),
                 },
                 events: Vec::new(),
+                comments: BTreeMap::new(),
                 changes: Changes::default(),
                 now: 1_000,
             }
@@ -258,8 +324,15 @@ mod tests {
         fn look(&mut self, tasks: &serde_json::Value) -> Vec<(&str, State)> {
             self.now += 1_000;
             let beads: Vec<Bead> = Vec::deserialize(tasks).unwrap();
+            let asks = (self.changes.due(&beads).into_iter())
+                .filter_map(|id| {
+                    let said = self.comments.get(&id)?.iter().map(String::as_str);
+                    Some((id, asked_in(said)))
+                })
+                .collect();
             let look = Look {
                 beads: &beads,
+                asks: &asks,
                 picks: &self.picks,
                 events: &self.events,
                 members: &self.members,
@@ -406,6 +479,48 @@ mod tests {
         host.look(&tasks("open"));
         let hers = [("hers", State::Done), ("steered", State::Done)];
         assert_eq!(host.look(&tasks("closed")), hers);
+    }
+
+    #[test]
+    fn someone_whose_ask_was_added_to_a_task_as_a_comment_hears_when_it_is_done() {
+        let mut host = Host::informing_ana(&[]);
+        host.members
+            .push(member("m2", "Bo", true, RoomRole::Collaborator));
+        let sent = |id: &str, author| Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: "Make it blue.".into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author,
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        };
+        host.events = vec![
+            sent("01DAN", Author::default()),
+            sent("01ANA", Author::guest("m1", "Ana")),
+            sent("01BO", Author::guest("m2", "Bo")),
+        ];
+        // Ana's ask went on Dan's task as a comment; a status note that names Bo's message is
+        // no ask of his.
+        host.comments.insert(
+            "dans".into(),
+            vec![
+                "Ana asked for this too: msg-01ANA".into(),
+                "Log: answered msg-01BO in the thread".into(),
+            ],
+        );
+        let tasks = |status: &str| json!([{"id": "dans", "status": status, "created_by": "fern", "description": "From msg-01DAN."}]);
+        host.look(&tasks("open"));
+        assert_eq!(host.look(&tasks("closed")), [("dans", State::Done)]);
+        assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
+        // Still so at the next look, when nothing is read again.
+        host.comments.clear();
+        host.look(&tasks("closed"));
+        assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
     }
 
     #[test]
