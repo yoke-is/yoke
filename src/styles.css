@@ -385,6 +385,23 @@ input, select { font: inherit; color: inherit; }
 .window:has(> aside.panel) .rail-line { right: 0; }
 .window:has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
+/* Channels: General and the ones the host added, left of the thread. */
+.channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
+.channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
+.channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
+.channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
+.channels ul { list-style: none; margin: 0; padding: 0; }
+.channels li { display: flex; align-items: center; gap: 4px; }
+.channel-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.channel-row:hover { background: var(--side-hover); }
+.channel-row.current { background: var(--side-sel); font-weight: 600; }
+.channel-hash { color: var(--faint); }
+.channel-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-waiting { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
+.channel-undo { font-size: 12px; padding: 0 4px; }
+.channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
+.channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
+.channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
 .thread::-webkit-scrollbar { display: none; }

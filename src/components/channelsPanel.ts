@@ -1,0 +1,163 @@
+// The chat's Channels panel: General, which every project starts with, the channels the host
+// added, and + to add one. The host's: an invited person sees the whole thread, as before.
+import { call, render } from "../app";
+import { button, h } from "../dom";
+import type { Project, UiError } from "../logic";
+import { GENERAL, ONLY_GENERAL, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+
+const views = new Map<string, ChannelsView>();
+const chosen = new Map<string, string>();
+const loading = new Set<string>();
+/** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
+const asked = new Map<string, number>();
+const RETRY_MS = 30_000;
+/** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
+const added = new Map<string, string>();
+/** The project whose add form is open, its draft and why the last add was refused. */
+let adding: { project: string; draft: string; error?: string } | null = null;
+/** Why the last Undo in a project was refused. */
+const problems = new Map<string, string>();
+
+/** The project's channels; General alone until they are read. */
+export function channelsOf(project: string): ChannelsView {
+  const view = views.get(project);
+  if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
+  return view ?? ONLY_GENERAL;
+}
+
+async function loadChannels(project: string) {
+  loading.add(project);
+  asked.set(project, Date.now());
+  try {
+    const view = readChannels(await call<unknown>("channels_list", { id: project }));
+    if (!view) return;
+    views.set(project, view);
+    render();
+  } catch {
+    // General alone, as before channels; the next draw asks again.
+  } finally {
+    loading.delete(project);
+  }
+}
+
+/** The channel on screen in the project's chat. */
+export function currentChannel(project: string): string {
+  // What was read already: a send doesn't start a read.
+  return shownChannel(views.get(project) ?? ONLY_GENERAL, chosen.get(project));
+}
+
+/** The messages the chat shows for the channel on screen. */
+export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+  const view = channelsOf(project);
+  return inChannel(turns, view, shownChannel(view, chosen.get(project)));
+}
+
+/** Record where a message just sent went, so the chat shows it there before the next read. */
+export function placeSent(project: string, message: string, channel: string) {
+  if (channel === GENERAL) return;
+  const view = views.get(project);
+  if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
+}
+
+/** Show the channel message `id` is in, for a jump to it from elsewhere (the Inbox, a mention). */
+export function revealChannel(project: string, id: string) {
+  chosen.set(project, channelOf({ id: id.split("#")[0] }, channelsOf(project)));
+}
+
+function choose(project: string, channel: string) {
+  chosen.set(project, channel);
+  render();
+}
+
+async function add(project: string) {
+  if (!adding) return;
+  const name = cleanChannelName(adding.draft);
+  if (!name) {
+    adding = { ...adding, error: "Give the channel a name." };
+    render();
+    return;
+  }
+  try {
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name });
+    const view = readChannels(r.view);
+    if (view) views.set(project, view);
+    added.set(project, r.channel.id);
+    chosen.set(project, r.channel.id);
+    adding = null;
+  } catch (e) {
+    adding = { project, draft: adding?.draft ?? name, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
+  }
+  render();
+}
+
+async function undo(project: string, channel: string) {
+  problems.delete(project);
+  try {
+    const view = readChannels(await call<unknown>("channel_remove", { id: project, channel }));
+    if (view) views.set(project, view);
+    added.delete(project);
+  } catch (e) {
+    problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
+  }
+  render();
+}
+
+/** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
+ *  mark each channel that holds one, so none of them is out of sight. */
+export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>): HTMLElement {
+  const view = channelsOf(p.id);
+  const current = currentChannel(p.id);
+  const counts = waitingByChannel(turns, view, waiting);
+  const used = new Set(Object.values(view.placed));
+  const rows = view.channels.map((c) => {
+    const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
+    const row = button(
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null],
+      () => choose(p.id, c.id),
+      c.id === current ? "channel-row current" : "channel-row",
+    );
+    row.dataset.channel = c.id;
+    if (c.id === current) row.setAttribute("aria-current", "true");
+    const undoable = added.get(p.id) === c.id && !used.has(c.id);
+    return h("li", {}, row, undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null);
+  });
+  const open = adding?.project === p.id;
+  const form = open ? addForm(p) : null;
+  const plus = button("+", () => {
+    adding = open ? null : { project: p.id, draft: "" };
+    render();
+  }, "channel-add");
+  plus.title = "Add a channel";
+  plus.setAttribute("aria-label", "Add a channel");
+  plus.setAttribute("aria-expanded", String(open));
+  return h("nav", { class: "channels", "aria-label": "Channels" },
+    h("div", { class: "channels-head" }, h("span", {}, "Channels"), plus),
+    h("ul", {}, ...rows),
+    form,
+    problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
+  );
+}
+
+function addForm(p: Project): HTMLElement {
+  const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;
+  input.value = adding?.draft ?? "";
+  input.addEventListener("input", () => {
+    if (adding) adding.draft = input.value;
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      adding = null;
+      render();
+    }
+  });
+  const form = h("form", { class: "channel-form" }, input, button("Add", () => void add(p.id), "btn primary"),
+    adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void add(p.id);
+  });
+  queueMicrotask(() => {
+    if (input.isConnected && document.activeElement?.tagName !== "INPUT") input.focus();
+  });
+  return form;
+}

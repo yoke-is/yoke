@@ -21,6 +21,7 @@ pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
 pub mod capture;
+pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
 pub mod control;
@@ -143,6 +144,9 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_undo",
     "bead_field_changes",
     "capacity_estimate",
+    "channel_add",
+    "channel_remove",
+    "channels_list",
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
@@ -1369,6 +1373,9 @@ async fn remove_project(
             });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = channels::forget(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's channels: {e}");
+        }
         if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
             eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
         }
@@ -2321,6 +2328,7 @@ async fn chat_send(
     group_id: Option<String>,
     sketches: Option<Vec<String>>,
     unwatched: Option<bool>,
+    channel: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2355,27 +2363,87 @@ async fn chat_send(
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
-        if let (true, Some(cook)) = (steer, cook.as_deref()) {
-            return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        // A message sent in a channel that is gone is refused before anything goes out.
+        let channel = channel.filter(|c| c != channels::GENERAL);
+        if let Some(c) = channel.as_deref() {
+            if !channels::has(b.store().dir(), &id, c)? {
+                return Err(BridgeError::Invalid(
+                    "That channel is gone. Choose another one.".into(),
+                )
+                .into());
+            }
         }
-        // Yoke's own setup message for a switch the host turned, to the lead.
-        if unwatched {
-            return Ok(Some(t.send_setup_from_host(b, &id, &to, &text)?));
+        let sent = (|| -> bridge::Result<Event> {
+            if let (true, Some(cook)) = (steer, cook.as_deref()) {
+                return t.steer_cook(b, &id, &to, cook, &text);
+            }
+            // Yoke's own setup message for a switch the host turned, to the lead.
+            if unwatched {
+                return t.send_setup_from_host(b, &id, &to, &text);
+            }
+            // Naming the Concierge ("sous") skips the front desk and goes to the lead.
+            let intake = cook.as_deref() != Some("sous");
+            let cook = cook.as_deref().filter(|c| *c != "sous");
+            t.send_from_host(
+                b,
+                &id,
+                &to,
+                cook,
+                &text,
+                context.as_deref(),
+                group_id,
+                &sketches.unwrap_or_default(),
+                intake,
+            )
+        })()?;
+        let sent_id = match &sent {
+            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id.as_str()),
+            _ => None,
+        };
+        if let (Some(c), Some(message)) = (channel.as_deref(), sent_id) {
+            // Sent already: a failed record leaves the message in General, never unsent.
+            if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
+                eprintln!("yoke: a message was sent but not placed in its channel: {err}");
+            }
         }
-        // Naming the Concierge ("sous") skips the front desk and goes to the lead.
-        let intake = cook.as_deref() != Some("sous");
-        let cook = cook.as_deref().filter(|c| *c != "sous");
-        Ok(Some(t.send_from_host(
-            b,
+        Ok(Some(sent))
+    })
+    .await
+}
+
+/// The project's channels, General first, and the channel each message was sent in. The host's:
+/// an invited person's window shows the whole thread, as before channels.
+#[tauri::command]
+async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(channels::view(b.store().dir(), &id)?)
+    })
+    .await
+}
+
+/// Add a channel named `name` to project `id`. Logged; `channel_remove` is its undo.
+#[tauri::command]
+async fn channel_add(b: State<'_, Bridge>, id: String, name: String) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, &b.host_author().name)?;
+        Ok(serde_json::json!({ "channel": channel, "view": view }))
+    })
+    .await
+}
+
+/// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+#[tauri::command]
+async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(channels::remove(
+            b.store().dir(),
             &id,
-            &to,
-            cook,
-            &text,
-            context.as_deref(),
-            group_id,
-            &sketches.unwrap_or_default(),
-            intake,
-        )?))
+            &channel,
+            &b.host_author().name,
+        )?)
     })
     .await
 }
@@ -6837,6 +6905,9 @@ pub fn run() {
             project_accountable_set,
             jobs_list,
             jobs_set,
+            channels_list,
+            channel_add,
+            channel_remove,
             jobs_start_over,
             jobs_status,
             jobs_accept,
