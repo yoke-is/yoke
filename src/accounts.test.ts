@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, asksTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
+import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -151,39 +151,62 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
-  it("asks once whether a folder account's agents may work in your projects, then offers the other answer", async () => {
+  it("trusts projects with nothing to allow, and offers Stop trusting projects and its way back", async () => {
     let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
     const call = vi.fn(async (cmd: string, args?: { allow?: boolean }) => {
       if (cmd === "account_trust") list = list.map((a) => (a.id === "w" ? { ...a, trust_projects: args!.allow } : a));
       return cmd === "accounts_list" ? list : undefined;
     }) as never;
-    const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
     const el = accountsSection(call, () => 1_000_000);
     await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(3));
-    const [mine, work, token] = [...el.querySelectorAll(".account")];
-    expect(mine.querySelector(".trust-ask")).toBeNull();
-    expect(token.querySelector(".trust-ask")).toBeNull();
-    expect(work.querySelector(".trust-ask")?.textContent).toContain("Let agents on this account work in your projects?");
-    [...work.querySelectorAll("button")].find((b) => b.textContent === "Allow")!.click();
-    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: true }]));
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work can now work in your projects."));
-    const after = el.querySelector('.account[data-id="w"]')!;
-    expect(after.querySelector(".trust-ask")).toBeNull();
-    expect(after.textContent).toContain("Agents on this account can work in your projects.");
-    [...after.querySelectorAll("button")].find((b) => b.textContent === "Stop trusting projects")!.click();
-    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: false }]));
-    await vi.waitFor(() => expect([...el.querySelectorAll('.account[data-id="w"] button')].map((b) => b.textContent)).toContain("Let agents work in your projects"));
+    const buttons = (id: string) => [...el.querySelectorAll<HTMLButtonElement>(`.account[data-id="${id}"] button`)];
+    const labels = (id: string) => buttons(id).map((b) => b.textContent);
+    for (const a of list) expect(labels(a.id)).not.toContain("Allow");
+    for (const a of list) expect(labels(a.id)).not.toContain("Not now");
+    expect(labels(base.id)).not.toContain("Stop trusting projects");
+    expect(labels("k")).not.toContain("Stop trusting projects");
+    expect(el.querySelector('.account[data-id="w"]')?.textContent).toContain("Agents on this account can work in your projects.");
+    buttons("w").find((b) => b.textContent === "Stop trusting projects")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Let agents work in your projects"));
+    expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: false });
+    buttons("w").find((b) => b.textContent === "Let agents work in your projects")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Stop trusting projects"));
+    expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: true });
   });
 
-  it("asks about project trust only for a Claude login in its own folder", () => {
-    expect(asksTrust({ ...base, dir: "/a/w" })).toBe(true);
-    expect(asksTrust(base)).toBe(false);
-    expect(asksTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
-    expect(asksTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
-    // Not signed in yet: asked once Claude's own sign-in is there.
-    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
-    // Signed out after a yes: the yes can still be taken back.
-    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
+  it("clears a pending sign-in within a second or so of it finishing, and then stops asking", async () => {
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      const call = vi.fn(async (cmd: string) =>
+        cmd === "account_pending_done" ? done : [{ ...base, id: "w", label: "Work", dir: "/a/w", logged_in: done, pending: !done, meter: null }],
+      );
+      const el = accountsSection(call as never, () => 1_000_000);
+      document.body.append(el);
+      const asked = () => call.mock.calls.filter(([c]) => c === "account_pending_done").length;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(el.textContent).toContain("Waiting for the sign-in in Terminal…");
+      expect(asked()).toBe(2);
+      done = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(el.textContent).not.toContain("Waiting for the sign-in in Terminal…");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(asked()).toBe(3);
+      el.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows project trust only for a Claude login in its own folder", () => {
+    expect(showsTrust({ ...base, dir: "/a/w" })).toBe(true);
+    expect(showsTrust(base)).toBe(false);
+    expect(showsTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
+    expect(showsTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
+    // Not signed in yet: nothing to trust until Claude's own sign-in is there.
+    expect(showsTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
+    // Signed out: trust already given can still be taken back.
+    expect(showsTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
   });
 
   it("warns about a likely duplicate and keeps it on request", async () => {

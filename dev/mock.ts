@@ -345,7 +345,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
-      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
+      // `&folder`: a Claude login in its own folder, which trusts your projects.
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
       // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
       // and one whose sign-in Yoke couldn't check.
@@ -2432,8 +2432,15 @@ mockIPC(async (cmd, args) => {
     }
     case "account_sign_in_again": {
       const acc = savedAccounts.find((x) => x.id === a.id);
-      if (acc) acc.pending = true;
+      if (acc) Object.assign(acc, { pending: true, signInAt: Date.now() + 2500 });
       return null;
+    }
+    // The Terminal sign-in of `&signedout` finishes 2.5 s after Sign in again.
+    case "account_pending_done": {
+      const acc = savedAccounts.find((x) => x.pending);
+      if (!acc || Date.now() < Number(acc.signInAt)) return !acc;
+      Object.assign(acc, { pending: false, logged_in: true, sign_in: "in", meter: null });
+      return true;
     }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);

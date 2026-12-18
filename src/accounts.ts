@@ -30,7 +30,7 @@ export interface AccountView {
   spend?: { used_percent: number | null; as_of: number } | null;
   /** The label of an earlier account that looks like the same login. */
   duplicate_of?: string | null;
-  /** The person's answer to "Let agents on this account work in your projects?"; absent until asked. */
+  /** False once the person pressed Stop trusting projects; absent until Yoke first trusts them. */
   trust_projects?: boolean | null;
   /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
    * `logged_in` already follows it; null or absent when it wasn't asked. */
@@ -47,33 +47,24 @@ export function beginAccountsRead(): number {
   return ++accountReadSequence;
 }
 
-/** Whether to ask about project trust for this account: only a Claude login in its own folder keeps
- * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Asked
- * once it is signed in, since trust written before Claude's own sign-in would start its config;
- * a yes can be taken back signed in or not. */
-export function asksTrust(a: AccountView): boolean {
+/** Whether this account's card offers project trust: only a Claude login in its own folder keeps its
+ * own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Signed out,
+ * trust already given can still be taken back. */
+export function showsTrust(a: AccountView): boolean {
   return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
 }
 
-/** The project-trust part of an account's card: the question until it's answered, then the answer
- * and a way to change it. Null when the account shares Claude's usual config. */
+/** The project-trust line of an account's card: on unless the person stopped it. */
 function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
-  if (!asksTrust(a)) return null;
-  const allow = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: true }, `Agents on ${a.label} can now work in your projects.`));
-  const deny = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: false }, `Agents on ${a.label} will stop at Claude's folder-trust question in each new project.`));
-  if (a.trust_projects == null) {
-    return h(
-      "div",
-      { class: "trust-ask" },
-      h("p", {}, "Let agents on this account work in your projects? Allow answers Claude's “Do you trust this folder?” with yes for your projects, so each project's own Claude settings, hooks and MCP servers can run. Otherwise Claude stops each new project's first agent on this account at that question in its terminal."),
-      h("div", { class: "row" }, allow("Allow"), deny("Not now")),
-    );
-  }
+  if (!showsTrust(a)) return null;
+  const trusts = a.trust_projects !== false;
   return h(
     "div",
     { class: "row trust" },
-    h("span", { class: "muted" }, a.trust_projects ? "Agents on this account can work in your projects." : "Agents on this account stop at Claude's folder-trust question in each new project."),
-    a.trust_projects ? deny("Stop trusting projects") : allow("Let agents work in your projects"),
+    h("span", { class: "muted" }, trusts ? "Agents on this account can work in your projects." : "Agents on this account stop at Claude's folder-trust question in each new project."),
+    trusts
+      ? btn("Stop trusting projects", () => act("account_trust", { id: a.id, allow: false }, `Agents on ${a.label} will stop at Claude's folder-trust question in each new project.`))
+      : btn("Let agents work in your projects", () => act("account_trust", { id: a.id, allow: true }, `Agents on ${a.label} can now work in your projects.`)),
   );
 }
 
@@ -317,6 +308,19 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
     }
     redraw();
+    watchSignIn();
+  };
+  // A sign-in in Terminal shows here within a second of finishing, not at the next 30 s refresh.
+  let watch: ReturnType<typeof setTimeout> | undefined;
+  const watchSignIn = () => {
+    clearTimeout(watch);
+    if (!list.some((a) => a.pending)) return;
+    watch = setTimeout(async () => {
+      if (!el.isConnected) return;
+      const done = await call<boolean>("account_pending_done").catch(() => false);
+      if (done) void load();
+      else watchSignIn();
+    }, 1000);
   };
   const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
     try {
@@ -343,7 +347,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Each account signs in separately."),
-      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
+      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
       h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
       add,
