@@ -590,7 +590,7 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
 /// The forms of the known people's names to hide: each full name and first
-/// name, longest first, without the host's or an agent's, without case
+/// name, longest first, without the host's or an agent's, without most case
 /// duplicates and without any that hold no letter or digit.
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
@@ -607,15 +607,29 @@ fn name_forms(people: &People) -> Vec<String> {
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
     });
-    forms.sort_by_key(|f| (std::cmp::Reverse(f.len()), f.to_lowercase()));
+    forms.sort_by_cached_key(|f| (std::cmp::Reverse(f.len()), f.to_lowercase()));
     forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
     forms
 }
 
 /// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
 fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
-    let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
-    RegexBuilder::new(&format!(r"\b(?:{})\b", alternatives.join("|")))
+    // A word boundary only at an edge that is a word character, so a name
+    // that ends in `Jr.` still matches whole.
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let alternatives: Vec<String> = forms
+        .iter()
+        .map(|f| {
+            let start = if word(f.chars().next()) { r"\b" } else { "" };
+            let end = if word(f.chars().next_back()) {
+                r"\b"
+            } else {
+                ""
+            };
+            format!("{start}{}{end}", regex::escape(f))
+        })
+        .collect();
+    RegexBuilder::new(&format!("(?:{})", alternatives.join("|")))
         .case_insensitive(true)
         .size_limit(limit)
         .build()
@@ -873,10 +887,23 @@ mod tests {
         people.names.push("  ".into());
         people.names.push("--".into());
         let text = "@otter and @Otter, with Dana, a@b and x--y";
+        let dana = placeholder(Kind::Person, "Dana".len());
         assert_eq!(
             redact(text, Level::Full, &people),
-            "@otter and @Otter, with \u{E000}n4\u{E001}, a@b and x--y"
+            format!("@otter and @Otter, with {dana}, a@b and x--y")
         );
+        // The member whose first name is an agent's is hidden by full name.
+        let out = redact("Otter Fakename asked otter", Level::Full, &people);
+        let full = placeholder(Kind::Person, "Otter Fakename".len());
+        assert_eq!(out, format!("{full} asked otter"));
+    }
+
+    #[test]
+    fn a_name_ending_in_punctuation_is_hidden_whole() {
+        let mut people = member_names(0);
+        people.names.push("Rowan Fakename Jr.".into());
+        let out = redact("Rowan Fakename Jr. said so", Level::Full, &people);
+        assert!(!out.contains("Fakename") && !out.contains("Jr"), "{out}");
     }
 
     #[test]
