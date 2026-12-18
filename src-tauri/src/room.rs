@@ -2001,7 +2001,11 @@ impl HostRoom {
                                 cook: Some(cook.clone()),
                                 logged: false,
                             };
-                            self.enter(&asked, &approval)
+                            let mut f = self.gate_fact(&asked, &approval);
+                            f.action.push_str(" (a steer)");
+                            // As the steer's own entry hashes it.
+                            f.input = Some(crate::audit::hash(text));
+                            self.log_gate(&[f])
                                 .map_err(|()| NOT_LOGGED.to_string())
                                 .and_then(|()| sous.steer(cook, text, &author))
                         }
@@ -3600,10 +3604,33 @@ impl HostRoom {
     }
 
     /// Enter what the gate does with `h` in the project's audit log: it waits (`Pending`), or
-    /// `approval` settles it. The gate goes no further when this fails. A host's answer to a
-    /// request not entered yet enters the request before it.
+    /// `approval` settles it. The gate goes no further when this fails. An approval is the
+    /// decision to let it through, entered before it goes: what went has an entry of its own. A
+    /// host's answer to a request not entered yet enters the request before it.
     fn enter(&self, h: &Held, approval: &Approval) -> Result<(), ()> {
-        use crate::audit::{hash, record, Actor, Fact};
+        let answered = matches!(
+            approval,
+            Approval::ApprovedBy { .. } | Approval::DeniedBy { .. }
+        );
+        let mut facts = Vec::new();
+        if answered && !h.logged {
+            facts.push(self.gate_fact(h, &Approval::Pending));
+        }
+        facts.push(self.gate_fact(h, approval));
+        self.log_gate(&facts)
+    }
+
+    fn log_gate(&self, facts: &[crate::audit::Fact]) -> Result<(), ()> {
+        crate::audit::record(&self.store_dir, &self.room.project, facts).map_err(|e| {
+            crate::applog::write(&format!(
+                "audit log for {} not written, so the request was stopped: {e}",
+                self.room.project
+            ));
+        })
+    }
+
+    fn gate_fact(&self, h: &Held, approval: &Approval) -> crate::audit::Fact {
+        use crate::audit::{hash, Actor, Fact};
         let name = self.name_of(&h.member);
         let agent = match h.cook.as_deref() {
             None | Some("sous") => "Concierge",
@@ -3615,59 +3642,42 @@ impl HostRoom {
                 ..Author::default()
             })
         };
-        let fact = |approval: &Approval| {
-            let (kind, action, actor) = match approval {
-                Approval::Pending | Approval::NotRequired => (
-                    "request",
-                    format!("{name} asked {agent}"),
-                    Actor::person(&Author::guest(&h.member, &name)),
-                ),
-                Approval::ApprovedBy { name: by } => (
-                    "approval",
-                    format!("{by} approved {agent} working on this for {name}"),
-                    host(by),
-                ),
-                Approval::DeniedBy { name: by } => (
-                    "denial",
-                    format!("{by} denied {agent} working on this for {name}"),
-                    host(by),
-                ),
-                Approval::Yolo { .. } => (
-                    "approval",
-                    format!("Approved automatically: {agent} is on YOLO"),
-                    Actor::agent(agent),
-                ),
-                Approval::Rule { rule, .. } => (
-                    "approval",
-                    format!("Approved automatically: {rule}"),
-                    Actor::agent(agent),
-                ),
-            };
-            let mut f = Fact::new(crate::chat::now_ms(), kind, action, actor);
-            f.agent = Some(agent.into());
-            f.requester = Some(name.clone());
-            f.approval = Some(approval.clone());
-            f.link = Some(format!("message:{}", h.id));
-            // As a message's own entry hashes it, so the two can be matched.
-            let context = h.context.as_deref().unwrap_or("");
-            f.input = Some(hash(&format!("{}:{context}{}", context.len(), h.text)));
-            f
+        let (kind, action, actor) = match approval {
+            Approval::Pending | Approval::NotRequired => (
+                "request",
+                format!("{name} asked {agent}"),
+                Actor::person(&Author::guest(&h.member, &name)),
+            ),
+            Approval::ApprovedBy { name: by } => (
+                "approval",
+                format!("{by} approved {agent} working on this for {name}"),
+                host(by),
+            ),
+            Approval::DeniedBy { name: by } => (
+                "denial",
+                format!("{by} denied {agent} working on this for {name}"),
+                host(by),
+            ),
+            Approval::Yolo { .. } => (
+                "approval",
+                format!("Approved automatically: {agent} is on YOLO"),
+                Actor::agent(agent),
+            ),
+            Approval::Rule { rule, .. } => (
+                "approval",
+                format!("Approved automatically: {rule}"),
+                Actor::agent(agent),
+            ),
         };
-        let answered = matches!(
-            approval,
-            Approval::ApprovedBy { .. } | Approval::DeniedBy { .. }
-        );
-        let mut facts = Vec::new();
-        if answered && !h.logged {
-            facts.push(fact(&Approval::Pending));
-        }
-        facts.push(fact(approval));
-        record(&self.store_dir, &self.room.project, &facts).map_err(|e| {
-            crate::applog::write(&format!(
-                "audit log for {} not written, so the request was stopped: {e}",
-                self.room.project
-            ));
-        })
+        let mut f = Fact::new(crate::chat::now_ms(), kind, action, actor);
+        f.agent = Some(agent.into());
+        f.requester = Some(name.clone());
+        f.approval = Some(approval.clone());
+        f.link = Some(format!("message:{}", h.id));
+        // As a message's own entry hashes it, so the two can be matched.
+        let context = h.context.as_deref().unwrap_or("");
+        f.input = Some(hash(&format!("{}:{context}{}", context.len(), h.text)));
+        f
     }
 
     /// Ticket the held messages of admitted members that `pick` gives an approval, entered in the
@@ -5440,6 +5450,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_room_that_lets_everyone_through_enters_each_automatic_approval() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let hi = || serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 1, "m1", "c1", hi()), &sous, &sam());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.on_frame(send(&h, 2, "m1", "c2", hi()), &sous, &sam());
+        let row = |id: &str| {
+            let rule = Approval::Rule {
+                by: "Dan".into(),
+                rule: "everyone's requests in this project".into(),
+            };
+            ("approval".to_string(), rule, format!("message:{id}"))
+        };
+        assert_eq!(gate_entries(d.path()), [row("c1"), row("c2")]);
+    }
+
+    #[test]
     fn an_owners_steer_an_agent_at_yolo_takes_is_entered_in_the_audit_log() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -5457,6 +5486,12 @@ pub(crate) mod tests {
         assert_eq!(wrote.len(), 1, "{wrote:?}");
         let yolo = Approval::Yolo { by: "host".into() };
         assert_eq!((wrote[0].0.as_str(), &wrote[0].1), ("approval", &yolo));
+        let entry = crate::audit::read(d.path(), "P").unwrap().entries.remove(0);
+        assert_eq!(
+            entry.action,
+            "Approved automatically: app is on YOLO (a steer)"
+        );
+        assert_eq!(entry.input, Some(crate::audit::hash("left")));
     }
 
     #[test]
