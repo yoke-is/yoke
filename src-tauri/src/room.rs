@@ -3569,7 +3569,7 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
 fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Value {
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
-    let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
+    let (mut beads, mut size, mut omitted, mut omitted_open) = (Vec::new(), 60, 0, 0);
     for mut b in open.into_iter().chain(closed) {
         // Why a task was closed is the host's own record, read only by its Deploy tab.
         if let Some(b) = b.as_object_mut() {
@@ -3578,12 +3578,16 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
         let n = b.to_string().len() + 1;
         if size + n + reserve > MAX_PLAIN {
             omitted += 1;
+            if b["status"] != "closed" {
+                omitted_open += 1;
+            }
             continue;
         }
         size += n;
         beads.push(b);
     }
-    serde_json::json!({"beads": beads, "omitted": omitted})
+    // How many of those were open: a guest's view of the agents' line needs every open one.
+    serde_json::json!({"beads": beads, "omitted": omitted, "omitted_open": omitted_open})
 }
 
 /// An event as the room gets it, small enough for one frame: an oversized context is left
@@ -6757,6 +6761,7 @@ pub(crate) mod tests {
             100,
             "every open bead kept"
         );
+        assert_eq!(v["omitted_open"], 0, "only closed beads were left out");
     }
 
     #[test]

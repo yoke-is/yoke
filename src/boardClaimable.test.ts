@@ -76,3 +76,15 @@ it("says so when no Backlog task can be claimed", async () => {
   expect(el.querySelector('[data-column="backlog"] h3 span')?.textContent).toBe("2");
   expect(el.querySelector('[data-column="backlog"] .lane-claimable')?.textContent).toBe("0 claimable now");
 });
+
+it("doesn't count a task whose epic waits on an open task: bd's ready list leaves it out", () => {
+  const gate = bead("gate");
+  const epic = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
+  const child = bead("epic-w.1", { parent: "epic-w" });
+  const all = new Map([gate, epic, child].map((b) => [b.id, b]));
+  expect(claimableNow(child, all)).toBe(false);
+  expect(claimableNow({ ...epic, issue_type: "epic" }, all)).toBe(false);
+  // Once what the epic waits on closes, its task is free again.
+  all.set("gate", { ...gate, status: "closed" });
+  expect(claimableNow(child, all)).toBe(true);
+});
