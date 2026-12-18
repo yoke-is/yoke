@@ -3,7 +3,7 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -28,8 +28,9 @@ let editing: { project: string; channel: string; people: Pick; error?: string } 
 const changed = new Map<string, { channel: string; before: string[] | null }>();
 /** A project's agents (not the Concierge), as the agents panel names them. */
 type Cooks = readonly { name: string; label: string }[];
-/** The people admitted to the project's room, by member id and name. */
-type People = readonly { id: string; label: string }[];
+/** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
+ *  a private channel. */
+type People = readonly { id: string; label: string; old?: boolean }[];
 
 const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
@@ -207,7 +208,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
       edit,
     ].filter((x) => x !== null);
     // Under the row, so they never squeeze its name.
-    return h("li", {}, row, actions.length ? h("div", { class: "channel-row-actions" }, ...actions) : null);
+    const old = channelOldLine(c, people);
+    return h("li", {}, row, old ? h("p", { class: "channel-note channel-old" }, old) : null, actions.length ? h("div", { class: "channel-row-actions" }, ...actions) : null);
   });
   const open = adding?.project === p.id;
   const form = open ? addForm(p, cooks, people) : null;
@@ -229,7 +231,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
 }
 
 /** Every one, or only those ticked: a fieldset under `legend`, its boxes classed `each`. */
-function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: readonly { id: string; label: string }[], pick: Pick, note?: string): HTMLElement {
+function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: People, pick: Pick, note?: string): HTMLElement {
   const every = h("input", { type: "checkbox", class: everyClass }) as HTMLInputElement;
   every.checked = pick.every;
   every.addEventListener("change", () => {
@@ -242,14 +244,18 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
     box.addEventListener("change", () => {
       pick.picked = box.checked ? [...pick.picked.filter((a) => a !== c.id), c.id] : pick.picked.filter((a) => a !== c.id);
     });
-    return h("label", { class: "channel-pick" }, box, c.label);
+    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null);
   });
+  const old = picks.length > 0 && items.some((c) => c.old);
   return h("fieldset", { class: cls }, h("legend", {}, legend), h("label", { class: "channel-pick" }, every, everyLabel), ...picks,
-    note ? h("p", { class: "channel-note" }, note) : null);
+    note ? h("p", { class: "channel-note" }, note) : null,
+    old ? h("p", { class: "channel-note channel-old" }, OLD_YOKE) : null);
 }
 
 /** Said beside every choice of people: the room seals such a channel for its people alone. */
 const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
+
+const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
 
 function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
   const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;

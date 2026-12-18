@@ -142,6 +142,27 @@ describe("the Channels panel", () => {
     expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
   });
 
+  it("says who needs to update before a private channel is made, and on one that has them", () => {
+    const drawWith = (old: boolean) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy", old }]));
+    const marked = () => [...document.querySelectorAll(".channel-pick")].filter((l) => l.querySelector(".channel-old")).map((l) => l.textContent);
+    drawWith(true);
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(true);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith(true);
+    expect(marked()).toEqual(["Cyneeds newest Yoke"]);
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in the newest Yoke for Mac");
+    drawWith(false);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    // The form is the module's, so it is closed for the next test.
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(false);
+    expect(document.querySelector(".channel-form")).toBeNull();
+  });
+
   it("makes a channel for chosen people, changes them, and Undo sets the earlier list back", async () => {
     const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
     const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], people));

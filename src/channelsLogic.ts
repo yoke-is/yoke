@@ -115,6 +115,14 @@ export function channelPeopleLine(c: Channel, people: readonly { id: string; lab
   return { short: names.length ? `for you + ${names.length}` : "for you", full };
 }
 
+/** Who of a private channel's people can't read it, as a sentence; null when all can. */
+export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
+  const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
+  if (!names.length) return null;
+  const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${who} can't read this until they open this project in the newest Yoke for Mac.`;
+}
+
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */
 export function cleanChannelName(name: string): string {
   return name.trim().replace(/^#+/, "").split(/\s+/).filter(Boolean).join(" ");

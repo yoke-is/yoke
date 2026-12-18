@@ -30,6 +30,11 @@ use tungstenite::Message;
 /// `relay::PRESENCE_EVERY`), and a beat can wait behind a slow kitchen read on
 /// the host's socket loop, so this allows for a late beat as well as a missed one.
 pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
+/// How long before a guest tells the host again that its Yoke reads private channels: the relay
+/// keeps a `dm` a day, so one said to a host that was away longer is lost.
+const READS_RESEND_MS: u64 = 6 * 60 * 60 * 1000;
+/// A connection that ends this soon after it was said may have lost it, so it is said again.
+const READS_SURE_MS: u64 = 10_000;
 /// How many private channels' frames a guest keeps unopened for keys handed later, and their
 /// most bytes in all: they are saved with the room at every frame.
 const SEALED_KEPT: usize = 50;
@@ -380,6 +385,9 @@ pub struct Joined {
     /// handout can come after the frames it opens. At most `SEALED_KEPT` and `SEALED_BYTES`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sealed: Vec<String>,
+    /// When this app last told the host's that it can read private channels.
+    #[serde(default)]
+    reads_said: u64,
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
@@ -685,6 +693,7 @@ impl GuestRoom {
             channel_keys: BTreeMap::new(),
             in_channel: BTreeMap::new(),
             sealed: Vec::new(),
+            reads_said: 0,
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -1018,6 +1027,10 @@ impl GuestRoom {
             }
         }
         let now_in = admitted && !self.j.admitted;
+        if now_in {
+            // The host may have forgotten it with the last time this person was in.
+            self.j.reads_said = 0;
+        }
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
         if self.j.admitted != admitted || self.j.host != host {
             self.j.admitted = admitted;
@@ -1044,6 +1057,10 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        if now_ms().abs_diff(self.j.reads_said) < READS_SURE_MS {
+            self.j.reads_said = 0;
+            self.persist();
+        }
         self.dm_relay = false;
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
@@ -1211,6 +1228,26 @@ impl GuestRoom {
         Ok(())
     }
 
+    /// Tell the host's app that this one can read private channels, at most every `READS_RESEND_MS`.
+    fn say_reads(&mut self) -> Option<Frame> {
+        let now = now_ms();
+        if !self.connected || !self.dm_relay || now.abs_diff(self.j.reads_said) < READS_RESEND_MS {
+            return None;
+        }
+        let said = crate::dm::Sealed::Reads {
+            from: self.j.member.clone(),
+            to: self.j.host.clone()?,
+        };
+        self.j.reads_said = now;
+        self.persist();
+        Some(crate::dm::seal(
+            &self.key,
+            Sender::Guest,
+            &self.j.room,
+            &said,
+        ))
+    }
+
     /// A direct message or receipt for this person, from the host or another person let in.
     fn on_dm(&mut self, f: &Frame) {
         use crate::dm;
@@ -1275,6 +1312,8 @@ impl GuestRoom {
                 }
                 self.persist();
             }
+            // Said to the host's app alone.
+            Ok(dm::Sealed::Reads { .. }) => {}
             Ok(dm::Sealed::Channels { .. }) => {
                 eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
             }
@@ -1817,6 +1856,7 @@ impl GuestRoom {
             .map(|f| (None, f))
             .collect();
         if self.let_in().is_ok() {
+            out.extend(self.say_reads().map(|f| (None, f)));
             out.extend(self.dm_out.drain(..).map(|f| (None, f)));
         }
         out.extend(
@@ -3797,7 +3837,60 @@ pub(crate) mod tests {
         h.on_frame(hello, &FakeSous::default(), &role(access));
         g.hello(true, Some("host-1"), Some(access));
         g.set_dm_relay(true);
+        // What it says of private channels on connecting has a test of its own.
+        assert_eq!(dms_out(&mut g).len(), 1);
         (h, g)
+    }
+
+    #[test]
+    fn a_guests_yoke_tells_the_host_it_reads_private_channels_and_an_older_ones_silence_shows() {
+        let d = tempfile::tempdir().unwrap();
+        // A Viewer too: they can be in a private channel.
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
+        let members = role(RoomRole::Viewer);
+        let sous = FakeSous::default();
+        assert_eq!(h.channel_readers(), None, "a relay without channels");
+        let hello = Frame {
+            dm: Some(true),
+            channels: Some(true),
+            ..host_hello_as("host-1")
+        };
+        h.on_frame(hello, &sous, &members);
+        assert_eq!(h.channel_readers(), Some(vec![]), "as with an older Yoke");
+        let mut seq = 0;
+        g.j.reads_said = 0;
+        let said = dms_out(&mut g);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].to.as_deref(), Some("host-1"));
+        for f in relayed(said, "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        assert_eq!(h.channel_readers(), Some(vec!["m1".into()]));
+
+        // A connection that drops at once may have lost it.
+        g.disconnected();
+        assert!(dms_out(&mut g).is_empty(), "not while offline");
+        g.hello(true, Some("host-1"), Some(RoomRole::Viewer));
+        g.set_dm_relay(true);
+        assert_eq!(dms_out(&mut g).len(), 1);
+        // Else not on each reconnect, so it doesn't crowd the relay's copies of direct messages.
+        g.j.reads_said -= READS_SURE_MS;
+        g.disconnected();
+        g.hello(true, Some("host-1"), Some(RoomRole::Viewer));
+        g.set_dm_relay(true);
+        assert!(dms_out(&mut g).is_empty());
+        g.j.reads_said -= READS_RESEND_MS;
+        assert_eq!(dms_out(&mut g).len(), 1, "a host away longer hears it");
+        // Someone let in again starts afresh, as the host does.
+        g.hello(false, Some("host-1"), None);
+        g.hello(true, Some("host-1"), None);
+        assert_eq!(dms_out(&mut g).len(), 1);
+
+        // Someone removed is forgotten, so let in again on an older Yoke they aren't named.
+        h.room.revoked.push("m1".into());
+        h.broadcast(&[]);
+        h.room.revoked.clear();
+        assert_eq!(h.channel_readers(), Some(vec![]));
     }
 
     #[test]
