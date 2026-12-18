@@ -119,7 +119,7 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
-  /** On a guest's board: how many of the host's tasks didn't fit the snapshot. */
+  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
   omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;

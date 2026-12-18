@@ -52,9 +52,9 @@ it("leaves out a task whose epic waits on an open task, as bd's ready list does"
   expect([...order.keys()]).toEqual(["gate"]);
 });
 
-it("puts a guest's numbered Backlog cards in their order, the rest after as they were", () => {
+it("puts a guest's numbered Backlog cards in their order, leaving the others where they were", () => {
   const order = new Map([["b", 1], ["c", 2]]);
-  expect(inLineOrder([bead("a"), bead("c"), bead("b"), bead("d")], order).map((b) => b.id)).toEqual(["b", "c", "a", "d"]);
+  expect(inLineOrder([bead("a"), bead("c"), bead("b"), bead("d")], order).map((b) => b.id)).toEqual(["a", "b", "c", "d"]);
 });
 
 it("sorts by the same keys as the claim command's work order", () => {

@@ -116,10 +116,12 @@ export function workOrder(all: Bead[]): Map<string, number> {
   return new Map(line.map((b, i) => [b.id, i + 1]));
 }
 
-/** `lane` with the tasks that have a place first, in that order; the rest after, as they were. */
+/** `lane` with the numbered tasks in their order, in the slots numbered tasks already held: the
+ *  others, kept from agents or waiting, stay where their priority put them. */
 export function inLineOrder(lane: Bead[], order: ReadonlyMap<string, number>): Bead[] {
   const placed = lane.filter((b) => order.has(b.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-  return [...placed, ...lane.filter((b) => !order.has(b.id))];
+  let next = 0;
+  return lane.map((b) => (order.has(b.id) ? placed[next++] : b));
 }
 
 /** How a card says its place in that line. */
