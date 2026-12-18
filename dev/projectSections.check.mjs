@@ -1,5 +1,6 @@
 // Headless check: People, Library and Memory sit indented under the current project's name in the
 // open sidebar, and follow the project picked from the dropdown.
+// Run by hand, as the other dev/*.check.mjs files are:
 //   python3 scripts/check-ui.py -- node dev/projectSections.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -33,7 +34,6 @@ try {
   });
   const first = await layout();
   console.log(first);
-  await side.screenshot({ path: `${out}/project-sections-${tag}.png` });
   assert.deepEqual(first.rows, ['People', 'Library', 'Memory']);
   assert.ok(first.gap >= 0 && first.gap <= 12, `right under the project's name: ${first.gap}px`);
   assert.ok(first.iconLefts.every((x) => x > first.squareLeft + 8 && Math.abs(x - first.nameLeft) <= 6), 'indented under the name');
@@ -41,12 +41,13 @@ try {
   // Pick another project from the dropdown: the pages follow it.
   await side.locator('.project-switch').click();
   const other = side.locator('.project-menu .proj:not([aria-current="true"])').first();
+  assert.ok(await other.count(), 'the mock lists another project');
   const otherName = (await other.locator('.name-text').textContent()).trim();
   await other.click();
   await page.waitForFunction((n) => document.querySelector('nav.side .project-sections')?.getAttribute('aria-label')?.startsWith(`${n}:`), otherName);
   const second = await layout();
   console.log(second);
-  assert.equal(second.label, `${otherName}: people, library and memory`);
+  assert.equal(second.label, `${otherName}: People, Library, Memory`);
   await side.screenshot({ path: `${out}/project-sections-switched-${tag}.png` });
   assert.deepEqual(errors, []);
   console.log('ok project sections');

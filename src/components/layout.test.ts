@@ -291,19 +291,19 @@ describe("sidebar", () => {
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
       expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
-      expect(group.getAttribute("aria-label")).toBe("Yoke: people, library and memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: people, library and memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
       const rail = sidebar();
       expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
-      setSideCollapsed(false);
     } finally {
+      (await import("./panes")).setSideCollapsed(false);
       app.state.projects = [p];
       app.state.selected = "p";
       app.selectedProject = saved;

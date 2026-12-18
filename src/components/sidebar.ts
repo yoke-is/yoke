@@ -244,7 +244,8 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
 function projectSections(rows: HTMLElement[]): HTMLElement | null {
   if (!rows.length) return null;
   const p = selectedProject();
-  return h("div", { class: "project-sections", role: "group", "aria-label": p ? `${p.name}: people, library and memory` : "This project" }, ...rows);
+  const names = rows.map((r) => r.querySelector(".label")?.textContent ?? "").filter(Boolean).join(", ");
+  return h("div", { class: "project-sections", role: "group", "aria-label": `${p?.name ?? "This project"}: ${names}` }, ...rows);
 }
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
