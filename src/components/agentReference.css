@@ -2,6 +2,6 @@
 .msg .agent-pill .kind { display: inline-flex; width: 12px; height: 12px; }
 .msg .agent-pill .kind svg { width: 100%; height: 100%; }
 .msg .agent-pill.mark-green { --agent-status: var(--ok); }
-.msg .agent-pill.mark-amber { --agent-status: var(--warn); }
+.msg .agent-pill.mark-amber { --agent-status: var(--warn-mark); }
 .msg .agent-pill.mark-red { --agent-status: var(--bad); }
 .msg .agent-pill .kind { color: var(--agent-status); }

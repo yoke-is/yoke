@@ -341,14 +341,22 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
-    hire_in(
+    let hire = hire_in(
         b,
         project,
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
-    )
+    )?;
+    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
+    if hire == Hire::Hired {
+        if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
+            eprintln!("yoke: couldn't clear {name}'s earlier autonomy: {e}");
+        }
+    }
+    Ok(hire)
 }
 
 /// How a cook starts besides its name, folder and account: the model and effort Add agent
@@ -806,8 +814,8 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
-/// another address.
+/// `ssh -t` for another Mac, which must hold its known host key (as `key_alias` when Yoke
+/// reaches it by another address).
 fn attach_line(
     host: &str,
     key_alias: Option<&str>,
@@ -836,11 +844,11 @@ fn attach_line(
     }
     // A host is never read as an ssh option, whatever it starts with.
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
-    let mut ssh = vec!["ssh", "-t"];
+    // The known key must match, as in Yoke's own ssh calls; a relaxed personal ssh config would
+    // otherwise accept a new or changed key, or whichever machine answers on .local.
+    let mut ssh = vec!["ssh", "-t", "-o", "StrictHostKeyChecking=yes"];
     if let Some(key) = &key {
-        // The alias's known key must match; a relaxed personal ssh config would otherwise
-        // trust whichever machine answers on .local.
-        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+        ssh.extend(["-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -1151,11 +1159,23 @@ mod tests {
         );
         let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
-        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // A Mac reached by its own address still needs its known key, whatever the person's own
+        // ssh config says about unknown or changed keys.
+        assert_eq!(
+            outer[..6],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "--",
+                "me@imac"
+            ]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
         // The remote shell reads that argument back into kitchen's argv.
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "site", "--", "eng-2"]
         );
     }
@@ -1190,9 +1210,9 @@ mod tests {
         let k = "/Users/a b/bin/kit'chen";
         let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(outer[4..6], ["--", "-oProxyCommand=x"]);
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(

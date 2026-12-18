@@ -25,7 +25,8 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  | { kind: "people" };
+  /** People, or one person's page there when `person` names their key (`personKey`). */
+  | { kind: "people"; person?: string };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -45,13 +46,19 @@ export interface GuestView {
   /** What the host let this guest do; a Viewer can't type or act. */
   access?: "owner" | "collaborator" | "viewer";
   removed: boolean;
+  /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
+  revoked?: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
   /** The guest is no longer in the host's organization. */
   left_org?: boolean;
+  /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
+  other_account?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
+  /** How many of those were open; an older Yoke doesn't say. */
+  omitted_open_beads?: number;
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
@@ -140,7 +147,7 @@ const swarmReady = (id: string) => { const p = state.projects.find(p => p.id ===
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;

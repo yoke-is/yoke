@@ -16,16 +16,13 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
-  // The mock offers an update; its card would cover the right of every shot.
-  const later = page.locator('.update-prompt[aria-label="Update ready"] .dialog-x');
-  await later.waitFor({ timeout: 5000 }).then(() => later.click(), () => {});
   const pages = [
     ['Settings', () => page.keyboard.press('Meta+,')],
     ['Library', () => side.getByRole('button', { name: 'Library', exact: true }).click()],
     ['Memory', () => side.getByRole('button', { name: 'Memory', exact: true }).click()],
     ['Inbox', () => side.getByRole('button', { name: /^Inbox/ }).click()],
     ['People', () => side.getByRole('button', { name: 'People', exact: true }).click()],
-    ['Add project', () => side.getByRole('button', { name: /Add project/ }).first().click()],
+    ['Add project', async () => { await side.locator('.project-switch').click(); await side.getByRole('button', { name: 'New project' }).click(); }],
   ];
   for (const [name, open] of pages) {
     await open();

@@ -18,7 +18,7 @@ async function setup(over: Partial<typeof task> = {}, members: { id: string; nam
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return members.length ? { online: true, hold: false, members, held: [] } : null;
+    if (cmd === "room_view") return members.length ? { online: true, members, held: [] } : null;
     if (cmd === "bead_write") {
       const write = args!.write as { kind: string; assignee: string };
       if (write.kind === "assignee") bead = { ...bead, assignee: write.assignee || null };
@@ -126,7 +126,8 @@ it("waits while a pick is saved, and puts back what bd held if it fails", async 
   fail({ kind: "failed", message: "bd is busy" });
   await vi.waitFor(() => expect(pick()!.readOnly).toBe(false));
   expect(selectedPerson(pick())).toBe("cl-106");
-  expect(el.textContent).toContain("Couldn't change task-1: bd is busy");
+  expect(el.textContent).toContain("Couldn't change task-1: the task list is busy with another change. Try again in a moment.");
+  expect(el.textContent).not.toContain("bd is busy");
 });
 
 it("the host can pick an assignee for a task already in progress", async () => {

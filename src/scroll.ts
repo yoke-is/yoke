@@ -4,7 +4,7 @@ const BOXES = [
   "main", ".side-lists", ".panel", ".epics", ".lane-cards", ".drawer", ".task-panel-content", ".task-people-options", ".rank-menu",
   ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
   ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
-  "pre", "textarea", "input",
+  "pre", "textarea", "input", ".vc-text",
 ];
 
 const scopeOf = (el: HTMLElement) => el.closest<HTMLElement>("[data-scroll-scope]")?.dataset.scrollScope ?? "window";

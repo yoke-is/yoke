@@ -310,6 +310,15 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     let mut sent_groups = HashSet::new();
     // (turn id, speaker key, text, time, message, human)
     let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
+    // A message its sender deleted before any agent replied isn't the project's to remember.
+    let deleted: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     for e in events {
         match e {
             Event::Sent {
@@ -321,6 +330,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 group_id,
                 ..
             } => {
+                if deleted.contains(id.as_str()) {
+                    continue;
+                }
                 if let Some(c) = cook {
                     cooks.insert(id, c);
                 }
@@ -1884,6 +1896,7 @@ mod tests {
         Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: text.into(),
@@ -2058,6 +2071,7 @@ mod tests {
             project: "p".into(),
             mac: None,
             session: false,
+            person: false,
         };
         Event::AgentChat {
             id: id.into(),
@@ -2070,6 +2084,7 @@ mod tests {
             is_final,
             request_hash: None,
             resend_of: None,
+            thread: None,
             activity,
             observed: activity
                 .is_some_and(|a| {
@@ -2313,6 +2328,24 @@ mod tests {
     }
 
     #[test]
+    fn a_message_its_sender_deleted_is_not_remembered_but_a_cancelled_one_is() {
+        let cancel = |id: &str, deleted| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted,
+        };
+        let events = vec![
+            sent("m1", 1_000, "Keep this", Author::default(), None),
+            sent("m2", 2_000, "Delete this", Author::default(), None),
+            cancel("m1", false),
+            cancel("m2", true),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
     fn turns_credit_people_and_agents_and_skip_progress_notes() {
         let events = vec![
             sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
@@ -2335,6 +2368,7 @@ mod tests {
             Event::Cancelled {
                 id: "m2".into(),
                 at: 7_000,
+                deleted: false,
             },
         ];
         let (t, times) = turns(&events, "Marcus Webb");

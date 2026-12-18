@@ -46,7 +46,7 @@ export function changesBetween(before: readonly Bead[], after: readonly Bead[]):
 export function hostHears(
   b: Bead,
   byId: ReadonlyMap<string, Bead>,
-  chosen: Readonly<Record<string, string>>,
+  chosen: Readonly<Record<string, ArciEntry>>,
   lists: Readonly<Record<string, ArciLists>>,
   host: string,
   members: readonly Member[],
@@ -64,14 +64,24 @@ export function hostHears(
   return (lists[b.id]?.informed ?? []).some((entry) => resolveArci(entry, audience, identity?.priorNames, me) === me) ? "informed" : null;
 }
 
+/** Why someone is told of a task's change (`Why` in src-tauri/src/task_changes.rs): "asked" is a
+ *  guest whose chat message a comment on the task cites, their ask added to it. */
+export type TellWhy = "accountable" | "informed" | "asked";
+
+const BECAUSE: Record<TellWhy, string> = {
+  accountable: "You're Accountable for it.",
+  informed: "You're on its Informed list.",
+  asked: "You asked for it.",
+};
+
 /** What the host is told of one read's changes: "Done: Title" and why they hear it, or for several
  *  "3 tasks changed" and each one on a line. */
-export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "to">; why: "accountable" | "informed" }[]): { title: string; body: string } | null {
+export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "to">; why: TellWhy }[]): { title: string; body: string } | null {
   const line = (c: Pick<TaskChange, "title" | "to">) => `${c.to === "blocked" ? "Blocked" : "Done"}: ${c.title}`;
   if (!told.length) return null;
   if (told.length === 1) {
     const { change, why } = told[0];
-    return { title: line(change), body: why === "accountable" ? "You're Accountable for it." : "You're on its Informed list." };
+    return { title: line(change), body: BECAUSE[why] };
   }
   return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("; ") };
 }

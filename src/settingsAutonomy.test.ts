@@ -72,3 +72,16 @@ it("saving risk definitions preserves stored policy instead of applying an unsav
  expect(f.saved().ask_before_merging_at).toBe('medium');expect(f.saved().autonomy).toBeUndefined();
  expect(slider.value).toBe('4');
 });
+it("links to the page on who answers for agents and what YOLO means, and says so when it can't open it",async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
+ const section=el.querySelector('section.autonomy')!;
+ expect(section.textContent).toContain('YOLO stays off until you save it');
+ const link=[...section.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='Who answers for your agents')!;
+ expect(link).toBeDefined();
+ link.click();
+ expect(f.call).toHaveBeenCalledWith('open_url',{url:'https://yoke.is/docs/agents#accountability'});
+ f.call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{if(cmd==='open_url')throw new Error('no browser');return f.impl(cmd,args);});
+ link.click();
+ await vi.waitFor(()=>expect(section.textContent).toContain("Couldn't open it: yoke.is/docs/agents#accountability"));
+});

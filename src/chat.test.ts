@@ -179,6 +179,32 @@ describe("sendMessage", () => {
     }
   });
 
+  it("names in the composer only who the group send reaches: not a desk agent its Concierge passes it to", async () => {
+    const { agents } = await import("./agents");
+    const { draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    const calls: { to: string; cook?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      const text = "@AP and @Dragon, ask @ph-1 about the release.";
+      const named = draftRecipients(fanHome as never, text);
+      expect(await sendMessage(fanHome as never, text)).toBe(true);
+      const labels = new Map([[fanHome.id, "AP"], [fanRemote.id, "Mira"]]);
+      expect(named).toEqual(calls.map(({ to, cook }) => (cook ? "ph-1" : labels.get(to))));
+      expect(named).toEqual(["AP", "ph-1"]);
+      // Only the Concierge goes out, so the line says nothing, as for any message to it alone.
+      expect(draftRecipients(fanHome as never, "@AP and @Dragon, look at the release.")).toEqual([]);
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
   it("queues one separately identifiable send for each of three mentioned agents", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();
@@ -434,5 +460,24 @@ describe("messageAuthor", () => {
     expect(messageAuthor("ma", "m-post")).toBeNull();
     expect(messageAuthor("ma", "nope")).toBeNull();
     expect(messageAuthor("other", "m-ana")).toBeNull();
+  });
+});
+
+describe("tellConcierge", () => {
+  it("asks for an unwatched send to the Concierge only when told to", async () => {
+    const { tellConcierge } = await import("./chat");
+    const sent: Record<string, unknown>[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd === "chat_send") sent.push(a);
+      return null;
+    });
+    const p = { id: "site", name: "Site" } as never;
+    try {
+      expect(await tellConcierge(p, "setup", true)).toBe(true);
+      expect(await tellConcierge(p, "hello")).toBe(true);
+      expect(sent.map(({ cook, unwatched }) => [cook, unwatched])).toEqual([["sous", true], ["sous", undefined]]);
+    } finally {
+      app.call.mockReset();
+    }
   });
 });

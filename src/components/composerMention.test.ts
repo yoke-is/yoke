@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -40,7 +41,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@impro";
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -59,7 +60,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     const type = (value: string, caret = value.length) => {
       text.value = value;
       text.selectionStart = text.selectionEnd = caret;
@@ -94,7 +95,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@improver run `npm test -- @reviewer18` please";
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -111,7 +112,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "`ls` @improver";
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));

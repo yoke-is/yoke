@@ -1,8 +1,9 @@
 // The chat rail's blue marks: someone else's messages that @-mention the viewer, until the viewer
 // opens each one. Red marks (messages waiting on the viewer's answer) take precedence.
 
+import type { Inbox, InboxItem } from "./inboxLogic";
 import { mentionsAny } from "./peopleMentionLogic";
-import { isMine, type Author, type Turn } from "./thread";
+import { authorName, isMine, type Author, type Turn } from "./thread";
 
 /** A message sent to several recipients is one mention: its deliveries share a group id. */
 export const mentionKey = (t: Turn): string => t.group_id ?? t.id;
@@ -11,10 +12,11 @@ export const mentionKey = (t: Turn): string => t.group_id ?? t.id;
  *  thread from before marks existed would otherwise light up with all of them. */
 export const MARK_DAYS = 7;
 
-/** The turns to mark blue, first delivery of each, in thread order: written by someone else in
- *  the last `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet
- *  and not already marked red. */
-export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number): Turn[] {
+/** The turns to mark blue, first delivery of each, in thread order: written in the last
+ *  `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet and not
+ *  already marked red. The viewer's own message counts only when it names one of `self`, their own
+ *  name: a reminder to themself, not an @all-people they wrote to everyone. */
+export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[]): Turn[] {
   const since = now - MARK_DAYS * 86_400_000;
   // Any delivery waiting on the viewer's answer makes the whole message red.
   const redKeys = new Set(turns.filter((t) => red.has(t.id)).map(mentionKey));
@@ -23,8 +25,40 @@ export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonl
     const key = mentionKey(t);
     if (seen.has(key)) return false;
     seen.add(key);
-    return t.at >= since && !t.posted && !t.cancelled && !isMine(t, viewer) && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, me);
+    return t.at >= since && !t.posted && !t.cancelled && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, isMine(t, viewer) ? self : me);
   });
+}
+
+/** A project's unopened mentions (`unread`, from `mentionMarks`) among all its `turns`. */
+export interface ProjectMentions {
+  project: string;
+  projectName: string;
+  turns: readonly Turn[];
+  unread: readonly Turn[];
+}
+
+/** The inbox with each unopened mention of the viewer marked blue in Mentions, as the rail marks it:
+ *  one the inbox already lists gets its key, and one it doesn't is added, so every blue mark on a
+ *  rail has its entry. Newest first. The same inbox when nothing is unread. */
+export function withMentionMarks(inbox: Inbox, projects: readonly ProjectMentions[]): Inbox {
+  const keyOf = new Map<string, string>();
+  const added: InboxItem[] = [];
+  for (const p of projects) {
+    if (!p.unread.length) continue;
+    const unread = new Set(p.unread.map(mentionKey));
+    for (const t of p.turns) if (unread.has(mentionKey(t))) keyOf.set(`${p.project}|${t.id}`, mentionKey(t));
+    const listed = new Set(inbox.mentions.filter((i) => i.project === p.project).map((i) => keyOf.get(`${p.project}|${i.key}`)));
+    for (const t of p.unread) {
+      if (listed.has(mentionKey(t))) continue;
+      added.push({ project: p.project, projectName: p.projectName, key: t.id, at: t.at, who: authorName(t.author), text: t.text, mention: mentionKey(t) });
+    }
+  }
+  if (!keyOf.size) return inbox;
+  const mentions = inbox.mentions.map((i) => {
+    const mention = keyOf.get(`${i.project}|${i.key}`);
+    return mention ? { ...i, mention } : i;
+  });
+  return { ...inbox, mentions: [...mentions, ...added].sort((a, b) => b.at - a.at) };
 }
 
 /** How many opened mentions a project remembers; older ones have long left the rail. */

@@ -16,7 +16,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-  const box = page.locator('.composer-wrap textarea');
+  const box = page.locator('.composer-wrap .vc-text');
   await box.fill('Ship the onboarding copy today.');
   await box.press('Enter');
   await page.locator('main.chat .msg.me').last().waitFor();
@@ -47,7 +47,7 @@ try {
     await page.screenshot({ path: `${out}/${name}-menu.png`, clip: { x: Math.max(0, box.x - 220), y: Math.max(0, box.y - 70), width: Math.min(700, 1280 - Math.max(0, box.x - 220)), height: box.height + 110 } });
     if (!before) {
       const pill = items.locator('.message-menu-id .msg-pill');
-      const lines = await pill.evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 16; return el.getBoundingClientRect().height / lh; });
+      const lines = await pill.evaluate((el) => { const s = getComputedStyle(el); const lh = parseFloat(s.lineHeight) || 16; return (el.getBoundingClientRect().height - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / lh; });
       assert.ok(lines < 1.6, `${name}: the msg-id pill is on one line (${lines.toFixed(2)} lines)`);
       const inside = await items.evaluate((el) => { const p = el.querySelector('.message-menu-id'); return p.scrollWidth <= p.clientWidth + 1; });
       assert.ok(inside, `${name}: the id row fits the menu`);

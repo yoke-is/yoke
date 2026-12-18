@@ -4,6 +4,7 @@
 // With SHOT_TAG=before (check-ui's --base run) it only records what each page shows.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -16,7 +17,8 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?people&shared&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
-  const project = (name) => side.locator('button.proj', { hasText: name }).first().click();
+  const openProjects = () => openProjectMenu(page);
+  const project = async (name) => (await openProjects(), side.locator('button.proj', { hasText: name }).first().click());
   const crumb = () => page.locator('header.app-bar .page-breadcrumb').innerText().then((t) => t.replace(/\s+/g, ' ').trim());
   const seen = {};
 

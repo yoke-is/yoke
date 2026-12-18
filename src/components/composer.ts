@@ -5,7 +5,8 @@
 import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
+import { andList } from "../addAgent";
+import { chat, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { codeRanges } from "../markdown";
@@ -14,6 +15,7 @@ import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import type { TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
@@ -32,7 +34,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
-import { isGuestIn, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 
@@ -89,15 +91,17 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's other people whose handle starts with `query`, each once, by the handle the
- *  chat shows as theirs. */
+/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
+ *  as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
-  return knownMentions(p).filter(isPersonMention).flatMap((m) => {
-    if (m.person.self || !mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+  const people = knownMentions(p).filter(isPersonMention);
+  return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
+    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
+    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
+    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
   });
 }
 
@@ -105,8 +109,10 @@ interface Built {
   wrap: HTMLElement;
   /** Says whose words are in the box while a project switch settles. */
   note: HTMLElement;
+  /** Names who the draft will reach when that isn't the Concierge. */
+  to: HTMLElement;
   vc: VoiceComposer;
-  text: HTMLTextAreaElement;
+  text: TextBox;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
   /** Holds the task the shown project's next message is about, as a pill, inside the box. */
@@ -148,7 +154,13 @@ function viewOnly(): HTMLElement {
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
+/** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
+function shutOutNote(): HTMLElement {
+  return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
+}
+
 export function composer(p: Project): HTMLElement {
+  if (guestShutOut(p.id)) return shutOutNote();
   if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -202,9 +214,11 @@ function showPastes(b: Built) {
       },
     })))] : []),
   );
+  // A paste goes after the words, so it can give a bare @name something to say.
+  showTo(b);
 }
 
-/** Put `words` where the caret was last in the box (a textarea keeps it while unfocused), caret after them. */
+/** Put `words` where the caret was last in the box (it keeps it while unfocused), caret after them. */
 function insertAtCaret(b: Built, words: string) {
   const from = b.text.selectionStart ?? b.text.value.length;
   const to = b.text.selectionEnd ?? from;
@@ -240,10 +254,42 @@ function showRef(b: Built) {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    }, sourceImage(events, reply))] : []),
+    }, sourceImage(events, reply), p.id)] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
+  // A chosen Reply can change who the message reaches.
+  showTo(b);
+}
+
+/** How often a waiting draft's "Goes to" line is worked out again. */
+const TO_REFRESH_MS = 15_000;
+
+/** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
+function assemble(p: Project, text: string) {
+  const about = refs.get(p.id);
+  const mentions = taskMentions.get(p.id);
+  const pasted = pastes.get(p.id) ?? [];
+  // References are context, never leading @names that could route to an agent.
+  const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+  // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
+  // A leading agent's name still says who it's for, so the references go after it.
+  const lead = references.length ? leadingMention(text) : null;
+  const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+  const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  return { about, mentions, pasted, references, outgoing };
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function showTo(b: Built) {
+  const p = current;
+  const reply = p ? replyFor(p.id) : null;
+  const text = b.text.value;
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const said = names.length ? `Goes to ${andList(names)}` : "";
+  if (b.to.textContent !== said) b.to.textContent = said;
+  b.to.hidden = !said;
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -254,7 +300,8 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
+  const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
@@ -451,6 +498,7 @@ function build(): Built {
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
+    thread: () => current?.id,
     // A name the sent message will show as a mention shows as one while it's written.
     // So does code between backticks; a name inside code stays plain, as it will once sent.
     marks: (draft) => draftMarks(draft, shown ? splitMentions(draft, knownMentions(shown)) : []),
@@ -464,18 +512,8 @@ function build(): Built {
       let ok = false;
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
-      const about = refs.get(p.id);
+      const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
-      const mentions = taskMentions.get(p.id);
-      const pasted = pastes.get(p.id) ?? [];
-      // References are context, never leading @names that could route to an agent.
-      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      // A leading agent's name still says who it's for, so the references go after it.
-      const lead = references.length ? leadingMention(text) : null;
-      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
-      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
@@ -531,7 +569,7 @@ function build(): Built {
   chat.onRoomConversation = (id) => {
     if (current?.id === id) vc.controller.noteRoomConversation();
   };
-  const text = vc.el.querySelector("textarea")!;
+  const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
   const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
   box.prepend(list);
@@ -585,6 +623,13 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  text.addEventListener("input", () => showTo(b));
+  // An agent's question stops catching the next message after a while, and the voice composer
+  // replaces the draft (emptied after a send, or dictated words) without an input event.
+  const refresh = setInterval(() => {
+    if (built !== b) clearInterval(refresh);
+    else showTo(b);
+  }, TO_REFRESH_MS);
   function attachImages(transfer: DataTransfer | null): boolean {
     const p = current;
     if (!p || p.id !== shown?.id || switching || text.disabled) return false;
@@ -653,8 +698,9 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
+  const to = h("p", { class: "composer-to", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

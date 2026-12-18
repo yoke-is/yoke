@@ -1,14 +1,17 @@
 import { call, render, setView, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
+import { AGENT_LINE, discussionMessage, discussionOf } from "../epicDiscussionLogic";
+import { agentChatLog } from "../agentChatLogic";
+import { openAgentChatLog } from "./agentChatLogPanel";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, type DetailPresentation } from "../board";
 import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
-import { isGuestIn, roleIn } from "../role";
+import { accessIn, isGuestIn, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
@@ -52,12 +55,23 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
+    discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
+    // A Viewer reads the discussion; anyone who may write in the chat may post to it.
+    mayDiscuss: () => accessIn(p.id) !== "viewer",
+    discuss: async (id, words) => {
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p));
+      // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
+      chat.sendError.delete(p.id);
+      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+    },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
-    show: (key) => showInChat(p.id, key),
+    // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
+    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 

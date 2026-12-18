@@ -51,7 +51,9 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const main = el.querySelector(".board-main")!;
     expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
-    expect(el.querySelector(".board-main")!.previousElementSibling).toBeNull();
+    // Only the Show: Epics, Tasks row comes before them.
+    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-kinds");
+    expect(el.querySelector(".board-kinds")!.previousElementSibling).toBeNull();
     expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
     el.querySelector<HTMLElement>(".epic")!.click();
     expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["e-1.1", "e-1.2", "e-1.3"]);
@@ -76,7 +78,7 @@ describe("the board's layout", () => {
     expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
     const mark = pill.querySelector<SVGElement>("svg.epic-mark")!;
-    expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
+    expect(mark.style.color).toBe("var(--ok, #2a8f52)");
     expect(pill.title).toContain("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
     const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);

@@ -16,8 +16,9 @@ const IDLE: i64 = 600;
 const REVIEWER_FLOOR: usize = 2;
 const REVIEW_BACKLOG: usize = 2;
 const MAX_REVIEWERS: usize = 6;
-/// Idle CPU, in percent, a Mac needs before it takes on more work.
-const HIRE_IDLE_CPU: f64 = 35.0;
+/// A Mac takes on more work only with more idle CPU than this, in percent: the room rule
+/// every agent runs before claiming a task (`crate::preamble::ROOM_OK`), CPU under 85% busy.
+const HIRE_IDLE_CPU: f64 = 100.0 - crate::preamble::ROOM_MAX_BUSY_CPU;
 const FILE: &str = "autoscaler.json";
 type ReadinessCache = BTreeMap<String, (Instant, bool)>;
 static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -111,6 +112,75 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
+/// `crate::capacity::PROBE`'s four numbers: logical cores, memory bytes, free memory % and
+/// idle CPU %.
+fn probe(text: &str) -> std::result::Result<[f64; 4], &'static str> {
+    let v: Vec<f64> = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| "CPU probe invalid")?;
+    match v[..] {
+        [cores, bytes, memory, idle]
+            if v.iter().all(|n| n.is_finite())
+                && (0.0..=100.0).contains(&memory)
+                && (0.0..=100.0).contains(&idle) =>
+        {
+            Ok([cores, bytes, memory, idle])
+        }
+        _ => Err("CPU probe incomplete"),
+    }
+}
+
+/// An agent someone else asked for (an Owner invited to a shared project) is refused on a Mac
+/// with no room: this is for that person to read.
+pub(crate) const NO_ROOM: &str =
+    "The host's Mac is running all the agents it has room for right now. Try again later.";
+/// The same, when the host's Mac couldn't tell whether it has room.
+pub(crate) const ROOM_UNKNOWN: &str =
+    "The host's Mac couldn't check whether it has room for another agent. Try again later.";
+
+/// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
+/// the rule automatic staffing adds by: under its budget, with CPU and memory to spare. None
+/// when the probe can't be read.
+fn room_for_one(text: &str, running: usize) -> Option<bool> {
+    let [cores, bytes, memory, idle] = probe(text).ok()?;
+    Some(running < budget(cores, bytes)? && room_idle(memory, idle) > HIRE_IDLE_CPU)
+}
+
+/// Measured now: whether `host` has room for one more agent, counting every agent in its
+/// running swarms as automatic staffing does. Err is for a person to read.
+pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Result<(), String> {
+    let measured = (|| -> Option<bool> {
+        let metrics = b
+            .run(
+                host,
+                None,
+                &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                Duration::from_secs(10),
+            )
+            .ok()
+            .filter(|out| out.success())?;
+        let mut running = 0;
+        for k in b
+            .list_kitchens(host)
+            .ok()?
+            .into_iter()
+            .filter(|k| k.running)
+        {
+            let text = b.kitchen_call(host, &k.id, &["status"]).ok()?;
+            let roster = crate::bridge::parse_status(&text).ok()?;
+            running += roster.agents.iter().filter(|a| a.state != "exited").count();
+        }
+        room_for_one(&metrics.stdout, running)
+    })();
+    match measured {
+        Some(true) => Ok(()),
+        Some(false) => Err(NO_ROOM.into()),
+        None => Err(ROOM_UNKNOWN.into()),
+    }
+}
+
 /// Only build workers can take ready beads. Reviewers stay on their own queue.
 pub(crate) fn free(a: &AgentState) -> bool {
     let builder_role = matches!(a.role.as_str(), "cook" | "eng" | "");
@@ -212,11 +282,21 @@ impl ReviewLoad {
     }
 }
 
+/// The idle CPU staffing goes by: none while free memory is under the room rule's floor, so a
+/// Mac under memory pressure takes on no agent that couldn't then claim a task.
+fn room_idle(memory: f64, idle: f64) -> f64 {
+    if memory < crate::preamble::ROOM_MIN_MEMORY {
+        0.0
+    } else {
+        idle
+    }
+}
+
 /// A full host may give up a reviewer only when the build that takes its slot could start:
 /// the build hire also needs the same CPU headroom.
 fn can_make_build_room(host: &Host) -> bool {
     host.count >= host.capacity
-        && host.idle >= HIRE_IDLE_CPU
+        && host.idle > HIRE_IDLE_CPU
         && host.idle_reviewers > REVIEWER_FLOOR
         && host.pools.iter().any(Pool::needs_builder)
 }
@@ -339,7 +419,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             continue;
         }
         for p in &h.pools {
-            if p.ready > 0 && h.idle >= HIRE_IDLE_CPU && h.count <= h.capacity {
+            if p.ready > 0 && h.idle > HIRE_IDLE_CPU && h.count <= h.capacity {
                 if let Some(a) = p.agents.iter().find(|a| {
                     free(a)
                         && managed(state, p, a)
@@ -382,7 +462,11 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                             || (make_build_room && load.can_retire(1))
                     })
                 } else {
-                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle < 15.0)
+                    // A Mac too busy to add an agent (idle at or under HIRE_IDLE_CPU) keeps the
+                    // one it has: retiring it there only re-adds it at the next quiet reading.
+                    // No room at all (no idle CPU, or memory pressure, which room_idle reads as
+                    // zero) still retires it.
+                    p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle <= 0.0)
                 };
                 if excess
                     && idle_for(a, reviewer)
@@ -407,7 +491,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 }
             }
         }
-        if h.count >= h.capacity || h.idle < HIRE_IDLE_CPU {
+        if h.count >= h.capacity || h.idle <= HIRE_IDLE_CPU {
             continue;
         }
         // Build and reviewer hires share the capacity check and host cooldown.
@@ -961,23 +1045,11 @@ impl Live<'_> {
                 if !metrics.success() {
                     return Err("CPU probe failed".into());
                 }
-                let v: Vec<f64> = metrics
-                    .stdout
-                    .split_whitespace()
-                    .map(str::parse)
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(|_| "CPU probe invalid")?;
-                if v.len() != 4
-                    || !v.iter().all(|n| n.is_finite())
-                    || !(0.0..=100.0).contains(&v[3])
-                    || !(0.0..=100.0).contains(&v[2])
-                {
-                    return Err("CPU probe incomplete".into());
-                }
+                let v = probe(&metrics.stdout)?;
                 let mut h = Host {
                     name: host.clone(),
                     capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
-                    idle: if v[2] < 20.0 { 0.0 } else { v[3] },
+                    idle: room_idle(v[2], v[3]),
                     count: 0,
                     reviewers: 0,
                     idle_reviewers: 0,
@@ -1297,6 +1369,36 @@ impl Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_agent_fits_only_under_the_budget_staffing_adds_by() {
+        // 18 cores and 128 GiB: a budget of 18 agents. Free memory %, then idle CPU %.
+        let mac = |memory: f64, idle: f64| format!("18 137438953472 {memory} {idle}\n");
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 17), Some(true));
+        assert_eq!(
+            room_for_one(&mac(50.0, 40.0), 18),
+            Some(false),
+            "at its budget"
+        );
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 30), Some(false));
+        assert_eq!(
+            room_for_one(&mac(50.0, 10.0), 0),
+            Some(false),
+            "CPU over 85% busy"
+        );
+        assert_eq!(
+            room_for_one(&mac(20.0, 40.0), 0),
+            Some(false),
+            "memory under the floor"
+        );
+        assert_eq!(
+            room_for_one("18 137438953472 50\n", 0),
+            None,
+            "no CPU sample"
+        );
+        assert_eq!(room_for_one("", 0), None);
+    }
+
     struct Fake {
         paused: std::cell::Cell<bool>,
         fail: bool,
@@ -2448,7 +2550,7 @@ mod tests {
 
         h.pools[0].reviews = Some(0);
         let busy_cpu = h.idle;
-        h.idle = 20.0;
+        h.idle = 15.0;
         assert!(
             pick(&mut state, &[h.clone_for_test()], IDLE).is_none(),
             "a build that can't be hired on a busy CPU frees no reviewer"
@@ -2584,8 +2686,76 @@ mod tests {
         h.count = 18;
         assert!(pick(&mut State::default(), &[h.clone_for_test()], 100).is_none());
         h.count = 2;
-        h.idle = 34.0;
+        h.idle = 15.0;
         assert!(pick(&mut State::default(), &[h], 100).is_none());
+    }
+    #[test]
+    fn a_mac_hovering_at_the_room_line_adds_one_agent_and_keeps_it() {
+        // One ready task, readings each minute: 12% idle, and 16% once every 20 minutes.
+        // The agent added at 16% can't claim at 12%; it must not be retired and re-added.
+        let mut s = State::default();
+        let mut h = host();
+        h.pools[0].ready = 1;
+        let (mut adds, mut retires) = (0, 0);
+        // Applies what staffing picked, as the live loop does; says whether it added or retired.
+        let step = |s: &mut State, h: &mut Host, now: i64| -> Option<bool> {
+            let c = pick(s, &[h.clone_for_test()], now)?;
+            s.changed.insert(c.host.clone(), c.at);
+            let p = &mut h.pools[0];
+            if c.hire {
+                p.agents.push(agent(&c.name, &c.backend));
+                let owner = now as u64 + 1;
+                p.owned.insert(c.name.clone(), owner);
+                s.managed.push(Managed {
+                    change: c,
+                    owner_since: owner,
+                });
+                h.count += 1;
+                Some(true)
+            } else if !c.work {
+                p.agents.retain(|a| a.name != c.name);
+                p.owned.remove(&c.name);
+                s.managed.retain(|m| m.change.name != c.name);
+                h.count -= 1;
+                Some(false)
+            } else {
+                None
+            }
+        };
+        for minute in 0..240 {
+            h.idle = if minute % 20 == 0 { 16.0 } else { 12.0 };
+            match step(&mut s, &mut h, minute * 60) {
+                Some(true) => adds += 1,
+                Some(false) => retires += 1,
+                None => {}
+            }
+        }
+        assert_eq!((adds, retires), (1, 0));
+        // With no idle CPU at all, the idle agent goes.
+        for minute in 240..260 {
+            h.idle = 0.0;
+            match step(&mut s, &mut h, minute * 60) {
+                Some(true) => adds += 1,
+                Some(false) => retires += 1,
+                None => {}
+            }
+        }
+        assert_eq!((adds, retires), (1, 1));
+        // Memory pressure reads as no idle CPU, so it retires too.
+        assert_eq!(room_idle(crate::preamble::ROOM_MIN_MEMORY - 1.0, 60.0), 0.0);
+    }
+
+    #[test]
+    fn staffing_grows_by_the_room_rule_agents_claim_by() {
+        // CPU at 85.0% busy is no room; just under it is room.
+        let mut h = host();
+        h.idle = 15.0;
+        assert!(pick(&mut State::default(), &[h.clone_for_test()], 100).is_none());
+        h.idle = 15.5;
+        assert!(pick(&mut State::default(), &[h], 100).unwrap().hire);
+        // Free memory 24% is no room; 25% is.
+        assert_eq!(room_idle(24.0, 60.0), 0.0);
+        assert_eq!(room_idle(25.0, 60.0), 60.0);
     }
     #[test]
     fn unavailable_first_host_does_not_hide_work_on_another_mac() {

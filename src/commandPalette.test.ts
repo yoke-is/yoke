@@ -16,10 +16,12 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
-vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread }));
+const inbox = vi.hoisted(() => ({ search: vi.fn() }));
+vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
-import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
+import { closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
+import { textBox } from "./voice/textBox";
 installCommandPalette();
 const local = { id: "local", name: "Yoke", folder: "/yoke", kitchen: { host: "local", name: "yoke" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/remote", chief: "AP", kitchen: { host: "imac", name: "pool" } };
@@ -101,7 +103,7 @@ it("limits guests to shared destinations and never stacks over another modal", a
   closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
 });
 it("focuses the actual message composer and restores a launcher replaced by a redraw", () => {
-  const wrap = document.createElement("div"); wrap.className = "composer-wrap"; const editor = document.createElement("textarea"); wrap.append(editor); document.body.append(wrap);
+  const wrap = document.createElement("div"); wrap.className = "composer-wrap"; const editor = textBox({ label: "Message", className: "vc-text" }); wrap.append(editor); document.body.append(wrap);
   openCommandPalette(); search("focus message"); key("Enter"); expect(document.activeElement).toBe(editor);
   const launch = document.createElement("button"); launch.className = "command-launch"; document.body.append(launch); launch.focus(); openCommandPalette();
   const replacement = launch.cloneNode(true) as HTMLElement; launch.replaceWith(replacement); closeCommandPalette(); expect(document.activeElement).toBe(replacement);
@@ -142,6 +144,30 @@ it("finds a past message across projects, marks the match, and opens that thread
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("remote"); expect(app.setMode).toHaveBeenCalledWith({ kind: "view" }); expect(routes.showInChat).toHaveBeenCalledWith("remote", "m2#0");
 });
+it("ends every search with Search the Inbox, which opens the Inbox showing all that match", () => {
+  chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "deploy note", to: "local", label: "AD" }]]]);
+  openCommandPalette(); search("  deploy ");
+  const groups = [...document.querySelectorAll<HTMLElement>("#command-results [role=group]")].map((g) => g.getAttribute("aria-label"));
+  expect(groups.at(-1)).toBe("Inbox");
+  const row = document.querySelector<HTMLElement>('[aria-label="Inbox"] .command-option')!;
+  expect(row.textContent).toBe("Search the Inbox for “deploy”Show all that match");
+  // Enter still opens the best match; ↑ from the top wraps round to the Inbox row.
+  key("ArrowUp"); key("Enter");
+  expect(inbox.search).toHaveBeenCalledWith("deploy");
+  expect(document.querySelector('[role="combobox"]')).toBeNull();
+  // An empty search has nothing to look for.
+  openCommandPalette();
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+  // A search nothing else matches still says so above the Inbox row.
+  search("qqzzxx");
+  expect(document.querySelector(".command-status")!.textContent).toContain("No matching destinations.");
+  expect(document.querySelectorAll(".command-option")).toHaveLength(1);
+});
+it("offers a guest no Inbox search", () => {
+  app.state.role = "guest"; app.state.projects = [local];
+  openCommandPalette(); search("deploy");
+  expect(document.querySelector('[aria-label="Inbox"]')).toBeNull();
+});
 it("searches a guest's own rooms only", () => {
   app.state.role = "guest"; app.state.projects = [local];
   chat.threads = new Map([["local", [{ type: "sent", id: "m1", at: 1, text: "room note", to: "local", label: "AD" }]], ["remote", [{ type: "sent", id: "m2", at: 2, text: "host note", to: "remote", label: "AP" }]]]);
@@ -157,4 +183,10 @@ it("opens a project's agent-to-agent log from any view, with what's new between 
   expect(group.textContent).not.toContain("Pool House iMac");
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("local"); expect(talk.open).toHaveBeenCalledWith("local"); expect(app.setView).not.toHaveBeenCalled();
+});
+it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
+  const b = commandPaletteButton(); document.body.append(b);
+  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "Meta+K", "Search (⌘K)", "⌘K", true]);
+  b.click();
+  expect(input()).not.toBeNull();
 });

@@ -161,11 +161,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'chat_send': {
-        if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         await destination.send(args.text, args.context, args.cook);
         result = null;
+        break;
+      }
+      case 'guest_members': {
+        if (args.act !== 'list') throw { kind: 'not_in_browser', message: 'Change who can join from Yoke for Mac.' };
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        result = await destination.listMembers();
         break;
       }
       case 'chat_history': result = thread(requested); break;

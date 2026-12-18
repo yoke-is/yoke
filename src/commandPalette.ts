@@ -4,6 +4,8 @@ import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { h, button } from "./dom";
+import { Search } from "lucide";
+import { icon } from "./components/icons";
 import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { showInChat } from "./components/chatView";
@@ -11,7 +13,7 @@ import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
-import { hasAgentTalk, unreadCount } from "./components/inboxView";
+import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
 import { focusSettingsSection } from "./settings";
@@ -24,7 +26,7 @@ interface Palette {
   beforeActivate?: () => void;
 }
 let palette: Palette | null = null;
-const headings = { project: "Projects", task: "Tasks", agent: "Agents", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", message: "Messages" };
+const headings = { project: "Projects", task: "Tasks", agent: "Agents", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", inbox: "Inbox", message: "Messages" };
 /** The text each message result was found in, for its snippet. */
 const found = new Map<string, string>();
 
@@ -115,7 +117,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value)];
+  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
@@ -134,8 +136,15 @@ function draw(current: Palette, keepSelection = true) {
     container.append(row);
   }
   highlight(current);
-  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
+  current.status.textContent = [!current.results.some((e) => e.target.kind !== "inbox") ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
+}
+/** A search typed here, run over everything in the Inbox: a guest's Mac has no Inbox. Last, so Enter
+ *  still opens the best match and ↑ from the top reaches it. */
+function inboxResult(query: string): PaletteEntry[] {
+  const q = query.trim();
+  if (!q || state.role === "guest") return [];
+  return [{ id: "inbox", label: `Search the Inbox for “${q}”`, detail: "Show all that match", target: { kind: "inbox", query: q } }];
 }
 /** Chat messages matching `query` in the threads this window holds: a guest's are its own rooms'. */
 function messageResults(query: string): PaletteEntry[] {
@@ -166,6 +175,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
+  else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
@@ -173,7 +183,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
-    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
+    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
   }
 }
 
@@ -195,6 +205,11 @@ export function installCommandPalette(beforeActivate?: () => void) {
     }
   }, true);
 }
+/** A magnifier with its ⌘K hint, beside the logo. */
 export function commandPaletteButton(beforeActivate?: () => void) {
-  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(beforeActivate), "add command-launch");
+  const b = button([icon(Search), h("kbd", { "aria-hidden": "true" }, "⌘K")], () => openCommandPalette(beforeActivate), "command-launch");
+  b.setAttribute("aria-label", "Search");
+  b.setAttribute("aria-keyshortcuts", "Meta+K");
+  b.title = "Search (⌘K)";
+  return b;
 }

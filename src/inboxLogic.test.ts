@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, inboxUnread, isAhead, mentions, seenAll, startCursors, unreadIn, withoutOwnName } from "./inboxLogic";
 import { HOST, NEEDS_ANSWER_MARKER, QUIET_MARKER, ROOM_MARKER, URGENT_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -27,6 +27,17 @@ describe("inboxOf", () => {
     expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
     expect(inbox.answer[0].projectName).toBe("P");
     expect(inboxCount(inbox)).toBe(4);
+  });
+
+  it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
+    const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
+    expect(inboxUnread(fresh)).toBe(4);
+    const seen = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
+    expect(seen.answer.map((i) => i.fresh)).toEqual([undefined]);
+    expect([inboxCount(seen), inboxUnread(seen)]).toEqual([1, 0]);
+    // A project with no cursor yet has nothing unread, its question included.
+    expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
   });
 
   it("what is at or before the cursor has been seen; a question still waits", () => {
@@ -195,4 +206,20 @@ it("names a mention from the project's owner with no name as its Owner, never Ho
   const ev: ChatEvent[] = [{ type: "sent", id: "n2", at: 10, text: "@Sam look", to: "p", label: "AD", author: { name: "", role: "host" } }];
   const inbox = inboxOf([project("p")], new Map([["p", ev]]), sam, ["Sam"], { p: { k: "", n: -1 } });
   expect(inbox.mentions.map((i) => i.who)).toEqual(["Owner"]);
+});
+
+describe("an Inbox line that opens by naming the viewer", () => {
+  const names = ["DROdio"];
+  it("drops the greeting, however it is written", () => {
+    for (const text of ["@DROdio, should the relay keep frames?", "DROdio: should the relay keep frames?", "drodio — should the relay keep frames?", "  @DROdio\nshould the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe("should the relay keep frames?");
+    // Why they are addressed stays.
+    expect(withoutOwnName("[A] @DROdio should the relay keep frames?", names)).toBe("[A] should the relay keep frames?");
+    expect(withoutOwnName("[A] @DROdio", names)).toBe("[A] @DROdio");
+  });
+  it("keeps text that is about them, names them later, names someone else, or is only their name", () => {
+    for (const text of ["DROdio is right about the relay.", "Ask @DROdio before merging.", "@DROdios, all of you", "@Ana, should the relay keep frames?", "@DROdio", "Should the relay keep frames?"])
+      expect(withoutOwnName(text, names)).toBe(text);
+    expect(withoutOwnName("@DROdio, merge?", [])).toBe("@DROdio, merge?");
+  });
 });

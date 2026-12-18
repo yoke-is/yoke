@@ -7,6 +7,7 @@ import { SPEAK_TIP } from "./present";
 // Imported once, as composer.ts imports it: a test that resets modules must not hand later tests a
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
+import type { TextBox } from "./textBox";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -63,7 +64,7 @@ async function mount(mode = "speak", start: VoiceBackend["start"] = async () => 
   await vc.controller.init();
   await flush();
   const live = () => vc.el.querySelector(".vc-interim")!.textContent!.trim();
-  return { vc, sent, emit: (e: VoiceEvent) => emit(e), box: () => vc.el.querySelector("textarea")!.value, live };
+  return { vc, sent, emit: (e: VoiceEvent) => emit(e), box: () => vc.el.querySelector<TextBox>(".vc-text")!.value, live };
 }
 
 describe("Speak mode composer (yoke-07q)", () => {
@@ -107,7 +108,7 @@ describe("Speak mode composer (yoke-07q)", () => {
     const { vc, box, emit } = await mount();
     emit({ type: "partial", text: "First thing." });
     for (const e of unbrokenSpeech) emit(e);
-    const text = vc.el.querySelector("textarea")!;
+    const text = vc.el.querySelector<TextBox>(".vc-text")!;
     text.value = "First thing!";
     text.dispatchEvent(new Event("input"));
     emit({ type: "interim", text: "I should be able to just talk to it. Here it is. Yes" });
@@ -143,7 +144,7 @@ describe("Speak mode composer (yoke-07q)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const { vc, emit } = await mount();
-      const text = vc.el.querySelector("textarea")!;
+      const text = vc.el.querySelector<TextBox>(".vc-text")!;
       text.value = "Ship the memo.";
       text.dispatchEvent(new Event("input"));
       emit({ type: "speech-end" });
@@ -160,7 +161,7 @@ describe("Speak mode composer (yoke-07q)", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const { vc, sent, emit, box } = await mount();
-      const text = vc.el.querySelector("textarea")!;
+      const text = vc.el.querySelector<TextBox>(".vc-text")!;
       text.value = "Ship the memo.";
       text.dispatchEvent(new Event("input"));
       emit({ type: "speech-end" });
@@ -201,15 +202,15 @@ describe("Speak mode composer (yoke-07q)", () => {
 
   it("a click, a caret key or select-all in the box pauses a running countdown", async () => {
     for (const fire of [
-      (t: HTMLTextAreaElement) => t.dispatchEvent(new Event("pointerdown")),
-      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })),
-      (t: HTMLTextAreaElement) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true })),
+      (t: TextBox) => t.dispatchEvent(new Event("pointerdown")),
+      (t: TextBox) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "End" })),
+      (t: TextBox) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true })),
     ]) {
       const { vc, emit } = await mount();
       emit({ type: "partial", text: "Ship the memo." });
       emit({ type: "speech-end" });
       expect(vc.controller.view().countdown).toMatchObject({ paused: false });
-      fire(vc.el.querySelector("textarea")!);
+      fire(vc.el.querySelector<TextBox>(".vc-text")!);
       expect(vc.controller.view().countdown).toMatchObject({ paused: true });
     }
   });
@@ -435,7 +436,7 @@ describe("a composer that listens only while on the page (yoke-1x6)", () => {
     await show(true);
     return { vc, calls, show };
   }
-  const ptt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Meta" }));
+  const ptt = (type: "keydown" | "keyup") => window.dispatchEvent(new KeyboardEvent(type, { key: "Fn", code: "Fn" }));
 
   it("pauses Speak while it is off the page (the Board), and listens again back on Chat", async () => {
     const { vc, calls, show } = await onPage("speak");
@@ -503,7 +504,7 @@ describe("marked words in the draft", () => {
     const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
     document.body.append(vc.el);
     await vc.controller.init();
-    const text = vc.el.querySelector("textarea")!;
+    const text = vc.el.querySelector<TextBox>(".vc-text")!;
     const type = async (value: string) => {
       text.value = value;
       text.dispatchEvent(new Event("input"));
@@ -521,7 +522,7 @@ describe("marked words in the draft", () => {
     vc.el.remove();
   });
 
-  it("draws code runs in code colours with dim backticks, and draws the words itself so the box can't show them plain", async () => {
+  it("draws code runs in the box itself, with dim backticks, and the layer's copy of the words alike", async () => {
     const backend: VoiceBackend = {
       status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
       prepare: async () => {},
@@ -535,22 +536,23 @@ describe("marked words in the draft", () => {
     const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
     document.body.append(vc.el);
     await vc.controller.init();
-    const text = vc.el.querySelector("textarea")!;
-    const field = vc.el.querySelector(".vc-field")!;
+    const text = vc.el.querySelector<TextBox>(".vc-text")!;
     const draft = () => vc.el.querySelector(".vc-ghost-draft")!;
     text.value = "run `npm test` now";
     text.dispatchEvent(new Event("input"));
     await flush();
-    const code = [...draft().querySelectorAll(".vc-code")];
-    expect(code.map((c) => c.textContent)).toEqual(["`npm test`"]);
-    expect([...code[0].querySelectorAll(".vc-tick")].map((t) => t.textContent)).toEqual(["`", "`"]);
-    expect(draft().textContent).toBe("run `npm test` now");
-    expect(field.classList.contains("vc-coded")).toBe(true);
+    for (const drawn of [text, draft()]) {
+      const code = [...drawn.querySelectorAll(".vc-code")];
+      expect(code.map((c) => c.textContent)).toEqual(["`npm test`"]);
+      expect([...code[0].querySelectorAll(".vc-tick")].map((t) => t.textContent)).toEqual(["`", "`"]);
+      expect(drawn.textContent).toBe("run `npm test` now");
+    }
+    expect(text.value).toBe("run `npm test` now");
     text.value = "run npm test now";
     text.dispatchEvent(new Event("input"));
     await flush();
+    expect(text.querySelectorAll(".vc-code")).toHaveLength(0);
     expect(draft().querySelectorAll(".vc-code")).toHaveLength(0);
-    expect(field.classList.contains("vc-coded")).toBe(false);
     vc.destroy();
     vc.el.remove();
   });

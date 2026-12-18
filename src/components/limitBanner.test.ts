@@ -1,8 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
-import { beginAccountsRead } from "../accounts";
-import { agents } from "../agents";
-import { keepingFocus } from "../dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ role: "host" as string, loaded: false, status: new Map<string, unknown>(), projects: [] as { id: string; name?: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
@@ -12,8 +9,28 @@ const stop = vi.hoisted(() => ({ state: null as { stopped: boolean } | null }));
 vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMode, state }));
 vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
-const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner");
-const { resetClosedBanners } = await import("./bannerClose");
+type Modules = typeof import("./limitBanner") & typeof import("./bannerClose") & typeof import("../accounts") & typeof import("../dom") & { agents: typeof import("../agents").agents };
+let limitBar: Modules["limitBar"], refreshLimits: Modules["refreshLimits"], setLastMove: Modules["setLastMove"], setLimitAccounts: Modules["setLimitAccounts"];
+let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], resetClosedBanners: Modules["resetClosedBanners"];
+let beginAccountsRead: Modules["beginAccountsRead"], keepingFocus: Modules["keepingFocus"], agents: Modules["agents"];
+
+// limitBanner and bannerClose keep their state in module variables, so each test loads them anew
+// on an empty page and storage: no test depends on what an earlier one left behind.
+beforeEach(async () => {
+  vi.useRealTimers();
+  vi.resetModules();
+  document.body.replaceChildren();
+  localStorage.clear();
+  Object.assign(state, { role: "host", loaded: false, projects: [] });
+  state.status.clear();
+  stop.state = null;
+  for (const mock of [call, setMode, focusSettingsSection]) mock.mockReset();
+  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner"));
+  ({ resetClosedBanners } = await import("./bannerClose"));
+  ({ beginAccountsRead } = await import("../accounts"));
+  ({ keepingFocus } = await import("../dom"));
+  ({ agents } = await import("../agents"));
+});
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
@@ -295,6 +312,60 @@ describe("limitBar", () => {
     setLastMove(null);
     state.projects = [];
     expect(limitBar(NOW * 1000)!.textContent).not.toContain("Yoke moved");
+  });
+});
+
+describe("moving the lead back", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const said = "Yoke started moving the lead agent back to “Main”. Its conversation continues there once it resumes.";
+  const lead = { at: NOW - 60, project: "p1", cook: "sous", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+
+  async function pressMoveBack(log: () => unknown): Promise<void> {
+    state.role = "host";
+    state.projects = [];
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [] });
+    setLastMove(lead);
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_move_back" ? { state: "lead_pending" } : cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? log() : null));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(NOW * 1000);
+      const bar = limitBar(NOW * 1000)!;
+      expect(bar.textContent).toContain("Yoke moved the lead agent");
+      [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
+      await flush();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("says the move is under way until the core's window for it ends", async () => {
+    // The core stops offering the move while the request is pending.
+    await pressMoveBack(() => ({ last: null, held: [] }));
+    await refreshLimits();
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-asked")!.textContent).toBe(said);
+    expect(live().textContent).toContain(said);
+    // After two of the core's checks it reports a lead that hasn't resumed as a problem instead.
+    expect(limitBar((NOW + 121) * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+    expect(limitBar(NOW * 1000)?.querySelector(".limit-asked") ?? null).toBeNull();
+  });
+
+  it("ends on a newer move of the lead, but not on another agent's move or problem", async () => {
+    const other = { at: NOW + 5, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+    await pressMoveBack(() => ({ last: other, held: [], failures: [{ at: NOW + 5, detail: "Check the handover.", project: "p1", cook: "eng" }] }));
+    await refreshLimits();
+    expect(limitBar((NOW + 10) * 1000)!.querySelector(".limit-asked")!.textContent).toBe(said);
+    setLastMove({ ...lead, at: NOW + 20 });
+    expect(limitBar((NOW + 30) * 1000)!.querySelector(".limit-asked")).toBeNull();
+  });
+
+  it("gives way at once to the core's problem with the lead", async () => {
+    await pressMoveBack(() => ({ last: null, held: [], failures: [{ at: NOW + 5, detail: "Yoke is still waiting for the lead's account change. Check the lead's live screen.", project: "p1", cook: "sous" }] }));
+    await refreshLimits();
+    const bar = limitBar((NOW + 10) * 1000)!;
+    expect(bar.querySelector(".limit-asked")).toBeNull();
+    expect(bar.textContent).toContain("Yoke is still waiting for the lead's account change.");
   });
 });
 

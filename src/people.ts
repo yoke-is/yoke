@@ -64,12 +64,15 @@ export function projectPeople(p: Project): Person[] {
     const host = room.host?.name.trim() ? [{ name: room.host.name, photo: room.host.photo }] : [];
     return [...host, { name: room.name, self: true }, ...roomNames(p).map((name) => ({ name }))];
   }
-  const members = admittedMembers(p).map((m) => ({ name: m.name, photo: m.photo }));
+  const members = admittedMembers(p).map((m) => ({ id: m.id, name: m.name, photo: m.photo }));
   // Without a room there is no one else to mention.
   return members.length ? [{ name: ownName(), self: true }, ...members] : [];
 }
 
-/** The project's people as @-mention handles, clear of the handles in `taken`. */
+/** The project's people as @-mention handles, clear of the handles in `taken`. In a project no
+ *  one else has joined, the person at this Mac alone, to leave themself reminders. */
 export function peopleMentions(p: Project, taken: Iterable<string>): PersonMention[] {
-  return personMentions(p.id, projectPeople(p), taken);
+  const people = projectPeople(p);
+  if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
+  return personMentions(p.id, [{ name: ownName(), self: true }], taken);
 }

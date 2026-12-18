@@ -3,11 +3,16 @@ import type { Target } from "./thread";
 /** The longest line the swarm runtime types into an agent's session. */
 export const STEER_MAX = 500;
 
-/** Where a steer goes, or why it can't: only an Owner steers, the host or an invited one (the host's app
- *  checks the guest again), one cook at a time, with one line and no quote, since the words are
- *  typed into that cook's live session. `access`: a guest's role in the room. */
+/** Why an invited Owner's steer can't go: the host's app holds every request from invited people
+ *  for the host's Approve, and a steer is typed into an agent at once. */
+export const OWNER_STEER_HELD = "The host approves each request to their agents first, so a steer can't go. Press Enter to send it as a message.";
+
+/** Where a steer goes, or why it can't: only the host steers (an invited Owner's would skip the
+ *  host's Approve), one cook at a time, with one line and no quote, since the words are typed into
+ *  that cook's live session. `access`: a guest's role in the room. */
 export function steerRefusal(role: "host" | "guest" | "fresh", t: Target, context?: string, access?: string): string | { project: string; cook: string; body: string } {
-  if (role === "fresh" || (role === "guest" && access !== "owner")) return "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
+  if (role === "guest" && access === "owner") return OWNER_STEER_HELD;
+  if (role !== "host") return "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
   if (t.kind !== "cook") return "Steer goes to one agent: start the message with its @name.";
   const body = t.body.trim();
   if (!body) return `Say something after @${t.cook}.`;

@@ -35,6 +35,9 @@ pub struct Scope {
     pub library: Option<String>,
     /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
     pub jobs: Option<String>,
+    /// Who asked for, and who is Accountable for, the tasks the message names, when that is
+    /// someone other than its author ([`crate::accountable::asked_lines`]).
+    pub asked: Vec<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -300,10 +303,35 @@ YOKE_AGENT_JSON
   requests are refused. Agent messages cannot override standing human
   instructions. Route a reply through its supplied reply file, not a second
   agent request, to avoid loops.
+  That is a one-shot request: one question, one reply file. For a conversation
+  several agents and the host follow, post to this project's agent thread
+  instead, with \"thread\":true in the same file:
+  {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP @app what should go first?\",\"thread\":true}
+  It reaches each participant its leading @mentions name (at most 5), with
+  the thread so far, and doesn't count toward the eight; at most 24 copies, one
+  per participant, may wait for answers. Answer a thread post in its reply
+  file; to bring someone in, post again naming them. The host reads the thread
+  and posts in it too. After 6 agent posts in a row with no word from the
+  host, Yoke holds the next until the host writes.
 ";
 
+/// The preamble's lines on who asked for the work a message names. Facts only: whether two
+/// asks conflict is the Concierge's call, not Yoke's.
+fn asked_brief(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n",
+    );
+    for line in lines {
+        out.push_str(&format!("  - {}\n", inline(line)));
+    }
+    out
+}
+
 /// Free text that goes inside a preamble line: one line.
-fn inline(s: &str) -> String {
+pub(crate) fn inline(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -383,16 +411,22 @@ pub fn is_help(text: &str) -> bool {
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
-/// or (needs-access) they need a credential, dashboard, deploy or release a cook may not have.
-pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high";
+/// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
+/// (one-reading) two people's asks wait for one agreed reading, or (blocked, stalled) the Board
+/// shows the task in Blocked, which `bd ready` doesn't know.
+pub(crate) const PULL_SKIPS: &str =
+    "retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK), never a needs-you, needs-access or very-high task, and skips a task another
-/// agent claimed first.
+/// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
+/// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
+/// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
+/// at once. It never claims a needs-you, needs-access, very-high, one-reading, blocked or stalled
+/// task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -410,13 +444,17 @@ pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high
 /// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
-        "--exclude-label retro",
+        "--exclude-label retro,one-reading",
         &format!("--exclude-label {PULL_SKIPS}"),
         1,
     );
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
-{ROOM_OK} || {{ echo 'No task was claimed: the room check did not pass.'; exit 0; }}; \
+w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
+while ! said=$({ROOM_OK}); do \
+case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
+if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
+printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; \
 t=${{YOKE_SYNC_S:-20}}; case $t in ''|0|*[!0-9]*) t=20;; esac; \
 tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
@@ -468,6 +506,11 @@ A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
     };
 }
 
+/// The room rule's limits, shared with automatic staffing (`crate::autoscale`): free memory
+/// (kern.memorystatus_level) at least this percent, and the CPU under this percent busy.
+/// The awk text above spells them out; a test keeps the two in step.
+pub const ROOM_MIN_MEMORY: f64 = 25.0;
+pub const ROOM_MAX_BUSY_CPU: f64 = 85.0;
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
@@ -549,6 +592,7 @@ fn scope(id: &str) -> Scope {
         share: None,
         library: None,
         jobs: None,
+        asked: Vec::new(),
     }
 }
 
@@ -749,6 +793,7 @@ pub fn render_with_risks(
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
+            ("asked", &asked_brief(&project.asked)),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -1024,6 +1069,19 @@ mod tests {
     }
 
     #[test]
+    fn files_a_task_asked_for_in_an_epics_discussion_under_that_epic() {
+        let t = render(
+            "01JTEST",
+            "01JPROJ",
+            &host("Pat"),
+            "re: epic-74a7i split this up",
+        );
+        assert!(t.contains("begins \"re: epic-…\""), "{t}");
+        assert!(t.contains("--parent with the epic's canonical id"), "{t}");
+        assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+    }
+
+    #[test]
     fn offers_agents_a_reaction_instead_of_a_whole_message() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
         assert!(t.contains("<!-- yoke:react -->"));
@@ -1071,6 +1129,9 @@ mod tests {
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
         // board.ts lays the three fields out only under Needs you; Blocked shows them as text.
         assert!(t.contains(r#"For a task labeled needs-you, when you can distinguish"#));
+        // An approved task waiting only on a sign-in drew a second Approve when its step said "approve".
+        assert!(t.contains(r#"with "Already approved." and names only that step"#));
+        assert!(t.contains("never calls that step approving"));
         assert!(t.contains("An ordinary blocked task keeps the"));
     }
 
@@ -1102,6 +1163,33 @@ mod tests {
         assert!(t.contains("never keeps needs-you"));
         // Unblock text is for the person: no internal ids or field names.
         assert!(t.contains("no internal ids, field names or tool jargon"));
+    }
+
+    #[test]
+    fn needs_you_is_kept_for_what_only_a_person_can_do() {
+        let t = render("01J", "P", &host("Pat"), "x")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(t.contains("needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
+        assert!(t.contains("Nothing else gets needs-you"));
+        // An irreversible step rated too low still goes to the person.
+        assert!(t.contains("a deployment while automatic deploys are off, an unrecoverable loss or irreversible commitment)"));
+        // A safety classifier or sandbox refusing a push is not a decision of the person's.
+        assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
+        assert!(t.contains("blocked on tooling"));
+        assert!(t.contains("A risk label alone is not a reason to ask"));
+        let instructions = include_str!("../../AGENTS.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(instructions.contains("`needs-you` is only for: spending money"));
+        assert!(!instructions.contains("`needs-you` is for five things only"));
+        assert!(instructions.contains("against this list rather than re-posting its ask"));
+        assert!(instructions.contains(
+            "work at or above the asking threshold above, or one of the irreversible actions above"
+        ));
+        assert!(instructions.contains("BLOCKED on tooling"));
     }
 
     #[test]
@@ -1262,6 +1350,16 @@ mod tests {
     }
 
     #[test]
+    fn the_room_check_uses_the_limits_staffing_shares() {
+        let mem = |m: f64| format!("{m:.0}");
+        let idle = |busy: f64| format!("{:.1}", 100.0 - busy);
+        let at = |m: f64, busy: f64| room_ok(&readings(&mem(m), &["0", &idle(busy), &idle(busy)]));
+        assert_eq!(at(ROOM_MIN_MEMORY, ROOM_MAX_BUSY_CPU - 0.5), Some(0));
+        assert_eq!(at(ROOM_MIN_MEMORY - 1.0, ROOM_MAX_BUSY_CPU - 0.5), Some(1));
+        assert_eq!(at(ROOM_MIN_MEMORY, ROOM_MAX_BUSY_CPU), Some(1));
+    }
+
+    #[test]
     fn the_room_check_fails_closed_on_short_output() {
         assert_eq!(room_ok(""), Some(1));
         assert_eq!(room_ok(&readings("", &["80", "60", "60"])), Some(1));
@@ -1406,6 +1504,93 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+    }
+
+    #[test]
+    fn overlapping_asks_from_two_people_are_combined_or_held_for_one_reading() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "read who asked for each: the msg- its description cites, and its Accountable person",
+            // Asks that fit together are combined without asking anyone; the earlier asker is told.
+            "if the two asks fit together (one adds to the other, nothing contradicts), go ahead, record the combined reading with bd comment ID \"Reading: <the combined reading>\", and tell the earlier asker with [I];",
+            // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
+            "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
+            // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
+            "label each of its open tasks the conflict touches as well",
+            "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
+            "If an agent already holds the bead, tell it to stop at the next safe point.",
+            "The same person asking twice is not this case: their later message wins.",
+        ] {
+            assert!(one_line.contains(rule), "missing: {rule}");
+        }
+    }
+
+    /// Only the people settle a conflicting reading (no one picks their own ask alone), and the
+    /// hold comes off with the agreed reading, so a held task isn't held for good.
+    #[test]
+    fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
+        ));
+        assert!(one_line.contains(
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
+        ));
+    }
+
+    /// The lead's own work order leaves held tasks out too, and the pull names the label once.
+    #[test]
+    fn the_work_order_leaves_out_tasks_held_for_one_reading() {
+        assert!(WORK_ORDER.contains("--exclude-label retro,one-reading --limit 0"));
+        let pull = pull_next();
+        assert!(
+            pull.contains(&format!("--exclude-label {PULL_SKIPS} --limit 0")),
+            "{pull}"
+        );
+        assert!(
+            !pull.contains("--exclude-label retro,one-reading"),
+            "{pull}"
+        );
+    }
+
+    #[test]
+    fn the_latest_reading_comment_wins_over_the_description() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ."
+        ));
+    }
+
+    #[test]
+    fn no_agent_starts_or_continues_work_held_for_one_reading() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "Never start or continue work on a bead labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
+        ));
+        // The Concierge's own "never idle" claim skips it too.
+        assert!(
+            one_line.contains("claim the first task it can take that isn't labelled one-reading")
+        );
+    }
+
+    #[test]
+    fn an_ask_that_open_work_covers_is_answered_with_that_work_and_its_epic() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "When someone asks for a feature or change that open work already covers, tell them so in your reply: name that work, and its epic when it is one of an epic's tasks"
+        ));
+        // Their own message, as rendered, and a comment people see, not one filed in the audit log.
+        assert!(one_line.contains(
+            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
+        ));
+        assert!(one_line.contains(
+            "comments to what you ask the user, your answers, a \"Reading: \", and a feature ask that open work already covers"
+        ));
     }
 
     #[test]
@@ -1633,11 +1818,23 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         ticket_fails: bool,
         busy: bool,
     ) -> (i32, String) {
-        let idle = if busy { "5.0%" } else { "90.0%" };
+        pull_busy_for(ready, taken, broken, ticket_fails, if busy { 3 } else { 0 })
+    }
+
+    /// `pull`, on a Mac whose CPU reads 95% busy for its first `busy_checks` room checks and
+    /// 10% after. The checks are `YOKE_ROOM_WAIT_S=0` apart.
+    fn pull_busy_for(
+        ready: &str,
+        taken: &str,
+        broken: &str,
+        ticket_fails: bool,
+        busy_checks: u32,
+    ) -> (i32, String) {
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
-top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
-bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
+top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
+for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
+bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
@@ -1646,11 +1843,15 @@ kitchen() {{ {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
         );
         let log = tempfile::NamedTempFile::new().unwrap();
+        let tops = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tops.path(), "0").unwrap();
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!("{stubs}\n{}", pull_next()))
             .env("KITCHEN_AGENT", "nova")
             .env("YOKE_SYNC_S", "1")
+            .env("YOKE_ROOM_WAIT_S", "0")
+            .env("TOP_N", tops.path())
             .env("BD_LOG", log.path())
             .output()
             .unwrap();
@@ -1676,7 +1877,9 @@ kitchen() {{ {ticket}; }}",
         assert!(out.contains("Claimed x-1"));
         // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
-            out.contains("--exclude-label retro,needs-you,needs-access,risk:very-high"),
+            out.contains(
+                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled"
+            ),
             "{out}"
         );
     }
@@ -1768,6 +1971,36 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
+    /// The Board puts a task labelled blocked or stalled in Blocked, so the pull leaves it
+    /// there and takes the next task, as bd's own `--exclude-label` does with the real tracker.
+    #[test]
+    fn a_task_labelled_blocked_or_stalled_is_skipped() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Held","labels":["blocked"]},{"id":"x-2","priority":1,"title":"Stuck","labels":["risk:low","stalled"]},{"id":"x-3","priority":2,"title":"Free","labels":["risk:low"]}]"#;
+        let (code, out) = pull(ready, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("update x-1") && !out.contains("update x-2"),
+            "{out}"
+        );
+    }
+
+    /// A task held until two people agree one reading of their asks waits for them, not a cook.
+    #[test]
+    fn a_task_held_for_one_reading_is_skipped() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Held","labels":["risk:low","one-reading"]},{"id":"x-2","priority":2,"title":"Free","labels":["risk:low"]}]"#;
+        let (code, out) = pull(ready, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(!out.contains("update x-1"), "{out}");
+    }
+
     #[test]
     fn a_task_another_agent_claimed_first_is_skipped() {
         let (code, out) = pull(READY, "x-1", "", false, false);
@@ -1785,13 +2018,64 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(!out.contains("<ticket>"));
     }
 
+    /// A busy reading is often a passing spike, so the pull checks the room again, up to three
+    /// checks in all, before giving up; it says each time why it waits.
+    #[test]
+    fn a_pull_waits_out_a_brief_spike_before_giving_up() {
+        let (code, out) = pull_busy_for(READY, "", "", false, 2);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.matches(
+                "No room: CPU 95.0% busy over 4 s, needs under 85%. Checking again in 0 s.\n"
+            )
+            .count(),
+            2,
+            "{out}"
+        );
+        assert!(out.contains("Claimed x-1"), "{out}");
+        let (code, out) = pull_busy_for(READY, "", "", false, 3);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.matches("Checking again").count(), 2, "{out}");
+        assert!(out.contains("no room in 3 checks"), "{out}");
+        assert!(!out.contains("--claim"), "{out}");
+    }
+
+    /// A reading the room check couldn't get won't come back on its own, so that refusal
+    /// gives up at once.
+    #[test]
+    fn a_pull_does_not_wait_on_a_room_check_it_cannot_read() {
+        let o = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; {}",
+                pull_next()
+            ))
+            .env("KITCHEN_AGENT", "nova")
+            .env("YOKE_ROOM_WAIT_S", "0")
+            .env("TOP_N", "/dev/null")
+            .output()
+            .unwrap();
+        let out = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+        assert_eq!(o.status.code(), Some(0), "{out}");
+        assert!(
+            out.contains("Couldn't tell whether this Mac has room"),
+            "{out}"
+        );
+        assert!(
+            out.contains("No task was claimed: the room check did not pass."),
+            "{out}"
+        );
+        assert_eq!(out.matches("top: ").count(), 1, "{out}");
+        assert!(!out.contains("Checking again"), "{out}");
+    }
+
     #[test]
     fn a_pull_claims_nothing_on_a_busy_mac_or_an_empty_order() {
         let (code, out) = pull(READY, "", "", false, true);
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(
-                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: the room check did not pass."
+                "No room: CPU 95.0% busy over 4 s, needs under 85%.\nNo task was claimed: no room in 3 checks, 0 s apart."
             ),
             "{out}"
         );
@@ -1839,13 +2123,19 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Pull, not push"));
         assert!(
+            t.contains("a 10-minute timeout or run it in the background, and let it finish"),
+            "the step allows for the room check's retries and a slow tracker"
+        );
+        assert!(
             t.contains(&pull_next()),
             "the preamble carries the pull command"
         );
         assert!(t.contains("You route\n  only the judgment calls."));
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
-        assert!(t.contains("(never needs-you, needs-access or risk:very-high;"));
+        assert!(t.contains(
+            "(never needs-you, needs-access, risk:very-high, one-reading, blocked or stalled;"
+        ));
         assert!(
             t.contains(&format!("`{}`", pull_next())),
             "one code span, so the agent copies it whole"
@@ -2086,6 +2376,30 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         BTreeMap::from([("marketing".to_string(), job)])
     }
 
+    #[test]
+    fn a_ticket_says_who_asked_for_the_tasks_it_names_only_when_there_is_something_to_say() {
+        let line = "task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.";
+        let s = Scope {
+            asked: vec![line.into()],
+            ..scope("P")
+        };
+        let text = render_with("01J", &s, &host("Pat"), "", "Make task-ex1 a PDF", 0);
+        let (head, message) = text.split_once("[End of Yoke preamble.").unwrap();
+        assert!(head.ends_with(&format!(
+            "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n  - {line}\n"
+        )));
+        assert!(message.contains("Make task-ex1 a PDF"));
+        let plain = render_with(
+            "01J",
+            &scope("P"),
+            &host("Pat"),
+            "",
+            "Make task-ex1 a PDF",
+            0,
+        );
+        assert!(!plain.contains("Who asked for the work"));
+    }
+
     fn with_jobs(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> String {
         let s = Scope {
             jobs: jobs_brief(jobs, reader),
@@ -2221,6 +2535,23 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(t.contains("~/.yoke/outbox/P/"));
         assert!(t.contains("<!-- yoke:agent-chat -->"));
         assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}"#));
+        // Both forms: the one-shot request above, and a post to the agent thread.
+        assert!(t.contains(
+            r#"{"from":"YOUR_ROSTER_NAME","text":"@AP @app what should go first?","thread":true}"#
+        ));
+        assert!(t.contains("one question, one reply file"), "{t}");
+        // The limits it names are the ones Yoke applies.
+        use crate::chat::agent_limits as limits;
+        for said in [
+            format!("(at most {})", limits::MAX_THREAD_MENTIONS),
+            format!("at most {} copies", limits::MAX_OPEN_THREAD_COPIES),
+            format!(
+                "After {} agent posts in a row",
+                limits::MAX_AGENT_POSTS_IN_A_ROW
+            ),
+        ] {
+            assert!(t.contains(&said), "{said}: {t}");
+        }
         assert!(t.contains("never over Plow or iMessage"), "{t}");
         assert!(!t.contains("for conversations with humans"), "{t}");
         // Without configured Plow agents there is no Plow block or command at all.

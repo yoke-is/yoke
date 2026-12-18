@@ -37,7 +37,7 @@ function show(view: View): boolean {
 function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
-  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus();
   return true;
 }
 
@@ -66,7 +66,7 @@ function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
   if (!p || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
-  if (guestHere() && (kind !== "invite" || browserGuest || !admittedOwner(p.id))) return false;
+  if (guestHere() && (browserGuest || !admittedOwner(p.id))) return false;
   openDialog(kind, p.id);
   return true;
 }

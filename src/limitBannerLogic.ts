@@ -111,7 +111,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
-export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "codex" | "not_yours" | "unsaved" | "not_running";
+export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
 
 export interface PlannedAgent {
   project: string;
@@ -122,6 +122,7 @@ export interface PlannedAgent {
 
 const STAYS: Partial<Record<PlanHow, string>> = {
   concierge: "the Concierge",
+  lead_not_ready: "until it’s ready to switch",
   codex: "Codex",
   not_yours: "someone else’s",
   unsaved: "an account Yoke hasn’t saved",
@@ -170,7 +171,13 @@ export function planLines(plan: PlannedAgent[], account: string, names: AgentNam
   // other item carries its own reason, so a name never reads as staying for no reason.
   const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
     if (!here.some((p) => p.how === how)) return [];
-    return how === "concierge" ? ["the Concierge"] : of(how).map((who) => `${who} (${STAYS[how]})`);
+    if (how === "concierge") return ["the Concierge"];
+    // A lead that can switch but isn't ready yet moves on a later check, unlike the Concierge.
+    if (how === "lead_not_ready") {
+      const n = here.filter((p) => p.how === how).length;
+      return [n === 1 ? `the lead agent (${STAYS[how]})` : `${n} lead agents (until they’re ready to switch)`];
+    }
+    return of(how).map((who) => `${who} (${STAYS[how]})`);
   }).join(", ");
   if (stays) lines.push(`Stay: ${stays}.`);
   return lines;
@@ -341,6 +348,21 @@ export function movedLine(last: LastMove | null, nowSec: number, names: AgentNam
   const who = names.given(last) ?? (last.cook === "sous" ? "the lead agent" : `an agent${where ? ` in ${where}` : ""}`);
   const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
   return last.renamed ? `${moved} A new agent continues its work there.` : moved;
+}
+
+/** How long the banner can say a lead move is under way: the core's watcher (WATCH_EVERY in
+ * src-tauri/src/limit_move.rs, a minute) reports a lead that hasn't resumed on the new account as a
+ * problem after two of its checks. */
+export const LEAD_PENDING_FOR_SEC = 120;
+
+/** What to say once a move command comes back with the swarm holding a request to move the lead:
+ * the lead's conversation continues on the new account only once it resumes there. `back` is the
+ * move being undone, for Move back. It stays true once the move finishes, since the core doesn't
+ * report a finished move back. Null for any other result. */
+export function leadPendingLine(result: unknown, back: LastMove | null): string | null {
+  if ((result as { state?: unknown } | null)?.state !== "lead_pending") return null;
+  const to = back ? ` back to “${back.from_label}”` : " to another account";
+  return `Yoke started moving the lead agent${to}. Its conversation continues there once it resumes.`;
 }
 
 /** A handover the core logged as needing attention, and the agent it was moving. */

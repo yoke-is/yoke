@@ -36,7 +36,10 @@ command per block; flag such a step where an in-app button would do.
 ## Rules a change must keep
 
 1. **Nothing on screen that isn't true.** Every status, count and light states something
-   measured. When the app can't tell, it says so; it never guesses "fine".
+   measured. When the app can't tell, it says so; it never guesses "fine". A status line
+   built from several inputs (an agent's state, what a message shows, where it sits in the
+   queue) comes with a grid in the PR: every combination that can occur (say which can't,
+   and why), its one true line, and a test per row. Ask for the grid when it's missing.
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls.
@@ -55,6 +58,26 @@ command per block; flag such a step where an in-app button would do.
    called and find their remaining callers. When the last caller goes away, name what does
    the work now or explain why it can be retired. The old Read aloud menu, for example,
    loaded saved voice and speed and refreshed the Mac voice list.
+7. **A click's action runs for that click only.** When a press starts something that
+   publishes, sends or spends and a sign-in can interrupt it, the sign-in's continuation
+   may finish minutes later. Gate the side effect itself, not only its last step (a
+   clipboard copy), on that press's own attempt still being current, so finishing a
+   sign-in never acts without a fresh press. Test it with the continuation run later:
+   capture the callback the sign-in stub receives and call it after the test has moved
+   on. A stub that calls it at once hides the bug.
+8. **A route is tested with its real caller's credential.** A relay route accepts only
+   the credentials it verifies: the desktop app's OAuth token (`verifyToken`), a web page's
+   Clerk session for the sign-in origin (`verifyPreviewSession`), a link's own secret. Its
+   tests call it the way the client that will use it signs in, not with whatever token
+   the test helpers make by default. When a route is built ahead of its client (a later
+   change adds the web page that calls it), the change names that client's credential and
+   tests it, or a green suite can hide a route every real call is refused by.
+9. **A guest of an older host sees nothing it can't back up.** A host on an older Yoke
+   sends a room frame without a field a newer change adds. For any change to what a room
+   frame carries, ask what a guest shows when that field is missing: nothing it can't
+   back up, never a fallback that looks real (an age worked out from a missing time).
+   The new host sends an explicit `null` for "none", so missing and empty differ, and
+   each case has a test.
 
 ## Checks
 

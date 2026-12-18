@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type LastMove, LEAD_PENDING_FOR_SEC, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 import { closeControl, closedAs, forgetBanner, isClosed } from "./bannerClose";
@@ -110,9 +110,15 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const problemsKey = JSON.stringify(found);
   const problems = found.length && !isClosed(PROBLEMS, problemsKey) ? found : [];
   const compact = pausedClosed && pausedNow?.moveTo ? pausedNow : null;
-  announce(paused?.text ?? announcement(usage), moved, problems);
+  // The note ends with its window, or as soon as the core reports a newer move of the lead or a
+  // problem with it. Other agents' moves, which Move paused agents makes too, leave it be.
+  const note = leadNote;
+  const lead = (x: { project: string; cook: string }) => x.cook === "sous" && (!note?.project || x.project === note.project);
+  if (note && (nowSec - note.at > LEAD_PENDING_FOR_SEC || (lastMove && lead(lastMove) && key !== note.offered) || failures.some((f) => lead(f) && f.at >= note.sent))) leadNote = null;
+  const asked = leadNote?.text ?? null;
+  announce(paused?.text ?? announcement(usage), [moved, asked].filter(Boolean).join(" ") || null, problems);
   if (!usage) expanded = false;
-  if (!paused && !compact && !usage && !back && !problems.length) return null;
+  if (!paused && !compact && !usage && !back && !asked && !problems.length) return null;
   const level = handoffs.length && problems.length ? "danger" : paused?.level ?? compact?.level ?? (usage ? "usage" : "info");
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   const warning = paused
@@ -126,6 +132,7 @@ export function limitBar(now = Date.now()): HTMLElement | null {
     { class: `limit-bar limit-${level}` },
     ...warning,
     back,
+    asked ? h("p", { class: "limit-asked" }, asked) : null,
     ...problems.map((text, i) => h("p", { class: "limit-problem" }, h("span", {}, text), i === last ? closeControl(PROBLEMS, problemsKey, "Close these problems") : null)),
   );
 }
@@ -175,6 +182,10 @@ function planNames(): AgentNames {
 let moving = false;
 /** Why the latest press of Move paused agents or Move back failed, shown under the buttons. */
 let problem: { text: string; move?: string } | null = null;
+// A lead move the swarm took: when its answer came back, the project it was pressed for (empty for
+// Move paused agents) and the move the banner offered then, so a newer one ends the note.
+// `sent` is when the request went, so a problem the core logged before the answer came back counts.
+let leadNote: { text: string; at: number; sent: number; project: string; offered: string | null } | null = null;
 
 /** One press of either button: once at a time, its failure in plain words under the buttons. */
 async function runMove(command: string, args?: Record<string, unknown>, move?: string): Promise<void> {
@@ -182,8 +193,14 @@ async function runMove(command: string, args?: Record<string, unknown>, move?: s
   moving = true;
   problem = null;
   render();
+  const back = command === "agent_move_back" ? lastMove : null;
+  const offered = lastMove ? moveKey(lastMove) : null;
+  leadNote = null;
+  const sent = Math.floor(Date.now() / 1000);
   try {
-    await (args ? call(command, args) : call(command));
+    const text = leadPendingLine(await (args ? call(command, args) : call(command)), back);
+    const project = typeof args?.project === "string" ? args.project : "";
+    if (text) leadNote = { text, at: Date.now() / 1000, sent, project, offered };
   } catch (e) {
     problem = { text: moveProblem(e), move };
   } finally {
