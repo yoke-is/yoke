@@ -11,7 +11,7 @@ const members = [
 let sent = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_send") return { type: "sent", id: `m${++sent}`, at: Date.now(), text: a!.text, to: "p", label: "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
-  if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+  if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
   if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
   return null;
@@ -86,7 +86,7 @@ describe("@all, @all-people and @all-agents", () => {
   });
 
   it("offers only @all-agents where there is no one else to mention", async () => {
-    call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { online: true, hold: false, members: [], held: [] } : null));
+    call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { online: true, members: [], held: [] } : null));
     try {
       const { type, rows } = await composerOn();
       await type("@al");
@@ -97,7 +97,7 @@ describe("@all, @all-people and @all-agents", () => {
   });
 
   it("leaves @all to a person who answers to it", async () => {
-    call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { online: true, hold: false, members: [{ id: "m1", name: "All", admitted: true, role: "owner" }], held: [] } : null));
+    call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { online: true, members: [{ id: "m1", name: "All", admitted: true, role: "owner" }], held: [] } : null));
     try {
       const { type, rows } = await composerOn();
       await type("@al");

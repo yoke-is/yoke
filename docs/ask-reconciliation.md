@@ -1,6 +1,7 @@
 # One reading for overlapping asks
 
-Status: agreed (the three questions below are decided). Nothing here is built yet.
+Status: agreed (the three questions below are decided). Piece 1 (the Concierge rule and the
+hold label) and piece 4 (the Accountable fact line) are built; the rest is not yet.
 
 ## The problem
 
@@ -38,7 +39,7 @@ side by side, and gets one agreed reading recorded before agents build.
   task and tells the Concierge (`APPROVED`, `tellConcierge`). Agents mark a question with
   `<!-- yoke:needs-answer -->` and settle it with `<!-- yoke:resolved msg-… -->` (`src/thread.ts`).
 - **Keeping agents off a task.** The claim command agents use (`pull_next`) skips the labels in
-  `PULL_SKIPS` (`retro,needs-you,needs-access,risk:very-high`), so a label is already a working
+  `PULL_SKIPS` (`retro,needs-you,needs-access,risk:very-high,blocked,stalled`), so a label is already a working
   hold. `beads::has_ready_work`, which tells whether any agent could pick up work now, checks only
   `retro` and `needs-you`.
 

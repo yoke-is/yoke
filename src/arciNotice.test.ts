@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { accountableFor } from "./accountableLogic";
+import { accountableFor, PROJECT } from "./accountableLogic";
 import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice";
 
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
@@ -52,21 +52,29 @@ it("what changed and who is Accountable are as the host's app has them, which te
     before: Partial<Bead>[]; after: Partial<Bead>[]; changes: Record<string, string>;
     host: string; people: string[]; chosen: Record<string, string>; messages: Record<string, string>; tasks: Partial<Bead>[]; accountable: Record<string, string>;
     defaults: Record<string, { name: string; from: string }>;
+    with_project: { project: string; accountable: Record<string, string>; defaults: Record<string, { name: string; from: string }> };
   };
   const changes = changesBetween(shared.before.map(bead), shared.after.map(bead));
   expect(Object.fromEntries(changes.map((c) => [c.id, c.to]))).toEqual(shared.changes);
   const tasks = shared.tasks.map(bead);
   const byId = new Map(tasks.map((b) => [b.id, b]));
   const author = (id: string) => (shared.messages[id] ? { name: shared.messages[id], host: shared.messages[id] === shared.host } : null);
-  expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, shared.chosen, shared.people, shared.host, author).name]))).toEqual(shared.accountable);
-  // A task's default, its own pick aside, where it turned on a cited message: the host's Mac sends these to guests.
-  const defaults = tasks.flatMap((b) => {
-    let cites = false;
-    const asked = (id: string) => ((cites = true), author(id));
-    const { name, from } = accountableFor(b, byId, { ...shared.chosen, [b.id]: "" }, shared.people, shared.host, asked);
-    return cites ? [[b.id, { name, from }]] : [];
-  });
-  expect(Object.fromEntries(defaults)).toEqual(shared.defaults);
+  // As the host left it, then with a project's own Accountable person to fall back to.
+  const cases = [
+    shared,
+    { ...shared.with_project, chosen: { ...shared.chosen, [PROJECT]: shared.with_project.project } },
+  ];
+  for (const { chosen, accountable, defaults: expected } of cases) {
+    expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, chosen, shared.people, shared.host, author).name]))).toEqual(accountable);
+    // A task's default, its own pick aside, where it turned on a cited message: the host's Mac sends these to guests.
+    const defaults = tasks.flatMap((b) => {
+      let cites = false;
+      const asked = (id: string) => ((cites = true), author(id));
+      const { name, from } = accountableFor(b, byId, { ...chosen, [b.id]: "" }, shared.people, shared.host, asked);
+      return cites ? [[b.id, { name, from }]] : [];
+    });
+    expect(Object.fromEntries(defaults)).toEqual(expected);
+  }
 });
 
 describe("hostHears", () => {
@@ -77,6 +85,13 @@ describe("hostHears", () => {
 
   it("the host hears when they're Accountable", () => {
     expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
+  });
+
+  it("a task an agent filed, with the project's Accountable person named, is theirs to hear about, not the host's", () => {
+    const filed = bead({ id: "f", created_by: "fern" });
+    const all = new Map([["f", filed]]);
+    expect(hostHears(filed, all, {}, {}, "DROdio", members)).toBe("accountable");
+    expect(hostHears(filed, all, { [PROJECT]: "Ana" }, {}, "DROdio", members)).toBeNull();
   });
 
   it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
@@ -103,6 +118,7 @@ it("the notice names the change and why the host hears it, and several changes s
   expect(noticeFor([])).toBeNull();
   expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
   expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "asked" }])).toEqual({ title: "Done: Ship it", body: "You asked for it." });
   expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
     .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
 });

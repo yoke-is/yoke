@@ -8,7 +8,8 @@ export interface AgentChat {
   type: "agent_chat";
   id: string;
   at: number;
-  from: { name: string; project: string; mac?: string };
+  /** `person`: the host, posting into the thread from Yoke's window. */
+  from: { name: string; project: string; mac?: string; person?: boolean };
   to: { name: string; project: string; mac?: string };
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";

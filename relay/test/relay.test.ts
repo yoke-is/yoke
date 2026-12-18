@@ -2158,6 +2158,22 @@ describe("leaving", () => {
     expect(((await list.json()) as Msg).members.map((m: Msg) => [m.id, m.admitted])).toEqual([[g.member, true]]);
   });
 
+  it("an admitted member who left comes back through the same secret link, but not the same single-use invite", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = await token(seat(r.org, "Ada"));
+    expect(await (await redeem(r.room, link.secret, ada)).json()).toMatchObject({ admitted: true });
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: ada })).status).toBe(204);
+    expect(await (await redeem(r.room, link.secret, ada)).json()).toMatchObject({ admitted: true });
+
+    const once = await invite(r);
+    const bo = await token(seat(r.org, "Bo"));
+    expect((await redeem(r.room, once, bo)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: bo })).status).toBe(204);
+    const again = await redeem(r.room, once, bo);
+    expect([again.status, await again.json()]).toEqual([403, { error: "invite_used_or_unknown" }]);
+  });
+
   it("needs a sign-in, and someone who isn't a member has nothing to leave", async () => {
     const r = await createRoom();
     const host = await authed(r.room, r.hostToken, 1);
