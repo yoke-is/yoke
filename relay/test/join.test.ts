@@ -9,7 +9,7 @@ function fakeWindow(url: string, navigator?: { userAgent: string; maxTouchPoints
   const u = new URL(url);
   const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string }> = {};
   for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
-    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" });
+    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: { open: "button", mac: "mac", download: "mac" }[id] ?? "", textContent: "" });
   const replaced: string[] = [];
   const document = Object.assign(new EventTarget(), {
     hidden: false,
@@ -175,7 +175,7 @@ describe("join page", () => {
     const iphone = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", maxTouchPoints: 5 };
     // iPadOS Safari reports a Mac, but a Mac has no touch points.
     const ipad = { ...mac, maxTouchPoints: 5 };
-    const page = (hash: string, nav: typeof mac) => {
+    const page = (hash: string, nav?: typeof mac) => {
       const f = fakeWindow(`https://yoke.is/join/${ROOM}#${hash}`, nav);
       joinPage(f.w, "https://yoke.is", "https://app.yoke.is");
       return f.els;
@@ -185,17 +185,20 @@ describe("join page", () => {
     expect(onMac.mac.className).toBe("button");
     expect(onMac.open.className).toBe("mac");
     expect(onMac.open.hidden).toBe(false);
-    expect(onMac.download.hidden).toBe(true);
-    for (const nav of [iphone, ipad]) {
+    expect(onMac.download.hidden).toBe(false);
+    // Yoke for Mac may not be installed yet: the download is offered under it.
+    expect(onMac.download.className).toBe("mac");
+    for (const nav of [iphone, ipad, undefined]) {
       const phone = page("i=INV&w=TOKEN", nav);
-      expect(phone.mac.className).not.toBe("button");
-      expect(phone.open.className).not.toBe("mac");
+      expect(phone.mac.className).toBe("mac");
+      expect(phone.open.className).toBe("button");
       expect(phone.open.hidden).toBe(false);
+      expect(phone.download.hidden).toBe(true);
     }
     // A reusable link isn't spent, so the browser stays first on a Mac too.
     const reusable = page("k=KEY&i=INV", mac);
-    expect(reusable.mac.className).not.toBe("button");
-    expect(reusable.open.className).not.toBe("mac");
+    expect(reusable.mac.className).toBe("mac");
+    expect(reusable.open.className).toBe("button");
   });
 
   it("reads the fragment once, clears it, and hands it to the app", () => {
@@ -361,6 +364,22 @@ describe("Mac launch fallback", () => {
     if (!browser) expect(els.download.className).toBe("button");
   });
 
+
+  it("on a Mac, a single-use invite offers the download and the browser without saying the app failed", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
+    const { w, els } = fakeWindow(`${relay}/join/${ROOM}#w=TOKEN&i=INV`, mac);
+    joinPage(w, relay, app);
+    expect(els.download.hidden).toBe(false);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(2000);
+    expect(els["mac-status"].textContent).toBe("If Yoke for Mac didn’t open, download it and open this invite again, or join in your browser.");
+    expect(els.download.className).toBe("button");
+    expect(els.mac.className).toBe("mac");
+    expect(els.open.hidden).toBe(false);
+    els.mac.dispatchEvent(new Event("click"));
+    expect(els["mac-status"].textContent).toBe("");
+    expect(els.mac.className).toBe("button");
+  });
   it.each(["visibilitychange", "pagehide"])("cancels a launch attempt on %s", (event) => {
     const { w, els } = fakeWindow(invite);
     joinPage(w);
