@@ -248,7 +248,7 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
 }
 
 /** Said beside every choice of people: the room seals such a channel for its people alone. */
-const ONLY_THEM = "Only you and the people chosen can read what's said here.";
+const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
 
 function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
   const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;

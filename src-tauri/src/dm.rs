@@ -601,6 +601,35 @@ mod tests {
     }
 
     #[test]
+    fn channel_keys_open_only_when_each_is_a_key_for_a_channel() {
+        let key = RoomKey::random();
+        let one = |channel: &str, keys: Vec<String>| {
+            let handed = Sealed::Channels {
+                from: "host-me".into(),
+                to: "bo".into(),
+                keys: [(channel.to_string(), keys)].into(),
+            };
+            let f = seal(&key, Sender::Host, "r1", &handed);
+            open(
+                &key,
+                Sender::Host,
+                "r1",
+                "host-me",
+                "bo",
+                f.body.as_deref().unwrap(),
+            )
+        };
+        let good = RoomKey::random().encode();
+        assert!(one("c1", vec![good.clone()]).is_ok());
+        assert!(
+            one("../c1", vec![good.clone()]).is_err(),
+            "not a channel id"
+        );
+        assert!(one("c1", vec![]).is_err(), "no key");
+        assert!(one("c1", vec![good, "short".into()]).is_err(), "not a key");
+    }
+
+    #[test]
     fn a_message_opens_only_for_its_recipient_from_its_sender() {
         let key = RoomKey::random();
         let m = compose("ada", "bo", "hi Bo", 1).unwrap();

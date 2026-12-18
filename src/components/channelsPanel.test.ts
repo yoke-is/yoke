@@ -148,7 +148,7 @@ describe("the Channels panel", () => {
     drawWith();
     document.querySelector<HTMLButtonElement>(".channel-add")!.click();
     drawWith();
-    expect(document.querySelector(".channel-note")?.textContent).toBe("Only you and the people chosen can read what's said here.");
+    expect(document.querySelector(".channel-note")?.textContent).toBe("From now on, only you and the people chosen can read what's said here.");
     const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
     expect(everyone.checked).toBe(true);
     everyone.checked = false;
@@ -168,7 +168,7 @@ describe("the Channels panel", () => {
     drawWith();
     const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-plans"]')!;
     expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
-    expect(row().title).toBe("Meant for you, Bo and Cy. Only you and the people chosen can read what's said here.");
+    expect(row().title).toBe("Meant for you, Bo and Cy. From now on, only you and the people chosen can read what's said here.");
 
     // People: untick Cy and save.
     document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();

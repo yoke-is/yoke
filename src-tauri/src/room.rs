@@ -3771,6 +3771,7 @@ impl HostRoom {
         };
         let mut out = self.channel_keys(&view);
         let from = self.room.shown.min(events.len());
+        let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
             // Agent coordination is private to the sending Mac. Older guests
             // also cannot decode these additive event variants.
@@ -3781,11 +3782,22 @@ impl HostRoom {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
+            if crate::channels::withheld(&self.room.project, &e) {
+                eprintln!(
+                    "yoke: a message in a private channel that wasn't placed stays on this Mac"
+                );
+                continue;
+            }
             let id = format!("e{}", from + i);
             let Some(channel) = crate::channels::private_of(&view, &e) else {
                 out.push(self.out("event", &id, &e));
                 continue;
             };
+            // Until the relay's hello says what it carries, the thread waits here.
+            if self.me.is_none() {
+                shown = from + i;
+                break;
+            }
             // Without a relay that carries both the keys and the frames, it stays on this Mac.
             match self.channel_key(&channel.id) {
                 Some(key) if self.channel_relay && self.dm_relay && self.me.is_some() => {
@@ -3796,7 +3808,7 @@ impl HostRoom {
                 ),
             }
         }
-        self.room.shown = events.len();
+        self.room.shown = shown;
         self.persist();
         out
     }

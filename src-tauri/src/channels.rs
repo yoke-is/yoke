@@ -47,9 +47,9 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// placed yet (`Sending`).
 static SENDING: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex::new(BTreeMap::new());
 
-/// Held from before a message is sent in a channel until it is placed. While any is held the
-/// room shares none of the project's thread (`sending`), so a private channel's message can't go
-/// out sealed for everyone in the moment between being written and being placed.
+/// Held from before a message is sent in a channel other than General until it is placed. While
+/// any is held the room shares none of the project's thread (`sending`), so a private channel's
+/// message can't go out sealed for everyone in the moment between being written and being placed.
 pub struct Sending {
     project: String,
 }
@@ -81,6 +81,29 @@ pub fn sending(project: &str) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .contains_key(project)
+}
+
+/// Per project, messages sent in a private channel that couldn't be placed there: the room
+/// shares none of them, nor what goes with them, rather than share them as General's.
+static WITHHELD: std::sync::Mutex<BTreeMap<String, std::collections::BTreeSet<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Keep `project`'s message `message` from the room: it was sent in a private channel and
+/// couldn't be placed there. Until Yoke quits, by when the room has passed it over for good.
+pub fn withhold(project: &str, message: &str) {
+    let mut held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.entry(project.to_string())
+        .or_default()
+        .insert(message.to_string());
+}
+
+/// Whether thread event `e` of `project` belongs to a message kept from the room (`withhold`).
+pub fn withheld(project: &str, e: &crate::chat::Event) -> bool {
+    let Some(id) = message_of(e) else {
+        return false;
+    };
+    let held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.get(project).is_some_and(|ids| ids.contains(id))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,8 +489,20 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
 /// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it. What was posted unasked is
 /// in General.
 pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
+    let placed = view.placed.get(message_of(e)?)?;
+    (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
+}
+
+/// Whether `channel` of `project` is one for chosen people.
+pub fn is_private(dir: &Path, project: &str, channel: &str) -> Result<bool> {
+    let saved = load(dir, project)?;
+    Ok((saved.channels.iter()).any(|c| c.id == channel && c.people.is_some()))
+}
+
+/// The message thread event `e` belongs to; none for something posted unasked.
+fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
-    let id = match e {
+    match e {
         Event::Sent { id, .. }
         | Event::Reply { id, .. }
         | Event::Bot { id, .. }
@@ -475,11 +510,9 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
         | Event::Interrupted { id, .. }
         | Event::Cancelled { id, .. }
         | Event::Reaction { id, .. }
-        | Event::AgentChat { id, .. } => id,
-        Event::Posted { .. } => return None,
-    };
-    let placed = view.placed.get(id)?;
-    (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
+        | Event::AgentChat { id, .. } => Some(id),
+        Event::Posted { .. } => None,
+    }
 }
 
 /// Forget the project's channels, and their log, with the project.

@@ -14,7 +14,7 @@ try {
   await panel.getByRole("button", { name: "Add a channel" }).click();
   await panel.getByRole("textbox", { name: "Channel name" }).fill("plans");
   const note = panel.locator(".channel-note");
-  assert.equal(await note.textContent(), "Only you and the people chosen can read what's said here.");
+  assert.equal(await note.textContent(), "From now on, only you and the people chosen can read what's said here.");
   await panel.locator(".channel-everyone").uncheck();
   await panel.locator(".channel-pick", { hasText: "Sam Ortiz" }).locator(".channel-person").check();
   await panel.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").check();
@@ -22,7 +22,7 @@ try {
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   const row = panel.locator(".channel-row.current");
   await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
-  assert.equal(await row.getAttribute("title"), "Meant for you, Sam Ortiz and Priya Nair. Only you and the people chosen can read what's said here.");
+  assert.equal(await row.getAttribute("title"), "Meant for you, Sam Ortiz and Priya Nair. From now on, only you and the people chosen can read what's said here.");
 
   await panel.locator(".channel-people-edit").click();
   const form = panel.locator(".channel-people-form");
