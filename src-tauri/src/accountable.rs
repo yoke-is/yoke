@@ -10,8 +10,9 @@
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
 //! when that's a person, then whoever wrote the chat message it was filed
-//! from, then the host's: the board works that out for the page, and
-//! `person_for` for which of a room's members to tell.
+//! from, then the project's own Accountable person (kept under `PROJECT`)
+//! while they may be, then the host's: the board works that out for the
+//! page, and `person_for` for which of a room's members to tell.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -234,6 +235,10 @@ pub fn person_for<'a>(
         person(name, None)
             .or_else(|| (!name_key(name).is_empty() && shared()).then_some(Person::Unknown))
     });
+    let project = || {
+        let pick = chosen.get(PROJECT)?;
+        person(pick.name(), pick.id())
+    };
     let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
@@ -251,7 +256,7 @@ pub fn person_for<'a>(
             })
         })
     });
-    match accountable {
+    match accountable.or_else(project) {
         Some(Person::Member(m)) => Some(m),
         _ => None,
     }
@@ -266,6 +271,8 @@ pub enum Source {
     Epic,
     Creator,
     Message,
+    /// The project's own Accountable person, picked in its details.
+    Project,
     Host,
 }
 
@@ -305,6 +312,10 @@ pub fn default_for<'a>(
             person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
         }
     };
+    // The host picked by name is the host's own default, not a pick.
+    let project = (chosen.get(PROJECT))
+        .filter(|p| p.id().is_some() || name_key(p.name()) != name_key(host))
+        .and_then(|p| person(p.name(), p.id()));
     let walk = Walk {
         top: &bead.id,
         by_id,
@@ -313,6 +324,7 @@ pub fn default_for<'a>(
         person: &person,
         asked: &asked,
         owner: &owner,
+        project,
     };
     let mut cites = false;
     let found = walk.of(bead, &mut Vec::new(), &mut cites);
@@ -328,6 +340,7 @@ struct Walk<'w, 'b> {
     person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
     asked: &'w dyn Fn(&str) -> Option<String>,
     owner: &'w dyn Fn() -> String,
+    project: Option<String>,
 }
 
 impl<'b> Walk<'_, 'b> {
@@ -357,8 +370,9 @@ impl<'b> Walk<'_, 'b> {
         let epic = (t.parent.as_deref()).and_then(|id| self.by_id.get(id).copied());
         if let Some(epic) = epic.filter(|e| !seen.contains(&e.id.as_str())) {
             let up = self.of(epic, seen, cites);
-            // An epic that only falls back to the host leaves the task its own creator or message.
-            if up.from != Source::Host {
+            // An epic that only falls back to the project's default leaves the task its own creator
+            // or message.
+            if !matches!(up.from, Source::Project | Source::Host) {
                 return at(up.name, Source::Epic);
             }
         }
@@ -373,7 +387,10 @@ impl<'b> Walk<'_, 'b> {
                 return at(name, Source::Message);
             }
         }
-        at((self.owner)(), Source::Host)
+        match &self.project {
+            Some(name) => at(name.clone(), Source::Project),
+            None => at((self.owner)(), Source::Host),
+        }
     }
 }
 
@@ -789,12 +806,27 @@ mod tests {
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
         let none = MemberNames::new();
         let author = |id: &str| authors.get(id);
-        let of = |b| {
-            person_for(b, &by_id, &chosen, &host, &members, &none, author)
-                .map_or("Dan", |m| m.name.as_str())
-        };
-        let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
-        assert_eq!(serde_json::json!(found), shared["accountable"]);
+        // As the host left it, then with a project's own Accountable person to fall back to.
+        for (chosen, expected) in with_project(&shared, chosen, "accountable") {
+            let of = |b| {
+                person_for(b, &by_id, &chosen, &host, &members, &none, author)
+                    .map_or("Dan", |m| m.name.as_str())
+            };
+            let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
+            assert_eq!(serde_json::json!(found), expected);
+        }
+    }
+
+    /// The fixture's picks with what they should come to, then the same with its project's pick.
+    fn with_project(
+        shared: &serde_json::Value,
+        chosen: BTreeMap<String, Entry>,
+        key: &str,
+    ) -> [(BTreeMap<String, Entry>, serde_json::Value); 2] {
+        let case = &shared["with_project"];
+        let mut with = chosen.clone();
+        with.insert(PROJECT.into(), case["project"].as_str().unwrap().into());
+        [(chosen, shared[key].clone()), (with, case[key].clone())]
     }
 
     #[test]
@@ -828,16 +860,19 @@ mod tests {
             .collect();
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
         let none = MemberNames::new();
-        let found: BTreeMap<_, _> = tasks
-            .iter()
-            .filter_map(|b| {
-                let (d, cites) = default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
-                    authors.get(id)
-                });
-                cites.then(|| (b.id.clone(), d))
-            })
-            .collect();
-        assert_eq!(serde_json::json!(found), shared["defaults"]);
+        for (chosen, expected) in with_project(&shared, chosen, "defaults") {
+            let found: BTreeMap<_, _> = tasks
+                .iter()
+                .filter_map(|b| {
+                    let (d, cites) =
+                        default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
+                            authors.get(id)
+                        });
+                    cites.then(|| (b.id.clone(), d))
+                })
+                .collect();
+            assert_eq!(serde_json::json!(found), expected);
+        }
     }
 
     #[test]
@@ -1208,6 +1243,64 @@ mod tests {
         .unwrap();
         assert!(!now().chosen);
         assert_eq!(project_version(dir, "P").unwrap(), 2);
+    }
+
+    #[test]
+    fn a_task_with_no_other_default_falls_back_to_the_projects_accountable_person() {
+        let tasks: Vec<Bead> = serde_json::from_value(serde_json::json!([
+            {"id": "t", "created_by": "fern"},
+            {"id": "e", "issue_type": "epic", "created_by": "fern"},
+            {"id": "in-e", "parent": "e", "created_by": "Ben"},
+        ]))
+        .unwrap();
+        let by_id: HashMap<&str, &Bead> = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let none = MemberNames::new();
+        let ana = Member {
+            id: "a1".into(),
+            ..member("Ana", RoomRole::Owner, true)
+        };
+        let ben = member("Ben", RoomRole::Collaborator, true);
+        let project = |pick: Entry| BTreeMap::from([(PROJECT.to_string(), pick)]);
+        let by_id_pick = || Entry::Person {
+            id: "a1".into(),
+            name: "Ana".into(),
+        };
+        let default = |chosen: &BTreeMap<String, Entry>, members: &[Member], id: &str| {
+            let d = default_for(by_id[id], &by_id, chosen, "Dan", members, &none, |_| None).0;
+            (d.name, d.from)
+        };
+        let members = [ana.clone(), ben.clone()];
+        let picked = project(by_id_pick());
+        assert_eq!(
+            default(&picked, &members, "t"),
+            ("Ana".into(), Source::Project)
+        );
+        let told = person_for(by_id["t"], &by_id, &picked, "Dan", &members, &none, |_| {
+            None
+        });
+        assert_eq!(told.map(|m| m.id.as_str()), Some("a1"));
+        // An epic that only has the project's default leaves its task to its own creator.
+        assert_eq!(
+            default(&picked, &members, "in-e"),
+            ("Ben".into(), Source::Creator)
+        );
+        // No pick, the host picked by name, or a pick who is a Viewer now: the host, as before.
+        let viewer = [
+            Member {
+                role: RoomRole::Viewer,
+                ..ana
+            },
+            ben,
+        ];
+        for (chosen, members) in [
+            (BTreeMap::new(), &members),
+            (project("Dan".into()), &members),
+            (picked.clone(), &viewer),
+        ] {
+            assert_eq!(default(&chosen, members, "t"), ("Dan".into(), Source::Host));
+            let told = person_for(by_id["t"], &by_id, &chosen, "Dan", members, &none, |_| None);
+            assert!(told.is_none());
+        }
     }
 
     #[test]

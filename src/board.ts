@@ -15,7 +15,8 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { readProjectAccountable } from "./projectAccountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -528,7 +529,7 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
@@ -537,7 +538,13 @@ class Board {
       const people = sent.people.filter((n): n is string => typeof n === "string");
       const choices = sentChoices(sent.choices, people);
       this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
-      if (gen === this.accountableGen && !this.accounting.size) this.accountable = sentPicks(sent.chosen, sent.chosen_ids);
+      if (gen === this.accountableGen && !this.accounting.size) {
+        const picks = sentPicks(sent.chosen, sent.chosen_ids);
+        // The project's own Accountable person, whom a task with no other default falls back to.
+        const project = readProjectAccountable(sent.project);
+        if (project?.chosen) picks[PROJECT] = project.id ? { id: project.id, name: project.name } : project.name;
+        this.accountable = picks;
+      }
     }
     return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }

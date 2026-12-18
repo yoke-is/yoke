@@ -2865,13 +2865,14 @@ async fn bead_write(
 }
 
 /// Bead id → the person chosen as Accountable for it, a member as `{id, name}` and the host by
-/// name; tasks not listed use the default.
+/// name; tasks not listed use the default. The project's own pick, which that default can come
+/// from, is under the empty id (`accountable::PROJECT`).
 #[tauri::command]
 async fn accountable_list(
     b: State<'_, Bridge>,
     id: String,
 ) -> R<std::collections::BTreeMap<String, arci_lists::Entry>> {
-    blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+    blocking(&b, move |b| Ok(accountable::saved(b.store().dir(), &id)?)).await
 }
 
 /// The latest tasks that became blocked or done in a guest's room, each with the members it
