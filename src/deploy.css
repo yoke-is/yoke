@@ -1,9 +1,7 @@
 .deploy-view { overflow: auto; padding: 28px 32px; min-width: 0; }
 .deploy-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .deploy-title h2 { margin: 10px 0; font: 650 24px var(--display); overflow-wrap: anywhere; }
-.deploy-breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); }
-.deploy-breadcrumb button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.deploy-breadcrumb button, .deploy-chat-link { cursor: pointer; text-decoration: underline; }
+.deploy-chat-link { cursor: pointer; text-decoration: underline; }
 .deploy-chat-link { color: var(--muted); font-size: 12px; }
 .deploy-view p { color: var(--muted); margin: 6px 0 12px; }
 .deploy-view button { white-space: nowrap; }
@@ -42,7 +40,7 @@
 .deploy-kw-review:disabled, .deploy-kw-install:disabled { opacity: 0.6; }
 .deploy-kw .deploy-warning { margin-bottom: 14px; }
 .deploy-kw .deploy-warning ul { margin: 6px 0 10px; padding-left: 18px; }
-.deploy-kw-state.approved { color: var(--ok); }
+.deploy-kw-state.approved { color: var(--ok-text); }
 .deploy-kw-state.changes_requested, .deploy-kw-state.failed { color: var(--danger); }
 .deploy-kw-probes { margin: 4px 0 0; padding-left: 18px; }
 .deploy-preview { margin: 20px 0 0; max-width: 720px; }
@@ -69,7 +67,7 @@
 .deploy-ci button:disabled { opacity: 0.6; }
 .deploy-ci-command { display: flex; gap: 8px; align-items: center; }
 .deploy-ci-command code { font: 12px var(--mono, ui-monospace, monospace); padding: 6px 8px; background: var(--side); border-radius: 6px; }
-.deploy-note pre.deploy-ci-diff { font: 12px/1.5 var(--mono, ui-monospace, monospace); white-space: pre; overflow: auto; max-height: 320px; padding: 10px 12px; background: var(--side); border-radius: 6px; color: var(--ok); }
+.deploy-note pre.deploy-ci-diff { font: 12px/1.5 var(--mono, ui-monospace, monospace); white-space: pre; overflow: auto; max-height: 320px; padding: 10px 12px; background: var(--side); border-radius: 6px; color: var(--ok-text); }
 .deploy-view p.deploy-pack.paused { color: var(--danger); }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }
 .deploy-note-write { margin-top: 12px; }
@@ -93,5 +91,9 @@
 .ship-l3 { background: color-mix(in srgb, var(--ink) 70%, transparent); }
 .ship-l4 { background: var(--ink); }
 .ship-future { background: none; }
+.ship-closed { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 55%, transparent); }
+/* A ring readable on every shade: paper inside ink, on any square. */
+.ship-sessions { background-image: radial-gradient(circle, var(--paper) 0 1.5px, var(--ink) 1.5px 3px, transparent 3.5px); }
 .ship-legend { display: flex; gap: 3px; align-items: center; font-size: 11px; color: var(--muted); margin-top: 8px; }
 .ship-legend .ship-day { margin: 0 1px; }
+.ship-legend .ship-legend-gap { margin-left: 12px; }

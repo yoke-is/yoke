@@ -6,6 +6,7 @@ import {
   isUnreachable,
   isRemoteAgent,
   kitchenLabel,
+  projectLabel,
   orderAgents,
   toUiError,
   validateNewProject,
@@ -51,6 +52,17 @@ describe("kitchenLabel", () => {
     expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
     expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
     expect(kitchenLabel(p("imac", ""))).toBe("finding swarm on imac");
+  });
+});
+
+describe("projectLabel", () => {
+  const p = (id: string, name: string, host: string, kitchen: string): Project => ({ id, name, folder: "/x", kitchen: { host, name: kitchen } });
+  it("adds where its swarm runs only when another project has the same name", () => {
+    const desk = p("1", "Yoke", "local", "yoke"), site = p("2", "Yoke", "imac", "yoke-site"), other = p("3", "Notes", "local", "notes");
+    expect(projectLabel(desk, [desk, site, other])).toBe("Yoke · yoke on this Mac");
+    expect(projectLabel(site, [desk, site, other])).toBe("Yoke · yoke-site on imac");
+    expect(projectLabel(other, [desk, site, other])).toBe("Notes");
+    expect(projectLabel(desk, [desk, other])).toBe("Yoke");
   });
 });
 

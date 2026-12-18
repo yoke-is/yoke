@@ -36,14 +36,17 @@ let announced: string | null = null;
 /** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
 let readingBody: { key: string; body: () => Element | null } | null = null;
 
-/** Every status read's answer, for controls gated on it. */
-const statusListeners = new Set<(s: AiStatus | null) => void>();
-export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+/** Every status read's answer, for controls gated on it, with the read's place in the order reads
+ *  began: compare it with `statusReadsBegun()` to tell an answer from a read begun after a moment. */
+const statusListeners = new Set<(s: AiStatus | null, read: number) => void>();
+export function onAiStatus(fn: (s: AiStatus | null, read: number) => void): () => void {
   statusListeners.add(fn);
   return () => void statusListeners.delete(fn);
 }
 /** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
 export const aiStatusNow = (): AiStatus | null | undefined => status;
+/** How many status reads have begun: a later answer whose read number is greater began after now. */
+export const statusReadsBegun = (): number => reads;
 
 /** The window's one read-aloud player. */
 export function shared(): Player {
@@ -82,7 +85,7 @@ export function readStatus(fresh = false): Promise<boolean> {
       reading = null;
       const now = readAloudOffered(status);
       // Before the stop, so a control turned off by this status can say why.
-      for (const fn of [...statusListeners]) fn(s);
+      for (const fn of [...statusListeners]) fn(s, id);
       if (!now) player?.stop();
       if (was !== now) render();
       return now;
@@ -134,9 +137,12 @@ document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square)
 function draw(button: HTMLElement, s: PlayerState) {
   const key = button.dataset.listen!;
   const on = playing(s, key);
-  button.setAttribute("aria-label", on ? "Stop" : "Listen");
-  button.dataset.tip = on ? "Stop" : "Listen";
-  button.title = on ? "Stop reading aloud" : "Read this reply aloud";
+  // A reading started in Speak with reply audio muted plays silently, and is charged all the same.
+  const muted = on && !!s.muted;
+  const stop = muted ? "Stop (muted)" : "Stop";
+  button.setAttribute("aria-label", on ? stop : "Listen");
+  button.dataset.tip = on ? stop : "Listen";
+  button.title = on ? (muted ? "Stop reading aloud. It's muted and uses credits as usual." : "Stop reading aloud") : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readHandled, readRange, readRelease } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, docsRelease, evaluate, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -154,5 +154,54 @@ describe("readHandled", () => {
     expect(() => readHandled({ shas: "aaaaaaa" })).toThrow(/handled\.json/);
     expect(() => readHandled({ shas: ["aaaaaaa"] })).toThrow(/handled\.json/);
     expect(() => readHandled(null)).toThrow(/handled\.json/);
+  });
+});
+
+describe("production switches", () => {
+  const relayCommit = { sha: "e".repeat(40), subject: "Make yoke.is the default relay (#1349)" };
+  const clerkVar = { name: "YOKE_CLERK_ISSUER", updatedAt: "2026-12-17T06:39:35Z" };
+
+  it("blocks until someone checks a relay or sign-in change against the release's scope", () => {
+    const r = evaluate({ ...base, relay: "https://yoke.is", switchCommits: [relayCommit], switchVars: [clerkVar] });
+    expect(keys(r, "blocking")).toEqual(["switches"]);
+    expect(r.report).toMatch(/Production switches changed since v0\.1\.6 \(2\):\n {2}Relay compiled in: https:\/\/yoke\.is\n {2}eeeeeee Make yoke\.is the default relay \(#1349\)\n {2}repository variable YOKE_CLERK_ISSUER updated 2026-12-17T06:39:35Z/);
+    expect(r.report).toMatch(/BLOCKING switches: .*--waive switches="in scope: what you checked"/);
+    const waived = evaluate({ ...base, switchCommits: [relayCommit], waivers: parseWaivers(["switches=in scope: production relay ships in v0.1.7"]) });
+    expect([waived.blocked, keys(waived, "waived")]).toEqual([false, ["switches"]]);
+  });
+
+  it("blocks a release of chores too, and lets one with no switch change pass", () => {
+    const chores = { since: "v0.1.6", commits: [chore, bump], relay: "https://yoke.is" };
+    const r = evaluate({ ...chores, switchVars: [clerkVar] });
+    expect(r.blocked).toBe(true);
+    expect(r.report).toMatch(/repository variable YOKE_CLERK_ISSUER updated/);
+    expect(r.report).toMatch(/RELEASE BLOCKED/);
+    const quiet = evaluate(chores);
+    expect([quiet.blocked, quiet.gaps]).toEqual([false, []]);
+    expect(quiet.report).toMatch(/Production switches changed since v0\.1\.6 \(0\):\n {2}Relay compiled in: https:\/\/yoke\.is\n/);
+    expect(evaluate({ ...base, relay: "https://yoke.is" }).blocked).toBe(false);
+  });
+
+  it("finds the switch commits with git, once each, oldest first", () => {
+    const calls = [];
+    const git = (args) => {
+      calls.push(args);
+      if (args.includes("^pub const (DEFAULT|PRODUCTION|STAGING)_RELAY")) return `${"b".repeat(40)}\x1f2026-12-17T01:00:00Z\x1fRelay\n`;
+      if (args.includes("YOKE_CLERK_")) return `${"a".repeat(40)}\x1f2026-12-16T01:00:00Z\x1fClerk\n${"b".repeat(40)}\x1f2026-12-17T01:00:00Z\x1fRelay\n`;
+      return "";
+    };
+    expect(readSwitchCommits(git, "v0.1.6..HEAD")).toEqual([{ sha: "a".repeat(40), subject: "Clerk" }, { sha: "b".repeat(40), subject: "Relay" }]);
+    expect(calls.map((a) => a.slice(a.indexOf("v0.1.6..HEAD")))).toEqual([
+      ["v0.1.6..HEAD", "--", "src-tauri/src/relay.rs"],
+      ["v0.1.6..HEAD", "--", ".github/workflows/release.yml", "scripts/release-local.sh"],
+      ["v0.1.6..HEAD", "--", "src-tauri/src/auth.rs"],
+    ]);
+  });
+
+  it("reads the relay this source compiles in", () => {
+    expect(compiledRelay(readFileSync(new URL("../../src-tauri/src/relay.rs", import.meta.url), "utf8"))).toMatch(/^https:\/\//);
+    expect(compiledRelay('pub const PRODUCTION_RELAY: &str = "https://yoke.is";\npub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;')).toBe("https://yoke.is");
+    expect(compiledRelay('pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";')).toBe("https://relay-staging.yoke.is");
+    expect(compiledRelay("no relay here")).toBe(null);
   });
 });

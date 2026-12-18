@@ -41,6 +41,21 @@ pub enum Entry {
     Name(String),
 }
 
+impl Entry {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Person { name, .. } | Self::Name(name) => name,
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Person { id, .. } => Some(id),
+            Self::Name(_) => None,
+        }
+    }
+}
+
 impl From<&str> for Entry {
     fn from(name: &str) -> Self {
         Self::Name(name.into())

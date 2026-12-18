@@ -12,12 +12,19 @@ import { viewerIn } from "../role";
 /** The bead an agent works on, and what the board says of it. */
 export function taskFacts(project: string, a: Pick<AgentState, "name" | "active">): { bead: string | null } & TaskFacts {
   const bead = taskBead(a, agents.briefs.get(project)?.tickets, chat.beadIds.get(project) ?? new Set(), chat.beadClaims.get(project));
-  if (!bead) return { bead };
+  return bead ? beadFacts(project, bead) : { bead };
+}
+
+/** What the board says of `bead` in `project`. */
+function beadFacts(project: string, bead: string): { bead: string } & TaskFacts {
   return { bead, column: chat.beadColumns.get(project)?.get(bead) ?? null, needsYou: chat.beadNeedsYou.get(project)?.has(bead) ?? false };
 }
 
-export function markColor(p: Project, a: AgentState): { color: LightColor; why: string } {
+/** `borrowed`: the task a row shows from another project's board (a remote agent working the
+ *  panel's tasks), whose state colours the mark as the agent's own task would. */
+export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
   const askers = askersWaiting(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  const task = { ...taskFacts(p.id, a), asked: askers.has(a.role === "sous" ? CONCIERGE : a.name) };
+  const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
+  const task = { ...facts, asked: askers.has(a.role === "sous" ? CONCIERGE : a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }

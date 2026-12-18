@@ -7,22 +7,28 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
+import { chat, forgetThread, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
-import { HOST, authorName, queuedBehind, type ChatEvent } from "./thread";
+import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
-import { admittedOwner, isGuestIn, viewerIn, viewerOf } from "./role";
+import { openJobs } from "./components/dialogs";
+import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
-import { inviteRoom } from "./invitePath";
+import { parseInvitePath } from "./invitePath";
+import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
+import { confirmDialog } from "./components/confirmDialog";
+import { icon } from "./components/icons";
+import { LogOut } from "lucide";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -77,19 +83,45 @@ export async function takeJoinLink() {
   if (!link) return;
   const [head] = link.trim().split("#", 1);
   const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
-  const room = inviteRoom(path.replace(/\/+$/, ""))?.toLowerCase();
+  const parsed = parseInvitePath(path.replace(/\/+$/, ""));
+  const room = parsed?.room.toLowerCase();
   // Eight characters identify the room in logs without being redacted as a key.
   const prefix = room?.slice(0, 8) ?? "?";
   const log = (what: string) => void call("log_ui", { line: `invite link for room ${prefix}: ${what}` }).catch(() => {});
   const joined = state.role === "fresh" ? undefined : state.joined?.room;
   if (joined && room === joined.toLowerCase()) {
+    otherLink = null;
     log("already joined, so opened the project");
-    return select(joined);
+    // Opening it alone looks like nothing happened to someone expecting a new project.
+    select(joined);
+    const gone = state.joined?.deleted || state.joined?.left_org;
+    // The relay lets a removed person back in through a reusable link (it carries the room key,
+    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
+    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
+    if (state.joined?.removed && !gone && reusable) {
+      return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
+    }
+    return toast(state.joined?.removed || gone
+      ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
+      : `You're already in ${joinedName()}. Yoke opened it.`);
   }
   if (joined) {
     log("refused, this Yoke is already a guest");
-    return toast(`Leave ${joinedName()} before joining another project.`);
+    if (!parsed) {
+      otherLink = null;
+      leavingFor = false;
+      render();
+      return toast(`You're still in ${joinedName()}. Leave it to join another project.`);
+    }
+    // Kept for after the Leave, so the person doesn't have to find the link again. The name is the
+    // link's own display hint, so it is kept short.
+    const hint = parsed.project ?? "";
+    otherLink = { link, name: hint ? (hint.length > 40 ? `${hint.slice(0, 40)}…` : hint) : "the new project" };
+    leavingFor = false;
+    if (state.role === "host") setMode({ kind: "add" });
+    return toast(`You're still in ${joinedName()}. Leave it to join ${otherLink.name}.`);
   }
+  otherLink = null;
   log("put in the Join form");
   linkField().value = link;
   invited = true;
@@ -110,10 +142,13 @@ export async function watchJoinLinks() {
   await takeJoinLink();
 }
 
+const WEB_MAC = "Join a project here. To run agents or host a project, use Yoke for Mac.";
 export function browserMacBanner() {
+  if (isClosed("web-mac", WEB_MAC)) return null;
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
-    "Join a project here. To run agents or host a project, use Yoke for Mac.",
-    downloadMac());
+    WEB_MAC,
+    downloadMac(),
+    closeControl("web-mac", WEB_MAC, "Close Yoke for Mac banner"));
 }
 
 const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
@@ -288,6 +323,17 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
  *  which comes first when an invite opened the screen. */
 export function addOrJoin(own: HTMLElement): HTMLElement[] {
+  if (state.joined && otherLink) {
+    const room = state.joined.room;
+    // The same check as Leave in the project's own chat.
+    const off = (b: HTMLButtonElement) => ((b.disabled = leavePending), b);
+    const leave = leavingFor
+      ? h("p", { class: "note" }, `Leave? ${COME_BACK} `,
+        off(button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(room), "btn primary")), " ",
+        off(button("Stay", () => ((leavingFor = false), render()), "link")))
+      : off(button(`Leave ${joinedName()}…`, () => ((leavingFor = true), render()), "btn primary"));
+    return [h("div", { class: "add-form" }, h("h2", {}, `Join ${otherLink.name}`), h("p", { class: "note" }, `You're still in ${joinedName()}. You can be in one shared project at a time: leave it to join ${otherLink.name}.`), leave), h("h2", { class: "add-own" }, "Or add a project of your own"), own];
+  }
   if (state.joined) return [own, h("div", { class: "add-form" }, h("h2", {}, "Join with a link"), h("p", { class: "note" }, `You can be in one shared project at a time. Leave ${joinedName()} to join another.`))];
   if (!state.relayUp && !invited) return [own];
   const join = joinForm(() => void showJoined());
@@ -314,6 +360,8 @@ export function watchGuest(onRefresh?: (room: GuestView) => void) {
   // A hosting Mac can leave one room and join another without a new window.
   if (watching) return;
   watching = true;
+  // A guest removed while Yoke was closed: the room no longer connects, so no change comes.
+  if (state.joined && leavesOnItsOwn(state.joined)) void leaveShutOut(state.joined);
   const refresh = async () => {
     const room = await refreshGuest();
     if (room) onRefresh?.(room);
@@ -346,6 +394,13 @@ async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v || v.room !== room || state.joined?.room !== room || leavePending || (browserGuest && state.selected !== room)) return;
   state.joined = v;
+  if (leavesOnItsOwn(v)) {
+    // Nothing more to tell someone who is out.
+    clearTimeout(telling);
+    tellBy = 0;
+    void leaveShutOut(v);
+    return;
+  }
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
     wasViewer = viewer;
@@ -386,6 +441,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
     ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
+      : v.other_account
+      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
@@ -396,11 +453,44 @@ export function guestBanner(p?: Project): HTMLElement | null {
           : !v.host_online
             ? "Host offline. Messages you send wait and go when they're back."
             : null;
-  return why ? h("div", { class: "banner" }, h("span", {}, why)) : null;
+  const slot = `guest:${v.room}`;
+  // All clear: the next notice in this room shows, even one closed before.
+  if (!why) forgetBanner(slot);
+  // A close saved by an older build that let it be closed doesn't hide the way out.
+  if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
+  // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
+  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
+  if (out) (out as HTMLButtonElement).disabled = leavePending;
+  // Shut out, the notice is the way out, so it stays until they leave.
+  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
 }
+
+/** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
+export function guestLeaveButton(p: Project): HTMLElement | null {
+  const v = state.joined;
+  if (!v || !isGuestIn(p.id) || v.room !== p.id) return null;
+  const label = `Leave ${p.name}`;
+  const go = () => void leaveRoom(p.id);
+  const b = withContext(
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: COME_BACK, yes: "Leave project", from: b, act: go })), "trash leave"),
+    controlContext("Leave this project"),
+  );
+  (b as HTMLButtonElement).disabled = leavePending;
+  b.setAttribute("aria-label", label);
+  b.setAttribute("title", label);
+  return b;
+}
+
+/** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
+ *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
+export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
 
 let leaving = false;
 let leavePending = false;
+/** An invite to another project, opened while this Yoke was still in one. */
+let otherLink: { link: string; name: string } | null = null;
+/** The Add project screen's leave offer is asking to confirm. */
+let leavingFor = false;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
@@ -412,7 +502,7 @@ export function guestFacts(p?: Project): HTMLElement {
     ? h(
         "span",
         {},
-        "Leave for good? You'd need a new invite to come back. ",
+        `Leave? ${COME_BACK} `,
         confirmLeave,
         " · ",
         stay,
@@ -421,7 +511,9 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = !browserGuest && admittedOwner(p?.id ?? v.room);
+  const owner = browserGuest
+    ? v.access === "owner" && v.admitted && !v.removed && v.connected
+    : !!admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
@@ -431,19 +523,91 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
-    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
+    ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(p ? projectAccountableGuest(p) : []),
+    h("dt", {}, "Jobs"),
+    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );
 }
 
-async function leaveRoom(room: string) {
-  if (state.joined?.room !== room || leavePending) return;
+/** The host removed this guest, or stopped sharing or deleted the project. Not a guest the relay
+ *  only stopped letting in (4001, which a sign-in to another account also gets), nor one whose
+ *  account left the host's organization (`left_org`): signing in to the right one fixes those. */
+const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked === true || v.deleted === true);
+
+/** What a guest is told once their Yoke has left a project the host shut them out of. Kept in
+ *  storage until shown, since leaving reloads a guest's window. */
+const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+/** The room this window is leaving on its own now, so refreshes meanwhile don't start another
+ *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
+ *  change from the room), and a room joined again can be left again. */
+let autoLeaving: string | null = null;
+
+/** The words of that note. */
+export function shutOutNote(v: GuestView, project: string): string {
+  const host = v.host?.name?.trim() || "The host";
+  return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
+}
+
+/** Leave a project the host shut this guest out of, as Leave does, so the project goes from the
+ *  sidebar and this Yoke can take a new invite. */
+async function leaveShutOut(v: GuestView) {
+  if (autoLeaving === v.room || leavePending) return;
+  autoLeaving = v.room;
+  try {
+    // At the window's start the project list may not be in yet: its name goes in the note.
+    if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
+    const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
+    try {
+      localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify({ room: v.room, note }));
+    } catch {
+      /* told now instead, unless leaving reloads */
+    }
+    const left = await leaveRoom(v.room);
+    // A reloading window shows the kept note when it starts again.
+    if (left === "left") tellShutOut(note);
+    else if (left === "failed") forgetShutOutNote();
+  } finally {
+    autoLeaving = null;
+  }
+}
+
+function forgetShutOutNote() {
+  try {
+    localStorage.removeItem(SHUT_OUT_NOTE);
+  } catch {
+    /* nothing kept */
+  }
+}
+
+/** Show the note of a project left on its own, once; after a reload, at the window's start,
+ *  unless that project is still joined (the window closed before the leave went through). */
+export function tellShutOut(note?: string) {
+  let kept: { room?: string; note?: string } | null = null;
+  try {
+    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
+  } catch {
+    /* only the note passed in */
+  }
+  forgetShutOutNote();
+  const text = note ?? (kept?.room && kept.room !== state.joined?.room ? kept.note : undefined);
+  if (text) toast(text);
+}
+
+/** Whether the guest left; a guest's own window reloads to start over. */
+async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed"> {
+  if (state.joined?.room !== room || leavePending) return "failed";
   leavePending = true;
   render();
   try {
     await call("guest_leave", browserGuest ? { id: room } : {});
-    if (browserGuest || state.role === "guest") return location.reload();
+    if (browserGuest || state.role === "guest") {
+      location.reload();
+      return "reloading";
+    }
     // The host's own drafts and terminals stay on screen.
     await Promise.allSettled([
       import("./canvas/live").then((m) => m.guestLeft()),
@@ -452,8 +616,19 @@ async function leaveRoom(room: string) {
     forgetGuestRoom(room);
     if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
     await loadProjects();
+    leavingFor = false;
+    if (otherLink) {
+      // The invite that came while this Yoke was still in the other project: its Join form, filled in.
+      linkField().value = otherLink.link;
+      otherLink = null;
+      invited = true;
+      joinError = null;
+      setMode({ kind: "add" });
+    }
+    return "left";
   } catch (e) {
     toast((e as UiError).message);
+    return "failed";
   } finally {
     leavePending = false;
     render();
@@ -521,22 +696,19 @@ function ackLine(p: Pending, v: GuestView): string {
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
-  const all = threadTurns(p.id);
   return v.outbox.map((m) => {
-    const ahead = m.ack?.status === "refused" || m.ack?.status === "failed" ? null : queuedBehind(all, { at: m.at }, viewerIn(p.id), Date.now());
     const done = m.ack?.status === "refused" || m.ack?.status === "failed";
     return h(
       "div",
       { class: "msg me pending" },
       m.context
-        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       h("div", { class: "bubble" }, m.text),
       h(
         "div",
         { class: "working note" },
         ackLine(m, v),
-        ahead ? ` · Queued behind ${authorName(ahead.author)}'s message` : null,
         done ? " · " : null,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),

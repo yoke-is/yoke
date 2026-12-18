@@ -14,7 +14,7 @@ try {
   url.searchParams.set('noscreen', '');
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.locator('.composer-wrap textarea').waitFor();
+  await page.locator('.composer-wrap .vc-text').waitFor();
   const anywhere = () => page.evaluate(() => window.__captureAnywhere());
 
   // Not granted: one line and a button to System Settings, and nothing attached.

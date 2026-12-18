@@ -361,6 +361,7 @@ impl Threads {
             project: project.id.clone(),
             mac: None,
             session: false,
+            person: false,
         };
         let source_lifecycle = snapshot.lifecycle.is_some()
             || previous
@@ -423,6 +424,7 @@ impl Threads {
                     is_final: true,
                     request_hash: None,
                     resend_of: None,
+                    thread: None,
                     activity: Some(kind),
                     observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
                         .then_some(!source_lifecycle),
@@ -1024,6 +1026,34 @@ mod polling_tests {
             .insert(p.id.clone(), "an old failure".into());
         t.poll_every_activity(&rig.bridge, &p.id, &|| false);
         assert!(t.activity_errors.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_poll_that_finds_the_read_already_running_keeps_the_failure_until_a_read_works() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let why = "Couldn't read the agents' activity on this Mac.";
+        t.activity_errors
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), why.into());
+        let kept = [(activity_key(&p.id), why.to_string())];
+        let reading = t.start_capture(&p.id).unwrap();
+        let shown = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(rig.calls().is_empty(), "neither poll read the activity");
+        assert_eq!(shown.errors, kept, "a skipped read is not a recovery");
+        assert_eq!(t.activity_error(&p.id).as_slice(), kept);
+        drop(reading);
+        let shown = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(!rig.calls().is_empty());
+        assert!(shown.errors.is_empty(), "a read that works clears it");
     }
 
     #[test]

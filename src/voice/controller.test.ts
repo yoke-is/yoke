@@ -48,7 +48,7 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
       listener = cb;
       return () => (listener = null);
     },
-    log: (kind, data) => void logged.push(Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind),
+    log: (kind, data, thread) => void logged.push((Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind) + (thread ? ` @${thread}` : "")),
   };
   return {
     backend,
@@ -71,7 +71,7 @@ function prefs(mode: Mode, autoSend = true) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean } = {}) {
+async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean; thread?: () => string | undefined } = {}) {
   const fb = fakeBackend(o);
   let now = 1_000_000;
   const sent: string[] = [];
@@ -83,6 +83,7 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
     now: () => now,
     prefs: prefs(mode, o.autoSend ?? true),
     inFront: o.inFront,
+    thread: o.thread,
   });
   await c.init();
   await flush();
@@ -510,6 +511,17 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(c.view().countdown).toBeNull();
   });
 
+  it("names the thread on the line of a countdown that sends, and on no other", async () => {
+    let thread = "01PROJECTA";
+    const { fb, sent, advance } = await setup("speak", { thread: () => thread });
+    fb.emit({ type: "partial", text: "Ship the memo to Bob now." });
+    fb.emit({ type: "speech-end" });
+    thread = "01PROJECTB";
+    advance(15_000);
+    expect(sent).toEqual(["Ship the memo to Bob now."]);
+    expect(fb.logged.filter((l) => l.includes("@"))).toEqual(["countdown-fire @01PROJECTB"]);
+  });
+
   it("logs a timeline of names and counts, never the words", async () => {
     const { fb, advance } = await setup("speak");
     fb.emit({ type: "speaking", speaking: true });
@@ -927,7 +939,7 @@ describe("Push to talk", () => {
   it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
     const { c, fb, sent } = await setup("ptt");
     expect(fb.calls).not.toContain("start");
-    expect(barState(c.view()).caption).toBe("Hold ⌘ to talk");
+    expect(barState(c.view()).caption).toBe("Hold Fn to talk");
     c.pttDown();
     await flush();
     expect(fb.calls).toContain("start");
@@ -1110,6 +1122,14 @@ describe("Push to talk", () => {
     await holdSaying(c, fb, "Yeah.", advance);
     expect(sent).toEqual([]);
     expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("names the thread on a push-to-talk release", async () => {
+    const { c, fb, sent, advance } = await setup("ptt", { thread: () => "01PROJECTA" });
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+    expect(fb.logged).toContain('ptt-release {"words":5,"ms":1500} @01PROJECTA');
+    expect(fb.logged.filter((l) => l.includes("@"))).toHaveLength(1);
   });
 
   it("words that arrive after the release, before the last of them, are judged with the hold", async () => {
