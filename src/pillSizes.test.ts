@@ -27,6 +27,12 @@ describe("message and task pills", () => {
     expect(first(styles, msg, prop)).toBe(first(styles, task, prop));
   });
 
+  it("leave the task pill's room between icon and label, the message icon half a pixel low", () => {
+    expect(first(styles, ".task-id-pill .pill-open", "gap")).toBe("5px");
+    expect(first(styles, msg, "gap")).toBe(first(styles, ".task-id-pill .pill-open", "gap"));
+    expect(first(styles, ":is(button, span).chip.msg-pill > .icon", "transform")).toBe("translateY(0.5px)");
+  });
+
   it("keep their box on the board and in the panel", () => {
     const board = css("board.css");
     for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill))`);

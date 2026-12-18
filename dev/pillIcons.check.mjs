@@ -11,7 +11,7 @@ const tag = process.env.SHOT_TAG ?? 'after';
 mkdirSync(out, { recursive: true });
 
 // In the page: for each pill, the icon's drawn ink and the label's x-height band, in CSS pixels.
-function measure(selector) {
+function measure([root, selector]) {
   const inkOfIcon = (el) => {
     const r = el.getBoundingClientRect();
     if (el.tagName.toLowerCase() !== 'svg') return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
@@ -26,7 +26,7 @@ function measure(selector) {
     };
   };
   const ctx = document.createElement('canvas').getContext('2d');
-  return [...document.querySelectorAll(selector)].map((pill) => {
+  return [...(root ?? document).querySelectorAll(selector)].map((pill) => {
     const icon = pill.querySelector('svg, i.dot, img, .avatar, .initials');
     const walker = document.createTreeWalker(pill, NodeFilter.SHOW_TEXT);
     let node;
@@ -78,7 +78,7 @@ try {
   await bubble.scrollIntoViewIfNeeded();
   await bubble.screenshot({ path: `${out}/pills-chat-${tag}.png` });
   for (const kind of ['msg-pill', 'mem-pill']) await bubble.locator(`.${kind}`).screenshot({ path: `${out}/pill-${kind}-${tag}.png` });
-  const chat = await page.evaluate(measure, '.msg .bubble:last-of-type .chip, .msg .bubble:last-of-type .mention, .msg .bubble:last-of-type .person-mention, .msg .bubble:last-of-type .chat-agent-pill');
+  const chat = await page.evaluate(measure, [await bubble.elementHandle(), '.chip, .mention, .person-mention, .chat-agent-pill']);
   console.log(JSON.stringify({ tag, surface: 'chat', pills: chat }, null, 1));
   if (tag === 'after') {
     const kinds = chat.map((p) => p.kind).join(' ');
@@ -89,7 +89,7 @@ try {
   await memory.waitFor();
   await page.waitForTimeout(2000);
   await memory.screenshot({ path: `${out}/pills-memory-${tag}.png` });
-  const kept = await page.evaluate(measure, '.memory .mem-pill, .memory .msg-pill, .memory .bead-pill');
+  const kept = await page.evaluate(measure, [null, 'main.memory :is(.mem-pill, .msg-pill, .bead-pill)']);
   console.log(JSON.stringify({ tag, surface: 'memory', pills: kept }, null, 1));
   if (tag === 'after') {
     for (const p of [...chat, ...kept]) {
@@ -98,8 +98,10 @@ try {
       assert.ok(Math.abs(p.box) <= 0.75, `${p.label}: icon off the pill's middle by ${p.box}px`);
       assert.ok(Math.abs(p.offset) <= 1.5, `${p.label}: icon off the letters' middle by ${p.offset}px`);
     }
-    const gaps = [...chat, ...kept].map((p) => p.gap);
-    assert.ok(Math.min(...gaps) >= 4.5 && Math.max(...gaps) - Math.min(...gaps) <= 1.5, `icon-to-label gaps uneven: ${gaps.join(', ')}`);
+    const all = [...chat, ...kept];
+    const gaps = all.map((p) => p.gap);
+    const list = all.map((p) => `${p.label} ${p.gap}`).join(', ');
+    assert.ok(Math.min(...gaps) >= 4.5 && Math.max(...gaps) - Math.min(...gaps) <= 1.5, `icon-to-label gaps uneven: ${list}`);
   }
   assert.deepEqual(errors, []);
 } finally {
