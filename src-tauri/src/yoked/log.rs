@@ -11,6 +11,7 @@ pub const KEEP_DAYS: u64 = 7;
 pub struct Log {
     dir: PathBuf,
     last: u64,
+    id: String,
 }
 
 /// The UTC day `days` after 1970-01-01, as `YYYY-MM-DD` (Hinnant's `civil_from_days`).
@@ -36,9 +37,21 @@ pub fn now_secs() -> u64 {
 impl Log {
     pub fn open(dir: &Path) -> io::Result<Log> {
         fs::create_dir_all(dir)?;
+        let id_file = dir.join("id");
+        let id = match fs::read_to_string(&id_file) {
+            Ok(id) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => {
+                let mut b = [0u8; 8];
+                getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+                let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                fs::write(&id_file, &id)?;
+                id
+            }
+        };
         let mut log = Log {
             dir: dir.to_path_buf(),
             last: 0,
+            id,
         };
         log.last = log
             .files()?
@@ -61,6 +74,12 @@ impl Log {
 
     pub fn last(&self) -> u64 {
         self.last
+    }
+
+    /// This log's id, made when it was first opened: a client counting in another log (one
+    /// deleted and started again) can't replay from its number.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// Write `event` to today's file and flush it to disk; its `seq`.

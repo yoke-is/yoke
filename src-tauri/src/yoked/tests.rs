@@ -1,23 +1,19 @@
-//! `yoked` end to end: against a stand-in relay (a local WebSocket server playing the owner's
-//! app through the machine room) and a stand-in kitchen.
+//! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
 
-use super::frames::{self, Joiner};
+use super::call::{self, Timing};
+use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, STOPPED};
-use super::{call, link, Shared};
+use super::Shared;
 use crate::bridge::KitchenInfo;
-use crate::seal::{RoomKey, Sender};
 use serde_json::{json, Value};
 use std::fs;
-use std::net::{TcpListener, TcpStream};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tungstenite::{Message, WebSocket};
-
-const ROOM: &str = "m1";
-const TOKEN: &str = "test-machine-token";
 
 #[derive(Default)]
 struct StandInKitchen {
@@ -45,115 +41,112 @@ impl Kitchen for StandInKitchen {
     }
 }
 
-fn shared(yoke: &Path, kitchen: Arc<StandInKitchen>) -> Arc<Shared> {
-    Arc::new(Shared {
+/// A node serving `yoke`, with its folder watch, for the rest of the test process.
+struct Node {
+    shared: Arc<Shared>,
+    dir: PathBuf,
+}
+
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
+    let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
         kitchen,
-        key: RoomKey::random(),
-        room: ROOM.into(),
-    })
+    });
+    let dir = yoke.join("yoked");
+    let l = call::listen(&dir).unwrap();
+    let s = shared.clone();
+    // one-shot: a test's socket, which ends with the test process.
+    std::thread::spawn(move || call::serve(l, s, timing));
+    let s = shared.clone();
+    // one-shot: a test's watch, which ends with the test process.
+    std::thread::spawn(move || super::watch_loop(&s, Duration::from_secs(60), &NEVER));
+    Node { shared, dir }
 }
 
-fn fast() -> link::Timing {
-    link::Timing {
-        beat: Duration::from_millis(200),
-        silence: Duration::from_millis(800),
-        first_backoff: Duration::from_millis(50),
-        max_backoff: Duration::from_millis(200),
-    }
+struct Client {
+    out: UnixStream,
+    input: BufReader<UnixStream>,
 }
 
-type Ws = WebSocket<TcpStream>;
-
-/// The relay's side of one machine socket: checks the auth, says hello.
-fn accept(l: &TcpListener) -> Ws {
-    let (s, _) = l.accept().unwrap();
-    s.set_read_timeout(Some(Duration::from_millis(100)))
-        .unwrap();
-    let mut ws = tungstenite::accept(s).unwrap();
-    let auth = loop {
-        match ws.read() {
-            Ok(Message::Text(t)) => break serde_json::from_str::<Value>(&t).unwrap(),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(_)) => {}
-            Err(e) => panic!("{e}"),
+impl Client {
+    fn open(n: &Node) -> Client {
+        let s = UnixStream::connect(call::socket_path(&n.dir)).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        Client {
+            out: s.try_clone().unwrap(),
+            input: BufReader::new(s),
         }
-    };
-    assert_eq!(
-        auth,
-        json!({"type": "auth", "token": TOKEN, "device": "machine"})
-    );
-    ws.send(Message::text(json!({"type": "hello"}).to_string()))
-        .unwrap();
-    ws
-}
-
-/// The app's frame, sealed as host, passed through.
-fn send(ws: &mut Ws, key: &RoomKey, f: &Value) {
-    for body in frames::seal(key, Sender::Host, ROOM, f) {
-        ws.send(Message::text(
-            json!({"type": "machine", "body": body}).to_string(),
-        ))
-        .unwrap();
     }
-}
 
-/// The next frame from `yoked` that `want` matches, within `wait`.
-fn recv(ws: &mut Ws, key: &RoomKey, want: &dyn Fn(&Value) -> bool, wait: Duration) -> Value {
-    let until = Instant::now() + wait;
-    let mut j = Joiner::default();
-    while Instant::now() < until {
-        match ws.read() {
-            Ok(Message::Text(t)) => {
-                let f: Value = serde_json::from_str(&t).unwrap();
-                let body = f["body"].as_str().unwrap();
-                if let Some(f) = j.add(frames::open(key, Sender::Remote, ROOM, body).unwrap()) {
-                    if want(&f) {
-                        return f;
+    /// Opened and connected at this build's versions.
+    fn connected(n: &Node) -> Client {
+        let mut c = Client::open(n);
+        let v = [PROTOCOL_MIN, PROTOCOL_MAX];
+        let r = c.ask("c0", "connect", json!({ "versions": v }));
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        c
+    }
+
+    fn send(&mut self, m: &Message) {
+        writeln!(self.out, "{}", m.to_line()).unwrap();
+    }
+
+    /// Send a request and wait for its response.
+    fn ask(&mut self, id: &str, method: &str, params: Value) -> Message {
+        self.send(&Message::request(id, method, params));
+        let id = id.to_string();
+        self.next(&move |m| matches!(m, Message::Response { id: i, .. } if *i == id))
+    }
+
+    fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
+        self.next_within(want, Duration::from_secs(5))
+            .expect("no matching message")
+    }
+
+    fn next_within(&mut self, want: &dyn Fn(&Message) -> bool, wait: Duration) -> Option<Message> {
+        let until = Instant::now() + wait;
+        let mut line = String::new();
+        while Instant::now() < until {
+            match self.input.read_line(&mut line) {
+                Ok(0) => return None,
+                Ok(_) if line.ends_with('\n') => {
+                    let m = Message::parse(line.trim()).unwrap();
+                    line.clear();
+                    if want(&m) {
+                        return Some(m);
                     }
                 }
+                _ => {}
             }
-            Ok(_) | Err(tungstenite::Error::Io(_)) => {}
-            Err(e) => panic!("{e}"),
         }
+        None
     }
-    panic!("no matching frame within {wait:?}");
 }
 
-fn is(t: &'static str) -> impl Fn(&Value) -> bool {
-    move |f| f["t"] == t
+fn body(m: &Message) -> Value {
+    m.to_value()
 }
 
-struct Running {
-    quit: Arc<AtomicBool>,
-    link: std::thread::JoinHandle<link::End>,
+fn event(m: &Message) -> bool {
+    matches!(m, Message::Event { .. })
 }
 
-/// `yoked`'s watch and link, against the stand-in relay on `l`.
-fn start(sh: &Arc<Shared>, l: &TcpListener, timing: link::Timing) -> Running {
-    let quit = Arc::new(AtomicBool::new(false));
-    let url = format!(
-        "ws://127.0.0.1:{}/api/rooms/{ROOM}/ws",
-        l.local_addr().unwrap().port()
-    );
-    let (s, q) = (sh.clone(), quit.clone());
-    // one-shot: a test's watch, ended by `quit`.
-    std::thread::spawn(move || super::watch_loop(&s, Duration::from_secs(60), &q));
-    let (s, q) = (sh.clone(), quit.clone());
-    let (_tx, status) = mpsc::channel::<Value>();
-    // one-shot: a test's link, ended by `quit`.
-    let link = std::thread::spawn(move || {
-        let _tx = _tx;
-        link::run(s, &url, TOKEN, &timing, &status, &q)
-    });
-    Running { quit, link }
+fn connect_line() -> String {
+    Message::request("c0", "connect", json!({"versions": [1, 1]})).to_line()
 }
 
-impl Running {
-    fn stop(self) -> link::End {
-        self.quit.store(true, Ordering::Relaxed);
-        self.link.join().unwrap()
-    }
+fn call_lines(n: &Node, lines: &[String]) -> Vec<Message> {
+    let input = lines.join("\n") + "\n";
+    let mut out = Vec::new();
+    assert_eq!(call::client(&n.dir, &mut input.as_bytes(), &mut out), 0);
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| Message::parse(l).unwrap())
+        .collect()
 }
 
 fn wait_for(what: &str, cond: &dyn Fn() -> bool) {
@@ -165,59 +158,52 @@ fn wait_for(what: &str, cond: &dyn Fn() -> bool) {
 }
 
 #[test]
-fn a_reply_reaches_the_app_within_a_second_and_moves_to_shown_only_after_ack() {
+fn a_reply_reaches_an_attached_client_within_a_second_and_moves_only_after_ack() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
     fs::create_dir_all(y.join("outbox/p1")).unwrap();
-    let sh = shared(y, Arc::default());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let run = start(&sh, &l, link::Timing::default());
-    let mut ws = accept(&l);
-    let key = sh.key.clone();
-    send(
-        &mut ws,
-        &key,
-        &json!({"t": "hello", "app": "test", "cursor": 0}),
-    );
-    let w = recv(&mut ws, &key, &is("welcome"), Duration::from_secs(5));
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    let a = body(&c.ask("a1", "attach", json!({"since": 0})));
     assert_eq!(
-        (w["protocol"].as_u64(), w["full_read"].as_bool()),
-        (Some(1), Some(false))
+        (a["ok"].as_bool(), a["full"].as_bool()),
+        (Some(true), Some(false))
     );
-    assert!(w["kinds"].as_array().unwrap().contains(&json!("stop")));
 
     let wrote = Instant::now();
     fs::write(y.join("replies/m1.1.md"), "done, see PR").unwrap();
-    let ev = recv(&mut ws, &key, &is("event"), Duration::from_secs(2));
+    let ev = body(&c.next(&event));
     assert!(
         wrote.elapsed() < Duration::from_secs(1),
         "{:?}",
         wrote.elapsed()
     );
-    assert_eq!(ev["ev"]["kind"], "reply");
-    assert_eq!(ev["ev"]["text"], "done, see PR");
+    assert_eq!(
+        (ev["kind"].as_str(), ev["text"].as_str()),
+        (Some("reply"), Some("done, see PR"))
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert!(y.join("replies/m1.1.md").exists(), "moved before the ack");
 
     fs::write(y.join("outbox/p1/a.md"), "@AP please").unwrap();
-    let ob = recv(&mut ws, &key, &is("event"), Duration::from_secs(2));
+    let ob = body(&c.next(&event));
     assert_eq!(
-        (ob["ev"]["kind"].as_str(), ob["ev"]["project"].as_str()),
+        (ob["kind"].as_str(), ob["project"].as_str()),
         (Some("outbox"), Some("p1"))
     );
     assert!(y.join("outbox/p1/claimed/a.md").exists());
-    send(&mut ws, &key, &json!({"t": "ack", "through": ob["seq"]}));
-    wait_for("the ack's moves", &|| {
-        y.join("replies/shown/m1.1.md").exists() && y.join("outbox/p1/sent/a.md").exists()
-    });
+    let r = c.ask("k1", "ack", json!({"through": ob["event"]}));
+    assert_eq!(body(&r)["ok"], true);
+    assert!(y.join("replies/shown/m1.1.md").exists());
+    assert!(y.join("outbox/p1/sent/a.md").exists());
     // Claimed once: no second event for either file.
-    assert_eq!(sh.lock().last(), 2);
-    assert_eq!(run.stop(), link::End::Quit);
+    assert!(c.next_within(&event, Duration::from_millis(400)).is_none());
+    assert_eq!(n.shared.lock().last(), 2);
 }
 
 #[test]
-fn a_restart_loses_no_event_and_replays_from_the_apps_cursor() {
+fn a_restart_loses_no_event_and_attach_replays_from_since() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
@@ -226,80 +212,70 @@ fn a_restart_loses_no_event_and_replays_from_the_apps_cursor() {
     let mut s = Server::open(y, None).unwrap();
     assert_eq!(s.scan().unwrap(), 2);
     drop(s);
-    // A file that arrived while yoked was down, and the two still unacked.
+    // A file that arrived while the node was down, beside the two still unacknowledged.
     fs::write(y.join("replies/c.md"), "c").unwrap();
-    let mut s = Server::open(y, None).unwrap();
-    assert_eq!(s.scan().unwrap(), 1, "only the new file is logged");
-    let w = s.welcome(1).unwrap();
-    assert_eq!(w["full_read"], false);
-    let replay: Vec<Value> = s.events_after(1).unwrap();
-    let files: Vec<&str> = replay
-        .iter()
-        .map(|e| e["ev"]["file"].as_str().unwrap())
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    let a = body(&c.ask("a1", "attach", json!({"since": 1})));
+    assert_eq!(a["full"], false);
+    let files: Vec<String> = (0..2)
+        .map(|_| body(&c.next(&event))["file"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(files, vec!["b.md", "c.md"]);
+    assert_eq!(n.shared.lock().last(), 3, "a.md and b.md were logged twice");
 }
 
 #[test]
-fn a_cursor_older_than_the_log_needs_a_full_read() {
+fn attach_asks_for_the_full_state_when_it_cant_replay() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     let mut log = super::log::Log::open(&y.join("yoked/log")).unwrap();
     log.append_on(10, json!({})).unwrap();
     log.append_on(10, json!({})).unwrap();
     log.append(json!({})).unwrap();
+    let id = log.id().to_string();
     drop(log);
-    // Opening rotates out the old day.
-    let s = Server::open(y, None).unwrap();
-    assert_eq!(s.welcome(0).unwrap()["full_read"], true);
-    assert_eq!(s.welcome(1).unwrap()["full_read"], true);
-    assert_eq!(s.welcome(2).unwrap()["full_read"], false);
+    // Opening rotates out the old day, and events 1 and 2 with it.
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    let mut full = |i: &str, p: Value| body(&c.ask(i, "attach", p))["full"].clone();
+    assert_eq!(full("a1", json!({"since": 1})), true, "event 2 is gone");
+    assert_eq!(full("a2", json!({"since": 2, "log": id})), false);
+    assert_eq!(full("a3", json!({"since": 2, "log": "other"})), true);
+    assert_eq!(full("a4", json!({"since": 9})), true, "ahead of the log");
 }
 
 #[test]
-fn stop_refuses_all_but_unstop_peek_and_status_and_survives_a_restart() {
+fn stop_is_saved_refuses_new_requests_and_holds_after_a_restart() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     let k = Arc::new(StandInKitchen::default());
-    let sh = shared(y, k.clone());
-    let out = sh.answer(&json!({"t": "req", "kind": "stop", "id": "s1"}));
-    assert_eq!(out[0], json!({"t": "accepted", "id": "s1"}));
-    assert_eq!(out[1]["state"], "done");
+    let n = node(y, k.clone(), Timing::default());
+    let mut c = Client::connected(&n);
+    let r = body(&c.ask("s1", "stop", json!({})));
+    assert_eq!(
+        (r["ok"].as_bool(), r["state"].as_str()),
+        (Some(true), Some("done"))
+    );
     assert_eq!(*k.suspended.lock().unwrap(), vec!["k1"]);
-    drop(sh);
+    drop(c);
 
     let mut s = Server::open(y, None).unwrap();
     assert!(s.stopped());
-    for kind in ["ticket", "presence", "bd"] {
-        let Step::Reply(r) = s
-            .handle(&json!({"t": "req", "kind": kind, "id": "x1"}))
-            .unwrap()
-        else {
-            panic!("{kind} ran while stopped");
-        };
+    let p = serde_json::Map::new();
+    for method in ["agent.ask", "task.claim"] {
         assert_eq!(
-            (r[0]["state"].as_str(), r[0]["answer"].as_str()),
-            (Some("refused"), Some(STOPPED))
+            s.handle("x1", method, &p).unwrap(),
+            Step::Reply(Message::error("x1", STOPPED)),
+            "{method} while stopped"
         );
     }
-    let Step::Reply(r) = s
-        .handle(&json!({"t": "req", "kind": "status", "id": "q1"}))
-        .unwrap()
-    else {
-        panic!("status is a read");
-    };
-    assert_eq!(r[0]["t"], "status");
-    // A resent stop gets its stored answer, not a second run.
-    let Step::Reply(r) = s
-        .handle(&json!({"t": "req", "kind": "stop", "id": "s1"}))
-        .unwrap()
-    else {
-        panic!("s1 ran twice");
-    };
-    assert_eq!(r[0]["state"], "done");
     assert!(matches!(
-        s.handle(&json!({"t": "req", "kind": "unstop", "id": "u1"}))
-            .unwrap(),
+        s.handle("q1", "node.status", &p).unwrap(),
+        Step::Reply(Message::Response { ok: true, .. })
+    ));
+    assert!(matches!(
+        s.handle("r1", "resume", &p).unwrap(),
         Step::Run { .. }
     ));
     assert!(!s.stopped());
@@ -308,153 +284,111 @@ fn stop_refuses_all_but_unstop_peek_and_status_and_survives_a_restart() {
 }
 
 #[test]
-fn the_same_frame_over_yoked_call_and_the_relay_gets_the_same_answer_and_runs_once() {
+fn a_request_id_sent_twice_runs_once_on_the_socket_and_through_yoked_call() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     let k = Arc::new(StandInKitchen::default());
-    let sh = shared(y, k.clone());
-    let dir = y.join("yoked");
-    let l = call::listen(&dir).unwrap();
-    let s = sh.clone();
-    // one-shot: a test's call socket, which ends with the process.
-    std::thread::spawn(move || call::serve(l, s));
-    let relay = TcpListener::bind("127.0.0.1:0").unwrap();
-    let run = start(&sh, &relay, link::Timing::default());
-    let mut ws = accept(&relay);
-    let key = sh.key.clone();
+    let n = node(y, k.clone(), Timing::default());
+    let first = Client::connected(&n).ask("req-7", "stop", json!({}));
+    let again = Client::connected(&n).ask("req-7", "stop", json!({}));
+    assert_eq!(again, first);
+    let stop = Message::request("req-7", "stop", json!({})).to_line();
+    let got = call_lines(&n, &[connect_line(), stop]);
+    assert_eq!(got[1], first);
+    assert_eq!(
+        k.suspended.lock().unwrap().len(),
+        1,
+        "req-7 ran more than once"
+    );
+}
 
-    let stop = json!({"t": "req", "kind": "stop", "id": "req-7"});
-    send(&mut ws, &key, &stop);
-    let over_relay = recv(&mut ws, &key, &is("answer"), Duration::from_secs(5));
-
-    let body = frames::seal(&key, Sender::Host, ROOM, &stop).remove(0);
-    let mut out = Vec::new();
-    let code = call::client(&dir, &mut body.as_bytes(), &mut out);
-    assert_eq!(code, 0);
-    let over_call: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|b| frames::open(&key, Sender::Remote, ROOM, b).unwrap())
-        .collect();
-    assert_eq!(over_call, vec![over_relay.clone()]);
-    assert_eq!(over_relay["state"], "done");
-    assert_eq!(k.suspended.lock().unwrap().len(), 1, "req-7 ran twice");
-
-    // A hello over yoked call gets the welcome and the events since its cursor.
+#[test]
+fn yoked_call_attaches_gets_the_events_so_far_and_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
     fs::write(y.join("replies/r.md"), "hi").unwrap();
-    wait_for("the reply logged", &|| sh.lock().last() == 1);
-    let hello = frames::seal(
-        &key,
-        Sender::Host,
-        ROOM,
-        &json!({"t": "hello", "cursor": 0}),
-    )
-    .remove(0);
-    let mut out = Vec::new();
-    assert_eq!(call::client(&dir, &mut hello.as_bytes(), &mut out), 0);
-    let got: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|b| frames::open(&key, Sender::Remote, ROOM, b).unwrap())
+    let n = node(y, Arc::default(), Timing::default());
+    wait_for("the reply logged", &|| n.shared.lock().last() == 1);
+    let attach = Message::request("a1", "attach", json!({"since": 0})).to_line();
+    let got: Vec<Value> = call_lines(&n, &[connect_line(), attach])
+        .iter()
+        .map(body)
         .collect();
-    assert_eq!(got[0]["t"], "welcome");
-    assert_eq!(got[1]["ev"]["file"], "r.md");
-    run.stop();
-}
-
-#[test]
-fn yoked_call_refuses_frames_not_sealed_by_the_owners_app() {
-    let d = tempfile::tempdir().unwrap();
-    let y = d.path();
-    let k = Arc::new(StandInKitchen::default());
-    let sh = shared(y, k.clone());
-    let dir = y.join("yoked");
-    let l = call::listen(&dir).unwrap();
-    let s = sh.clone();
-    // one-shot: a test's call socket, which ends with the process.
-    std::thread::spawn(move || call::serve(l, s));
-    let mode = fs::metadata(call::socket_path(&dir)).unwrap();
+    assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
-        0o600
-    );
-
-    let ticket = json!({"t": "req", "kind": "unstop", "id": "u9"});
-    // Unsealed, and sealed as the machine side (an agent on that Mac replaying yoked's frames).
-    let machine = frames::seal(&sh.key, Sender::Remote, ROOM, &ticket).remove(0);
-    for frame in [ticket.to_string(), machine] {
-        let mut out = Vec::new();
-        assert_eq!(
-            call::client(&dir, &mut frame.as_bytes(), &mut out),
-            call::REFUSED
-        );
-        assert!(out.is_empty());
-    }
-    assert!(
-        sh.lock()
-            .handle(&json!({"t": "req", "kind": "unstop", "id": "u9"}))
-            .is_ok_and(|s| matches!(s, Step::Run { .. })),
-        "a refused frame must not have taken the id"
+        (got[2]["event"].as_u64(), got[2]["file"].as_str()),
+        (Some(1), Some("r.md"))
     );
 }
 
 #[test]
-fn yoked_call_exits_3_when_no_yoked_runs() {
+fn yoked_call_exits_3_when_no_node_runs() {
     let d = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
     assert_eq!(
-        call::client(d.path(), &mut "frame".as_bytes(), &mut out),
+        call::client(d.path(), &mut "{}".as_bytes(), &mut out),
         call::NOT_RUNNING
     );
 }
 
 #[test]
-fn beats_go_out_and_a_silent_link_is_dropped_and_dialled_again() {
+fn connect_settles_a_version_and_comes_first() {
     let d = tempfile::tempdir().unwrap();
-    let sh = shared(d.path(), Arc::default());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let t = fast();
-    let run = start(&sh, &l, t.clone());
-    let mut ws = accept(&l);
-    let key = sh.key.clone();
-    let first = Instant::now();
-    recv(&mut ws, &key, &is("beat"), Duration::from_secs(2));
-    recv(&mut ws, &key, &is("beat"), Duration::from_secs(2));
-    let two = first.elapsed();
-    assert!(two >= t.beat && two < t.beat * 4, "two beats took {two:?}");
-    // The relay stops answering (no pongs, no frames): yoked gives the link up and dials again.
-    let silent = Instant::now();
-    let again = accept(&l);
-    let gap = silent.elapsed();
-    assert!(
-        gap >= t.silence - Duration::from_millis(100),
-        "redialled after {gap:?}"
+    let n = node(d.path(), Arc::default(), Timing::default());
+    let mut c = Client::open(&n);
+    assert_eq!(body(&c.ask("x1", "node.status", json!({})))["ok"], false);
+    let none = body(&c.ask("c1", "connect", json!({"versions": [7, 9]})));
+    assert_eq!(none["ok"], false);
+    assert_eq!(none["versions"], json!([PROTOCOL_MIN, PROTOCOL_MAX]));
+    assert!(none["error"]
+        .as_str()
+        .unwrap()
+        .contains("update Yoke on this Mac"));
+    let ok = body(&c.ask(
+        "c2",
+        "connect",
+        json!({"versions": [1, 9], "client": "test"}),
+    ));
+    assert_eq!(
+        (ok["ok"].as_bool(), ok["version"].as_u64()),
+        (Some(true), Some(1))
     );
-    assert!(
-        gap < t.silence + Duration::from_secs(2),
-        "redialled after {gap:?}"
-    );
-    drop((ws, again));
-    run.stop();
+    assert!(ok["methods"].as_array().unwrap().contains(&json!("attach")));
+    assert_eq!(body(&c.ask("x2", "node.status", json!({})))["ok"], true);
 }
 
 #[test]
-fn a_revoked_token_ends_the_link() {
+fn the_node_pings_and_drops_a_silent_client() {
     let d = tempfile::tempdir().unwrap();
-    let sh = shared(d.path(), Arc::default());
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let run = start(&sh, &l, fast());
-    let mut ws = accept(&l);
-    ws.close(Some(tungstenite::protocol::CloseFrame {
-        code: link::CLOSE_REVOKED.into(),
-        reason: "".into(),
-    }))
-    .unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
-    while !run.link.is_finished() {
-        let _ = ws.read();
-        assert!(Instant::now() < until, "the link didn't end");
+    let t = Timing {
+        ping: Duration::from_millis(200),
+        offline: Duration::from_millis(700),
+    };
+    let n = node(d.path(), Arc::default(), t.clone());
+    let mut c = Client::connected(&n);
+    let start = Instant::now();
+    let ping = |m: &Message| *m == Message::Ping;
+    c.next(&ping);
+    c.next(&ping);
+    let two = start.elapsed();
+    assert!(two >= t.ping && two < t.ping * 4, "two pings took {two:?}");
+    // The client says nothing more: the node closes the connection.
+    let until = Instant::now() + Duration::from_secs(3);
+    let closed = loop {
+        let mut line = String::new();
+        if let Ok(0) = c.input.read_line(&mut line) {
+            break start.elapsed();
+        }
+        assert!(Instant::now() < until, "the node kept a silent client");
+    };
+    assert!(closed >= t.offline, "closed after {closed:?}");
+    // A client that keeps talking stays connected.
+    let mut c = Client::connected(&n);
+    for i in 0..5 {
+        std::thread::sleep(Duration::from_millis(250));
+        c.send(&Message::Ping);
+        let r = c.ask(&format!("s{i}"), "node.status", json!({}));
+        assert_eq!(body(&r)["ok"], true);
     }
-    assert_eq!(run.link.join().unwrap(), link::End::Revoked);
 }

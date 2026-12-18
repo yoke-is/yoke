@@ -1,6 +1,6 @@
 //! `done.jsonl`: each request with an effect that `yoked` took, by the id the app made for it,
 //! with its state. A request is written `running` and flushed to disk before it starts, so a
-//! request id runs at most once, across a crash too: one still `running` at the next start is
+//! request id runs at most once, across a crash too, for 14 days: one still `running` at the next start is
 //! `unknown`, because it may have taken effect.
 
 use super::log::now_secs;
@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-const KEEP_SECS: u64 = 7 * 86_400;
+const KEEP_SECS: u64 = super::contract::IDS_KEPT_DAYS * 86_400;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -118,6 +118,23 @@ impl Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_are_kept_fourteen_days() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("done.jsonl");
+        let day = 86_400;
+        let line = |id: &str, age: u64| {
+            format!(
+                "{{\"id\":\"{id}\",\"state\":\"done\",\"at\":{}}}\n",
+                now_secs() - age
+            )
+        };
+        fs::write(&p, line("young", 13 * day) + &line("old", 15 * day)).unwrap();
+        let done = Done::open(&p).unwrap();
+        assert!(done.get("young").is_some());
+        assert!(done.get("old").is_none());
+    }
 
     #[test]
     fn an_id_is_taken_once_and_running_becomes_unknown_after_a_restart() {
