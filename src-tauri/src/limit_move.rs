@@ -772,6 +772,16 @@ pub(crate) fn ticket_route(store: &Store, project: &str, original: &str) -> Opti
     None
 }
 
+/// The reported ids of `project`'s tickets that moves have handed to a replacement.
+fn handed_over(store: &Store, project: &str) -> Result<BTreeSet<String>> {
+    let all: TicketRoutes = read_json(&store.dir().join(TICKET_ROUTES))?.unwrap_or_default();
+    Ok(all
+        .get(project)
+        .into_iter()
+        .flat_map(|routes| routes.keys().cloned())
+        .collect())
+}
+
 pub(crate) fn forget_ticket_routes(store: &Store, project: &str) -> Result<()> {
     let _g = store.lock();
     let path = store.dir().join(TICKET_ROUTES);
@@ -841,14 +851,25 @@ fn interrupted_tickets(
 }
 
 /// The tickets `cook` has yet to finish, in queue order, with the one a usage limit stopped when
-/// the agent is paused on it now.
-fn pending_tickets(status: &str, cook: &str) -> Result<Vec<String>> {
+/// the agent is paused on it now. `handed` is the reported ids of tickets already handed over.
+fn pending_tickets(status: &str, cook: &str, handed: &BTreeSet<String>) -> Result<Vec<String>> {
     let v: serde_json::Value = serde_json::from_str(status)
         .map_err(|_| failed("the swarm couldn't give Yoke its ticket history"))?;
     let tickets = v["tickets"]
         .as_array()
         .ok_or_else(|| failed("the swarm couldn't give Yoke its ticket history"))?;
-    let stopped = limit_stopped(&v, cook);
+    let stopped = limit_stopped(&v, cook, handed);
+    let mut seen = BTreeSet::new();
+    for id in tickets
+        .iter()
+        .filter(|t| t["cook"] == cook)
+        .filter_map(|t| t["id"].as_str())
+        .filter(|id| stopped.contains(id))
+    {
+        if !seen.insert(id) {
+            return Err(failed("two tickets have the same reported ID"));
+        }
+    }
     tickets
         .iter()
         .filter(|t| {
@@ -871,8 +892,13 @@ fn pending_tickets(status: &str, cook: &str) -> Result<Vec<String>> {
 
 /// The reported ids of the tickets behind `cook`'s present limit pause: those of its latest
 /// reports, back to the first that isn't a limit pause. An earlier pause it has worked since
-/// doesn't count. Empty when it isn't paused on a limit now.
-fn limit_stopped<'v>(status: &'v serde_json::Value, cook: &str) -> BTreeSet<&'v str> {
+/// doesn't count, nor does a ticket in `handed`: that was an earlier agent's of the same name,
+/// and its replacement has it. Empty when it isn't paused on a limit now.
+fn limit_stopped<'v>(
+    status: &'v serde_json::Value,
+    cook: &str,
+    handed: &BTreeSet<String>,
+) -> BTreeSet<&'v str> {
     let on_limit = |text: &serde_json::Value| match text {
         serde_json::Value::String(s) => is_limit_pause(s),
         other => is_limit_pause(&other.to_string()),
@@ -889,6 +915,7 @@ fn limit_stopped<'v>(status: &'v serde_json::Value, cook: &str) -> BTreeSet<&'v 
         .filter(|r| r["cook"] == cook)
         .take_while(|r| r["outcome"] == "paused" && on_limit(&r["text"]))
         .filter_map(|r| r["ticket"].as_str())
+        .take_while(|id| !handed.contains(*id))
         .collect()
 }
 
@@ -1457,7 +1484,7 @@ impl Mover for Live<'_> {
         }
         let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
         let before = interrupted_tickets(&full, &m.cook, &[])?;
-        let pending = pending_tickets(&full, &m.cook)?;
+        let pending = pending_tickets(&full, &m.cook, &handed_over(store, &m.project)?)?;
         let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
         // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
         if profile.role.is_none() {
@@ -3210,13 +3237,32 @@ mod tests {
             })
         };
         let full = history(SPEND, "paused").to_string();
-        let pending = pending_tickets(&full, "eng").unwrap();
+        let none = BTreeSet::new();
+        let pending = pending_tickets(&full, "eng", &none).unwrap();
         assert_eq!(pending, ["now-full", "next"]);
         // Paused for another reason, or since finished: not the limit's to hand over.
         let login = history("authentication_failed: Login expired", "paused").to_string();
-        assert_eq!(pending_tickets(&login, "eng").unwrap(), ["next"]);
+        assert_eq!(pending_tickets(&login, "eng", &none).unwrap(), ["next"]);
         let finished = history(SPEND, "completed").to_string();
-        assert_eq!(pending_tickets(&finished, "eng").unwrap(), ["next"]);
+        assert_eq!(pending_tickets(&finished, "eng", &none).unwrap(), ["next"]);
+
+        // An earlier eng was stopped on `now` and its replacement has it. This eng, given the name
+        // since, paused before it finished anything.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let route = TicketRoute {
+            ticket: "again".into(),
+            cook: "eng-moved".into(),
+            at: 1,
+        };
+        record_ticket_move(&store, "p", "now", route).unwrap();
+        let handed = handed_over(&store, "p").unwrap();
+        assert_eq!(pending_tickets(&full, "eng", &handed).unwrap(), ["next"]);
+        assert!(handed_over(&store, "other").unwrap().is_empty());
+        // A report's short ID that fits two tickets doesn't say which one the limit stopped.
+        let mut twice = history(SPEND, "paused");
+        twice["tickets"][1]["id"] = "now".into();
+        assert!(pending_tickets(&twice.to_string(), "eng", &none).is_err());
 
         let mut after = history(SPEND, "paused");
         after["tickets"][4]["status"] = "interrupted".into();
@@ -3239,19 +3285,24 @@ mod tests {
     /// under the old name starts free.
     #[test]
     fn an_agent_given_a_moved_agents_name_moves_when_it_pauses_even_to_an_account_with_no_usage() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_path_buf());
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let stop = crate::stop::Stop::load(store.dir());
+        let live = Live {
+            b: &rig.bridge,
+            stop: &stop,
+        };
         let eng = eng_to_work();
         let qa = Move {
             cook: "qa".into(),
             ..eng.clone()
         };
-        let held = || held_agents(&store).unwrap();
+        let held = || held_agents(store).unwrap();
         let names = |n: &[&str]| -> BTreeSet<(String, String)> {
             n.iter().map(|n| ("p".into(), n.to_string())).collect()
         };
         for m in [&eng, &qa] {
-            log_move_detail(&store, m, HANDOFF_PENDING, NOW, Some("Check it.")).unwrap();
+            log_move_detail(store, m, HANDOFF_PENDING, NOW, Some("Check it.")).unwrap();
         }
         assert_eq!(held(), names(&["eng", "qa"]));
         // Eng's handover finished. Qa's didn't, but the old qa was retired.
@@ -3259,19 +3310,16 @@ mod tests {
             renamed: Some("eng-moved".into()),
             ..eng
         };
-        log_move(&store, &renamed, "auto", NOW + 1).unwrap();
+        log_move(store, &renamed, "auto", NOW + 1).unwrap();
         let h = FakeHands {
             after: "",
             ..hands(Ok(None))
         };
-        let BridgeError::Failed(error) = rehire(&h, &eng_to_work(), &[], &[]).unwrap_err() else {
-            panic!("expected a handover error");
-        };
-        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
-        log_move_detail(&store, &qa, "failed", NOW + 1, Some(detail)).unwrap();
+        let error = rehire(&h, &eng_to_work(), &[], &[]).unwrap_err();
+        live.log_failure(&qa, &error).unwrap();
         assert_eq!(held(), names(&[]));
         // The person is still told to check that handover.
-        assert_eq!(handoff_failures(&store).unwrap().len(), 1);
+        assert_eq!(handoff_failures(store).unwrap().len(), 1);
 
         let mut f = fake(false, false);
         f.held = held();
@@ -3290,11 +3338,11 @@ mod tests {
             renamed: Some("eng".into()),
             ..renamed
         };
-        log_move(&store, &back, "undo", NOW + 2).unwrap();
+        log_move(store, &back, "undo", NOW + 2).unwrap();
         assert_eq!(held(), names(&["eng"]));
         // So does a handover whose old agent may still be running.
         log_move_detail(
-            &store,
+            store,
             &qa,
             "failed",
             NOW + 3,
