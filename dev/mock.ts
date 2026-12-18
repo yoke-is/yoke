@@ -11,6 +11,7 @@
 //   agentchats          an agent-to-agent exchange among the human-facing messages
 //   agentcontrols       two @AP requests, one whose delivery is uncertain
 //   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agentpaused         agents posted 6 times in their thread with no word from you, so Yoke holds the next
 //   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
@@ -877,6 +878,17 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
+}
+// `?agentpaused`: AD and AP traded six thread posts with no word from the person, so Yoke holds the
+// next and says so in the chat.
+if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGENTPAUSED")) {
+  const project = seed[0].id;
+  const at = Date.now() - 10 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
+  said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
