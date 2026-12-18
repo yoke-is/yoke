@@ -274,6 +274,84 @@ describe("an invited person's message the lead has picked up", () => {
   });
 });
 
+describe("the line under a waiting message", () => {
+  // Every agent state against the last word on the message. `past`: the agent has answered a later
+  // message since its progress; `past cut`: since Yoke's note that it cut the ticket short.
+  const words = ["none", "progress", "picked up", "not picked up", "cut short", "past", "past cut"] as const;
+  type Word = (typeof words)[number];
+  const all = (line: string) => Object.fromEntries(words.map((w) => [w, line])) as Record<Word, string>;
+  const [plain, busy, pick, on] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it"];
+  const idle = { none: pick, progress: plain, "picked up": plain, "not picked up": pick, "cut short": plain, past: pick, "past cut": pick };
+  const queued = "Queued behind DROdio's message";
+  const grid: Record<string, Record<string, Record<Word, string>>> = {
+    cook: { unknown: all(plain), gone: all("X isn't in this project's swarm any more"), busy: all(busy), idle, blocked: idle },
+    lead: {
+      unknown: all(plain),
+      gone: all(plain),
+      busy: { none: busy, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: busy, "past cut": plain },
+      idle,
+      blocked: idle,
+    },
+    "lead, for an invited person behind someone else": {
+      unknown: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      gone: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      busy: { ...all(queued), progress: on, "picked up": on, "cut short": plain },
+      idle: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      blocked: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+    },
+  };
+
+  it.each(Object.keys(grid))("says one true thing in every state: %s", async (to) => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const cook = to === "cook" ? { cook: "build" } : {};
+    const guest = to.includes("invited");
+    const sam = { id: "g1", name: "Sam", role: "guest" } as const;
+    const now = Date.now();
+    const sent = (id: string, at: number) => ({ type: "sent", id, at, text: id, to: "p", label: "X", ...cook, ...(guest ? { author: sam } : {}) }) as const;
+    const ahead = { type: "sent", id: "m0", at: now - 60_000, text: "First", to: "p", label: "X", author: { id: "", name: "DROdio", role: "host" } } as const;
+    const progress = { type: "reply", id: "m1", at: now, file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const yoke = (id: string, text: string) => ({ type: "agent_chat", id: `${id}-m1`, at: now, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text }) as const;
+    const cut = yoke("cut-short", "<!-- yoke:needs-answer -->\nX isn't working on your message.");
+    const later = [sent("m2", now + 1), { type: "reply", id: "m2", at: now + 2, file: "m2.md", seq: null, is_final: true, text: "Done." }];
+    const said: Record<Word, unknown[]> = {
+      none: [],
+      progress: [progress],
+      "picked up": [yoke("picked-up", "X has now picked up your message.")],
+      "not picked up": [yoke("not-picked-up", "<!-- yoke:needs-answer -->\nNot picked up: X isn't working on your message.")],
+      "cut short": [cut],
+      past: [progress, ...later],
+      "past cut": [cut, ...later],
+    };
+    const name = to === "cook" ? "build" : "sous";
+    const status = (state: string) => {
+      if (state === "unknown") return new Map();
+      const other = { name: "elm", role: "cook", state: "idle", active: null };
+      const mine = { name, role: to === "cook" ? "cook" : "sous", state, active: null };
+      return new Map([["p", { kitchen_id: "k", agents: state === "gone" ? [other] : [other, mine] }]]);
+    };
+    app.state.projects = [p];
+    app.state.role = "host";
+    if (guest) (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    try {
+      const got: typeof grid[string] = {};
+      for (const state of Object.keys(grid[to])) {
+        app.state.status = status(state);
+        got[state] = {} as Record<Word, string>;
+        for (const word of words) {
+          chat.threads.set("p", [...(guest ? [ahead] : []), sent("m1", now - 30_000), ...said[word]] as never);
+          const line = [...chatView(p as never).querySelectorAll(".working")].at(-1)!.textContent!.replace(/, \d.*/, "");
+          got[state][word] = line.replace(/Concierge|Build(?!\w)|build/, "X");
+        }
+      }
+      expect(got).toEqual(grid[to]);
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+      app.state.status = new Map();
+    }
+  });
+});
+
 describe("a sent message's attachments", () => {
   const pic = "data:image/png;base64,AAAA";
   const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
