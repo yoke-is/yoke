@@ -1095,6 +1095,9 @@ const APPROVAL_NOT_LOGGED: &str =
 /// Why Deny did nothing.
 const DENIAL_NOT_LOGGED: &str =
     "Yoke couldn't write the denial to this project's audit log, so the message is still waiting. Try again";
+/// Why a sender's cancel of their waiting message did nothing.
+const CANCEL_NOT_LOGGED: &str =
+    "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
@@ -3859,7 +3862,18 @@ impl HostRoom {
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<Answer, String>) {
         let theirs = |h: &Held| h.member == member && h.id == message;
-        if self.room.held.iter().any(theirs) {
+        if let Some(h) = self.room.held.iter().find(|h| theirs(h)) {
+            // Only a request the log shows as waiting has an entry to close.
+            if h.logged {
+                let name = self.name_of(member);
+                let by = Approval::WithdrawnBy { name: name.clone() };
+                let mut f = self.gate_fact(h, &by);
+                f.action = format!("Withdrawn: {name} cancelled it");
+                f.actor = crate::audit::Actor::person(&Author::guest(member, &name));
+                if self.log_gate(&[f]).is_err() {
+                    return (Vec::new(), Err(CANCEL_NOT_LOGGED.into()));
+                }
+            }
             self.room.held.retain(|h| !theirs(h));
             let error = WITHDRAWN.to_string();
             let frame = self.finish(member, message, Ack::Refused { error });
@@ -7363,6 +7377,60 @@ pub(crate) mod tests {
         h.cancel_send("m1", "c2", &sous).1.unwrap();
         let asked = sous.cancelled.borrow().last().cloned();
         assert_eq!(asked, Some((message.clone(), "m1".to_string())));
+    }
+
+    #[test]
+    fn a_senders_cancel_of_a_waiting_request_is_entered_as_withdrawn_by_them() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        for (seq, id) in [(1, "c1"), (2, "c2")] {
+            let body = serde_json::json!({"text": "hi"});
+            let out = h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+            assert_eq!(acks(&h, &out), [Ack::Held]);
+        }
+        let name = h.name_of("m1");
+        let pending = |id: &str| {
+            (
+                "request".to_string(),
+                Approval::Pending,
+                format!("message:{id}"),
+            )
+        };
+        let withdrawn = |id: &str| {
+            let by = Approval::WithdrawnBy { name: name.clone() };
+            ("withdrawal".to_string(), by, format!("message:{id}"))
+        };
+
+        for _ in 0..2 {
+            assert_eq!(h.cancel_send("m1", "c1", &sous).1, Ok(Answer::Cancelled));
+        }
+        assert_eq!(
+            gate_entries(d.path()),
+            [pending("c1"), pending("c2"), withdrawn("c1")],
+            "entered once, however often it is asked"
+        );
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let entry = log.entries.last().unwrap();
+        assert_eq!(entry.action, format!("Withdrawn: {name} cancelled it"));
+        assert_eq!(entry.actor.name, name);
+
+        // A cancel that can't be entered leaves the request waiting.
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+        let (out, done) = h.cancel_send("m1", "c2", &sous);
+        assert!(out.is_empty());
+        assert_eq!(done, Err(CANCEL_NOT_LOGGED.to_string()));
+        let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(held, ["c2"]);
+        std::fs::remove_file(&audit).unwrap();
+        std::fs::rename(&aside, &audit).unwrap();
+        assert_eq!(h.cancel_send("m1", "c2", &sous).1, Ok(Answer::Cancelled));
+        assert!(h.room.held.is_empty());
+        let entries = gate_entries(d.path());
+        assert_eq!(entries.last(), Some(&withdrawn("c2")));
     }
 
     #[test]
