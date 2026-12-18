@@ -138,7 +138,8 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Make the comment box sticky."));
     expect(writes).toEqual([{ kind: "comment", text: "Make the comment box sticky." }]);
     expect(tell).toHaveBeenCalledTimes(1);
-    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*bd comment yoke-5si\.6/s);
+    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*holds yoke-5si\.6.*reply in a comment on that task in the project’s tracker/s);
+    expect(tell.mock.calls[0][0]).not.toContain("bd comment");
     comments.push({ author: "cook-1", text: "On it.", created_at: null });
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
