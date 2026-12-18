@@ -735,7 +735,8 @@ describe("remote agents", () => {
   });
 
   it("lists another Mac's Plow agent as one of the person's Macs in the agents panel, not in Projects", async () => {
-    const { sidebar } = await import("./sidebar");
+    const { setProjectMenu, sidebar } = await import("./sidebar");
+    setProjectMenu(true);
     expect([...sidebar().querySelectorAll(".proj .name")].map((n) => n.textContent)).toEqual(["Yoke", "Site"]);
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.get("p")!.agents[0].owner = { name: "DROdio", this_mac: true };
@@ -920,8 +921,10 @@ describe("sidebar", () => {
     vi.clearAllMocks();
   });
 
+  /** The sidebar with its project dropdown open. */
   async function side() {
-    const { sidebar } = await import("./sidebar");
+    const { setProjectMenu, sidebar } = await import("./sidebar");
+    setProjectMenu(true);
     return sidebar();
   }
 

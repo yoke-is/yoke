@@ -1530,6 +1530,7 @@ mod tests {
             },
             ticket: None,
             group_id: None,
+            unwatched: false,
         }
     }
 

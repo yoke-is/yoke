@@ -11,6 +11,7 @@
 //   agentchats          an agent-to-agent exchange among the human-facing messages
 //   agentcontrols       two @AP requests, one whose delivery is uncertain
 //   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agentpaused         agents posted 6 times in their thread with no word from you, so Yoke holds the next
 //   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
@@ -512,6 +513,8 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** A moved project's old secret links on the test server. */
+let oldLinks = [{ id: "old-viewer", role: "viewer", created: Date.UTC(2026, 11, 2) }, { id: "old-collab", role: "collaborator", created: Date.UTC(2026, 11, 9) }];
 /** The mock project's own Accountable person, as `accountable.rs` keeps it. */
 let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
 let projectAccountableVersion = 0;
@@ -889,6 +892,17 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
+}
+// `?agentpaused`: AD and AP traded six thread posts with no word from the person, so Yoke holds the
+// next and says so in the chat.
+if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGENTPAUSED")) {
+  const project = seed[0].id;
+  const at = Date.now() - 10 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
+  said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1977,10 +1991,16 @@ mockIPC(async (cmd, args) => {
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
       if (!r) throw { kind: "failed", message: "this project has no room" };
-      const moved = { ...r, movable: false };
+      const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
     }
+    // The test-server room's secret links, after a move.
+    case "room_old_links":
+      return oldLinks;
+    case "room_old_link_revoke":
+      oldLinks = oldLinks.filter((l) => l.id !== a.link);
+      return null;
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
       return { rooms: ownedRooms, quota: 50 };
@@ -2035,6 +2055,20 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
+    case "guest_hire": {
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add agents." };
+      if (cutOff) throw CUT_OFF;
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
+      if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
+      return a.name;
+    }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));

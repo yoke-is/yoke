@@ -304,6 +304,8 @@ const HOST_ONLY: &[&str] = &[
     "room_link",
     "room_link_revoke",
     "room_move",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
     "room_view",
     "session_connect",
@@ -437,6 +439,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_hire",
     "guest_invite",
     "guest_link",
     "guest_link_revoke",
@@ -1188,6 +1191,20 @@ async fn guest_members(
     };
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.members(&id, ask))).await
+}
+
+/// A new `backend` agent called `name` in a joined project, started by the host's app on the
+/// host's Mac for an Owner guest. The name it was started as.
+#[tauri::command]
+async fn guest_hire(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+    backend: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -2303,6 +2320,7 @@ async fn chat_send(
     steer: Option<bool>,
     group_id: Option<String>,
     sketches: Option<Vec<String>>,
+    unwatched: Option<bool>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2312,6 +2330,12 @@ async fn chat_send(
     let mode = send_mode(&g, &id, &to).map_err(invalid)?;
     if let Some(why) = steer_refusal(mode, steer, cook.as_deref(), context.as_deref()) {
         return Err(invalid(why));
+    }
+    let unwatched = unwatched.unwrap_or(false);
+    if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
+        return Err(invalid(
+            "Yoke's setup message can go only from the host, to the Concierge.",
+        ));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if mode != guest::Mode::Host {
@@ -2333,6 +2357,10 @@ async fn chat_send(
         let to = b.store().get_project(&to)?;
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        }
+        // Yoke's own setup message for a switch the host turned, to the lead.
+        if unwatched {
+            return Ok(Some(t.send_setup_from_host(b, &id, &to, &text)?));
         }
         // Naming the Concierge ("sous") skips the front desk and goes to the lead.
         let intake = cook.as_deref() != Some("sous");
@@ -2414,6 +2442,12 @@ fn steer_refusal(
         return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
     }
     None
+}
+
+/// Whether an unwatched send is refused: it is only the host's own queued message to the
+/// Concierge, as Yoke's setup for a switch they turned.
+fn unwatched_refusal(mode: guest::Mode, unwatched: bool, steer: bool, cook: Option<&str>) -> bool {
+    unwatched && (mode != guest::Mode::Host || steer || cook != Some("sous"))
 }
 
 /// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
@@ -5286,6 +5320,18 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// The secret links of the room project `id` moved from that still let people in there.
+#[tauri::command]
+async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
+    on_rooms(r, move |r| r.old_links(&id)).await
+}
+
+/// Revoke one of the old room's secret links: nobody joins through it there any more.
+#[tauri::command]
+async fn room_old_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_old_link(&id, &link)).await
+}
+
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
 #[tauri::command]
@@ -6953,6 +6999,8 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_old_link_revoke,
+            room_old_links,
             room_act,
             app_mode,
             choose_host,
@@ -6965,6 +7013,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_hire,
             guest_link,
             guest_links,
             guest_link_revoke,
@@ -7189,6 +7238,7 @@ mod tests {
         let events = vec![crate::chat::Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
@@ -7681,6 +7731,30 @@ mod tests {
                 vec!["c_cmd".to_string()]
             ]
         );
+    }
+
+    #[test]
+    fn only_the_hosts_queued_message_to_the_concierge_goes_unwatched() {
+        use crate::guest::Mode;
+        assert!(!super::unwatched_refusal(
+            Mode::Host,
+            true,
+            false,
+            Some("sous")
+        ));
+        for (mode, steer, cook) in [
+            (Mode::Guest, false, Some("sous")),
+            (Mode::Fresh, false, Some("sous")),
+            (Mode::Host, true, Some("sous")),
+            (Mode::Host, false, Some("eng1")),
+            (Mode::Host, false, None),
+        ] {
+            assert!(
+                super::unwatched_refusal(mode, true, steer, cook),
+                "{mode:?} {steer} {cook:?}"
+            );
+            assert!(!super::unwatched_refusal(mode, false, steer, cook));
+        }
     }
 
     #[test]

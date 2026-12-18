@@ -377,6 +377,7 @@ mod tests {
             author,
             ticket: None,
             group_id: None,
+            unwatched: false,
         };
         let steer = Event::Steered {
             id: "01STEER".into(),
