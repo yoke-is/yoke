@@ -33,7 +33,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
-import { isGuestIn, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 
@@ -149,7 +149,13 @@ function viewOnly(): HTMLElement {
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
+/** In place of the composer once the guest is shut out of the project: nothing they send would reach it. */
+function shutOutNote(): HTMLElement {
+  return h("div", { class: "composer-wrap shut-out" }, h("div", { class: "col" }, h("p", { class: "note" }, "You can't send messages in this project any more.")));
+}
+
 export function composer(p: Project): HTMLElement {
+  if (guestShutOut(p.id)) return shutOutNote();
   if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -255,7 +261,8 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
+  const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));

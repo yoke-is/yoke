@@ -10,7 +10,7 @@ const members = [
 ];
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
-  if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+  if (cmd === "room_view") return { online: true, members, held: [] };
   if (cmd === "host_name") return "Ana Lee";
   if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
   return null;
@@ -37,6 +37,8 @@ const app = {
   },
 };
 vi.mock("../app", () => app);
+const openLive = vi.hoisted(() => vi.fn());
+vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -98,7 +100,7 @@ describe("@-mentioning the project's people", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
   });
 
-  it("shows a person's mention as a person pill with their face, and an agent's as before", async () => {
+  it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
@@ -110,11 +112,11 @@ describe("@-mentioning the project's people", () => {
       draw();
       await settle();
     }
-    const pills = [...document.querySelectorAll(".msg .bubble .mention")];
-    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention")])).toEqual([
-      ["AL@Ana-Lee", true],
-      ["MS@mark", true],
-      ["@marble", false],
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana-Lee", true, false],
+      ["MS@mark", true, false],
+      ["@marble", false, true],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
     // Each person's pill opens their page in People: a room member by their id, the host as themself.
@@ -122,7 +124,70 @@ describe("@-mentioning the project's people", () => {
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
     (pills[0] as HTMLElement).click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
-    expect(pills[2].tagName).toBe("SPAN");
+    // The agent's pill opens that agent.
+    expect(pills[2].tagName).toBe("BUTTON");
+    (pills[2] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
+      // Written in another case, the pill names the agent as it is named.
+      ["BUTTON", "@marble", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
+      ["BUTTON", "@mary", true],
+    ]);
+    expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @marble/);
+    (pills[0] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Pebble" };
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s5", at: 1, text: "ask @Pebble", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
+      expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @Pebble/);
+      pills[0].click();
+      expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    } finally {
+      delete agents.aliases.p;
+    }
+  });
+
+  it("doesn't guess between two agents whose names differ only in case", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@fern and @FERN", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
   });
 
   it("offers and draws a person typed without their name's accents, or with them", async () => {

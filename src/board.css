@@ -69,6 +69,7 @@
 }
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
+.board-view .card .line { margin: 4px 0 0; font-size: 11.5px; color: var(--b-faint); }
 /* Red text only when its person must act; a wait is ink with an amber mark (amber is never text). */
 .board-view .card .why { margin: 0 0 4px; font-size: 11.5px; color: var(--ink, #15140F); }
 .board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn-mark, #b05e00); vertical-align: 1px; }
@@ -180,6 +181,15 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
+.board-view .drawer .discussion-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.board-view .drawer .discussion-line { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
+.board-view .drawer .discussion-line.reply { margin-left: 16px; }
+.board-view .drawer .discussion-line .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
+.board-view .drawer .discussion-line .who b { color: var(--ink); }
+.board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
+.board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
+.board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
@@ -401,3 +411,15 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
 }
 .board-view .board-stale input { width: 56px; }
+.board-view .board-kinds {
+  display: flex; align-items: center; gap: 12px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-kinds label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); cursor: pointer; }
+.board-view .board-kinds label:has(input:disabled) { cursor: default; color: var(--b-muted); }
+/* An epic in a lane is a dark card, apart from the tasks around it; its pills keep their white. */
+.board-view .card.epic-card { background: var(--ink, #15140f); color: #fff; box-shadow: none; }
+.board-view .card.epic-card:hover { box-shadow: 0 0 0 1px #4a4840; }
+.board-view .card.epic-card .t { color: #fff; }
+.board-view .card.epic-card .line { color: rgba(255, 255, 255, 0.72); }
+.board-view .card.epic-card .why { color: rgba(255, 255, 255, 0.88); }
+.board-view .card.epic-card .why.needs-you { color: #ff9b8f; }

@@ -9,6 +9,7 @@ const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn }
   state: {
     role: "host", joined: null as { room: string } | null,
     mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
+    status: new Map([["project", { agents: [{ name: "dragon-7", backend: "claude" }] }]]),
   },
   auth: { current: { user_id: "user_first" } as { user_id: string } | null },
   clipboard: vi.fn(async (_text: string) => {}),
@@ -23,6 +24,8 @@ vi.mock("./app", () => ({
   showNotice: vi.fn(),
 }));
 vi.mock("./chat", () => ({ chat: {} }));
+vi.mock("./agents", () => ({ agents: { aliases: { project: { "dragon-7": "Dragon" } } } }));
+vi.mock("./people", () => ({ peopleMentions: () => [{ handle: "Mary", person: { name: "Mary Major", photo: "https://img.clerk.com/mary" } }] }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
   signedIn,
@@ -71,7 +74,11 @@ it("loads the selected item before opening and dispatches narrow native requests
   await actions.setVisibility(link, "anyone", signal);
   await actions.revokeLink(link, signal);
   expect(call.mock.calls.slice(1)).toEqual([
-    ["item_share_create", { ...request, title: selected.title, text: selected.text, visibility: "members" }],
+    // With who the project's names are, so the link's page draws its @-mentions as pills.
+    ["item_share_create", {
+      ...request, title: selected.title, text: selected.text, visibility: "members",
+      who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
+    }],
     ["item_share_visibility", { ...request, visibility: "anyone" }],
     ["item_share_revoke", request],
   ]);

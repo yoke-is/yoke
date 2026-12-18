@@ -4,11 +4,23 @@ const title = document.querySelector('h1');
 const content = document.querySelector('article');
 const actions = document.querySelector('nav');
 const join = document.querySelector('dialog');
+const banner = document.querySelector('.banner');
 const unavailable = 'This shared item is unavailable. Ask the person who sent the link for a new one.';
+const REQUESTED = 'Requested: the owners will see it in Yoke.';
+const WAITING = 'Waiting for the owner to let you in.';
+
+/** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
+ *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
+ *  fresh sign-in because the session had expired. */
+const asker = { token: null, standing: null, retry: false };
 
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+}
+
+function encodeBase64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function itemTarget({ kind, id }) {
@@ -31,12 +43,16 @@ function showUnavailable(message = unavailable) {
   title.textContent = 'Shared item';
   content.textContent = '';
   content.hidden = true;
+  clearPanel();
   actions.replaceChildren();
   retireReply();
   status.textContent = message;
 }
 
+let currentKey = null;
+
 async function readItem(key, token) {
+  currentKey = key;
   const response = await fetch(main.dataset.item, {
     cache: 'no-store',
     credentials: 'omit',
@@ -46,7 +62,8 @@ async function readItem(key, token) {
   });
   if (response.status === 401 && !token) return offerSignIn(key, true);
   if (response.status === 403 && token && (await response.json()).error === 'not_member') {
-    return showUnavailable('Ask the person who sent the link to admit you to the project.');
+    showUnavailable('Ask the person who sent the link to admit you to the project, or request to join.');
+    return offerRequest(token, true);
   }
   if (!response.ok) throw new Error();
 
@@ -59,21 +76,371 @@ async function readItem(key, token) {
       typeof item.text !== 'string') throw new Error();
 
   title.textContent = item.title || 'Shared ' + item.kind;
-  content.textContent = item.text;
-  content.hidden = false;
+  showItem(item);
   status.textContent = '';
   actions.replaceChildren();
-  if (member === true) retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
-  else offerReply(key, !!token);
+  session = member === true ? token ?? null : null;
+  offerReply(key, !!token, member === true && !!session);
+  if (member !== true && token) void offerRequest(token, false);
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
   // whoever is signed in on this page, or no one, it goes straight there.
   offerApp(target);
+  // Only the reply that asked for the sign-in, unchanged since, posts without another press.
+  const draft = document.querySelector('.reply textarea')?.value.trim();
+  if (postAfterSignIn && session && posting && draft === posting.text) void post(key);
+  postAfterSignIn = false;
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
-  else status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+  else if (!standingNote()) status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+}
+
+
+const SVG = 'http://www.w3.org/2000/svg';
+const COLUMNS = [['backlog', 'Backlog'], ['blocked', 'Blocked'], ['in_progress', 'In progress'], ['done', 'Done']];
+const COLUMN_NAMES = Object.fromEntries(COLUMNS);
+/** The app's status colours (STATUS_COLOR, NEEDS_YOU_COLOR in src/boardLogic.ts). */
+const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', done: 'var(--done)' };
+const NEEDS_YOU = '#a61b1b';
+/** The app's priority chiclets (PRIORITIES in src/boardLogic.ts); P4 is outlined. */
+const PRIORITY = [['Urgent', '#a61b1b'], ['High', '#7c3aed'], ['Medium', '#2563eb'], ['Low', '#6f6d66'], ['Someday', null]];
+const LAYERS = ['M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z',
+  'M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12', 'M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17'];
+const MESSAGE = ['M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z'];
+
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter(child => child !== null && child !== undefined));
+  return node;
+}
+
+function icon(paths) {
+  const svg = document.createElementNS(SVG, 'svg');
+  for (const [name, value] of [['viewBox', '0 0 24 24'], ['width', '12'], ['height', '12'], ['fill', 'none'],
+    ['stroke', 'currentColor'], ['stroke-width', '2'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) {
+    svg.setAttribute(name, value);
+  }
+  for (const d of paths) {
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const columnOf = status => (COLUMN_NAMES[status] ? status : null);
+const sizeOf = size => (typeof size === 'string' && /^[A-Za-z]{1,3}$/.test(size) ? size.toUpperCase() : null);
+const priorityOf = priority => (Number.isInteger(priority) && priority >= 0 && priority < PRIORITY.length ? priority : null);
+
+/** Kind and status of a task or epic pill, from what the snapshot says of it. */
+function pillOf(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(raw.id) || raw.id.length > 128) return null;
+  return { id: raw.id, epic: raw.epic === true, status: columnOf(raw.status), needsYou: raw.needs_you === true,
+    priority: priorityOf(raw.priority), size: sizeOf(raw.size) };
+}
+
+/** `task-7k2.5` for `yoke-7k2.5`, as the app labels it (beadLabel in src/boardLogic.ts). */
+const labelOf = ({ id, epic }) => (epic ? 'epic-' : 'task-') + id.slice(id.lastIndexOf('-') + 1);
+const wordsOf = ({ status, needsYou, epic }) => {
+  const words = status ? COLUMN_NAMES[status] + (needsYou && status !== 'done' ? ', needs you' : '') : 'Status unknown';
+  return epic ? 'Epic, ' + words.toLowerCase() : words;
+};
+const colorOf = ({ status, needsYou }) => (needsYou && status !== 'done' ? NEEDS_YOU : COLOR[status] ?? COLOR.backlog);
+
+function chiclet(priority) {
+  const chip = el('span', 'prio', 'P' + priority);
+  const color = PRIORITY[priority][1];
+  if (color) chip.style.setProperty('--pc', color);
+  else chip.classList.add('outline');
+  return chip;
+}
+
+/** Where a pill opens: the item in Yoke for Mac, in its project, for an account that has it. */
+function appHref(kind, id) {
+  return 'yoke://shared-item?' + new URLSearchParams({ room: main.dataset.room, kind, id });
+}
+
+/** A task or epic pill as the app draws it: its status mark, its id by kind, priority and size. */
+function beadPill(pill, text) {
+  const mark = pill.epic ? icon(LAYERS) : el('i', 'dot');
+  mark.classList.add('mark');
+  const link = el('a', 'pill bead-pill', mark, el('span', 'pill-id', text ?? labelOf(pill)));
+  link.style.setProperty('--dot', colorOf(pill));
+  if (pill.priority !== null || pill.size) {
+    link.append(el('span', 'badges', pill.priority === null ? null : chiclet(pill.priority), pill.size ? el('span', 'size', pill.size) : null));
+  }
+  link.href = appHref(pill.epic ? 'epic' : 'task', pill.id);
+  const details = [wordsOf(pill), pill.priority === null ? null : `P${pill.priority} ${PRIORITY[pill.priority][0]}`, pill.size ? 'Size ' + pill.size : null];
+  link.title = [pill.id, ...details.filter(Boolean), 'open in Yoke for Mac'].join(' · ');
+  link.setAttribute('aria-label', [labelOf(pill), ...details.filter(Boolean), 'Open in Yoke for Mac'].join(' · '));
+  return link;
+}
+
+function messagePill(id) {
+  const link = el('a', 'pill msg-pill', icon(MESSAGE), 'msg-' + id.slice(-7));
+  link.href = appHref('message', id);
+  link.title = `Show Yoke message ${id} in chat, in Yoke for Mac`;
+  return link;
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The @-mentions the snapshot names, and the pattern that finds them as the app reads a mention:
+ *  not inside a word, a path or an address, and not going on into more. Null when it names none. */
+function mentionsIn(mentions) {
+  const known = new Map();
+  for (const m of Array.isArray(mentions) ? mentions.slice(0, 200) : []) {
+    if (!m || typeof m.name !== 'string' || !/^[\p{L}\p{M}\p{N}_-]{1,64}$/u.test(m.name)) continue;
+    known.set(m.name.toLowerCase(), m);
+  }
+  if (!known.size) return null;
+  // Names hold only letters, digits, _ and -, which mean themselves in a pattern.
+  const names = [...known.keys()].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@(${names.join('|')})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, 'giu');
+  return { known, pattern };
+}
+
+/** The words of `text` from `from` to `to`, with each @-mention in them drawn as the app draws it: an
+ *  agent with the mark of what runs it, a person with their photo (or initials). The pattern reads the
+ *  whole text, so a mention right after a task pill is judged by what is written there. */
+function withMentions(text, from, to, mentions) {
+  if (!mentions) return [text.slice(from, to)];
+  const { known, pattern } = mentions;
+  const parts = [];
+  let at = from;
+  pattern.lastIndex = from;
+  for (let match; (match = pattern.exec(text)) && match.index + match[0].length <= to;) {
+    // The pattern matches by case folding, which can pair letters lowercasing doesn't ("ſ" and "s").
+    const m = known.get(match[1].toLowerCase()) ??
+      [...known.values()].find(k => new RegExp(`^(?:${k.name})$`, 'iu').test(match[1]));
+    if (!m) continue;
+    parts.push(text.slice(at, match.index), mentionPill(match[0], m));
+    at = match.index + match[0].length;
+  }
+  parts.push(text.slice(at, to));
+  return parts;
+}
+
+function mentionPill(written, m) {
+  const span = document.createElement('span');
+  if (typeof m.agent === 'string') {
+    span.className = 'mention agent-pill';
+    const marks = document.querySelector('#kinds')?.content.querySelectorAll('[data-kind]') ?? [];
+    const mark = m.agent && [...marks].find(k => k.dataset.kind === m.agent);
+    span.title = mark ? 'Agent on ' + mark.dataset.label : 'Agent';
+    if (mark) span.append(mark.cloneNode(true));
+  } else {
+    span.className = 'mention person-mention';
+    span.title = m.name;
+    const face = document.createElement('span');
+    face.className = 'member-avatar';
+    face.setAttribute('aria-hidden', 'true');
+    if (typeof m.photo === 'string' && m.photo.startsWith('https://img.clerk.com/')) {
+      const img = document.createElement('img');
+      img.src = m.photo;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      // A photo that doesn't load leaves their initials.
+      img.addEventListener('error', () => { face.textContent = initials(m.name); });
+      face.append(img);
+    } else {
+      face.textContent = initials(m.name);
+    }
+    span.append(face);
+  }
+  span.append(written);
+  return span;
+}
+
+function initials(name) {
+  return name.split(/[-_]+/).filter(Boolean).slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
+}
+
+/** The item's words with its task, epic and message references as pills, as the app shows them,
+ *  and its @-mentions as the app draws them. */
+function withPills(text, refs, mentions = null) {
+  const spelled = new Map();
+  for (const ref of refs) for (const spelling of [ref.id, labelOf(ref)]) if (!spelled.has(spelling)) spelled.set(spelling, ref);
+  const beads = [...spelled.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const message = '(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})';
+  const pattern = new RegExp(`(?<![\\w./:-])(?:${message}${beads.length ? '|(' + beads.join('|') + ')' : ''})(?![\\w-]|\\.[A-Za-z0-9])`, 'g');
+  const parts = [];
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    parts.push(...withMentions(text, at, match.index, mentions));
+    parts.push(match[1] ? messagePill(match[1]) : beadPill(spelled.get(match[2])));
+    at = match.index + match[0].length;
+  }
+  parts.push(...withMentions(text, at, text.length, mentions));
+  return parts.filter(part => part !== '');
+}
+
+/** The last part of the item itself: an epic's tasks, or its words. Replies go below it. */
+const itemEnd = () => main.querySelector('.lanes') ?? content;
+
+function clearPanel() {
+  for (const old of main.querySelectorAll('.item-pill, .details, .section-title, .lanes')) old.remove();
+  showProject('');
+}
+
+/** The item as its panel in the app: its pill, its details, its words and an epic's tasks. */
+function showItem(item) {
+  clearPanel();
+  showProject(item.project);
+  const refs = Array.isArray(item.refs) ? item.refs.map(pillOf).filter(Boolean).slice(0, 200) : [];
+  const byId = new Map(refs.map(ref => [ref.id, ref]));
+  const column = item.kind === 'message' ? null : columnOf(item.status);
+  content.replaceChildren(...withPills(item.text, refs, mentionsIn(item.mentions)));
+  content.hidden = !item.text;
+  if (!column) return;
+  const self = { id: item.id, epic: item.kind === 'epic', status: column, needsYou: item.needs_you === true,
+    priority: priorityOf(item.priority), size: sizeOf(item.size) };
+  const pill = beadPill(self);
+  pill.classList.add('item-pill');
+  title.before(pill);
+  const rows = el('dl', 'details');
+  const row = (name, ...value) => rows.append(el('div', null, el('dt', null, name), el('dd', null, ...value)));
+  const words = el('span', 'status', COLUMN_NAMES[column]);
+  words.style.setProperty('--dot', colorOf(self));
+  row('Status', words);
+  row('Priority', self.priority === null ? el('span', 'prio outline', 'P–') : chiclet(self.priority));
+  if (typeof item.risk === 'string' && item.risk) row('Risk', el('span', 'risk', item.risk[0].toUpperCase() + item.risk.slice(1, 40)));
+  if (self.size) row('Size', el('span', 'size', self.size));
+  const parent = byId.get(item.parent);
+  if (parent) row('Epic', beadPill(parent));
+  const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
+  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
+  content.before(el('h2', 'section-title', 'Details'), rows);
+  if (item.text) content.before(el('h2', 'section-title', 'Description'));
+  const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
+  const counts = item.task_counts && typeof item.task_counts === 'object' ? item.task_counts : {};
+  const lanes = el('div', 'lanes');
+  for (const [key, name] of COLUMNS) {
+    const here = children.filter(child => (child.status ?? 'backlog') === key);
+    // Every task counts, also the ones a long epic's snapshot leaves out.
+    const count = Math.max(here.length, Number.isSafeInteger(counts[key]) ? Math.min(counts[key], 100000) : 0);
+    if (!count) continue;
+    const more = count - here.length;
+    lanes.append(el('section', null, el('h3', null, name + ' ', el('span', 'count', String(count))), ...here.map(child => beadPill(child)),
+      more ? el('p', 'more', `${more} more in Yoke`) : null));
+  }
+  if (!lanes.children.length) return;
+  lanes.setAttribute('aria-label', 'Tasks');
+  content.after(lanes);
+}
+
+function showProject(project) {
+  const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
+  banner.querySelector('.project').textContent = name;
+}
+
+/** Who this tab is signed in as, by the name the sign-in tab read from their account. */
+function showAccount(name) {
+  const shown = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+  const account = banner.querySelector('.account');
+  if (!shown) return;
+  account.replaceChildren(el('span', 'avatar', [...shown][0].toUpperCase()), el('span', null, shown));
+  account.title = 'Signed in as ' + shown;
+  account.hidden = false;
+}
+
+const joinPath = () => main.dataset.item + '/join';
+
+const MEMBER = 'This account is already in the project. Open this item in Yoke.';
+
+function standingNote() {
+  return { requested: REQUESTED, waiting: WAITING, member: MEMBER }[asker.standing] ?? '';
+}
+
+/** Where this session's reader stands: `{ standing }`, null when the relay named none we know, or
+ *  undefined when it couldn't be asked. */
+async function readStanding(token) {
+  try {
+    const response = await fetch(joinPath(), {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return undefined;
+    const { status: standing } = await response.json();
+    return { standing: ['none', 'requested', 'waiting', 'member'].includes(standing) ? standing : null };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Read where a signed-in reader who isn't a member stands, and send a Request to join that waited
+ *  on this sign-in. `button` puts Request to join beside the links, for a reader with no reply box. */
+async function offerRequest(token, button) {
+  // Another account starts from nothing known. The same one keeps what was known while the relay
+  // can't be asked; Request to join stays on offer then, and the relay keeps one request per account.
+  if (asker.token !== token) asker.standing = null;
+  asker.token = token;
+  const read = await readStanding(token);
+  if (asker.token !== token) return;
+  if (read) asker.standing = read.standing;
+  if (standingNote()) status.textContent = standingNote();
+  if (asker.retry && !standingNote()) {
+    asker.retry = false;
+    status.textContent = await requestToJoin();
+  }
+  if (button && !standingNote()) {
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'primary';
+    ask.textContent = 'Request to join';
+    ask.addEventListener('click', async () => {
+      ask.disabled = true;
+      status.textContent = await requestToJoin();
+      if (standingNote()) ask.remove();
+      else ask.disabled = false;
+    });
+    actions.append(ask);
+  }
+}
+
+/** Ask the owners to let this reader in. Returns what to tell them. An expired session sends them
+ *  to sign in again, and the request goes once it comes back. */
+async function requestToJoin() {
+  let response;
+  try {
+    response = await fetch(joinPath(), {
+      method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + asker.token },
+    });
+  } catch {
+    return 'Couldn\'t send the request. Check your connection and try again.';
+  }
+  const { error } = response.ok ? {} : await response.json().catch(() => ({}));
+  if (response.ok) {
+    asker.standing = 'requested';
+    return REQUESTED;
+  }
+  if (response.status === 401) {
+    asker.retry = true;
+    // One link, where the reader can reach it: in the prompt while it is open, which makes the
+    // page behind it inert.
+    for (const old of document.querySelectorAll('a[data-again]')) old.remove();
+    const again = linkTo(signInHref(currentKey), 'Sign in again');
+    again.dataset.signIn = '';
+    again.dataset.again = '';
+    if (join.open) join.querySelector('.choices')?.prepend(again);
+    return 'Your sign-in here expired. Sign in again in the new tab, and the request goes then.';
+  }
+  // Listed already: whether admitted or still waiting for the owner, the relay says on a read.
+  if (error === 'already_member') {
+    const token = asker.token;
+    const read = await readStanding(token);
+    if (read && asker.token === token) asker.standing = read.standing;
+    return standingNote() || 'This account is already listed in the project. Open this item in Yoke.';
+  }
+  if (error === 'is_host') return 'You host this project. Open this item in Yoke.';
+  if (error === 'requests_full') return 'The owners have too many requests waiting. Ask the person who sent you this link to add you.';
+  if (error === 'rate_limited') return 'Too many requests to join from this network. Try again later.';
+  if (response.status === 404) return unavailable;
+  return 'Couldn\'t send the request. Try again.';
 }
 
 function offerApp(target) {
@@ -91,6 +458,20 @@ function offerApp(target) {
 }
 
 let signIn = null;
+/** The channel to the sign-in tab that brought the session. While that tab stays open it hands over
+ *  a fresh session token when asked, since each one lasts only about a minute. */
+let refresher = null;
+/** The signed-in member's session, which posts their replies; none for anyone else. */
+let session = null;
+/** Set when a reply's post needed a fresh sign-in: the session it brings posts it. */
+let postAfterSignIn = false;
+/** The reply being posted and its id, kept while it is retried so the host takes it once. */
+let posting = null;
+const REPLY_MAX = 4000;
+/** The most reply the relay takes (SHARE_REPLY_MAX in room.ts, 12 KiB of base64), as UTF-8 JSON before
+ *  sealing, less the nonce and tag, with room to spare. */
+const REPLY_BYTES_MAX = 9000;
+const TOO_LONG = 'This reply is too long to send. Shorten it and post again.';
 
 /** Where to sign in so the session comes back to this tab. Every sign-in link shares one channel,
  *  and the first session it brings reads the item again with it. */
@@ -105,6 +486,7 @@ function signInHref(key) {
       const token = event.data?.token;
       if (taken || typeof token !== 'string' || !token) return;
       taken = true;
+      showAccount(event.data.name);
       signIn = null;
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
       if (join.open) join.close();
@@ -114,12 +496,64 @@ function signInHref(key) {
       // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
-      channel.postMessage({ done: { links, note: status.textContent } });
-      channel.close();
+      channel.postMessage({ done: { links, note: status.textContent, reply: !!session } });
+      refresher?.close();
+      refresher = channel;
+    });
+    channel.addEventListener('message', event => {
+      if (event.data?.gone === true && refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
     });
     window.addEventListener('pagehide', () => channel.close(), { once: true });
   }
   return '/s/auth/' + signIn.id;
+}
+
+/** A session token's claims, read without checking them (the relay does), or null. */
+function claims(token) {
+  try {
+    return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a session token's own expiry is more than `seconds` away. A token that isn't a readable JWT
+ *  is taken as it is: the relay's answer says whether it still holds. */
+function lastsAnother(token, seconds) {
+  const exp = claims(token)?.exp;
+  return typeof exp !== 'number' || exp * 1000 > Date.now() + seconds * 1000;
+}
+
+/** A fresh session token from the sign-in tab, or null when it is closed or doesn't answer in time. */
+function freshSession(wait = 5000) {
+  const channel = refresher;
+  if (!channel) return Promise.resolve(null);
+  const ask = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+  return new Promise(resolve => {
+    const finish = token => {
+      clearTimeout(timer);
+      channel.removeEventListener('message', heard);
+      resolve(token);
+    };
+    const heard = event => {
+      if (event.data?.gone === true) finish(null);
+      else if (event.data?.ask === ask) finish(typeof event.data.fresh === 'string' && event.data.fresh ? event.data.fresh : null);
+    };
+    // No answer: the tab went without saying so, and later posts don't wait on it again. A tab only
+    // slow to answer is dropped too; its member then signs in again, as before it was kept open.
+    const timer = setTimeout(() => {
+      if (refresher === channel) {
+        refresher = null;
+        channel.close();
+      }
+      finish(null);
+    }, wait);
+    channel.addEventListener('message', heard);
+    channel.postMessage({ ask });
+  });
 }
 
 function offerSignIn(key, required) {
@@ -131,9 +565,9 @@ function offerSignIn(key, required) {
   });
 }
 
-/** A reply box for a reader who isn't a member. Posting takes membership, so Post explains how to
- *  join instead of sending anything; what they typed stays in the box. */
-function offerReply(key, signedIn) {
+/** A reply box under the item. A signed-in member's Post sends the reply to the project's chat;
+ *  anyone else's explains how to join instead of sending anything, and what they typed stays. */
+function offerReply(key, signedIn, member) {
   let reply = document.querySelector('.reply');
   let draft = '';
   if (reply?.querySelector('textarea').readOnly) {
@@ -153,10 +587,96 @@ function offerReply(key, signedIn) {
     const post = document.createElement('button');
     post.type = 'button';
     post.textContent = 'Post';
-    reply.append(box, post);
-    content.after(reply);
+    const said = document.createElement('p');
+    said.className = 'reply-status';
+    said.setAttribute('aria-live', 'polite');
+    reply.append(box, post, said);
+    (document.querySelector('.sent') ?? itemEnd()).after(reply);
   }
-  reply.querySelector('button').onclick = () => askToJoin(key, signedIn);
+  reply.querySelector('button').onclick = member ? () => post(key) : () => askToJoin(key, signedIn);
+}
+
+function replyNote(text) {
+  const said = document.querySelector('.reply-status');
+  if (said) said.textContent = text;
+}
+
+/** Seals the member's reply with this link's key, which only the host's Yoke also holds, and sends
+ *  it. The relay checks who is signed in and passes it on; the host's Yoke opens it and posts it in
+ *  the project's chat as theirs. */
+async function post(key) {
+  const reply = document.querySelector('.reply');
+  const box = reply?.querySelector('textarea');
+  const button = reply?.querySelector('button');
+  if (!box || !button || button.disabled) return;
+  const text = box.value.trim();
+  if (!text) return box.focus();
+  const plain = new TextEncoder().encode(JSON.stringify({ text }));
+  if (text.length > REPLY_MAX || plain.length > REPLY_BYTES_MAX) return replyNote(TOO_LONG);
+  if (posting?.text !== text) posting = { text, id: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))) };
+  const { id } = posting;
+  button.disabled = true;
+  replyNote('Sending…');
+  try {
+    if (!lastsAnother(session, 30)) {
+      // Only the account that signed in here posts: another one signed in since in that tab doesn't.
+      const fresh = await freshSession();
+      const account = claims(session)?.sub;
+      if (fresh && typeof account === 'string' && claims(fresh)?.sub === account) session = fresh;
+    }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
+    const response = await fetch(main.dataset.item + '/reply', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' },
+      body: JSON.stringify({ id, sealed: encodeBase64Url(new Uint8Array([...iv, ...cipher])) }),
+    });
+    if (response.status === 202) {
+      posting = null;
+      if (box.value.trim() === text) box.value = '';
+      showSent(text);
+      replyNote('Sent to the project. The host\'s Yoke posts it in the chat when it\'s online.');
+      return;
+    }
+    if (response.status === 401) {
+      // The page's sign-in lasts only so long: a new one posts this reply.
+      postAfterSignIn = true;
+      if (!actions.querySelector('a[data-sign-in]')) {
+        const again = linkTo(signInHref(key), 'Sign in to post');
+        again.dataset.signIn = '';
+      }
+      return replyNote('Sign in again in the new tab to post your reply. It stays here until then.');
+    }
+    const error = await response.json().then(body => body?.error, () => undefined);
+    if (response.status === 404) return showUnavailable();
+    if (error === 'no_host_app') return retireReply('Your draft is kept here to copy. To post it, open this item in Yoke.');
+    if (error === 'bad_reply') return replyNote(TOO_LONG);
+    if (error === 'viewer') return retireReply('Viewers can\'t post in this project. Your draft is kept here to copy.');
+    if (error === 'not_member') return retireReply('This account isn\'t a member of the project now. Your draft is kept here to copy.');
+    replyNote('Your reply didn\'t send. Try again.');
+  } catch {
+    replyNote('Your reply didn\'t send. Try again.');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Shows a reply this page sent, above the box, as a chat would. */
+function showSent(text) {
+  let list = document.querySelector('.sent');
+  if (!list) {
+    list = document.createElement('ol');
+    list.className = 'sent';
+    list.setAttribute('aria-label', 'Your replies');
+    itemEnd().after(list);
+  }
+  const line = document.createElement('li');
+  line.textContent = text;
+  list.append(line);
 }
 
 /** Takes the reply box away once this page can't post. A draft in it stays, read-only, with `note`. */
@@ -181,8 +701,22 @@ function askToJoin(key, signedIn) {
   const why = document.createElement('p');
   const choices = document.createElement('div');
   choices.className = 'choices';
-  if (signedIn) {
-    why.textContent = 'This account isn\'t a member of the project. Ask the person who sent you this link to add you, then open this item in Yoke to reply.';
+  if (signedIn && standingNote()) {
+    why.textContent = asker.standing === 'member' ? MEMBER : standingNote() + ' Once you\'re in, open this item in Yoke to reply.';
+  } else if (signedIn) {
+    why.textContent = 'This account isn\'t a member of the project. Request to join and the owners will see it in Yoke, or ask the person who sent you this link to add you.';
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'primary';
+    ask.textContent = 'Request to join';
+    ask.addEventListener('click', async () => {
+      ask.disabled = true;
+      why.textContent = await requestToJoin();
+      status.textContent = standingNote() || status.textContent;
+      if (standingNote()) ask.remove();
+      else ask.disabled = false;
+    });
+    choices.append(ask);
   } else {
     why.textContent = 'Only project members can post here. Sign up for Yoke, or log in if you already have an account.';
     const signUp = document.createElement('a');
@@ -207,11 +741,22 @@ function askToJoin(key, signedIn) {
   close.type = 'button';
   close.className = 'quiet';
   close.textContent = 'Not now';
-  close.addEventListener('click', () => join.close());
+  close.addEventListener('click', () => {
+    dismissJoin();
+    join.close();
+  });
   choices.append(close);
   join.replaceChildren(heading, why, choices);
   join.showModal();
 }
+
+/** The reader turned the prompt down (Not now, or Esc): a request waiting on a fresh sign-in goes
+ *  with it. Sign-in closes the prompt too, but that keeps the request. */
+function dismissJoin() {
+  asker.retry = false;
+  for (const again of document.querySelectorAll('a[data-again]')) again.remove();
+}
+join.addEventListener('cancel', dismissJoin);
 
 async function openSharedItem() {
   const encoded = /^#k=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
@@ -219,7 +764,8 @@ async function openSharedItem() {
   try {
     const bytes = decodeBase64Url(encoded);
     if (bytes.length !== 32) throw new Error();
-    const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt']);
+    // Decrypts the item, and encrypts a member's reply for the host's Yoke.
+    const key = await crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     await readItem(key);
   } catch { showUnavailable(); }
 }

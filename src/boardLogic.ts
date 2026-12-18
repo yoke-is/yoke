@@ -233,7 +233,8 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
 /**
  * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
  * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
- * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
+ * once any task is under way or done; else Backlog, with no tasks or none started, whatever the
+ * epic's own status says.
  */
 export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
   const own = columnOf(epic, byId);
@@ -242,7 +243,7 @@ export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Co
   if (needsYou(epic)) return "blocked";
   if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
   if (own === "blocked" || kids.includes("blocked")) return "blocked";
-  if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
+  if (kids.includes("in_progress") || kids.includes("done")) return "in_progress";
   return "backlog";
 }
 
@@ -365,9 +366,10 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 }
 
 /**
- * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
- * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children; with a label too, only those of them carrying the label.
+ * Epics down the left in rank order (open ones, plus a closed one while it is the filter).
+ * The columns hold the tasks and each open epic, in the column its tasks put it in (epicColumn)
+ * and at the top in the left's order. A closed epic is in neither, so it can't crowd Done. With
+ * an epic filter, the columns hold only that epic's children; with a label, only beads carrying it.
  */
 export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
@@ -379,16 +381,25 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
   // An epic holding an open P0 shows first; each group keeps rank order.
   epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
+  // Open epics come first in a lane, in the order the left shows them (an open P0's epic first).
+  const place = new Map(epics.map((e, i) => [e.epic.id, i]));
+  const epicsFirst = (tasks: (a: Bead, b: Bead) => number) => (a: Bead, b: Bead) => {
+    const pa = place.get(a.id) ?? Infinity;
+    const pb = place.get(b.id) ?? Infinity;
+    if (pa !== Infinity || pb !== Infinity) return pa === pb ? 0 : pa < pb ? -1 : 1;
+    return tasks(a, b);
+  };
   for (const b of all) {
-    if (isEpic(b)) continue;
+    // Exactly the epics on the left go in a lane: open ones, and none while filtering to one.
+    if (isEpic(b) && (filter || !place.has(b.id))) continue;
     if (filter && b.parent !== filter) continue;
     if (label !== null && !b.labels.includes(label)) continue;
-    columns[columnOf(b, byId)].push(b);
+    columns[statusColumn(b, all, byId)].push(b);
   }
-  columns.backlog.sort(byPriorityThenAge);
-  columns.blocked.sort(byPriorityThenAge);
-  columns.in_progress.sort(byPriorityThenAge);
-  columns.done.sort(byRecentlyClosed);
+  columns.backlog.sort(epicsFirst(byPriorityThenAge));
+  columns.blocked.sort(epicsFirst(byPriorityThenAge));
+  columns.in_progress.sort(epicsFirst(byPriorityThenAge));
+  columns.done.sort(epicsFirst(byRecentlyClosed));
   return { epics, columns, filter };
 }
 
@@ -399,8 +410,9 @@ export const NEEDS_YOU = "needs-you";
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
+  const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
   const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -444,6 +456,29 @@ function sizeCode(label: string): string | null {
 export function plainLabels(b: Bead): string[] {
   const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
   return b.labels.filter((label, i) => i !== shown && !/^risk:(low|medium|high|very-high)$/.test(label));
+}
+
+export interface LaneSummary {
+  /** What the lane draws: its open epics, then its tasks up to the cap. */
+  shown: Bead[];
+  /** Tasks past the cap. */
+  hidden: number;
+  /** The header's count: tasks, as on the project light, with any epics named apart. */
+  count: string;
+}
+
+/** One lane's cards, cap and count. `cap` limits tasks only; an open epic always shows. */
+export function laneSummary(lane: Bead[], cap = Infinity): LaneSummary {
+  const epics = lane.filter(isEpic);
+  const tasks = lane.filter((b) => !isEpic(b));
+  const shownTasks = tasks.slice(0, cap);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  return {
+    // buildBoard already puts epics first; this keeps them out of the cap.
+    shown: [...epics, ...shownTasks],
+    hidden: tasks.length - shownTasks.length,
+    count: epics.length ? `${plural(tasks.length, "task")} · ${plural(epics.length, "epic")}` : String(tasks.length),
+  };
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */
@@ -595,12 +630,57 @@ export interface AccountableChange {
   renamed?: boolean;
 }
 
+/** One change bd recorded to a task's status, priority, assignee or labels, or a claim of it, with
+ *  who made it. A `label` change has the label taken off in `before` and the one put on in `after`;
+ *  a `claim` has who claimed it in `after`. */
+export interface FieldChange {
+  at: string;
+  by: string;
+  field: string;
+  before: string | null;
+  after: string | null;
+  /** What the closer wrote when the change closed it. */
+  reason?: string;
+}
+
+/** A bd status as the task page names it: the Board column it moves a task to (`open` is
+ *  Backlog, `closed` is Done), or its own words for one no column sets (`deferred`). */
+function statusWords(s: string): string {
+  const column = (Object.keys(DROP_STATUS) as Column[]).find((c) => DROP_STATUS[c] === s);
+  return column ? columnTitle(column) : (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, " ");
+}
+
+/** What a field change says in the audit log, or null for a field it doesn't show. */
+export function fieldChangeText(c: FieldChange): string | null {
+  const was = (v: string | null, say: (v: string) => string) => (v === null ? "" : ` (was ${say(v)})`);
+  switch (c.field) {
+    case "status": {
+      if (c.after === null) return null;
+      const reason = c.reason?.trim().split("\n")[0] ?? "";
+      const why = reason ? `: ${reason.length > 200 ? `${reason.slice(0, 199).trimEnd()}…` : reason}` : "";
+      return `Status set to ${statusWords(c.after)}${was(c.before, statusWords)}${why}`;
+    }
+    case "priority":
+      return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
+    case "assignee":
+      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+    case "label":
+      if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
+      return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
+    case "claim":
+      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
+    default:
+      return null;
+  }
+}
+
 /** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
 export interface AuditEntry {
   at: number;
   who: string;
   text: string;
-  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  /** A recorded change (who is Accountable, a status, priority or assignee): plain text that
+   *  holds people's names, not prose to render. */
   change?: true;
   /** How the epic or task was made: always the log's first line. */
   created?: true;
@@ -632,11 +712,12 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
   };
 }
 
-/** A task's audit log, oldest first after the line saying how it was made: its log notes and each
- *  change of who is Accountable, with any whose time is unknown last. When a change is between two
+/** A task's audit log, oldest first after the line saying how it was made: its log notes, each
+ *  change of who is Accountable and each change bd recorded to its status, priority or assignee
+ *  (`fields`), with any whose time is unknown last. When a change is between two
  *  people who share a name, each is told apart as the Accountable picker does: by `hint` (such as
  *  their role, from their member id), then the end of their id. */
-export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null): AuditEntry[] {
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null, fields: readonly FieldChange[] = []): AuditEntry[] {
   const accountable = (c: AccountableChange) => {
     const before = c.before === null ? null : arciPerson(c.before, c.before_id);
     const after = c.after === null ? null : arciPerson(c.after, c.after_id);
@@ -648,6 +729,10 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...fields.flatMap((c) => {
+      const text = fieldChangeText(c);
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+    }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];

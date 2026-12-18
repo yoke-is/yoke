@@ -104,7 +104,7 @@ pub fn renamed(
 ) -> Result<()> {
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let shared = others.iter().any(|p| is(p, old) || is(p, new));
-    for (bead, pick) in list(dir, project)? {
+    for (bead, pick) in saved(dir, project)? {
         let theirs = match &pick {
             Entry::Person { id: of, .. } => of == id,
             Entry::Name(name) => !shared && is(name, old),
@@ -130,6 +130,13 @@ pub fn renamed(
 
 /// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
+    let mut picks = saved(dir, project)?;
+    picks.remove(PROJECT);
+    Ok(picks)
+}
+
+/// `list`, with the project's own pick under `PROJECT`.
+pub fn saved(dir: &Path, project: &str) -> Result<BTreeMap<String, Entry>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
@@ -415,6 +422,18 @@ pub fn set(
     expect: Expect,
 ) -> Result<Changed> {
     crate::beads::check_bead_id(bead)?;
+    let (after, by) = resolve(name, id, by, choices)?;
+    record(dir, project, bead, after, by, false, expect)
+}
+
+/// Whom `name` (or the member `id`) means among `choices`, None for the default, and the name
+/// `by` goes by there; refused unless both are among them.
+fn resolve(
+    name: &str,
+    id: Option<&str>,
+    by: &str,
+    choices: &[Entry],
+) -> Result<(Option<Entry>, String)> {
     let by = (choices.iter())
         .find(|c| c.name().eq_ignore_ascii_case(by.trim()))
         .map(|c| c.name().to_string())
@@ -450,7 +469,147 @@ pub fn set(
             }
         }
     };
-    record(dir, project, bead, after, by, false, expect)
+    Ok((after, by))
+}
+
+/// Where a project's own Accountable person is kept, beside its tasks' picks: no bead has an
+/// empty id. Being kept there, a rename and the log treat it as they do a task's pick.
+pub const PROJECT: &str = "";
+
+/// Who answers for everything done in a project, agents' actions included.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectAccountable {
+    pub name: String,
+    /// Their member id, for a member picked by id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// False while it is the host by default, nobody having picked anyone.
+    pub chosen: bool,
+}
+
+/// Who answers for `chosen`'s project: the person picked in its details while they are still
+/// among `choices` (the host, or an admitted Owner or Collaborator), under the name they have
+/// now; otherwise the host. A pick of someone who left or became a Viewer is kept, and counts
+/// again if they come back as an Owner or Collaborator, until a change replaces it (an Undo of
+/// that change puts back the project owner, as the window showed it, not the dormant pick).
+pub fn project_accountable(
+    chosen: &BTreeMap<String, Entry>,
+    host: &str,
+    choices: &[Entry],
+) -> ProjectAccountable {
+    let found = chosen.get(PROJECT).and_then(|pick| {
+        choices.iter().find(|c| match pick.id() {
+            Some(id) => c.id() == Some(id),
+            None => c.id().is_none() && c.name().eq_ignore_ascii_case(pick.name()),
+        })
+    });
+    match found {
+        Some(c) => ProjectAccountable {
+            name: c.name().into(),
+            id: c.id().map(str::to_string),
+            chosen: true,
+        },
+        None => ProjectAccountable {
+            name: host.trim().into(),
+            id: None,
+            chosen: false,
+        },
+    }
+}
+
+/// What the host's window shows of `project`'s own Accountable person: who it is now, whom the
+/// host may name instead, and the change count to send back with a change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectView {
+    pub now: ProjectAccountable,
+    pub choices: Vec<Entry>,
+    pub version: usize,
+}
+
+pub fn project_view(
+    dir: &Path,
+    project: &str,
+    host: &str,
+    members: &[Member],
+) -> Result<ProjectView> {
+    let choices = choices(host, members);
+    Ok(ProjectView {
+        now: project_accountable(&saved(dir, project)?, host, &choices),
+        choices,
+        version: project_version(dir, project)?,
+    })
+}
+
+/// What a window is told after a change of a project's Accountable person: the view after it,
+/// and who it was before, all from the change itself (read under one lock), so the count an Undo
+/// sends back is the change's and an Undo never lands over a change made in between.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectChange {
+    #[serde(flatten)]
+    pub view: ProjectView,
+    pub before: ProjectAccountable,
+}
+
+pub fn project_change(changed: Changed, host: &str, choices: Vec<Entry>) -> ProjectChange {
+    let shown = |pick: Option<Entry>| {
+        let pick: BTreeMap<String, Entry> =
+            pick.map(|e| (PROJECT.to_string(), e)).into_iter().collect();
+        project_accountable(&pick, host, &choices)
+    };
+    ProjectChange {
+        before: shown(changed.before),
+        view: ProjectView {
+            now: shown(changed.after),
+            version: changed.version,
+            choices: choices.clone(),
+        },
+    }
+}
+
+/// How many changes `project`'s own Accountable person has had: a window sends back the count
+/// it read, so a change from a stale view, or an Undo after a newer change, changes nothing.
+pub fn project_version(dir: &Path, project: &str) -> Result<usize> {
+    Ok(history(dir, project, PROJECT)?.len())
+}
+
+/// Make the member `id`, or with none whoever is called `name`, Accountable for all of
+/// `project`, as `by` (the member `by_id`, or the host with none); picking the host, or an
+/// empty name, goes back to the default. Only the host or whoever is Accountable now may
+/// change it, a member known by id, and only to one of `choices`. Nothing changes unless the
+/// project has had `version` changes.
+#[allow(clippy::too_many_arguments)]
+pub fn set_project(
+    dir: &Path,
+    project: &str,
+    name: &str,
+    id: Option<&str>,
+    by: &str,
+    by_id: Option<&str>,
+    host: &str,
+    choices: &[Entry],
+    version: usize,
+) -> Result<Changed> {
+    let now = project_accountable(&saved(dir, project)?, host, choices);
+    let same = |a: &str, b: &str| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim());
+    let by_ok = match (by_id.filter(|i| !i.is_empty()), now.id.as_deref()) {
+        (None, _) if same(host, by) => true,
+        (Some(by_id), Some(id)) => now.chosen && by_id == id,
+        _ => false,
+    };
+    if !by_ok {
+        return Err(BridgeError::Invalid(format!(
+            "only the project owner or {} can change who is Accountable for this project",
+            now.name
+        )));
+    }
+    let (after, by) = resolve(name, id, by, choices)?;
+    let is_host = |e: &Entry| e.id().is_none() && e.name().eq_ignore_ascii_case(host.trim());
+    let after = after.filter(|e| !is_host(e));
+    let expect = Expect {
+        version: Some(version),
+        ..Expect::default()
+    };
+    record(dir, project, PROJECT, after, by, false, expect)
 }
 
 /// What a window expects of a task's choice before changing it.
@@ -984,5 +1143,207 @@ mod tests {
             Expect::default()
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_project_is_the_hosts_until_someone_is_named_and_the_change_is_logged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let choices = people_here();
+        let now = || project_accountable(&saved(dir, "P").unwrap(), "DROdio", &choices);
+        assert_eq!(
+            now(),
+            ProjectAccountable {
+                name: "DROdio".into(),
+                id: None,
+                chosen: false
+            }
+        );
+        let v = project_version(dir, "P").unwrap();
+        set_project(
+            dir,
+            "P",
+            "Ana",
+            Some("ana"),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            v,
+        )
+        .unwrap();
+        assert_eq!(
+            now(),
+            ProjectAccountable {
+                name: "Ana".into(),
+                id: Some("ana".into()),
+                chosen: true
+            }
+        );
+        // Kept beside the tasks' picks, it is no task's.
+        let task: Bead = serde_json::from_value(serde_json::json!({"id": "t"})).unwrap();
+        let by_id = HashMap::from([("t", &task)]);
+        let none = MemberNames::new();
+        let (d, _) = default_for(
+            &task,
+            &by_id,
+            &list(dir, "P").unwrap(),
+            "DROdio",
+            &[],
+            &none,
+            |_| None,
+        );
+        assert_eq!(d.name, "DROdio");
+        let log = history(dir, "P", PROJECT).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0].by.as_str(), log[0].after.as_deref()),
+            ("DROdio", Some("Ana"))
+        );
+        assert_eq!(log[0].after_id.as_deref(), Some("ana"));
+        // Back to the host is back to the default.
+        set_project(
+            dir, "P", "DROdio", None, "DROdio", None, "DROdio", &choices, 1,
+        )
+        .unwrap();
+        assert!(!now().chosen);
+        assert_eq!(project_version(dir, "P").unwrap(), 2);
+    }
+
+    #[test]
+    fn the_hosts_window_reads_a_project_pick_back_after_the_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let members = [member("Ana", RoomRole::Owner, true)];
+        let view = || project_view(dir, "P", "DROdio", &members).unwrap();
+        assert_eq!(
+            (view().now.name, view().now.chosen, view().version),
+            ("DROdio".into(), false, 0)
+        );
+        let choices = choices("DROdio", &members);
+        set_project(
+            dir,
+            "P",
+            "Ana",
+            Some("ana"),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            0,
+        )
+        .unwrap();
+        let after = view();
+        assert_eq!(after.now.id.as_deref(), Some("ana"));
+        assert!(after.now.chosen);
+        assert_eq!(after.version, 1);
+    }
+
+    #[test]
+    fn a_changes_answer_carries_its_own_count_so_undo_never_lands_over_a_later_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let choices = people_here();
+        let change = |name, id, v| {
+            let c = set_project(dir, "P", name, id, "DROdio", None, "DROdio", &choices, v)?;
+            Ok::<_, BridgeError>(project_change(c, "DROdio", choices.clone()))
+        };
+        let to_ana = change("Ana", Some("ana"), 0).unwrap();
+        assert_eq!(to_ana.view.version, project_version(dir, "P").unwrap());
+        assert_eq!(
+            (to_ana.view.now.name.as_str(), to_ana.before.name.as_str()),
+            ("Ana", "DROdio")
+        );
+        assert!(!to_ana.before.chosen);
+        // Picking who it already is changes nothing, the count included.
+        let same = change("Ana", Some("ana"), 1).unwrap();
+        assert_eq!(
+            (same.view.version, same.before.clone()),
+            (1, same.view.now.clone())
+        );
+        // Someone else changes it; the earlier window's Undo, with its count, is refused.
+        change("Ben", Some("ben"), 1).unwrap();
+        let undo = change("DROdio", None, to_ana.view.version).unwrap_err();
+        assert!(undo.to_string().contains(CHANGED_SINCE), "{undo}");
+        let shown = project_view(
+            dir,
+            "P",
+            "DROdio",
+            &[member("Ben", RoomRole::Collaborator, true)],
+        );
+        assert_eq!(shown.unwrap().now.name, "Ben");
+    }
+
+    #[test]
+    fn only_the_host_or_whoever_is_accountable_changes_a_project_and_only_from_what_they_saw() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        // A second Ana, who isn't the one picked.
+        let mut members = vec![
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+            member("Cy", RoomRole::Viewer, true),
+            member("Dee", RoomRole::Owner, false),
+        ];
+        members.push(Member {
+            id: "ana2".into(),
+            ..member("Ana", RoomRole::Collaborator, true)
+        });
+        let choices = choices("DROdio", &members);
+        let set = |name, id, by, by_id, v| {
+            set_project(dir, "P", name, id, by, by_id, "DROdio", &choices, v)
+        };
+        assert!(set("Ana", Some("ana"), "Ben", Some("ben"), 0).is_err());
+        // The host's name with a member's id is that member, not the host.
+        assert!(set("Ana", Some("ana"), "DROdio", Some("ben"), 0).is_err());
+        assert!(set("Ana", Some("ana"), "DROdio", None, 0).is_ok());
+        // Ana answers for it now, so she may hand it on; Ben, and the other Ana, may not.
+        assert!(set("Ben", Some("ben"), "Ben", Some("ben"), 1).is_err());
+        assert!(set("Ben", Some("ben"), "Ana", Some("ana2"), 1).is_err());
+        let stale = set("Ben", Some("ben"), "Ana", Some("ana"), 0).unwrap_err();
+        assert!(stale.to_string().contains(CHANGED_SINCE), "{stale}");
+        assert!(set("Ben", Some("ben"), "Ana", Some("ana"), 1).is_ok());
+        // A Viewer, someone not yet admitted, or a stranger can't be named.
+        for (name, id) in [("Cy", "cy"), ("Dee", "dee"), ("Zed", "zed")] {
+            assert!(set(name, Some(id), "DROdio", None, 2).is_err(), "{name}");
+        }
+        assert_eq!(project_version(dir, "P").unwrap(), 2);
+    }
+
+    #[test]
+    fn a_project_pick_who_can_no_longer_be_accountable_shows_the_host_and_follows_a_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        set_project(
+            dir,
+            "P",
+            "Ben",
+            Some("ben"),
+            "DROdio",
+            None,
+            "DROdio",
+            &people_here(),
+            0,
+        )
+        .unwrap();
+        let viewer = choices(
+            "DROdio",
+            &[
+                member("Ana", RoomRole::Owner, true),
+                member("Ben", RoomRole::Viewer, true),
+            ],
+        );
+        let shown = project_accountable(&saved(dir, "P").unwrap(), "DROdio", &viewer);
+        assert_eq!((shown.name.as_str(), shown.chosen), ("DROdio", false));
+        renamed(dir, "P", "ben", "Ben", "Benji", &[]).unwrap();
+        let back = choices(
+            "DROdio",
+            &[Member {
+                id: "ben".into(),
+                ..member("Benji", RoomRole::Collaborator, true)
+            }],
+        );
+        let shown = project_accountable(&saved(dir, "P").unwrap(), "DROdio", &back);
+        assert_eq!((shown.name.as_str(), shown.chosen), ("Benji", true));
     }
 }

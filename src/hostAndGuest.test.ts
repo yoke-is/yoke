@@ -89,12 +89,16 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
 }
 
 const root = () => document.getElementById("app")!;
-const texts = (selector: string) => [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim());
-const buttons = (within: string) => [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)];
+/** The projects sit in the sidebar's dropdown: open it before reading them. */
+const projectsOpen = (selector: string) => {
+  if (selector.includes(".projects") && !root().querySelector(".project-menu")) root().querySelector<HTMLButtonElement>(".project-switch")?.click();
+};
+const texts = (selector: string) => (projectsOpen(selector), [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim()));
+const buttons = (within: string) => (projectsOpen(within), [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)]);
 const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!.trim() === name || b.getAttribute("aria-label") === name);
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
-const row = (name: string) => [...root().querySelectorAll<HTMLElement>(".projects > li")].find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
@@ -379,5 +383,38 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
     box().value = "";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     expect(hasComposerDrafts()).toBe(false);
+  });
+});
+
+describe("a Mac that hosts a project, removed from someone else's", () => {
+  beforeAll(async () => {
+    Object.assign(room, { removed: true });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { removed: false });
+  });
+
+  it("can leave from the notice on the Board and from the sidebar, and has no message box", async () => {
+    const app = await import("./app");
+    await open("Rocket");
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    app.setView("board");
+    await vi.waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    expect(has("main.board .banner", "Leave project")).toBe(true);
+    expect(has(".projects", "Leave Rocket")).toBe(true);
+    expect(has(".projects", "Leave Harbor")).toBe(false);
+  });
+
+  it("leaves in one press of the notice's Leave and can then join another project", async () => {
+    press("main .banner", "Leave project");
+    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
+    (await import("./app")).setView("chat");
+    await openLink(OTHER_LINK);
+    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });

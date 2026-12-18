@@ -1,5 +1,5 @@
 // Headless check: an Inbox question and a blocked task each open a card saying what they need, why,
-// and what's recommended; Approve records the approval and Discuss opens the conversation.
+// and what's recommended; Approve records the approval and Discuss opens a conversation in the card.
 //   python3 scripts/check-ui.py -- node dev/inboxCard.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -23,7 +23,7 @@ try {
     app.setMode({ kind: 'inbox' });
   });
 
-  const ask = page.locator("section[aria-label='Needs your answer'] .inbox-item").first();
+  const ask = page.locator("section[aria-label='Needs you'] .inbox-item").first();
   await ask.waitFor();
   await ask.click();
   const card = page.locator('.inbox-card');
@@ -55,6 +55,8 @@ try {
   assert.ok(posted.includes('Approved. Go ahead.'), posted.join(' | '));
   await card.screenshot({ path: `${out}/inbox-card-blocked-task-approved.png` });
   await card.getByRole('button', { name: 'Discuss' }).click();
+  await card.locator('.card-chat textarea').waitFor();
+  await card.getByRole('button', { name: 'Open on the Board' }).click();
   await page.locator('.board-view').waitFor();
   assert.deepEqual(errors, []);
   console.log('ok', { out });

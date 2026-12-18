@@ -54,7 +54,7 @@ try {
   {
     const { page, errors } = await open('access=collaborator');
     await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-    const card = page.locator('.board-view .card').first();
+    const card = page.locator('.board-view .card:not(.epic-card)').first();
     await card.waitFor({ timeout: 15000 });
     await card.click();
     await page.locator('.drawer .task-assignee').waitFor();

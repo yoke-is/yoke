@@ -87,6 +87,12 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const esc = (t: EventTarget = document.body) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
+/** The sidebar with its project dropdown open. */
+const openSidebar = async () => {
+  const m = await import("./sidebar");
+  m.setProjectMenu(true);
+  return m.sidebar();
+};
 
 beforeEach(() => {
   accounts = null;
@@ -224,31 +230,33 @@ describe("resizing and drag-to-chat", () => {
 });
 
 describe("sidebar", () => {
+  beforeEach(async () => (await import("./sidebar")).setProjectMenu(false));
+
   it("keeps People open on the project picked, as Library and Memory stay open", async () => {
-    const { sidebar } = await import("./sidebar");
     app.state.mode = { kind: "people" };
-    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    (await openSidebar()).querySelector<HTMLButtonElement>("button.proj")!.click();
     expect(app.select).toHaveBeenCalledWith("p");
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
     app.state.mode = { kind: "view" };
     vi.mocked(app.setMode).mockClear();
-    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    (await openSidebar()).querySelector<HTMLButtonElement>("button.proj")!.click();
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("has a boxed + beside Projects instead of Add project at the bottom, and Lucide icons", async () => {
-    const el = (await import("./sidebar")).sidebar();
-    expect(withText(el, "Add project")).toBeUndefined();
-    const plus = el.querySelector<HTMLElement>(".side-head h2 + button.add-proj")!;
-    expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
-    plus.click();
+  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
+    const { sidebar } = await import("./sidebar");
+    expect(sidebar().querySelector(".projects, .new-project")).toBeNull();
+    const el = await openSidebar();
+    const make = el.querySelector<HTMLElement>(".project-menu > button.new-project")!;
+    expect([make.textContent, await drawn(make, "Plus"), el.querySelector(".project-menu")!.lastElementChild]).toEqual(["New project", true, make]);
+    make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
     expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).not.toBeNull();
+    expect((await openSidebar()).querySelector(".new-project")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -565,99 +573,25 @@ describe("toolbar", () => {
     board = bar.querySelector(".build-views button[aria-label^=Board]")!;
     // The red count is a button of its own right after Board's segment; the tab still says the count.
     const count = board.parentElement!.nextElementSibling!;
-    expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Go through the task that needs you", "Board, 1 task needs you, 3 blocked"]);
+    expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Open your Inbox: 1 task needs you", "Board, 1 task needs you, 3 blocked"]);
     // The Board badge is the one count: no separate needs-you chip repeats it in either bar.
     expect(bar.querySelectorAll(".badge").length).toBe(1);
     const top = (await import("./toolbar")).toolbar();
     expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
   });
 
-  it("steps through the tasks that need you from the Board tab's red count, one per click", async () => {
+  it("opens the Inbox, which lists the tasks that need you, from the Board tab's red count", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
     const { buildBar } = await import("./toolbar");
-    const toolbar = () => buildBar(p);
-    const board = await import("../board");
-    const opened = vi.spyOn(board, "openBead");
-    const count = () => toolbar().querySelector<HTMLButtonElement>("button.needs-step")!;
-    expect(count().getAttribute("aria-label")).toBe("Go through the 2 tasks that need you");
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
-    app.state.view = "board";
-    count().click();
-    expect([opened.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual(["t-2", "board"]);
-    let stepper = toolbar().querySelector(".needs-you-stepper")!;
-    expect([...stepper.children].map((c) => c.textContent || c.getAttribute("aria-label"))).toEqual(["1 of 2", "Previous task", "Next task", "Done"]);
-    expect(byLabel(stepper, "Previous task").getAttribute("aria-disabled")).toBe("true");
-    count().click();
-    expect(opened.mock.lastCall?.[0]).toBe("t-10");
-    // After the last task the count starts again from the first.
-    count().click();
-    expect(opened.mock.lastCall?.[0]).toBe("t-2");
-    byLabel(toolbar(), "Next task").click();
-    expect(opened.mock.lastCall?.[0]).toBe("t-10");
-    stepper = toolbar().querySelector(".needs-you-stepper")!;
-    expect(stepper.querySelector(".review-position")?.textContent).toBe("2 of 2");
-    withText(stepper, "Done")!.click();
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
-    // The stepper shows only on the board, and leaving it ends the stepping.
-    count().click();
-    app.state.view = "chat";
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
-    app.state.view = "board";
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
-    // Stepping stops once the task it was on no longer needs the person.
-    count().click();
-    noteBeads("p", [task("t-10")]);
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
-    app.state.view = "chat";
-  });
-
-  it("keeps focus on the stepping control the person pressed when the bar redraws", async () => {
-    const { noteBeads } = await import("../chat");
-    const task = (id: string) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
-    noteBeads("p", [task("a"), task("b"), task("c")]);
-    const { buildBar } = await import("./toolbar");
-    const toolbar = () => buildBar(p);
-    app.state.view = "board";
-    const redraw = () => document.body.replaceChildren(toolbar());
-    app.render.mockImplementation(redraw);
-    redraw();
-    const count = document.querySelector<HTMLButtonElement>("button.needs-step")!;
-    count.focus();
+    const count = buildBar(p).querySelector<HTMLButtonElement>("button.needs-step")!;
+    expect([count.textContent, count.getAttribute("aria-label")]).toEqual(["2", "Open your Inbox: 2 tasks need you"]);
     count.click();
-    expect(document.activeElement?.className).toBe("badge needs-step");
-    expect(document.getElementById(document.activeElement!.getAttribute("aria-describedby")!)?.textContent).toBe("1 of 3");
-    byLabel(document.body, "Next task").focus();
-    byLabel(document.body, "Next task").click();
-    expect([document.activeElement?.getAttribute("aria-label"), document.querySelector(".review-position")?.textContent]).toEqual(["Next task", "2 of 3"]);
-    // At the last task Next can't go on, but keeps focus; a press there does nothing.
-    byLabel(document.body, "Next task").click();
-    const next = byLabel(document.body, "Next task");
-    expect([document.activeElement, next.getAttribute("aria-disabled"), document.querySelector(".review-position")?.textContent]).toEqual([next, "true", "3 of 3"]);
-    next.click();
-    expect(document.querySelector(".review-position")?.textContent).toBe("3 of 3");
-    // The focused control is read with where the step went.
-    expect(document.getElementById(next.getAttribute("aria-describedby")!)?.textContent).toBe("3 of 3");
+    expect(app.setMode.mock.lastCall?.[0]).toEqual({ kind: "inbox" });
   });
 
-  it("steps from the list as it is now, not as it was when the bar was drawn", async () => {
-    const { noteBeads } = await import("../chat");
-    const task = (id: string) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
-    noteBeads("p", [task("a"), task("c")]);
-    const { buildBar } = await import("./toolbar");
-    const toolbar = () => buildBar(p);
-    const opened = vi.spyOn(await import("../board"), "openBead");
-    app.state.view = "board";
-    toolbar().querySelector<HTMLButtonElement>("button.needs-step")!.click();
-    const drawn = toolbar();
-    noteBeads("p", [task("a"), task("b"), task("c")]);
-    byLabel(drawn, "Next task").click();
-    expect(opened.mock.lastCall?.[0]).toBe("b");
-    app.state.view = "chat";
-  });
-
-  it("leaves an amber count to the tab: clicking it opens the board and steps through nothing", async () => {
+  it("leaves an amber count to the tab: clicking it opens the board and no task", async () => {
     const { noteBeads } = await import("../chat");
     const blocked = { id: "a", title: "a", description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
     noteBeads("p", [blocked]);
@@ -667,7 +601,6 @@ describe("toolbar", () => {
     expect(toolbar().querySelector(".needs-step")).toBeNull();
     toolbar().querySelector<HTMLElement>(".build-views .badge.waiting")!.click();
     expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
-    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
@@ -1400,7 +1333,7 @@ describe("toolbar", () => {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
-    const add = byLabel(sidebar(), "Add project");
+    const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
     expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
@@ -1429,7 +1362,7 @@ describe("toolbar", () => {
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
-    byLabel((await import("./sidebar")).sidebar(), "Add project").click();
+    (await openSidebar()).querySelector<HTMLElement>(".new-project")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });

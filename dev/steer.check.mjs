@@ -40,7 +40,7 @@ try {
   await page.getByText('ops is waiting on a question or is blocked').waitFor();
   assert.equal(await box.evaluate((el) => el.value), '@ops yes');
   await page.screenshot({ path: `${out}/5-blocked-refused.png` });
-  // As a guest: an Owner steers through the host's app; a Collaborator is told only Owners can.
+  // As a guest: an Owner is told the host approves requests first; a Collaborator, that only Owners can.
   for (const access of ['owner', 'collaborator']) {
     const url = new URL(process.env.YOKE_MOCK_URL);
     url.searchParams.set('mode', 'guest');
@@ -49,17 +49,12 @@ try {
     await page.locator('html[data-mock-ready]').waitFor();
     const guestBox = page.locator('.composer-wrap .vc-text');
     await guestBox.waitFor();
-    if (access === 'owner') assert.match(await guestBox.evaluate((el) => el.placeholder), /⌥↩ to steer one mid-task$/);
+    assert.doesNotMatch(await guestBox.evaluate((el) => el.placeholder), /steer/);
     await guestBox.fill('@mock use the v2 endpoint instead');
     await page.keyboard.press('Escape');
     await guestBox.press('Alt+Enter');
-    if (access === 'owner') {
-      await page.locator('.working.steered').last().waitFor();
-      assert.equal(await guestBox.evaluate((el) => el.value), '');
-    } else {
-      await page.getByText('Only an Owner can steer').waitFor();
-      assert.equal(await guestBox.evaluate((el) => el.value), '@mock use the v2 endpoint instead');
-    }
+    await page.getByText(access === 'owner' ? 'The host approves each request to their agents first' : 'Only an Owner can steer').waitFor();
+    assert.equal(await guestBox.evaluate((el) => el.value), '@mock use the v2 endpoint instead');
     await page.screenshot({ path: `${out}/6-guest-${access}.png` });
   }
   assert.deepEqual(errors, []);
