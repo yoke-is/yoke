@@ -263,7 +263,6 @@ function showRef(b: Built) {
 /** How often a waiting draft's "Goes to" line is worked out again. */
 const TO_REFRESH_MS = 15_000;
 
-/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 /** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
 function assemble(p: Project, text: string) {
   const about = refs.get(p.id);
@@ -280,6 +279,7 @@ function assemble(p: Project, text: string) {
   return { about, mentions, pasted, references, outgoing };
 }
 
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function showTo(b: Built) {
   const p = current;
   const reply = p ? replyFor(p.id) : null;
