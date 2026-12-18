@@ -35,6 +35,7 @@ import {
   beadLabel,
   COLUMNS,
   claimableNow,
+  deferredKey,
   inLineOrder,
   placeInLine,
   workOrder,
@@ -323,6 +324,8 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  /** `deferredKey` when last drawn. */
+  private drawnDeferred = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
@@ -407,7 +410,7 @@ class Board {
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -1216,6 +1219,7 @@ class Board {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
+    this.drawnDeferred = deferredKey(this.beads ?? []);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;

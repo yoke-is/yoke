@@ -26,8 +26,8 @@ export interface Bead {
   created_by?: string | null;
   /** What the closer wrote when closing it: for shipped work, the pull request or release. */
   close_reason?: string | null;
-  /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`). Only the host's tasks
-   *  carry it. */
+  /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`), as an RFC 3339 time.
+   *  The Board redraws on each poll, so a date that passes shows within one. */
   defer_until?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
@@ -91,6 +91,12 @@ export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now())
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
     && !ancestorWaits(b, byId) && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+/** The ids of tasks deferred past `now`, as one key: when it changes, a deferral has passed and
+ *  the claimable count needs drawing again, though the tasks themselves didn't change. */
+export function deferredKey(beads: readonly Bead[], now = Date.now()): string {
+  return beads.filter((b) => Date.parse(b.defer_until ?? "") > now).map((b) => b.id).join(" ");
 }
 
 /** Whether an epic above `b` waits on something open (in bd, only another epic can block an

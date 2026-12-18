@@ -57,8 +57,7 @@ pub struct Bead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<String>,
     /// When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`): until then the
-    /// claim command can't take it, though it stays open. Stays on this Mac: room frames leave
-    /// it out.
+    /// claim command can't take it, though it stays open. bd writes an RFC 3339 time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer_until: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`

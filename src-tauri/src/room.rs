@@ -3624,11 +3624,9 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted, mut omitted_open) = (Vec::new(), 60, 0, 0);
     for mut b in open.into_iter().chain(closed) {
-        // Why a task was closed is the host's own record, read only by its Deploy tab, and a
-        // deferral date only by the host's own claimable count.
+        // Why a task was closed is the host's own record, read only by its Deploy tab.
         if let Some(b) = b.as_object_mut() {
             b.remove("close_reason");
-            b.remove("defer_until");
         }
         let n = b.to_string().len() + 1;
         if size + n + reserve > MAX_PLAIN {
@@ -4251,15 +4249,16 @@ pub(crate) mod tests {
         assert!(!fitted.to_string().contains("Merged in #12"));
     }
 
-    /// A deferral date is the host's tracker detail, read only by the host's own Board count.
+    /// A guest's Board counts claimable tasks and shows each one's place in line as the host's
+    /// does, so it needs the date a task is deferred to.
     #[test]
-    fn room_beads_leave_out_when_a_task_is_deferred_to() {
+    fn room_beads_keep_when_a_task_is_deferred_to() {
         let list = serde_json::json!([
             {"id": "a-1", "title": "Later", "status": "open", "defer_until": "2026-12-19T00:00:00Z"},
         ]);
         let fitted = fit_beads(&list);
         assert_eq!(fitted["beads"].as_array().unwrap().len(), 1);
-        assert!(!fitted.to_string().contains("defer_until"));
+        assert_eq!(fitted["beads"][0]["defer_until"], "2026-12-19T00:00:00Z");
     }
 
     #[derive(Default)]
