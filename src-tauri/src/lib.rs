@@ -2317,7 +2317,7 @@ async fn chat_send(
     let unwatched = unwatched.unwrap_or(false);
     if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
         return Err(invalid(
-            "This message can go only to the Concierge, from you.",
+            "Yoke's setup message can go only from the host, to the Concierge.",
         ));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
