@@ -49,6 +49,8 @@ export function agentsPanel(p: Project): HTMLElement {
   const problem = remoteProblem(p, st);
   let body: Node;
   let frontDesk: HTMLElement | null = null;
+  /** Whether this project's agents are listed, with the person's other Macs among them. */
+  let listed = false;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
@@ -96,10 +98,11 @@ export function agentsPanel(p: Project): HTMLElement {
       if (g.you) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
     }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
+    listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = st && typeof st === "object" && "agents" in st && !(problem && !problem.connected) ? null : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
-  if (macsAlone?.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
+  const macsAlone = listed ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
+  if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
   return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)));
@@ -109,9 +112,11 @@ export function agentsPanel(p: Project): HTMLElement {
  *  whichever names their agents were recorded under. */
 function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   const me = g.you ? signedInPerson() : null;
-  // A name recorded from an email shows as the email's local part, as a signed-in name does.
-  const name = (me && shownName(me)) || g.owner?.name.trim().split("@")[0].trim() || (g.you ? "You" : "Owner unknown");
-  const title: Record<string, string> = me ? { title: `Your agents, signed in to Yoke as ${name}` } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
+  const signedIn = me ? shownName(me) : "";
+  // A name recorded as an email shows as the email's local part, as a signed-in name does.
+  const recorded = g.owner?.name.trim() ?? "";
+  const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
+  const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
 }
 

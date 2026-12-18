@@ -115,11 +115,11 @@ const toProject = (r: Project) => withContext(button("Add to Projects list", () 
  *  Macs, which the sidebar doesn't list: the way back to the project it was opened from, and the
  *  way to list it under Projects. Null otherwise. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
-  // The way back lasts while that Mac stays open; reached another way later, it has none.
-  if (openedFrom?.to !== p.id) openedFrom = null;
+  // The way back lasts while that Mac stays selected; reached another way later, it has none.
+  if (openedFrom && state.selected !== openedFrom.to) openedFrom = null;
   if (isGuestIn(p.id) || !isRemote(p.kitchen.host)) return null;
   if (isRemoteAgent(p)) {
-    const from = state.projects.find((x) => x.id === openedFrom?.from);
+    const from = openedFrom?.to === p.id ? state.projects.find((x) => x.id === openedFrom!.from) : undefined;
     const back = from ? withContext(button(`Back to ${from.name}`, () => select(from.id), "link back"), controlContext(`Go back to ${from.name}`, from)) : null;
     return h("p", { class: "note remote-switch" }, back, back ? h("br") : null, "Shown with your Macs, not in Projects. ", toProject(p));
   }

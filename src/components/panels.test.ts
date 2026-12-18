@@ -880,19 +880,28 @@ describe("remote agents", () => {
     app.state.status.get("p")!.agents[0].owner = { name: "drodio@gmail.com", this_mac: true };
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("drodio");
+    // Only an email is shortened; a name with an @ in it is shown as recorded.
+    app.state.status.get("p")!.agents[0].owner = { name: "Sam @ Work", this_mac: true };
+    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("Sam @ Work");
   });
 
   it("offers a remote agent's own panel the way back to the project it was opened from", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
     click(agentsPanel(p as never).querySelector(".remote-mac button.name"));
+    app.state.selected = "ph";
+    // Another project's panel drawn meanwhile doesn't take it away.
+    agentsPanel(p as never);
     const back = agentsPanel(ph as never).querySelector<HTMLElement>(".remote-switch .back")!;
     expect(back.textContent).toBe("Back to Yoke");
     click(back);
     expect(app.select).toHaveBeenLastCalledWith("p");
-    // Once another panel shows, reaching that Mac another way later offers no stale way back.
+    // Once something else is selected, reaching that Mac another way later offers no stale way back.
+    app.state.selected = "p";
     agentsPanel(p as never);
+    app.state.selected = "ph";
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
+    app.state.selected = "p";
     const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
     expect(note.textContent).toContain("Shown with your Macs, not in Projects.");
     click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);
