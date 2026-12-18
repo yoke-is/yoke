@@ -825,11 +825,78 @@ pub enum OwnerAsk {
 /// Told how an Owner's new agent's start went.
 pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
+/// An Owner's ask's line in `room-owner-actions.jsonl`, before it is known how it went.
+struct OwnerLog {
+    dir: PathBuf,
+    project: String,
+    by: String,
+    name: Option<String>,
+    ask: OwnerAsk,
+}
+
+impl OwnerLog {
+    fn write(&self, done: &Result<Answer, String>) {
+        let mut line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "project": self.project,
+            "by": self.by,
+            "name": self.name,
+            "ask": self.ask,
+            "error": done.as_ref().err(),
+        });
+        if let Ok(Answer::Hired(cook)) = done {
+            line["undo"] = format!("retire {cook}").into();
+        }
+        let write = || -> io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("room-owner-actions.jsonl"))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Err(e) = write() {
+            eprintln!("yoke: logging an Owner's ask: {e}");
+        }
+    }
+}
+
+/// Where an Owner's new agent's start reports. Its line is logged, with Retire as the undo, as
+/// soon as the start finishes, on whichever thread it ran, so an agent Yoke started is logged
+/// even if Yoke quits before the room answers. One dropped unfinished (its thread panicked, or
+/// never ran) is answered as not started rather than left waiting.
+struct Started {
+    log: Option<OwnerLog>,
+    name: String,
+    slot: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    set: bool,
+}
+
+impl Started {
+    fn finish(mut self, done: Result<(), String>) {
+        self.set_to(done);
+    }
+
+    fn set_to(&mut self, done: Result<(), String>) {
+        if std::mem::replace(&mut self.set, true) {
+            return;
+        }
+        if let Some(log) = &self.log {
+            log.write(&done.clone().map(|()| Answer::Hired(self.name.clone())));
+        }
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.set_to(Err(HIRE_LOST.into()));
+    }
+}
+
 /// An Owner's new agent being started, until its ask is answered.
 struct Hiring {
     member: String,
     id: String,
-    ask: OwnerAsk,
     reply: RoomKey,
     name: String,
     /// Set by the start once it has finished, on whichever thread it ran.
@@ -927,6 +994,10 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
 /// Why the host turns down a new agent while it approves guests' messages first.
+/// A room starts one Owner's new agent at a time.
+pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
+/// An Owner's new agent whose start ended without saying how it went.
+pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
 pub const HIRE_HELD: &str =
     "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.
@@ -1897,25 +1968,27 @@ impl HostRoom {
                 OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
                     (Vec::new(), Err(NOT_A_RUNTIME.into()))
                 }
+                // One at a time, so a room can't start more than the Mac's budget at once.
+                OwnerAsk::Hire { .. } if !self.hiring.is_empty() => {
+                    (Vec::new(), Err(HIRE_BUSY.into()))
+                }
                 // Answered by `hired` once started, which can take a while on another Mac.
                 OwnerAsk::Hire { name, backend } => {
                     let outcome = std::sync::Arc::new(std::sync::Mutex::new(None));
-                    let slot = std::sync::Arc::clone(&outcome);
+                    let started = Started {
+                        log: self.owner_log(member, &a.ask),
+                        name: name.clone(),
+                        slot: std::sync::Arc::clone(&outcome),
+                        set: false,
+                    };
                     self.hiring.push(Hiring {
                         member: member.into(),
                         id: id.into(),
-                        ask: a.ask.clone(),
                         reply,
                         name: name.clone(),
                         outcome,
                     });
-                    sous.hire_then(
-                        name,
-                        backend,
-                        Box::new(move |done| {
-                            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
-                        }),
-                    );
+                    sous.hire_then(name, backend, Box::new(move |done| started.finish(done)));
                     return self.hired();
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
@@ -1936,20 +2009,19 @@ impl HostRoom {
                 }
             }
         };
-        frames.push(self.answer(member, id, &a.ask, &reply, done));
+        self.log_ask(member, &a.ask, &done);
+        frames.push(self.answer(member, id, &reply, done));
         frames
     }
 
-    /// An Owner's ask answered: logged, then sealed with its reply key.
+    /// An Owner's ask answered, sealed with its reply key.
     fn answer(
         &mut self,
         member: &str,
         id: &str,
-        ask: &OwnerAsk,
         reply: &RoomKey,
         done: Result<Answer, String>,
     ) -> Frame {
-        self.log_ask(member, ask, &done);
         let ack = match done {
             Ok(answer) => Ack::Answered {
                 reply: reply.seal(
@@ -1979,7 +2051,8 @@ impl HostRoom {
                 self.room.snapshots.remove("agents");
             }
             let done = done.map(|()| Answer::Hired(h.name.clone()));
-            frames.push(self.answer(&h.member, &h.id, &h.ask, &h.reply, done));
+            // Logged already, as the start finished.
+            frames.push(self.answer(&h.member, &h.id, &h.reply, done));
         }
         frames
     }
@@ -2012,31 +2085,20 @@ impl HostRoom {
     /// One line per Owner's ask in `room-owner-actions.jsonl`, beside `rooms/`: who asked, what,
     /// and how it went. Never the link. Remove undoes an admit; Close room withdraws invites.
     fn log_ask(&self, member: &str, ask: &OwnerAsk, done: &Result<Answer, String>) {
-        let Some(dir) = self.path.parent().and_then(Path::parent) else {
-            return;
-        };
-        let name = self.member(member).map(|m| m.name.clone());
-        let mut line = serde_json::json!({
-            "at": crate::chat::now_ms(),
-            "project": self.room.project,
-            "by": member,
-            "name": name,
-            "ask": ask,
-            "error": done.as_ref().err(),
-        });
-        if let Ok(Answer::Hired(cook)) = done {
-            line["undo"] = format!("retire {cook}").into();
+        if let Some(log) = self.owner_log(member, ask) {
+            log.write(done);
         }
-        let write = || -> io::Result<()> {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("room-owner-actions.jsonl"))?;
-            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
-        };
-        if let Err(e) = write() {
-            eprintln!("yoke: logging an Owner's ask: {e}");
-        }
+    }
+
+    /// Where, and under whom as the host knows them, `member`'s ask is logged.
+    fn owner_log(&self, member: &str, ask: &OwnerAsk) -> Option<OwnerLog> {
+        Some(OwnerLog {
+            dir: self.path.parent().and_then(Path::parent)?.to_path_buf(),
+            project: self.room.project.clone(),
+            by: member.into(),
+            name: self.member(member).map(|m| m.name.clone()),
+            ask: ask.clone(),
+        })
     }
 
     /// A guest's canvas part: kept for the window if the guest is admitted and
@@ -4012,19 +4074,22 @@ fn hire_on(
     name: &str,
     backend: &str,
 ) -> Result<(), String> {
-    let p = bridge
-        .store()
-        .get_project(project)
-        .map_err(|e| e.to_string())?;
+    let couldnt = || {
+        format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+    };
+    let p = bridge.store().get_project(project).map_err(|e| {
+        eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");
+        couldnt()
+    })?;
+    // One at a time on this Mac, so each counts the agents the one before started.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     crate::autoscale::room_for_another(bridge, &p.kitchen.host)?;
     let store = bridge.store();
     // The project's last model and effort for this runtime, as the host's Add agents picks.
     let profile = crate::agent_models::offer(store, &p.id, backend)
         .and_then(|o| crate::agent_models::profile(backend, &o.saved))
         .unwrap_or_default();
-    let couldnt = || {
-        format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
-    };
     // The room checked the name and runtime; what's left can name the host's machines.
     let hire =
         crate::agents::hire(bridge, &p, name, &p.folder, backend, None, &profile).map_err(|e| {

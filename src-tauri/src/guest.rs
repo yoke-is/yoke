@@ -7028,6 +7028,23 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // Still starting: no answer yet, and the room answers other asks meanwhile.
         assert!(back.is_empty(), "{back:?}");
         assert_eq!(g.answer(&id), None);
+        // The same ask again (after a reconnect, say) starts nothing more and waits as the first
+        // does; another one meanwhile is turned down, as the room starts one at a time.
+        let again = relayed(
+            g.outgoing(&HashSet::new())
+                .into_iter()
+                .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                .map(|(_, f)| f)
+                .collect(),
+            "m1",
+            &mut seq,
+        );
+        assert_eq!(again.len(), 1);
+        assert!(h.on_frame(again[0].clone(), &sous, &relay).is_empty());
+        let (busy, _) = ask_with(&mut h, &mut g, &relay, hire("eng9"), &mut seq, &sous);
+        let busy_text = format!("{}.", crate::room::HIRE_BUSY);
+        assert_eq!(g.answer(&busy), Some(Err(busy_text)));
+        assert_eq!(sous.hired.borrow().len(), 1);
         let (members, _) = ask_with(&mut h, &mut g, &relay, OwnerAsk::Members, &mut seq, &sous);
         assert!(matches!(g.answer(&members), Some(Ok(Answer::Members(_)))));
         let round = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
@@ -7040,10 +7057,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // It finishes on a thread of its own; the room's next round answers it.
         let started = sous.later.borrow_mut().as_mut().unwrap().remove(0);
         std::thread::spawn(move || started(Ok(()))).join().unwrap();
-        round(&mut h, &mut g, &mut seq);
-        assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng2".into()))));
+        // Logged with its undo as the start finished, before the room's round answers it.
         let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
         assert!(log.contains(r#""undo":"retire eng2""#), "{log}");
+        round(&mut h, &mut g, &mut seq);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng2".into()))));
         // A Mac with no room for another agent: the refusal reaches the asker.
         let (id, _) = ask_with(&mut h, &mut g, &relay, hire("eng3"), &mut seq, &sous);
         let refused = sous.later.borrow_mut().as_mut().unwrap().remove(0);
@@ -7051,7 +7069,14 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         round(&mut h, &mut g, &mut seq);
         let no_room = crate::autoscale::NO_ROOM.trim_end_matches('.');
         assert_eq!(g.answer(&id), Some(Err(format!("{no_room}."))));
-        assert_eq!(sous.hired.borrow().len(), 2, "each ask started once");
+        // A start that ends without saying how it went (its thread panicked) is answered too,
+        // and the room takes the next one.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, hire("eng4"), &mut seq, &sous);
+        drop(sous.later.borrow_mut().as_mut().unwrap().remove(0));
+        round(&mut h, &mut g, &mut seq);
+        let lost = format!("{}.", crate::room::HIRE_LOST);
+        assert_eq!(g.answer(&id), Some(Err(lost)));
+        assert_eq!(sous.hired.borrow().len(), 3, "each ask started once");
     }
 
     #[test]
