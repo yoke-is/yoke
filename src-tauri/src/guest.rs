@@ -6510,6 +6510,23 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));
         }
         assert_eq!(sous.hired.borrow().len(), 1);
+        // While the host approves invited people's messages first, a new agent waits for that too:
+        // it would take ready work under the host's login.
+        h.set_hold(true);
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            hire("eng5", "claude"),
+            &mut seq,
+            &sous,
+        );
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::HIRE_HELD)))
+        );
+        assert_eq!(sous.hired.borrow().len(), 1);
+        h.set_hold(false);
         // A Collaborator, as the host knows them, can't, whatever their window thinks.
         let relay = people(Collaborator, Collaborator);
         h.refresh(&relay).unwrap();

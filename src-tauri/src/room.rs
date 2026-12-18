@@ -847,6 +847,9 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
     "The host is approving messages from invited people first, so a steer can't go. Send it as a message instead";
+/// Why the host turns down a new agent while it holds guests' messages for approval.
+pub const HIRE_HELD: &str =
+    "The host is approving messages from invited people first, so a new agent can't be added. Ask the host to add it";
 
 pub struct HostRoom {
     pub room: Room,
@@ -1659,6 +1662,9 @@ impl HostRoom {
                     }
                     (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
                 }
+                // A new agent takes ready work under the host's login: Hold, which holds
+                // invited people's messages for the host's approval, refuses it as it does a steer.
+                OwnerAsk::Hire { .. } if self.room.hold => (Vec::new(), Err(HIRE_HELD.into())),
                 // Started on the host's Mac and login, as the host's own Add agents starts one;
                 // the asker is named in `room-owner-actions.jsonl`, with Retire as its undo.
                 OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
