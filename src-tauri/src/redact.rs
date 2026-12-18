@@ -614,9 +614,8 @@ fn name_forms(people: &People) -> Vec<String> {
 
 /// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
 fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
-    // A word boundary only at an edge that is a word character, so a name
-    // that ends in `Jr.` still matches whole.
-    // The regex engine's own `\w`, so the two agree on every character.
+    // A word boundary only at an edge that is a word character, by the regex
+    // engine's own `\w`, so a name that ends in `Jr.` or `²` matches whole.
     static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"^\w$"));
     let word = |c: Option<char>| c.is_some_and(|c| WORD.is_match(c.encode_utf8(&mut [0; 4])));
     let alternatives: Vec<String> = forms
@@ -911,6 +910,13 @@ mod tests {
         let out = redact("Danaher and (Dana)", Level::Full, &people);
         let dana = placeholder(Kind::Person, "Dana".len());
         assert_eq!(out, format!("Danaher and ({dana})"));
+        // Edges that aren't word characters to the regex: `@` and `²`.
+        for name in ["@Rowan Fakename", "Rowan Fakename²"] {
+            people.names = vec![name.into()];
+            let out = redact(&format!("{name} said so"), Level::Full, &people);
+            let whole = placeholder(Kind::Person, name.chars().count());
+            assert_eq!(out, format!("{whole} said so"), "{name}");
+        }
     }
 
     #[test]
