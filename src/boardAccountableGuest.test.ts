@@ -123,3 +123,13 @@ it("a default sent in a shape this board doesn't know is left to the host's Mac"
   const { acc } = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "somewhere" } } }));
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Default (the project owner's Mac works it out)"));
 });
+
+it("a task with no other default shows the project's Accountable person the host sent", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "Ana", chosen: true } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana (Accountable for the project)"));
+});
+
+it("the host as the project's default, not picked, still shows as the project owner", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "DROdio", chosen: false } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("DROdio (project owner)"));
+});
