@@ -282,6 +282,10 @@ export function welcome(start: () => void): HTMLElement {
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+      person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
+        h("h2", {}, "No projects in this browser yet"),
+        h("p", { class: "note" }, `You're signed in as ${shownName(person)}. This page shows projects other people invited you to, once you join them here.`),
+        h("p", { class: "note" }, "Projects on your own Mac don't show here. Open Yoke on that Mac to see them.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
