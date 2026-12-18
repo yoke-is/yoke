@@ -45,4 +45,5 @@ it("gives an invited person no box to post from",async()=>{
   app.state.role="guest";app.state.joined=guest;
   const compose=await open();
   expect(compose.hidden).toBe(true);
+  expect(document.querySelector('.agent-thread-compose:not([hidden])')).toBeNull();
 });

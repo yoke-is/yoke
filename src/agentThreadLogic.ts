@@ -8,13 +8,20 @@ const REFUSALS: [string, string][] = [
   ["ambiguous @agent", "Two projects' Concierges share that name. Use the project's name instead."],
   ["at most five participants", "A post can name at most five agents."],
   ["paused by Stop", "Everything is stopped. Resume to post."],
-  ["Stop held the rest of this post", "Stop held part of this post. Some agents got it."],
   ["unanswered thread posts", "Too many posts are waiting for answers. Wait for one before posting again."],
   ["Only the host can post", "Only the host can post to the agents' thread."],
 ];
 
-export function threadPostError(error: unknown): string {
+/** How the core starts its refusal of a post that reached only some of the agents it names. */
+const PARTIAL = "this post went only to ";
+
+/** Why a post didn't go, and whether some agents got it anyway: then posting it again would reach
+ *  them twice, so the box empties. */
+export function threadPostError(error: unknown): { why: string; went: boolean } {
   const message = (error as { message?: unknown } | null)?.message;
-  if (typeof message === "string") for (const [core, said] of REFUSALS) if (message.includes(core)) return said;
-  return "Yoke couldn't post that. Try again.";
+  if (typeof message === "string") {
+    if (message.startsWith(PARTIAL)) return { why: `It went only to ${message.slice(PARTIAL.length)}. Post to the others by name.`, went: true };
+    for (const [core, said] of REFUSALS) if (message.includes(core)) return { why: said, went: false };
+  }
+  return { why: "Yoke couldn't post that. Try again.", went: false };
 }

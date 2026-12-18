@@ -3,12 +3,15 @@ import { threadPostError } from "./agentThreadLogic";
 
 describe("threadPostError", () => {
   it("says in plain words why the core turned a post down", () => {
-    expect(threadPostError({ kind: "invalid", message: "unknown @agent; use a project's Concierge or an agent here" })).toContain("doesn't know one of those names");
-    expect(threadPostError({ kind: "invalid", message: "say something after @agent" })).toBe("Write something after the names.");
-    expect(threadPostError({ kind: "invalid", message: "this project already has 24 unanswered thread posts, counting one for each participant." })).toContain("waiting for answers");
+    expect(threadPostError({ kind: "invalid", message: "unknown @agent; use a project's Concierge or an agent here" }).why).toContain("doesn't know one of those names");
+    expect(threadPostError({ kind: "invalid", message: "say something after @agent" })).toEqual({ why: "Write something after the names.", went: false });
+    expect(threadPostError({ kind: "invalid", message: "this project already has 24 unanswered thread posts, counting one for each participant." }).why).toContain("waiting for answers");
+  });
+  it("says who a post reached when Stop held the rest, so it isn't sent to them twice", () => {
+    expect(threadPostError({ kind: "invalid", message: "this post went only to eng1, AP" })).toEqual({ why: "It went only to eng1, AP. Post to the others by name.", went: true });
   });
   it("never shows a refusal it doesn't know", () => {
-    expect(threadPostError({ kind: "io", message: "No such file or directory (os error 2)" })).toBe("Yoke couldn't post that. Try again.");
-    expect(threadPostError(null)).toBe("Yoke couldn't post that. Try again.");
+    expect(threadPostError({ kind: "io", message: "No such file or directory (os error 2)" })).toEqual({ why: "Yoke couldn't post that. Try again.", went: false });
+    expect(threadPostError(null).why).toBe("Yoke couldn't post that. Try again.");
   });
 });

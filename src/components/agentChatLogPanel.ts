@@ -169,9 +169,9 @@ function composer(project: string): HTMLElement {
     const why = await agentThreadPost(project, text);
     busy = false;
     send.disabled = false;
-    if (why) error.textContent = why;
+    if (why) error.textContent = why.why;
     // Words typed while it went stay for the next post.
-    else if (box.value.trim() === text) box.value = "";
+    if ((!why || why.went) && box.value.trim() === text) box.value = "";
   };
   const send = button("Post", () => void post(), "btn primary agent-thread-send");
   box.addEventListener("keydown", (e) => {

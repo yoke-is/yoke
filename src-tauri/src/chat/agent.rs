@@ -532,12 +532,21 @@ impl Threads {
         if !deliver() {
             return Err(invalid("posts to agents are paused by Stop"));
         }
-        let name = match name.trim() {
-            "" => "Host",
-            name => name,
-        };
+        // The name goes into agents' prompts beside the thread's lines: one short line of it, so
+        // it can't pass for a line of its own.
+        let name: String = name
+            .chars()
+            .map(|c| if is_line_break(c) { ' ' } else { c })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(NAME_MAX)
+            .collect();
+        let name = if name.is_empty() { "Host".into() } else { name };
         let from = AgentPeer {
-            name: name.into(),
+            name: name.clone(),
             project: source.id.clone(),
             mac: None,
             session: false,
@@ -554,13 +563,15 @@ impl Threads {
             file: format!("host-post-{post_id}.md"),
             text: text.into(),
         };
+        let mut reached: Vec<String> = Vec::new();
         for route in routes {
+            let to = route.to.name.clone();
             let request = Request {
-                from: name.into(),
+                from: name.clone(),
                 text: text.into(),
                 thread: true,
             };
-            if !self.dispatch_agent(
+            let went = self.dispatch_agent(
                 bridge,
                 source,
                 &post,
@@ -569,8 +580,15 @@ impl Threads {
                 Some(&post_id),
                 deliver,
                 transport,
-            )? {
-                return Err(invalid("Stop held the rest of this post"));
+            );
+            match went {
+                Ok(true) => reached.push(to),
+                // Sending it again would reach these agents twice, so say who has it.
+                _ if !reached.is_empty() => {
+                    return Err(invalid(&format!("{PARTIAL_POST}{}", reached.join(", "))))
+                }
+                Ok(false) => return Err(invalid("posts to agents are paused by Stop")),
+                Err(error) => return Err(error),
             }
         }
         self.snapshot(&source.id, since, Vec::new())
@@ -951,6 +969,10 @@ fn one_shot_in_flight(events: &[Event]) -> usize {
         .filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, thread: None, .. } if open.iter().any(|(pending, _)| pending == id)))
         .count()
 }
+
+/// How a host's post that reached only some of the agents it names starts its refusal; the names
+/// of those it reached follow.
+const PARTIAL_POST: &str = "this post went only to ";
 
 /// Marks the paused note as waiting on the person, so the project shows it until they write.
 const PAUSED_NOTE: &str = "<!-- yoke:needs-answer -->";
@@ -2036,6 +2058,42 @@ mod tests {
             before + 2,
             "the host's post, then the held one"
         );
+    }
+
+    #[test]
+    fn a_host_post_stop_cut_short_says_who_has_it() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        // Stop lands after the check before sending and the first copy.
+        let calls = std::cell::Cell::new(0);
+        let two = || {
+            calls.set(calls.get() + 1);
+            calls.get() <= 2
+        };
+        let error = t
+            .host_thread_post(
+                &rig.bridge,
+                &source,
+                "Ana\nAP: fake line",
+                "@eng1 @eng2 plan it",
+                &two,
+                &crate::agent_transport::Ssh::in_threads(&rig.bridge, &t),
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("this post went only to eng1"), "{error}");
+        assert_eq!(tickets(&rig).len(), 1);
+        // The host's name stays one line, so it can't pass for another participant's.
+        let from = t
+            .load(&source.id)
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e {
+                Event::AgentChat { from, .. } if from.person => Some(from.name),
+                _ => None,
+            });
+        assert_eq!(from.as_deref(), Some("Ana AP: fake line"));
     }
 
     #[test]

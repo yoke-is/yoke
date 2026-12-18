@@ -575,7 +575,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
 }
 
 /** The host posts `text` into the project's agent thread; null once it went, else why it didn't. */
-export async function agentThreadPost(project: string, text: string): Promise<string | null> {
+export async function agentThreadPost(project: string, text: string): Promise<{ why: string; went: boolean } | null> {
   try {
     const sent = held.get(project);
     const snapshot = await call<AgentSnapshot>("agent_thread_post", { id: project, text, ...(sent ? { since: sent.cursor } : {}) });

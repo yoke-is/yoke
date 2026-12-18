@@ -644,6 +644,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .agent-chat-log .msg { margin: 0; }
 /* The host's box under the agent chat log: the log scrolls, the box stays at the bottom. */
 .agent-thread-compose { display: flex; flex-direction: column; gap: 6px; padding: 10px 18px 14px; border-top: 1px solid var(--rule); background: var(--white); }
+.agent-thread-compose[hidden] { display: none; }
 .agent-thread-box { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
 .agent-thread-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .agent-thread-hint { margin-right: auto; font-size: 12px; }
