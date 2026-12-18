@@ -1,0 +1,137 @@
+//! `done.jsonl`: each request with an effect that `yoked` took, by the id the app made for it,
+//! with its state. A request is written `running` and flushed to disk before it starts, so a
+//! request id runs at most once, across a crash too: one still `running` at the next start is
+//! `unknown`, because it may have taken effect.
+
+use super::log::now_secs;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+const KEEP_SECS: u64 = 7 * 86_400;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Running,
+    Done,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    pub at: u64,
+}
+
+pub struct Done {
+    path: PathBuf,
+    by_id: HashMap<String, Entry>,
+}
+
+impl Done {
+    /// Read the list, drop entries older than 7 days, and mark what was running `unknown`.
+    pub fn open(path: &Path) -> io::Result<Done> {
+        let mut by_id = HashMap::new();
+        if let Ok(f) = File::open(path) {
+            for line in BufReader::new(f).lines() {
+                if let Ok(e) = serde_json::from_str::<Entry>(&line?) {
+                    by_id.insert(e.id.clone(), e);
+                }
+            }
+        }
+        let cutoff = now_secs().saturating_sub(KEEP_SECS);
+        by_id.retain(|_, e| e.at >= cutoff);
+        for e in by_id.values_mut() {
+            if e.state == State::Running {
+                e.state = State::Unknown;
+                e.at = now_secs();
+            }
+        }
+        let done = Done {
+            path: path.to_path_buf(),
+            by_id,
+        };
+        done.rewrite()?;
+        Ok(done)
+    }
+
+    fn rewrite(&self) -> io::Result<()> {
+        let tmp = self.path.with_extension("jsonl.tmp");
+        let mut f = File::create(&tmp)?;
+        let mut all: Vec<&Entry> = self.by_id.values().collect();
+        all.sort_by_key(|e| e.at);
+        for e in all {
+            writeln!(f, "{}", serde_json::to_string(e).expect("serializable"))?;
+        }
+        f.sync_all()?;
+        fs::rename(tmp, &self.path)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Entry> {
+        self.by_id.get(id)
+    }
+
+    /// Take `id`: `None` when it is new and is now `running` on disk, else what it already is.
+    pub fn begin(&mut self, id: &str) -> io::Result<Option<Entry>> {
+        if let Some(e) = self.by_id.get(id) {
+            return Ok(Some(e.clone()));
+        }
+        self.write(Entry {
+            id: id.to_string(),
+            state: State::Running,
+            answer: None,
+            at: now_secs(),
+        })?;
+        Ok(None)
+    }
+
+    pub fn finish(&mut self, id: &str, state: State, answer: String) -> io::Result<Entry> {
+        let e = Entry {
+            id: id.to_string(),
+            state,
+            answer: Some(answer),
+            at: now_secs(),
+        };
+        self.write(e.clone())?;
+        Ok(e)
+    }
+
+    fn write(&mut self, e: Entry) -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        writeln!(f, "{}", serde_json::to_string(&e).expect("serializable"))?;
+        f.sync_all()?;
+        self.by_id.insert(e.id.clone(), e);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_is_taken_once_and_running_becomes_unknown_after_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("done.jsonl");
+        let mut done = Done::open(&p).unwrap();
+        assert_eq!(done.begin("r1").unwrap(), None);
+        assert_eq!(done.begin("r1").unwrap().unwrap().state, State::Running);
+        assert_eq!(done.begin("r2").unwrap(), None);
+        done.finish("r2", State::Done, "ok".into()).unwrap();
+        drop(done);
+        let mut done = Done::open(&p).unwrap();
+        assert_eq!(done.get("r1").unwrap().state, State::Unknown);
+        let r2 = done.begin("r2").unwrap().unwrap();
+        assert_eq!((r2.state, r2.answer.as_deref()), (State::Done, Some("ok")));
+    }
+}

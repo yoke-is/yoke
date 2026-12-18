@@ -122,6 +122,7 @@ pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
+pub mod yoked;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
