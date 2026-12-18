@@ -1,6 +1,7 @@
 //! What `yoked` does with a frame, whichever path it came by: the relay link and `yoked call`
 //! both hand opened frames here and send back what it answers, so the two give the same answer.
 
+use super::contract::{self, Hello, Welcome};
 use super::done::{Done, Entry, State};
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
@@ -12,8 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The protocol's major version: an app with another one doesn't link (§4).
-pub const PROTOCOL: u64 = 1;
+pub use super::contract::PROTOCOL;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests with an effect: each runs once by id.
 const EFFECTS: &[&str] = &["stop", "unstop"];
@@ -152,21 +152,20 @@ impl Server {
     /// (rotated out), it says a full read is needed and nothing is replayed.
     pub fn welcome(&self, cursor: u64) -> io::Result<Value> {
         let oldest = self.log.oldest()?;
-        let mut kinds: Vec<&str> = EFFECTS.to_vec();
-        kinds.extend(READS);
-        Ok(json!({
-            "t": "welcome",
-            "version": VERSION,
-            "protocol": PROTOCOL,
-            "kinds": kinds,
-            "kitchen": self.kitchen_version,
-            "mac": mac_name(),
-            "uptime": self.started.elapsed().as_secs(),
-            "oldest": oldest,
-            "last": self.log.last(),
-            "stopped": self.stopped,
-            "full_read": cursor + 1 < oldest,
-        }))
+        let kinds = EFFECTS.iter().chain(READS).map(|k| k.to_string()).collect();
+        let w = Welcome {
+            version: VERSION.into(),
+            protocol: PROTOCOL,
+            kinds,
+            kitchen: self.kitchen_version.clone(),
+            mac: mac_name(),
+            uptime: self.started.elapsed().as_secs(),
+            oldest,
+            last: self.log.last(),
+            stopped: self.stopped,
+            full_read: cursor + 1 < oldest,
+        };
+        Ok(contract::frame("welcome", &w))
     }
 
     fn set_stopped(&mut self, on: bool) -> io::Result<()> {
@@ -203,11 +202,12 @@ impl Server {
         let reply = |v: Vec<Value>| Ok(Step::Reply(v));
         match f["t"].as_str().unwrap_or("") {
             "hello" => {
+                let hello: Hello = contract::parse("hello", f).unwrap_or_default();
                 // An app that is stopped stops this Mac's requests too; only `unstop` lifts it.
-                if f["stopped"] == true && !self.stopped {
+                if hello.stopped && !self.stopped {
                     self.set_stopped(true)?;
                 }
-                reply(vec![self.welcome(f["cursor"].as_u64().unwrap_or(0))?])
+                reply(vec![self.welcome(hello.cursor)?])
             }
             "beat" => reply(vec![]),
             "ack" => {

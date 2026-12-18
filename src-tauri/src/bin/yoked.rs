@@ -22,7 +22,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     };
     let yoke = home.join(".yoke");
-    let dir = yoke.join("yoked");
+    let dir = yoked::contract::dir(&home);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("run") => serve(&yoke, &dir),

@@ -14,14 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// `yoked call`'s exit when no `yoked` answers on the socket.
-pub const NOT_RUNNING: i32 = 3;
+pub const NOT_RUNNING: i32 = super::contract::CALL_NOT_RUNNING;
 /// Its exit when `yoked` refused the frame (not sealed by the owner's app).
-pub const REFUSED: i32 = 4;
+pub const REFUSED: i32 = super::contract::CALL_REFUSED;
 /// The largest frame `yoked call` reads.
 const MAX_IN: u64 = 2 * frames::MAX_SEALED as u64;
 
 pub fn socket_path(dir: &Path) -> PathBuf {
-    dir.join("call.sock")
+    dir.join(super::contract::CALL_SOCKET)
 }
 
 /// Listen on `dir/call.sock`, mode 0600, replacing a stale one.

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 
 /// The relay's close code for a revoked machine token (Unpair).
-pub const CLOSE_REVOKED: u16 = 4003;
+pub const CLOSE_REVOKED: u16 = super::contract::CLOSE_REVOKED;
 
 #[derive(Clone, Debug)]
 pub struct Timing {

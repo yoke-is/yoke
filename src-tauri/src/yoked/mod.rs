@@ -4,6 +4,7 @@
 //! machine room ([`link`]) or, over SSH, through `yoked call` ([`call`]).
 
 pub mod call;
+pub mod contract;
 pub mod done;
 pub mod frames;
 pub mod handoff;
@@ -14,10 +15,8 @@ pub mod server;
 pub mod watch;
 
 use crate::seal::RoomKey;
-use serde::Deserialize;
 use serde_json::Value;
 use server::{Server, Step};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender as Tx;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,34 +28,7 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(60);
 pub const STATUS_EVERY: Duration = Duration::from_secs(10);
 pub const STATUS_FULL_EVERY: Duration = Duration::from_secs(60);
 
-/// `~/.yoke/yoked/machine.json`, written at pairing.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Machine {
-    pub room: String,
-    pub relay: String,
-    #[serde(default)]
-    pub owner: String,
-    #[serde(default)]
-    pub projects: Vec<String>,
-}
-
-impl Machine {
-    pub fn read(dir: &Path) -> Result<Machine, String> {
-        let bytes = std::fs::read(dir.join("machine.json"))
-            .map_err(|e| format!("can't read machine.json: {e}"))?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("machine.json isn't valid: {e}"))
-    }
-
-    /// The machine room's WebSocket address.
-    pub fn socket_url(&self) -> String {
-        let base = self
-            .relay
-            .trim_end_matches('/')
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        format!("{base}/api/rooms/{}/ws", self.room)
-    }
-}
+pub use contract::Machine;
 
 /// What every path into `yoked` shares.
 pub struct Shared {

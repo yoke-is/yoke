@@ -3,7 +3,7 @@
 //! session, moves them into the Keychain as the items' owner and deletes the file. If the
 //! Keychain refuses, the file stays and `handoff.err` says why, for pairing to read.
 
-use serde::Deserialize;
+use super::contract::{Handoff, HANDOFF_ERR_FILE, HANDOFF_FILE};
 use std::fs;
 use std::path::Path;
 
@@ -32,12 +32,6 @@ impl Secrets for Keychain {
     }
 }
 
-#[derive(Deserialize)]
-struct Handoff {
-    key: String,
-    token: String,
-}
-
 /// What a start found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Keys {
@@ -62,8 +56,8 @@ fn why(code: i32) -> String {
 
 /// Move a handoff file into `secrets` if there is one, then read the key and token.
 pub fn take(dir: &Path, secrets: &dyn Secrets) -> Keys {
-    let file = dir.join("handoff");
-    let err = dir.join("handoff.err");
+    let file = dir.join(HANDOFF_FILE);
+    let err = dir.join(HANDOFF_ERR_FILE);
     if let Ok(bytes) = fs::read(&file) {
         let moved = match serde_json::from_slice::<Handoff>(&bytes) {
             Err(_) => Err("The pairing file isn't valid. Pair this Mac again.".to_string()),
