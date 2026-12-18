@@ -10,6 +10,8 @@ struct World {
     welcomes: Vec<Option<Welcome>>,
     why_waiting: Option<String>,
     settings: Option<String>,
+    /// This Mac's node key is gone from the Keychain.
+    no_key: bool,
     plist: Option<String>,
 }
 
@@ -100,6 +102,10 @@ struct K(W);
 impl Keys for K {
     fn own(&self) -> Result<String, String> {
         call(&self.0, "own_key").map(|()| OWN.into())
+    }
+    fn existing(&self) -> Result<Option<String>, String> {
+        call(&self.0, "own_key")?;
+        Ok((!self.0.lock().unwrap().no_key).then(|| OWN.into()))
     }
 }
 
@@ -361,7 +367,7 @@ fn a_paired_mac_answering_with_another_key_is_refused() {
     );
     assert_eq!(m.state, State::KeyChanged);
     assert_eq!(m.key.as_deref(), Some(IMAC), "the pin stays");
-    assert!(calls(&w).is_empty());
+    assert_eq!(calls(&w), ["own_key"], "nothing sent to the Mac");
     // Only unpairing and pairing again pins a new key.
     unpair(&e, dir.path(), "imac").unwrap();
     w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, OTHER)];
@@ -443,14 +449,15 @@ fn an_update_that_doesnt_go_keeps_the_row_and_says_why_and_waits_an_hour_to_try_
     assert_eq!(calls(&w), ["own_key", "install", "restart_agent"]);
     w.lock().unwrap().calls.clear();
     on_welcome(&e, dir.path(), "imac", &old, NEVER);
-    assert!(calls(&w).is_empty(), "no second update within the hour");
+    assert_eq!(calls(&w), ["own_key"], "no second update within the hour");
     // Stop holds an update back too.
     let rows = Machines::new(dir.path());
     let mut row = rows.get("imac");
     row.tried = 0;
     rows.put(&row).unwrap();
+    w.lock().unwrap().calls.clear();
     on_welcome(&e, dir.path(), "imac", &old, &|| true);
-    assert!(calls(&w).is_empty());
+    assert_eq!(calls(&w), ["own_key"]);
 }
 
 #[test]
@@ -673,6 +680,73 @@ fn a_mac_whose_key_changed_is_neither_paired_nor_updated_until_it_is_unpaired() 
     let m = unpair(&e, dir.path(), "imac").unwrap();
     assert!(matches!(m.state, State::Leftover { .. }));
     assert!(m.key.is_none());
+}
+
+#[test]
+fn a_paired_node_answering_for_another_mac_is_refused_and_the_pin_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    let m = on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &owned("1.2.0", true, IMAC, OTHER).unwrap(),
+        NEVER,
+    );
+    assert_eq!(m.state, State::KeyChanged);
+    assert_eq!(m.key.as_deref(), Some(IMAC));
+}
+
+#[test]
+fn a_reinstalled_node_answering_for_another_mac_fails_the_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![
+        welcome("1.1.0", true),
+        owned("1.2.0", true, IMAC, OTHER),
+    ]);
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "The node there runs for another Mac".into()
+        }
+    );
+}
+
+#[test]
+fn an_update_without_this_macs_node_key_touches_nothing_on_the_mac() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    w.lock().unwrap().no_key = true;
+    w.lock().unwrap().calls.clear();
+    let m = update(&e, dir.path(), "imac", NEVER);
+    assert_eq!(calls(&w), ["own_key"], "no install, no restart");
+    assert_eq!(
+        m.problem.as_deref(),
+        Some("This Mac's node key is gone from the Keychain. Unpair, then pair again")
+    );
+}
+
+#[test]
+fn unpair_tried_again_after_a_leftover_logs_what_it_did_this_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    w.lock().unwrap().fail = Some("remove_all");
+    unpair(&e, dir.path(), "imac").unwrap();
+    w.lock().unwrap().fail = None;
+    unpair(&e, dir.path(), "imac").unwrap();
+    let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["outcome"], "removed its node");
+    assert!(last["key"].is_null());
+    assert_eq!(last["undo"], "pair");
 }
 
 #[test]

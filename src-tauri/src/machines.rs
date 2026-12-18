@@ -186,8 +186,18 @@ pub trait Yoked: Send + Sync {
 
 /// This Mac's own node key.
 pub trait Keys: Send + Sync {
-    /// Its public half, made the first time it is asked for.
+    /// Its public half, made the first time it is asked for. Only pairing makes one.
     fn own(&self) -> Result<String, String>;
+    /// Its public half, `None` while there is none.
+    fn existing(&self) -> Result<Option<String>, String>;
+}
+
+/// The node key a paired Mac's node must run for: an update or a welcome needs the one it was
+/// paired with, and never makes a new one.
+fn paired_owner(ends: &Ends) -> Result<String, String> {
+    ends.keys.existing()?.ok_or_else(|| {
+        "This Mac's node key is gone from the Keychain. Unpair, then pair again".to_string()
+    })
 }
 
 /// This Mac's node key in the login Keychain: an Ed25519 key, kept as its PKCS#8 document.
@@ -211,6 +221,14 @@ impl Keys for Keychain {
             }
         };
         public_of(&doc)
+    }
+
+    fn existing(&self) -> Result<Option<String>, String> {
+        let refused = |code| format!("the Keychain refused this Mac's node key ({code})");
+        crate::keychain::get(KEY_SERVICE, KEY_ACCOUNT)
+            .map_err(refused)?
+            .map(|doc| public_of(&doc))
+            .transpose()
     }
 }
 
@@ -578,7 +596,10 @@ pub fn on_welcome(
     if !matches!(m.state, State::Paired { .. } | State::NeedsUpdate { .. }) {
         return m;
     }
-    if m.key.as_deref() != Some(w.key.as_str()) {
+    // The owner is the node's own word for whose settings it runs with: it catches a node left
+    // set up for another Mac, not one that lies; the pinned key is what keeps another Mac out.
+    let ours = paired_owner(ends).is_ok_and(|owner| owner == w.owner);
+    if m.key.as_deref() != Some(w.key.as_str()) || !ours {
         m.state = State::KeyChanged;
         let _ = rows.put(&m);
         rows.log("welcome", &m, "refused: another key", None);
@@ -613,7 +634,7 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
     let _ = rows.put(&m);
     let pinned = m.key.clone().unwrap_or_default();
     let result = (|| {
-        let owner = ends.keys.own()?;
+        let owner = paired_owner(ends)?;
         let binary = ends.yoked.binary()?;
         ends.remote.install(host, &binary, &sha256_hex(&binary))?;
         ends.remote.restart_agent(host)?;
@@ -678,23 +699,26 @@ pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
             reason: format!("its node keeps running until {host} is reachable: {e}"),
         },
     };
-    rows.put(&m)?;
-    // One line, written once the outcome is known, naming the key it forgot. Pairing again is
-    // its undo only once the node is gone; until then Unpair itself is what's left to do.
+    // Logged before the row is saved, so a node removed is logged even when saving fails. Pairing
+    // again is its undo only once the node is gone; until then Unpair is what's left to do.
     let mut line = m.clone();
-    line.key = pinned;
-    match (&removed, &m.state) {
-        (Ok(()), _) => rows.log(
+    line.key = pinned.clone();
+    let forgot = if pinned.is_some() {
+        "forgot its key; "
+    } else {
+        ""
+    };
+    if let State::Leftover { reason } = &m.state {
+        rows.log("unpair", &line, &format!("{forgot}{reason}"), None);
+    } else {
+        rows.log(
             "unpair",
             &line,
-            "forgot its key and removed its node",
+            &format!("{forgot}removed its node"),
             Some("pair"),
-        ),
-        (Err(_), State::Leftover { reason }) => {
-            rows.log("unpair", &line, &format!("forgot its key; {reason}"), None)
-        }
-        _ => {}
+        );
     }
+    rows.put(&m)?;
     Ok(m)
 }
 

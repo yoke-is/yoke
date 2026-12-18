@@ -144,6 +144,8 @@ impl Remote for Ssh {
         let script = format!(
             "{p}launchctl print \"gui/$(id -u)\" >/dev/null 2>&1 || {{ echo '{SAYS}no one is logged in on this Mac' >&2; exit 1; }}\n\
              mkdir -p \"$HOME/Library/LaunchAgents\"\ntmp=\"$plist.tmp\"\nrm -f \"$tmp\"\n{put}\
+             # The home goes into XML, so & < > become entities first; the second sed then\n\
+             # escapes what sed's replacement treats as special (# & \\), entities' & included.\n\
              home=$(printf '%s' \"$HOME\" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g' | sed 's/[#&\\\\]/\\\\&/g')\n\
              sed \"s#@HOME@#$home#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
              launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\n\
@@ -349,7 +351,10 @@ mod tests {
 
     #[test]
     fn a_home_with_sed_and_xml_characters_is_written_as_valid_xml_and_no_login_is_named() {
-        let dir = tempfile::Builder::new().prefix("a#b&c").tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("a#b&c<d>")
+            .tempdir()
+            .unwrap();
         let (ssh, _) = local(dir.path());
         let plist = "<plist><string>@HOME@/bin/yoked</string></plist>\n";
         ssh.load_agent("imac", plist).unwrap();
@@ -357,7 +362,13 @@ mod tests {
             fs::read_to_string(dir.path().join("Library/LaunchAgents/is.yoke.yoked.plist"))
                 .unwrap();
         // In the plist the home is XML: `&` is written `&amp;`, or launchd can't read it.
-        let home = dir.path().display().to_string().replace('&', "&amp;");
+        let home = dir
+            .path()
+            .display()
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         assert!(
             written.contains(&format!("<string>{home}/bin/yoked</string>")),
             "{written}"
