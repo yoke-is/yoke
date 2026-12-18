@@ -116,6 +116,8 @@ mod tests {
             assert_eq!(r.name("Someone Unknown"), "\u{E000}n16\u{E001}");
             assert_eq!(r.name("Hollis Quent"), "Hollis Quent");
             assert_eq!(r.name("otter"), "otter");
+            assert_eq!(r.name("@Otter"), "@Otter");
+            assert_eq!(r.name("@hollis quent"), "@hollis quent");
         }
     }
 }

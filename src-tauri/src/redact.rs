@@ -85,19 +85,20 @@ pub struct People {
 }
 
 impl People {
+    /// Whether `name`, or the @mention of it, is one of the agents.
     pub fn is_agent(&self, name: &str) -> bool {
-        let name = name.trim();
-        self.agents
-            .iter()
-            .any(|a| a.trim().eq_ignore_ascii_case(name))
+        self.agents.iter().any(|a| same_name(a, name))
     }
 
+    /// Whether `name`, or the @mention of it, is the host.
     pub fn is_host(&self, name: &str) -> bool {
-        let name = name.trim();
-        self.host
-            .as_deref()
-            .is_some_and(|h| h.trim().eq_ignore_ascii_case(name))
+        self.host.as_deref().is_some_and(|h| same_name(h, name))
     }
+}
+
+fn same_name(known: &str, name: &str) -> bool {
+    let bare = |s: &str| s.trim().trim_start_matches('@').trim().to_lowercase();
+    !bare(known).is_empty() && bare(known) == bare(name)
 }
 
 /// The placeholder for `chars` hidden characters of `kind`. The length is
@@ -111,7 +112,7 @@ pub fn placeholder(kind: Kind, chars: usize) -> String {
 /// The text with every span replaced by its placeholder, and the placeholder
 /// delimiters dropped from everything else, so a placeholder in the result
 /// can only have come from here.
-pub fn apply(text: &str, spans: &[(Range<usize>, Kind)]) -> String {
+fn apply(text: &str, spans: &[(Range<usize>, Kind)]) -> String {
     let mut out = String::with_capacity(text.len());
     let keep =
         |out: &mut String, s: &str| out.extend(s.chars().filter(|c| !matches!(*c, OPEN | CLOSE)));
@@ -599,13 +600,27 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
     }
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
-    let Ok(regex) = Regex::new(&format!(r"(?i)\b(?:{})\b", alternatives.join("|"))) else {
-        return;
+    let pattern = |forms: &[String]| {
+        let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
+        Regex::new(&format!(r"(?i)\b(?:{})\b", alternatives.join("|")))
     };
-    for m in regex.find_iter(text) {
-        if !people.is_agent(m.as_str()) {
-            hits.push((m.range(), Kind::Person));
+    // One pattern for every name, or one per 64 names if that is too big to
+    // build; names that still can't be matched withhold the whole text.
+    let regexes: Vec<Regex> = match pattern(&forms) {
+        Ok(regex) => vec![regex],
+        Err(_) => match forms.chunks(64).map(pattern).collect() {
+            Ok(each) => each,
+            Err(_) => {
+                hits.push((0..text.len(), Kind::Withheld));
+                return;
+            }
+        },
+    };
+    for regex in &regexes {
+        for m in regex.find_iter(text) {
+            if !people.is_agent(m.as_str()) {
+                hits.push((m.range(), Kind::Person));
+            }
         }
     }
 }
@@ -773,6 +788,31 @@ mod tests {
         for gone in ["ghp_", "yoke.is/join", "chief.bot", "localhost"] {
             assert!(!out.contains(gone), "{gone}: {out}");
         }
+    }
+
+    fn pattern_too_big(people: &People) -> bool {
+        let all: Vec<String> = people.names.iter().map(|n| regex::escape(n)).collect();
+        Regex::new(&format!(r"(?i)\b(?:{})\b", all.join("|"))).is_err()
+    }
+
+    #[test]
+    fn a_name_list_too_big_for_one_pattern_still_hides_every_name() {
+        let mut names: Vec<String> = (0..20_000)
+            .map(|i| format!("Ünïcödé Pérsön Nämé Number{i} Ëxtrà"))
+            .collect();
+        names.push("Dana Example".into());
+        let people = People {
+            names,
+            ..People::default()
+        };
+        assert!(
+            pattern_too_big(&people),
+            "the list must overflow one pattern"
+        );
+        let text = "ask Dana Example or Ünïcödé Pérsön Nämé Number19999 Ëxtrà";
+        let out = redact(text, Level::Full, &people);
+        assert!(!out.contains("Dana"), "{out}");
+        assert!(!out.contains("Number19999"), "{out}");
     }
 
     #[test]
