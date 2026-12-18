@@ -112,9 +112,11 @@ impl Server {
         self.stopped
     }
 
-    /// Log every new reply and outbox file; how many there were.
+    /// Log every new reply and outbox file; how many there were. Old log days and request ids
+    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids.
     pub fn scan(&mut self) -> io::Result<usize> {
         self.log.rotate(now_secs() / 86_400)?;
+        self.done.prune(now_secs())?;
         let mut n = 0;
         for f in watch::scan(&self.yoke)? {
             let k = f.key();
