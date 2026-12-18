@@ -58,7 +58,7 @@ export function showsTrust(a: AccountView): boolean {
  * only once Yoke has saved it. */
 function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
   if (!showsTrust(a)) return null;
-  if (a.trust_projects == null) return h("p", { class: "muted" }, "Yoke hasn't marked your projects as trusted on this account yet. It will on its own.");
+  if (a.trust_projects == null) return h("p", { class: "muted" }, "Yoke hasn't marked your projects as trusted on this account yet.");
   const trusts = a.trust_projects;
   return h(
     "div",
