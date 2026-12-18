@@ -244,6 +244,47 @@ describe("sendMessage", () => {
     }
   });
 
+  it("sends an invited person's composer message naming no one to the channel's agent, as the host's", async () => {
+    const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { encodeReply } = await import("./replyLogic");
+    const { choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const p = fanHome as never;
+    const calls: { cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {}, names: {} };
+    const joined = { room: fanHome.id, member: "user_sam", name: "Sam", access: "collaborator", admitted: true, outbox: [], host: { name: "Dan" }, channels };
+    const before = (app.state as { joined?: unknown }).joined;
+    Object.assign(app.state, { joined });
+    const typed = (text: string, context?: string) => sendMessage(p, text, context, true, text, [], true);
+    try {
+      expect(composerAgent(p)).toBeUndefined();
+      await typed("What's next?");
+      choose(fanHome.id, "c1");
+      expect(composerAgent(p)?.name).toBe("dragon");
+      expect(draftRecipients(p, "What's next?")).toHaveLength(1);
+      await typed("What's next?");
+      // Naming the Concierge, or replying to its words, still asks it, for the host to refuse.
+      await typed("@AP what's next?");
+      await sendMessage(p, "Approved.", undefined, false);
+      expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, "c1"]]);
+      calls.length = 0;
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "AP" }]);
+      const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
+      await typed("Go on.", quote("reply|q1|q1.md"));
+      await typed("Go on.", quote("message|q1"));
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+    } finally {
+      choose(fanHome.id, "general");
+      chat.threads.delete(fanHome.id);
+      Object.assign(app.state, { joined: before });
+      app.call.mockReset();
+    }
+  });
+
   it("queues one separately identifiable send for each of three mentioned agents", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();

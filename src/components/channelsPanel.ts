@@ -95,7 +95,7 @@ export function currentChannel(project: string): string {
 /** The channel on screen when it holds only some of the project's agents; null when it holds every one. */
 export function limitedChannel(project: string): { name: string; agents: string[] } | null {
   const current = currentChannel(project);
-  const c = views.get(project)?.channels.find((x) => x.id === current);
+  const c = known(project)?.channels.find((x) => x.id === current);
   return c?.agents ? { name: c.name, agents: c.agents } : null;
 }
 

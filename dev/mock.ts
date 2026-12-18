@@ -33,6 +33,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
 //   demochannels        three channels with messages: one for everyone, one private with the guest Sam,
 //                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
@@ -847,6 +848,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-launch", name: "launch", at: 1 },
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
+    ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
     if (!thread("01SEEDLOCAL").some((e) => e.id === id))

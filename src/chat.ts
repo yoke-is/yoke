@@ -363,6 +363,24 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
 }
 
+/** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
+ *  on with Help): the agent it starts by naming, else the Concierge. With `inChannel`, a channel on
+ *  screen that holds only some agents has one of them in the Concierge's place, as for the host. */
+function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: boolean): { target: Target; text: string } {
+  const only = inChannel && leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id) : null;
+  if (help && !only) text = continueHelp(text, threadTurns(p.id));
+  const target = routeIn(p, text);
+  if (!only || target.kind !== "kitchen") return { target, text };
+  const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
+  if (authoredMentions(recipientText, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
+  const reply = decodeReply(context);
+  const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
+  const cooks = projectCooks(p);
+  const toThem = !!reply && !reply.source.startsWith("message|");
+  const cook = toThem ? cooks.find((c) => c.name === answered) : channelAgent(only.agents, cooks, answered);
+  return { target: cook ? { kind: "cook", project: p.id, cook: cook.name, label: cook.label, body: text } : target, text };
+}
+
 /** The agent the composer writes to in the Concierge's place, in a channel that holds only some. */
 export function composerAgent(p: Project): { name: string; label: string } | undefined {
   const only = limitedChannel(p.id);
@@ -384,7 +402,7 @@ function bodyFor(text: string, cook: string): string {
 export function draftRecipients(p: Project, text: string, context?: string, recipientText = text): string[] {
   if (!saysSomething(text) || isBareHelp(text)) return [];
   if (isGuestIn(p.id)) {
-    const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
+    const { target: g } = guestTarget(p, text, recipientText, context, true, true);
     // A bare @name is refused on send, so it reaches no one.
     return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
@@ -408,16 +426,15 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
  */
 export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel = false): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
-  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   if (isGuestIn(p.id)) {
-    text = helpText;
-    const g = routeIn(p, text);
-    if (g.kind !== "cook") return sendTo(p, p.id, text, context);
-    if (saysSomething(g.body)) return sendTo(p, p.id, text, context, g.cook);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
+    if (g.kind !== "cook") return sendTo(p, p.id, words, context);
+    if (saysSomething(g.body)) return sendTo(p, p.id, words, context, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
     render();
     return false;
   }
+  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);

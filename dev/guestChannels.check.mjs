@@ -65,10 +65,28 @@ try {
   await shot(page, "guest-narrow");
   await page.setViewportSize({ width: 1280, height: 800 });
 
+  // A channel holding one agent lists that agent alone, and a message naming no one goes to it.
+  await page.evaluate(() => localStorage.clear());
+  await open("mode=guest&channelagents");
+  const listed = page.locator("aside.panel .agent .name");
+  await listed.nth(1).waitFor();
+  await panel.locator('[data-channel="c-build"]').click();
+  await page.getByRole("heading", { name: "Agents in #build" }).waitFor();
+  assert.deepEqual(await listed.allTextContents(), ["mock"]);
+  assert.match(await page.locator(".composer-wrap [data-placeholder]").first().getAttribute("data-placeholder"), /^Message mock /);
+  await box.fill("Is the build green?");
+  await box.press("Enter");
+  await page.locator(".thread .msg", { hasText: "Is the build green?" }).first().waitFor();
+  await shot(page, "guest-channel-agents");
+  await box.fill("@AD is the build green?");
+  await box.press("Enter");
+  await page.getByText("Only @mock can be asked in build.").first().waitFor();
+  await page.evaluate(() => localStorage.clear());
+
   await open("mode=guest&oldhost");
   await page.locator(".thread").getByText("Launch is Thursday").waitFor();
   assert.equal(await panel.count(), 0, "an older host shares no channels");
-  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, and no panel with an older host.");
+  console.log("Guest channels: General, launch and design listed, hiring never named, a message sent in launch stays there, build lists and writes to its one agent, and no panel with an older host.");
 } finally {
   await browser.close();
 }
