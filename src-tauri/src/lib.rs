@@ -11,6 +11,7 @@ pub mod applog;
 pub mod arci_lists;
 pub mod asks;
 pub mod attention;
+pub mod audit;
 pub mod auth;
 mod autoscale;
 pub mod beads;
@@ -153,7 +154,6 @@ const HOST_ONLY: &[&str] = &[
     "deploy_note_save",
     "hands_list",
     "hands_refresh",
-    "hands_seen",
     "hands_set_done",
     "install_knightwatch",
     "knightwatch_pulls",
@@ -257,6 +257,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_type",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bd_init",
     "bead_activity",
     "bead_blocked_comments",
@@ -2300,16 +2301,33 @@ async fn chat_history(
     blocking(&b, move |_| Ok(t.history(&id)?)).await
 }
 
-/// The data URL behind an image reference in the window's copy of a thread (`chat_history`
-/// sends images that way so the thread loads without their bytes).
+/// The data URL behind an image reference in the window's copy of project `id`'s thread
+/// (`chat_history` sends images that way so the thread loads without their bytes).
 #[tauri::command]
 async fn chat_image(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
     reference: String,
 ) -> R<String> {
+    if !own_image(&g, &id, &reference) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "That image isn't in this project.".into(),
+        });
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
+}
+
+/// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
+/// joined project can name any thread here, so the room's text never reads this Mac's files.
+fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
+    let thread = reference
+        .strip_prefix(chat::IMAGE_REF)
+        .and_then(|r| r.split('.').next());
+    thread == Some(id) && g.hosts(id)
 }
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
@@ -3102,6 +3120,12 @@ async fn accountable_history(
         Ok(accountable::history(b.store().dir(), &id, &bead)?)
     })
     .await
+}
+
+/// Project `id`'s audit log, oldest first, and where its chain first breaks.
+#[tauri::command]
+async fn audit_log(b: State<'_, Bridge>, id: String) -> R<audit::Log> {
+    blocking(&b, move |b| Ok(audit::read(b.store().dir(), &id)?)).await
 }
 
 /// Make the member `member`, or with none whoever is called `name`, Accountable for `bead` as
@@ -7005,7 +7029,6 @@ pub fn run() {
             hands_list,
             hands_refresh,
             hands_set_done,
-            hands_seen,
             presence_state,
             presence_set,
             presence_configure,
@@ -7042,6 +7065,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            audit_log,
             bead_field_changes,
             host_name,
             canvas_load,
@@ -8113,6 +8137,22 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_that_hosts_reads_an_image_only_from_the_projects_own_thread() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let image = |thread: &str| format!("yoke-image:{thread}.0.0.100");
+        assert!(super::own_image(&g, "mine", &image("mine")));
+        // A message in the joined project can name this Mac's own threads, or the room's id.
+        assert!(!super::own_image(&g, room, &image("mine")));
+        assert!(!super::own_image(&g, room, &image(room)));
+        // A message in one of this Mac's projects can't reach into another's thread.
+        assert!(!super::own_image(&g, "mine", &image("other")));
+        assert!(!super::own_image(&g, "", &image("mine")));
+        assert!(!super::own_image(&g, "mine", "mine.0.0.100"));
+    }
+
+    #[test]
     fn a_mac_that_hosts_runs_host_only_commands_for_its_own_projects_and_not_the_joined_one() {
         use serde_json::json;
         let d = tempfile::tempdir().unwrap();
@@ -8483,8 +8523,4 @@ async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snap
 #[tauri::command]
 async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<hands::Snapshot> {
     blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
-}
-#[tauri::command]
-async fn hands_seen(b: State<'_, Bridge>, day: String) -> R<hands::Snapshot> {
-    blocking(&b, move |b| Ok(hands::seen(b, &day)?)).await
 }
