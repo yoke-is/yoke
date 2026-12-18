@@ -117,6 +117,7 @@ fn sample() -> Vec<Event> {
         out.push(Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.clone(),
             at,
             text: (*said).to_string(),
