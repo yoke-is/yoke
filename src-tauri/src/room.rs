@@ -10,7 +10,7 @@ use crate::arci_lists::Entry;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
-use crate::task_changes::{Changes, Look, Picks};
+use crate::task_changes::{asked_in, Changes, Look, Picks};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -600,6 +600,13 @@ pub trait Sous {
     /// Whom the beads concern; None when that can't be read.
     fn picks(&self) -> Option<Picks> {
         None
+    }
+    /// For each of `tasks`, the chat messages its plain comments cite (`task_changes::asked_in`),
+    /// or None when they can't be read, so it is read again at a later look.
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        (tasks.iter())
+            .map(|id| (id.clone(), Some(Vec::new())))
+            .collect()
     }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
@@ -3667,6 +3674,7 @@ impl HostRoom {
                 {
                     let look = Look {
                         beads: &beads,
+                        asks: &g.asks,
                         picks,
                         events,
                         members: &self.room.members,
@@ -3682,7 +3690,13 @@ impl HostRoom {
 
     /// One round of the room's own polling, as `gather` then `apply`.
     pub fn tick(&mut self, sous: &dyn Sous, snapshots: bool) -> Vec<Frame> {
-        self.apply(gather(sous, snapshots))
+        let found = gather(sous, snapshots, &|beads| self.due(beads));
+        self.apply(found)
+    }
+
+    /// The tasks whose comments `gather` reads for the next `apply` (`Changes::due`).
+    pub fn due(&self, beads: &[crate::beads::Bead]) -> Vec<String> {
+        self.room.changes.due(beads)
     }
 }
 
@@ -3693,6 +3707,8 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
+    /// What the comments of the tasks `due` named cite, for those tried (`Look::asks`).
+    asks: BTreeMap<String, Option<Vec<String>>>,
 }
 
 impl Gathered {
@@ -3716,7 +3732,19 @@ impl Gathered {
     }
 }
 
-pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
+/// The most tasks whose comments one look reads.
+const ASKS_PER_LOOK: usize = 8;
+/// After this long reading comments, a look starts no more reads: a read can take seconds on a
+/// busy tracker, and the session thread that runs the look also answers the relay
+/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
+const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
+pub fn gather(
+    sous: &dyn Sous,
+    snapshots: bool,
+    due: &dyn Fn(&[crate::beads::Bead]) -> Vec<String>,
+) -> Gathered {
     let events = sous
         .thread()
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
@@ -3724,8 +3752,22 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let mut snaps = Vec::new();
     let mut picks = None;
     let mut accountable = None;
+    let mut asks = BTreeMap::new();
     if snapshots {
         let beads = sous.beads();
+        if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
+            let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
+            // Each is a bd call: after a bulk close, the rest are read at the next looks. A task
+            // not read here is absent from `asks`, so it stays due without counting as a failure.
+            tasks.truncate(ASKS_PER_LOOK);
+            let until = std::time::Instant::now() + ASKS_FOR;
+            for task in &tasks {
+                if std::time::Instant::now() >= until {
+                    break;
+                }
+                asks.extend(sous.asks(std::slice::from_ref(task)));
+            }
+        }
         // After the tasks, which can take seconds to read: someone picked before a task changed
         // is then always among those told.
         picks = sous.picks();
@@ -3744,6 +3786,7 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         snapshots: snaps,
         picks,
         accountable,
+        asks,
     }
 }
 
@@ -3938,6 +3981,25 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        let project = self.project();
+        let read = |id: &String| {
+            let project = project.as_ref().map_err(|e| e.clone())?;
+            let said =
+                crate::beads::comments(self.bridge, project, id).map_err(|e| e.to_string())?;
+            Ok::<_, String>(asked_in(said.iter().map(|c| c.text.as_str())))
+        };
+        (tasks.iter())
+            .map(|id| {
+                let asks = read(id)
+                    .map_err(|e| {
+                        eprintln!("yoke: reading the comments of {id} for whom it concerns: {e}")
+                    })
+                    .ok();
+                (id.clone(), asks)
+            })
+            .collect()
     }
     fn picks(&self) -> Option<Picks> {
         let host = self.bridge.host_author().name;
@@ -4442,9 +4504,26 @@ pub(crate) mod tests {
         pub accountable: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder the project's jobs are kept in.
         pub jobs: RefCell<Option<std::path::PathBuf>>,
+        /// Each task's comments.
+        pub comments: RefCell<BTreeMap<String, Vec<String>>>,
+        /// The tasks each `asks` read the comments of.
+        pub asked: RefCell<Vec<Vec<String>>>,
+        /// How long reading one task's comments takes.
+        pub read_takes: std::cell::Cell<std::time::Duration>,
     }
 
     impl Sous for FakeSous {
+        fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+            self.asked.borrow_mut().push(tasks.to_vec());
+            std::thread::sleep(self.read_takes.get() * tasks.len() as u32);
+            let comments = self.comments.borrow();
+            (tasks.iter())
+                .map(|id| {
+                    let said = comments.get(id).into_iter().flatten();
+                    (id.clone(), Some(asked_in(said.map(String::as_str))))
+                })
+                .collect()
+        }
         fn picks(&self) -> Option<Picks> {
             let dir = self.picks.borrow().clone()?;
             Some(Picks::read(&dir, "P", "Dan".into()).unwrap())
@@ -7226,6 +7305,7 @@ pub(crate) mod tests {
             snapshots: Vec::new(),
             picks: None,
             accountable: None,
+            asks: BTreeMap::new(),
         };
         g.shrink(0, give_up);
         g.events.unwrap()
@@ -7349,6 +7429,65 @@ pub(crate) mod tests {
         assert!(err.unwrap_err().contains("kitchen down"));
         assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
         assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn slow_comment_reads_stop_starting_once_a_look_has_spent_its_time() {
+        let sous = FakeSous::default();
+        sous.read_takes.set(std::time::Duration::from_millis(700));
+        *sous.beads.borrow_mut() = serde_json::json!([]);
+        let due: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+        let started = std::time::Instant::now();
+        let found = gather(&sous, true, &|_| due.clone());
+        // The session thread answers the relay between looks: a bulk close on a slow tracker
+        // mustn't hold it past HOST_GONE_AFTER. The tasks not read are absent, so they stay due.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        let read: Vec<_> = found.asks.keys().cloned().collect();
+        assert!(!read.is_empty() && read.len() < due.len(), "{read:?}");
+        assert_eq!(read, due[..read.len()]);
+    }
+
+    #[test]
+    fn a_guest_whose_ask_a_tasks_comment_cites_is_told_when_it_is_done() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        *sous.picks.borrow_mut() = Some(d.path().to_path_buf());
+        let mut h = admitted(d.path(), &sous);
+        *sous.events.borrow_mut() = vec![Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "01SAM".into(),
+            at: 0,
+            text: "Make it blue too".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("m1", "Sam"),
+        }];
+        sous.comments.borrow_mut().insert(
+            "t1".into(),
+            vec!["Sam asked for this too: msg-01SAM".into()],
+        );
+        let tasks = |t1: &str| serde_json::json!([{"id": "t1", "status": t1}, {"id": "t2", "status": "open"}]);
+        *sous.beads.borrow_mut() = tasks("open");
+        h.tick(&sous, true);
+        // Comments are read only for a task that just became blocked or done, and only once.
+        assert!(sous.asked.borrow().is_empty());
+        *sous.beads.borrow_mut() = tasks("closed");
+        h.tick(&sous, true);
+        h.tick(&sous, true);
+        assert_eq!(*sous.asked.borrow(), [["t1"]]);
+        let latest = &h.room.changes.latest;
+        assert_eq!(
+            serde_json::json!(latest[0].tell),
+            serde_json::json!({"m1": "asked"})
+        );
     }
 
     #[test]
