@@ -1,6 +1,8 @@
 //! Which saved account each cook runs on: the one kitchen says it was hired on, else the one in
 //! Yoke's `hired-on.json`, where Add agent records it for a kitchen too old to say. A cook with
-//! neither runs on its kitchen's usual login.
+//! neither runs on its kitchen's usual login. A lead on a Kitchen that supports targeted cutover
+//! is the exception: Kitchen reports its effective account, `hired-on.json` doesn't count, and
+//! null there is the usual login.
 
 use crate::account_launch::{kitchen_accounts, kitchen_root};
 use crate::bridge::{KitchenStatus, Result};
@@ -77,12 +79,22 @@ pub(crate) fn stamp_in(
     for a in &mut st.agents {
         // What another Mac's kitchen calls an account is in that Mac's kitchen.json, not this one's.
         // Null leaves Yoke's record standing: a kitchen updated since the hire can say it for an
-        // agent the older one's shim runs on an account.
-        let said = a.kitchen_account.as_ref().filter(|_| project.is_local());
-        a.account = said
-            .map(|name| saved.get(name).unwrap_or(name))
-            .or_else(|| cooks?.get(&a.name))
-            .cloned();
+        // agent the older one's shim runs on an account. A lead that reports cutover state says
+        // its effective account itself, and null there is the usual login.
+        let said = match a.lead_cutover() {
+            Some(lead) => lead.account.as_ref(),
+            None => a.kitchen_account.as_ref(),
+        }
+        .filter(|_| project.is_local());
+        a.account = match a.lead_cutover() {
+            // Another Mac's lead keeps the name its own kitchen gave the account.
+            Some(lead) if !project.is_local() => lead.account.clone(),
+            Some(_) => said.map(|name| saved.get(name).unwrap_or(name)).cloned(),
+            None => said
+                .map(|name| saved.get(name).unwrap_or(name))
+                .or_else(|| cooks?.get(&a.name))
+                .cloned(),
+        };
     }
     Ok(())
 }
@@ -153,6 +165,31 @@ mod tests {
         };
         assert_eq!(on("local"), ["01work", "01work", "01old", "elsewhere", ""]);
         assert_eq!(on("mini"), ["", "01old", "01old", "", ""]);
+    }
+
+    #[test]
+    fn a_lead_that_reports_cutover_runs_on_the_account_kitchen_reports() {
+        let (_d, s) = store();
+        let saved = serde_json::json!({ "accounts": [
+            { "id": "01work", "provider": "claude", "label": "Work", "dir": "/acc/01work" },
+        ]});
+        write_json(&s.dir().join("accounts.json"), &saved).unwrap();
+        let file = r#"{"accounts":{"work":{"launcher":["env","CLAUDE_CONFIG_DIR=/acc/01work"]}}}"#;
+        std::fs::write(s.dir().join("kitchen.json"), file).unwrap();
+        hired(&s, "p", "sous", Some("01old")).unwrap();
+        let on = |host: &str, account: &str| {
+            let mut st = crate::bridge::parse_status(&format!(
+                r#"{{"agents":[{{"name":"sous","role":"sous","lead_cutover":{{"account":{account},"moving":false}}}}]}}"#
+            ))
+            .unwrap();
+            stamp_in(&s, &project("p", host), &mut st, s.dir()).unwrap();
+            st.agents.remove(0).account
+        };
+        assert_eq!(on("local", r#""work""#), Some("01work".into()));
+        // Null is the usual login, whatever Yoke recorded.
+        assert_eq!(on("local", "null"), None);
+        // Another Mac's lead keeps its own kitchen's name for the account.
+        assert_eq!(on("mini", r#""work""#), Some("work".into()));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
@@ -30,9 +31,11 @@ try {
     core.invoke = (cmd, args, options) => (window.__asked.push([cmd, JSON.stringify(args ?? {})]), invoke(cmd, args, options));
   });
   const side = page.getByRole('navigation', { name: 'Projects' });
-  const names = () => side.locator('.projects .name').allTextContents();
+  const openProjects = () => openProjectMenu(page);
+  const names = async () => (await openProjects(), side.locator('.projects .name').allTextContents());
   const title = (name) => page.locator('.app-bar h1', { hasText: name }).waitFor();
   const open = async (name) => {
+    await openProjects();
     await side.locator('.proj', { has: page.locator('.name', { hasText: name }) }).click();
     await title(name);
   };
@@ -54,7 +57,17 @@ try {
   await box.fill('I can write the launch page with you');
   await page.keyboard.press('Enter');
   await page.locator('.thread .msg.me', { hasText: 'I can write the launch page with you' }).waitFor();
-  for (const name of ['Invite people', 'Add agent', 'Terminal']) assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name, exact: true }).count(), 0, name);
+  await page.getByRole('button', { name: 'Invite people', exact: true }).click();
+  const sharing = page.getByRole('dialog', { name: 'Share the Launch project' });
+  await sharing.getByRole('button', { name: 'Copy invite link' }).waitFor();
+  await sharing.getByRole('button', { name: 'Close', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Add agents', exact: true }).isDisabled(), true);
+  assert.equal(await page.locator('.app-bar, aside.panel').getByRole('button', { name: 'Terminal', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+  await page.locator('main').getByText('Deploy settings for this project are on the host’s Mac.').waitFor();
+  await page.getByRole('button', { name: 'Shipped', exact: true }).click();
+  await page.locator('main').getByText('Shipped products for this project are listed on the host’s Mac.').waitFor();
+  await page.getByRole('button', { name: 'Build', exact: true }).click();
   await page.getByRole('button', { name: /^Board/ }).first().click();
   await page.getByText('Pick a launch day').waitFor();
   await shot('3-board');

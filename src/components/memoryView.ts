@@ -23,6 +23,7 @@ import { libraryRefsIn } from "../libraryRefLogic";
 import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
+import { beadsRead } from "../beadsReads";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -162,6 +163,7 @@ async function load(p: Project, redraw = true) {
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
+  const read = beadsRead();
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>("memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
@@ -174,7 +176,7 @@ async function load(p: Project, redraw = true) {
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
-  if (beads.status === "fulfilled") noteBeads(p.id, beads.value);
+  if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
   if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();

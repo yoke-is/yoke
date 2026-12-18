@@ -1,4 +1,4 @@
-import { call, render, select, setView, state } from "../app";
+import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
 import { prompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
@@ -6,108 +6,120 @@ import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
 import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
-import { closeX } from "./closeX";
+import { priorityIcon } from "./chiclet";
+import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
+import { tellAboutTask } from "../attention";
+import { beadKind, inboxKindIcon } from "./inboxKind";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
 interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
+interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [], last_shown: null };
-let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, open = false, error = "", markedDay = "", loadedDay = "";
-let shown: HTMLElement | null = null, drawn = "";
-let opener: HTMLElement | null = null;
+let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
-const pendingCount = () => pending().length + screenCount();
-export const localDay = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+/** What only the person can do, for the Inbox's count: unhandled checklist items and agents' open on-screen choices. */
+export function handsCount(): number {
+  return state.role === "host" ? pending().length + screenCount() : 0;
+}
+
+/** The tasks in `project` that an unhandled checklist item already stands for, so the Inbox lists
+ *  and counts each of them once, with its steps. */
+export function handsTaskIds(project: string): Set<string> {
+  // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
+  const prefix = `task/${project}/`;
+  return new Set(pending().filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+}
 
 export async function refreshHands(force = false) {
   if (state.role !== "host" || loading || (!force && Date.now() - loadedAt < 30_000)) return;
   loading = true;
   loadedAt = Date.now();
   const requestedAt = version;
-  const before = JSON.stringify(snapshot);
-  const day = localDay();
+  const before = JSON.stringify([snapshot, error]);
   try {
     const next = await call<Snapshot>("hands_list");
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     if (requestedAt === version) { snapshot = next; error = next.problem ?? ""; }
   }
-  catch { error = "Your checklist couldn't be fully checked. Try again shortly."; }
+  catch { if (requestedAt === version) error = "Your checklist couldn't be fully checked. Try again shortly."; }
   finally {
     loading = false;
-    const changed = before !== JSON.stringify(snapshot);
-    if (open || changed || (pendingCount() > 0 && loadedDay !== day)) render();
-    loadedDay = day;
+    if (before !== JSON.stringify([snapshot, error])) render();
   }
   if (requestedAt !== version) return;
   if (!refreshing && connectionsRunning() && state.role === "host") {
     refreshing = true;
     const scanVersion = version;
-    void call<Snapshot>("hands_refresh").then(next => {
-      if (state.role !== "host" || scanVersion !== version || !next || !Array.isArray(next.items)) return;
-      const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
-      snapshot = next; error = next.problem ?? "";
-      if (open || changed) render();
-    }).catch(() => { if (open) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
+    void call<Snapshot & { warnings?: TaskWarning[] }>("hands_refresh").then(next => {
+      if (state.role !== "host" || !next || !Array.isArray(next.items)) return;
+      const { warnings = [], ...checked } = next;
+      if (connectionsRunning()) {
+        for (const { project, title, body } of warnings) tellAboutTask(project, title, body);
+      }
+      if (scanVersion !== version) return;
+      const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
+      snapshot = checked; error = checked.problem ?? "";
+      if (changed) render();
+    }).catch(() => { if (scanVersion === version) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
   }
 }
-export function openHands() { opener = document.activeElement instanceof HTMLElement ? document.activeElement : null; open = true; void refreshHands(true); render(); }
-export function closeHands() { open = false; shown = null; drawn = ""; render(); const focus = opener; opener = null; queueMicrotask(() => focus?.isConnected && focus.focus({ preventScroll: true })); }
-export function handsButton(): HTMLElement | null {
-  if (state.role !== "host") return null;
-  void refreshHands();
-  return button(`Hands${pendingCount() ? ` ${pendingCount()}` : ""}`, openHands, "add");
-}
+
 async function setDone(item: HandsItem) {
   if (saving) return;
-  saving = true; version++; drawn = ""; render();
+  saving = true; version++; render();
   try {
     const next = await call<Snapshot>("hands_set_done", { id: item.id, done: !item.done });
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     snapshot = next; error = next.problem ?? "";
   } catch { error = "That change wasn't saved. Try again."; }
-  version++; saving = false; drawn = "";
+  version++; saving = false;
   render();
-  queueMicrotask(() => shown?.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
+  queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
 }
-export function handsOverlay(): HTMLElement | null {
+
+/** Leaves the Inbox for a project, as opening anything from it does. */
+function goTo(project: string) {
+  setMode({ kind: "view" });
+  select(project);
+}
+
+/** The task a checklist item stands for, if any. */
+const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.source.split("/").at(-1) ?? null : null);
+
+/** The Inbox's section of what only the person can do: each checklist item with its steps and
+ *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
+ *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
+ *  its task's priority, P0 first and handled ones last. An agent's live choice waits on an
+ *  answer and has no priority, so only `keepLive` (the project filter) can hide it. */
+export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true): HTMLElement | null {
   if (state.role !== "host") return null;
-  const day = localDay();
-  const typing = document.activeElement?.matches("input, textarea, [contenteditable=true]");
-  if (!open && !document.querySelector('[role="dialog"]') && pendingCount() && snapshot.last_shown !== day && markedDay !== day && document.visibilityState === "visible" && connectionsRunning() && !typing && state.mode.kind === "view") open = true;
-  if (!open) return null;
-  if (!shown) {
-    const body = h("div", { class: "hands-body" });
-    const dialog = h("div", { class: "whats-new dialog hands", role: "dialog", "aria-modal": "true", "aria-label": "Your Hands list" }, closeX(closeHands), h("h2", {}, "Your Hands list"), h("p", {}, "Only you can do these. Mark handled after completing the steps; Undo puts an item back."), body);
-    shown = h("div", { class: "whats-new-scrim" }, dialog);
-    shown.addEventListener("click", e => e.target === shown && closeHands());
-    shown.addEventListener("keydown", e => { if (e.key === "Escape") closeHands(); });
-    const element = shown;
-    requestAnimationFrame(() => element.isConnected && element.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true }));
-  }
-  const key = JSON.stringify([snapshot.items, error, saving, state.projects.map(p => [p.id, p.name]), [...prompts.open], [...prompts.sending], [...prompts.note]]);
-  if (key !== drawn) {
-    drawn = key;
-    const rows = snapshot.items.filter(i => i.active).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
-      const project = state.projects.find(p => p.id === item.project)?.name ?? "Project";
-      const beforeOpen = () => { closeHands(); select(item.project); };
-      const task = item.source.startsWith("task/") ? item.source.split("/").at(-1) : null;
-      const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
-      return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
-    });
-    const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) ? [h("section", {}, h("h3", {}, p.name), ...promptCards(p, () => { closeHands(); select(p.id); setView("chat"); }))] : []);
-    shown.querySelector(".hands-body")!.replaceChildren(...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...live, ...(!rows.length && !live.length ? [h("p", {}, "No items collected.")] : []));
-  }
-  if (snapshot.last_shown !== day && markedDay !== day) {
-    const element = shown;
-    requestAnimationFrame(() => {
-      if (!element.isConnected || document.visibilityState !== "visible") return;
-      markedDay = day;
-      void call<Snapshot>("hands_seen", { day }).then(next => { snapshot.last_shown = next.last_shown; }).catch(() => { error = "The daily reminder couldn't be saved."; render(); });
-    });
-  }
-  return shown;
+  void refreshHands();
+  const active = snapshot.items.filter(i => i.active && keep(i.project, taskOf(i)));
+  const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
+    const project = state.projects.find(p => p.id === item.project)?.name ?? "Project";
+    const beforeOpen = () => goTo(item.project);
+    const task = taskOf(item);
+    const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
+    // A task's item is that task (or epic); any other came from a message in the chat.
+    const kind = task ? beadKind(item.project, task) : "chat";
+    return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+  });
+  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
+  if (!rows.length && !live.length && !error) return null;
+  // The count is what the filter shows.
+  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
+  const title = "Only you can do";
+  return h("section", { class: "inbox-section hands", "aria-label": title },
+    h("h2", {}, title, n ? h("span", { class: "inbox-count" }, String(n)) : null),
+    ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []),
+    ...(rows.length ? [h("p", { class: "muted" }, "Mark an item handled once you've done its steps; Undo puts it back."), h("ul", { class: "hands-list" }, ...rows)] : []),
+    ...(snapshot.items.some(i => i.active && i.source.startsWith("task/")) ? [h("p", { class: "muted" }, "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.")] : []),
+    ...live);
 }
 
 /** Cached items are read separately from the bounded source sweep. */
-export function startHandsPolling() { setInterval(() => void refreshHands(), 30_000); }
+export function startHandsPolling() { void refreshHands(); setInterval(() => void refreshHands(), 30_000); }

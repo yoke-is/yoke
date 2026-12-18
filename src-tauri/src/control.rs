@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Commands remembered with their answer, so a resent or replayed one is answered, not redone.
 const DONE_MAX: usize = 500;
@@ -237,12 +239,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             return None;
         }
     };
-    let me = host
-        .name()
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
+    let me = host.name().trim().to_string();
     let projects = projects
         .into_iter()
         .take_while(|_| go())
@@ -276,15 +273,87 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
     Some(Look { me, projects })
 }
 
-/// Whether `text` @-mentions `me` as a whole name (`@dan`, not `@danielle`).
-fn mentions(text: &str, me: &str) -> bool {
-    let text = text.to_lowercase();
-    let tag = format!("@{me}");
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.match_indices(&tag).any(|(i, _)| {
-        !text[..i].chars().next_back().is_some_and(part)
-            && !text[i + tag.len()..].chars().next().is_some_and(part)
+/// Whether `text` @-mentions the person named `name` by a handle the app gives them, as a whole
+/// name (`@dan`, not `@danielle`), compared as `mentionKey` in src/thread.ts compares them.
+fn mentions(text: &str, name: &str) -> bool {
+    let text = mention_key(text);
+    let part = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || matches!(c, '_' | '-' | '\u{200C}' | '\u{200D}')
+    };
+    handles(name).iter().any(|h| {
+        let tag = format!("@{h}");
+        text.match_indices(&tag).any(|(i, _)| {
+            !text[..i].chars().next_back().is_some_and(part)
+                && !text[i + tag.len()..]
+                    .trim_start_matches(['\u{200C}', '\u{200D}'])
+                    .chars()
+                    .next()
+                    .is_some_and(part)
+        })
     })
+}
+
+/// The handles `personMentions` (src/peopleMentionLogic.ts) makes from `name`, as `mention_key`s:
+/// the whole name with hyphens between its words ("Zoë Smith" is `zoe-smith`), and the first name
+/// up to its first mark (`zoe`; "Jean-Luc" is `jean`) unless that leaves one letter.
+/// Known limits: the first name is kept even when someone else in the room shares it, which the
+/// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
+/// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
+fn handles(name: &str) -> Vec<String> {
+    let key = mention_key(name);
+    let word = |c: char| {
+        c.is_alphanumeric()
+            || is_combining_mark(c)
+            || c == '_'
+            || c == '\u{200C}'
+            || c == '\u{200D}'
+    };
+    let words: Vec<&str> = key
+        .split(|c: char| !word(c))
+        .map(|w| {
+            w.trim_start_matches(|c: char| {
+                is_combining_mark(c) || c == '\u{200C}' || c == '\u{200D}'
+            })
+        })
+        .map(|w| w.trim_end_matches(['\u{200C}', '\u{200D}']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out = vec![words.join("-")];
+    if words.len() > 1 && words[0].chars().count() > 1 {
+        out.push(words[0].to_string());
+    }
+    out.retain(|h| !h.is_empty());
+    out
+}
+
+/// `mentionKey` in src/thread.ts: lowercase, with accents gone from Latin letters ("Zoë" is
+/// `zoe`) while other scripts keep their marks, and ł ø đ ς folded as there. "Latin" here is the
+/// Basic, Latin-1, Extended-A/B and Extended Additional letters, not all of Script=Latin.
+fn mention_key(s: &str) -> String {
+    let latin = |c: char| matches!(c, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
+    let mut out = String::new();
+    let mut after_latin = false;
+    for c in s.nfd() {
+        if is_combining_mark(c) && after_latin {
+            continue;
+        }
+        after_latin = latin(c);
+        out.push(c);
+    }
+    out.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ł' => 'l',
+            'ø' => 'o',
+            'đ' => 'd',
+            'ς' => 'σ',
+            c => c,
+        })
+        .collect()
 }
 
 /// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
@@ -898,7 +967,8 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            if matches!(e, Event::AgentChat { .. }) {
+            // Phones built before these variants can't decode them.
+            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
             out.push(self.out(
@@ -1190,7 +1260,17 @@ impl Host for AppHost {
             .map_err(|e| e.to_string())
     }
     fn send(&self, project: &str, text: &str) -> Result<(), String> {
-        self.tell(&self.project(project)?, text)
+        self.threads
+            .send_intake_with(
+                &self.bridge,
+                project,
+                &self.project(project)?,
+                text,
+                None,
+                &self.bridge.host_author(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
         let p = self.project(project)?;
@@ -1295,6 +1375,17 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
+    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
+    /// working there; pairing again moves them, since the phone holds the relay from the code.
+    pub test_server: bool,
+}
+
+/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
+/// live one (`base`), so pairing again moves it there.
+fn on_test_server(relay: &str, base: &str) -> bool {
+    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
+    norm(relay) == norm(crate::relay::STAGING_RELAY)
+        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
 }
 
 /// This Mac's control room, kept connected on its own thread once it exists.
@@ -1451,6 +1542,7 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
+                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1461,6 +1553,7 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
+                    test_server: false,
                 });
             }
         };
@@ -1470,6 +1563,7 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
+            test_server: on_test_server(&relay, &crate::relay::base()),
             devices,
             error,
         })
@@ -1725,6 +1819,19 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
+        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
+        assert!(on_test_server(staging, live));
+        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
+        // An app pointed at the test server pairs there on purpose.
+        assert!(!on_test_server(staging, staging));
+        assert!(!on_test_server(live, live));
+        assert!(!on_test_server("http://127.0.0.1:8787", live));
+        // Pairing again would go to a relay of the person's own, not the live server.
+        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
+    }
 
     #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
@@ -3309,12 +3416,37 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_is_the_whole_name() {
-        assert!(mentions("@Dan can you look?", "dan"));
-        assert!(mentions("thanks, @dan.", "dan"));
-        assert!(!mentions("@danielle can you look?", "dan"));
-        assert!(!mentions("mail me at x@dan.com", "dan"));
-        assert!(!mentions("@dan_bot status", "dan"));
+    fn a_mention_of_the_host_is_one_the_app_shows() {
+        // src/hostMentions.test.ts reads the same cases through the app's own handles, so a handle
+        // rule changed on one side fails the other side's test.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            host: String,
+            text: String,
+            mentions: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/host-mentions.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            assert_eq!(
+                mentions(&case.text, &case.host),
+                case.mentions,
+                "{}",
+                case.name
+            );
+        }
+        assert!(!mentions("@ can you look?", ""));
+    }
+
+    #[test]
+    fn a_mention_key_drops_only_latin_accents() {
+        assert_eq!(
+            mention_key("Zoë ĐORĐE Łódź Søren ΟΔΥΣ"),
+            "zoe dorde lodz soren οδυσ"
+        );
+        assert_eq!(mention_key("प्रिया"), "प्रिया");
     }
 
     #[test]
@@ -3394,6 +3526,7 @@ mod tests {
         Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at: 1,
             text: text.into(),
@@ -3428,6 +3561,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn reactions_are_not_sent_to_older_phone_clients() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({
+                "type":"reaction", "id":"r", "at":1, "target":"message|m0",
+                "emoji":"👍", "on":true, "author":{"name":"atlas","role":"agent"}
+            }))
+            .unwrap(),
+        );
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
+        assert_eq!(open(&c, events[0])["event"]["type"], "sent");
     }
 
     #[test]

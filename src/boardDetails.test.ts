@@ -155,8 +155,7 @@ describe("the host's card panel and moves", () => {
     expect(section.querySelector("h3")?.textContent).toBe("Needs you");
     expect(section.textContent).toContain("approve the staging deploy.");
     expect(drawer(el)!.querySelector(".drawer-head")!.nextElementSibling).toBe(section);
-    expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix"]);
-    expect(section.textContent).toContain("What you can do");
+    expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix", "What you can do"]);
     const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
     box.value = "half-typed";
     box.dispatchEvent(new Event("input"));
@@ -202,6 +201,20 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("Approve the staging deploy.");
   });
 
+  it("shows a structured note on a blocked card without Needs you as its blocker, fix and next step, never its labels", async () => {
+    const { el, comments } = setup("blocked");
+    comments.push({ author: "ops", text: "Unblock:\nThe blocker: Staging still uses yesterday's build.\nProposed fix: Deploy the tested build.\nWhat you can do: Approve the staging deploy.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("Next: Approve the staging deploy."));
+    const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
+    expect(section.classList.contains("needs-you")).toBe(false);
+    expect(section.querySelector("h3")?.textContent).toBe("Blocked");
+    expect(section.querySelector(".why")?.textContent).toBe("Staging still uses yesterday's build.");
+    expect(section.querySelector(".proposal")?.textContent).toBe("Proposed fix: Deploy the tested build.");
+    expect(section.textContent).not.toMatch(/The blocker:|What you can do:/);
+  });
+
   it("draws code in the description, the Needs you box and comments as chat does: a code chip with a copy button", async () => {
     const description = "Run `npm test` first.\n\n```sh\ncargo fmt --check\n```\nThen ship.";
     const { el, comments } = setup("open", { labels: ["needs-you"], description });
@@ -231,6 +244,7 @@ describe("the host's card panel and moves", () => {
     expect(section.classList.contains("needs-you")).toBe(false);
     expect(drawer(el)!.querySelector(".task-assignee")!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
+    expect(open.title).toBe("Open task-5si.7");
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
   });

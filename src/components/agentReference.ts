@@ -24,14 +24,14 @@ export function agentReferences(
   const candidates = [...names.keys()].filter(name => names.get(name)).sort((a, b) => b.length - a.length);
   if (!candidates.length) return [text];
   const escaped = candidates.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  // Paths, email addresses and longer identifiers are not references to an agent.
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])(?:${escaped.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
+  // Include an optional @ in the match so the same boundary excludes paths and email addresses.
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@?(${escaped.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
   const runs: (Node | string)[] = [];
   let start = 0;
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
-    const agent = names.get(match[0])!;
+    const agent = names.get(match[1])!;
     const kind = kindOf(agent.backend);
     const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
     pill.dataset.agent = agent.name;

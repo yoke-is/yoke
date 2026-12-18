@@ -2,6 +2,7 @@
 # Test .github/workflows/relay-staging.yml: it deploys only the staging Worker, only from main,
 # never on a pull request (whose code would run with the token), and skips cleanly with a notice
 # while the relay-staging environment has no token.
+# Also: relay/package.json's check:production-access, run before asking to deploy production, only reads.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 wf=.github/workflows/relay-staging.yml
@@ -24,6 +25,9 @@ deploys=$(grep -E 'wrangler|npm run deploy' <<<"$code")
 [ "$deploys" = "        run: npm run deploy:staging" ] && ok "deploys only with deploy:staging" || bad "unexpected deploy commands: $deploys"
 script=$(node -p 'require("./relay/package.json").scripts["deploy:staging"]')
 [ "$script" = 'wrangler deploy --env=""' ] && ok "deploy:staging is the top-level (staging) Worker" || bad "deploy:staging is now: $script"
+access=$(node -p 'require("./relay/package.json").scripts["check:production-access"]')
+expected="CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
+[ "$access" = "$expected" ] && ok "check:production-access only reads production, without a login prompt" || bad "check:production-access is now: $access"
 
 # Run the token check step as Actions would, with and without the secret.
 check=$(awk '

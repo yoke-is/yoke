@@ -108,65 +108,28 @@ pub fn save(root: &Path, png: &[u8], scene: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The saved pictures named in the composer's final attachment list, in message order.
-pub(crate) fn sent_pictures(root: &Path, text: &str, remote: bool) -> Vec<PathBuf> {
-    let mut lines = text
-        .lines()
-        .rev()
-        .skip_while(|line| {
-            let line = line.trim();
-            line.is_empty() || crate::chat::image_line(line).is_some()
-        })
-        .peekable();
-    let mut attached = Vec::new();
-    while let Some(line) = lines.next_if(|line| line.starts_with("- /")) {
-        attached.push(Path::new(&line[2..]));
-    }
-    if attached.is_empty()
-        || lines.next() != Some("Attached:")
-        || lines.next().is_some_and(|line| !line.is_empty())
-    {
-        return Vec::new();
-    }
+/// The saved pictures of the sketches `ids`, the composer's own list of what it attached, in order.
+pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
     let dir = root.join("sketches");
-    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+    if ids.is_empty() || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Vec::new();
     }
-    // Attach resolves local paths, which may use a different spelling of the store directory.
-    let Ok(dir) = fs::canonicalize(dir) else {
-        return Vec::new();
-    };
+    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     let mut pictures = Vec::new();
-    for path in attached.into_iter().rev() {
-        if let Some(picture) = saved_picture(&dir, path, remote).filter(|p| !pictures.contains(p)) {
+    for id in ids {
+        // A ULID as `save` writes it, so an id names one file in the folder and nothing else.
+        if !ulid::Ulid::from_string(id).is_ok_and(|u| u.to_string() == *id) {
+            continue;
+        }
+        let picture = dir.join(format!("Sketch-{id}.png"));
+        if regular(&picture)
+            && regular(&picture.with_extension("excalidraw"))
+            && !pictures.contains(&picture)
+        {
             pictures.push(picture);
         }
     }
     pictures
-}
-
-fn saved_picture(dir: &Path, attached: &Path, remote: bool) -> Option<PathBuf> {
-    let name = attached.file_name()?.to_str()?;
-    let name = if remote {
-        // The remote path is only a receipt for the upload; we never open it here.
-        let (copy_id, name) = name.strip_prefix("yoke-attach-")?.split_once('-')?;
-        ulid::Ulid::from_string(copy_id)
-            .ok()
-            .filter(|id| id.to_string() == copy_id)?;
-        name
-    } else {
-        name
-    };
-    let sketch_id = name.strip_prefix("Sketch-")?.strip_suffix(".png")?;
-    ulid::Ulid::from_string(sketch_id)
-        .ok()
-        .filter(|id| id.to_string() == sketch_id)?;
-    let picture = dir.join(name);
-    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    ((remote || attached == picture.as_path())
-        && regular(&picture)
-        && regular(&picture.with_extension("excalidraw")))
-    .then_some(picture)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -243,71 +206,52 @@ mod tests {
     const SCENE: &str = r#"{"type":"excalidraw","elements":[],"files":{}}"#;
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
 
-    #[test]
-    fn keeps_only_unique_sketches_in_the_final_attachment_list() {
-        let root = tempfile::tempdir().unwrap();
-        let first = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let second = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let draft = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let message = format!(
-            "Attached:\n- {}\n\nThese are the revisions.\n\nAttached:\n- {}\n- {}\n- {}\n- {}\n\n![Sketch](data:image/png;base64,AA==)",
-            draft.display(),
-            first.display(),
-            first.with_extension("excalidraw").display(),
-            second.display(),
-            first.display(),
-        );
-        assert_eq!(sent_pictures(root.path(), &message, false), [first, second]);
-        assert!(sent_pictures(root.path(), &format!("{message}\nMore text"), false).is_empty());
+    /// The id `save` gave the sketch at `path`.
+    fn id(path: &Path) -> String {
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        stem.strip_prefix("Sketch-").unwrap().to_string()
     }
 
     #[test]
-    fn does_not_accept_outside_paths_symlinks_or_incomplete_pairs() {
+    fn keeps_each_sketch_named_once_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let first = save(root.path(), PNG, SCENE).unwrap();
+        let second = save(root.path(), PNG, SCENE).unwrap();
+        save(root.path(), PNG, SCENE).unwrap();
+        let ids = [id(&first), id(&second), id(&first)];
+        assert_eq!(sent_pictures(root.path(), &ids), [first, second]);
+        assert!(sent_pictures(root.path(), &[]).is_empty());
+    }
+
+    #[test]
+    fn does_not_accept_other_names_symlinks_or_incomplete_pairs() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
-        let outside = save(elsewhere.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let file_link = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
+        let outside = save(elsewhere.path(), PNG, SCENE).unwrap();
+        let file_link = save(root.path(), PNG, SCENE).unwrap();
         fs::remove_file(&file_link).unwrap();
         symlink(&outside, &file_link).unwrap();
-        let scene_link = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
+        let scene_link = save(root.path(), PNG, SCENE).unwrap();
         fs::remove_file(scene_link.with_extension("excalidraw")).unwrap();
         symlink(
             outside.with_extension("excalidraw"),
             scene_link.with_extension("excalidraw"),
         )
         .unwrap();
-        let incomplete = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
+        let incomplete = save(root.path(), PNG, SCENE).unwrap();
         fs::remove_file(incomplete.with_extension("excalidraw")).unwrap();
-        let message = format!(
-            "Attached:\n- {}\n- {}\n- {}\n- {}",
-            outside.display(),
-            file_link.display(),
-            scene_link.display(),
-            incomplete.display(),
-        );
-        assert!(sent_pictures(root.path(), &message, false).is_empty());
+        let kept = save(root.path(), PNG, SCENE).unwrap();
+        let ids = [
+            id(&outside),
+            id(&file_link),
+            id(&scene_link),
+            id(&incomplete),
+            id(&kept).to_lowercase(),
+            format!("../sketches/Sketch-{}", id(&kept)),
+            String::new(),
+        ];
+        assert!(sent_pictures(root.path(), &ids).is_empty());
 
         let linked_root = tempfile::tempdir().unwrap();
         symlink(
@@ -315,36 +259,7 @@ mod tests {
             linked_root.path().join("sketches"),
         )
         .unwrap();
-        assert!(sent_pictures(linked_root.path(), &message, false).is_empty());
-    }
-
-    #[test]
-    fn accepts_remote_attachment_names_only_on_remote_sends() {
-        let root = tempfile::tempdir().unwrap();
-        let local = save(root.path(), PNG, SCENE)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let name = local.file_name().unwrap().to_str().unwrap();
-        let copy = ulid::Ulid::new();
-        let message = format!("Attached:\n- /tmp/yoke-attach-{copy}-{name}");
-        assert!(sent_pictures(root.path(), &message, false).is_empty());
-        assert_eq!(
-            sent_pictures(root.path(), &message, true).as_slice(),
-            std::slice::from_ref(&local)
-        );
-        for name in [
-            format!("yoke-attach-bad-{name}"),
-            format!("yoke-attach-{copy}-Sketch-bad.png"),
-            format!("yoke-attach-{copy}-{name}.png"),
-            name.to_string(),
-        ] {
-            let message = format!("Attached:\n- /tmp/{name}");
-            assert!(
-                sent_pictures(root.path(), &message, true).is_empty(),
-                "{name}"
-            );
-        }
+        assert!(sent_pictures(linked_root.path(), &[id(&outside)]).is_empty());
     }
 
     #[test]

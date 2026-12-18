@@ -15,7 +15,7 @@ pub fn load(photo: &str) -> Option<String> {
 }
 
 /// Where a small square of `photo` is, or `None` for an address anywhere but Clerk's image host.
-fn address(photo: &str) -> Option<String> {
+pub(crate) fn address(photo: &str) -> Option<String> {
     let mut url = tauri::Url::parse(photo).ok()?;
     let clerks = url.scheme() == "https"
         && url.host_str() == Some("img.clerk.com")
