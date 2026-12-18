@@ -630,6 +630,12 @@ pub trait Sous {
     fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
+    /// A new `backend` agent called `name`, started in the project's folder on the host's Mac
+    /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
+    /// may is the room's check, made before this.
+    fn hire(&self, _name: &str, _backend: &str) -> Result<(), String> {
+        Err("The host's Yoke can't add agents".into())
+    }
     /// The project's jobs, sent with the agents so everyone in the room sees them; None when
     /// they can't be read.
     fn jobs(&self) -> Option<crate::jobs::View> {
@@ -802,6 +808,13 @@ pub enum OwnerAsk {
         after: Option<Box<crate::jobs::Job>>,
         expect: usize,
     },
+    /// Add a `backend` agent called `name` to the project, on the host's Mac. Not safe to
+    /// repeat blindly: an unanswered one may have started the agent (a second ask for the same
+    /// name is refused as taken).
+    Hire {
+        name: String,
+        backend: String,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -842,6 +855,8 @@ pub enum Answer {
     },
     /// The project's jobs after an Owner's change.
     Jobs(Box<crate::jobs::View>),
+    /// The agent the host's app started for an Owner, by name.
+    Hired(String),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -871,6 +886,14 @@ pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove take
 pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
+/// Why the host turns down a new agent from anyone but an admitted Owner.
+pub const OWNERS_HIRE: &str = "Only an Owner who has been let in can add agents";
+/// Why the host turns down a new agent's name.
+pub const AGENT_NAME: &str = "A name is letters, digits, - or _, with no spaces";
+/// The runtimes an Owner can add an agent on, as the host's Add agents offers them.
+const HIRE_RUNTIMES: [&str; 2] = ["claude", "codex"];
+/// Why the host turns down a new agent on any other runtime.
+pub const NOT_A_RUNTIME: &str = "Owners can add Claude and Codex agents";
 /// Why the host turns down a change of the project's jobs from anyone but an admitted Owner.
 pub const OWNERS_JOBS: &str = "Only an Owner who has been let in can change the project's jobs";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
@@ -1670,6 +1693,7 @@ impl HostRoom {
         };
         let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let jobs = matches!(a.ask, OwnerAsk::Jobs { .. });
+        let hire = matches!(a.ask, OwnerAsk::Hire { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !allowed(self) {
@@ -1679,6 +1703,8 @@ impl HostRoom {
                 OWNERS_STEER
             } else if jobs {
                 OWNERS_JOBS
+            } else if hire {
+                OWNERS_HIRE
             } else {
                 OWNERS_ONLY
             };
@@ -1829,6 +1855,22 @@ impl HostRoom {
                     }
                     (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
                 }
+                // Started on the host's Mac and login, as the host's own Add agents starts one;
+                // the asker is named in `room-owner-actions.jsonl`, with Retire as its undo.
+                OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
+                    (Vec::new(), Err(AGENT_NAME.into()))
+                }
+                OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
+                    (Vec::new(), Err(NOT_A_RUNTIME.into()))
+                }
+                OwnerAsk::Hire { name, backend } => {
+                    let done = sous.hire(name, backend);
+                    // Everyone in the room sees the new agent at the next round.
+                    if done.is_ok() {
+                        self.room.snapshots.remove("agents");
+                    }
+                    (Vec::new(), done.map(|()| Answer::Hired(name.clone())))
+                }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
@@ -1896,7 +1938,7 @@ impl HostRoom {
             return;
         };
         let name = self.member(member).map(|m| m.name.clone());
-        let line = serde_json::json!({
+        let mut line = serde_json::json!({
             "at": crate::chat::now_ms(),
             "project": self.room.project,
             "by": member,
@@ -1904,6 +1946,9 @@ impl HostRoom {
             "ask": ask,
             "error": done.as_ref().err(),
         });
+        if let Ok(Answer::Hired(cook)) = done {
+            line["undo"] = format!("retire {cook}").into();
+        }
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
@@ -3862,6 +3907,45 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
+        let p = self.project()?;
+        let store = self.bridge.store();
+        // The project's last model and effort for this runtime, as the host's Add agents picks.
+        let profile = crate::agent_models::offer(store, &p.id, backend)
+            .and_then(|o| crate::agent_models::profile(backend, &o.saved))
+            .unwrap_or_default();
+        let couldnt = || {
+            format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+        };
+        // The room checked the name and runtime; what's left can name the host's machines.
+        let hire = crate::agents::hire(self.bridge, &p, name, &p.folder, backend, None, &profile)
+            .map_err(|e| {
+            eprintln!("yoke: an Owner's new agent {name} failed: {e}");
+            couldnt()
+        })?;
+        match hire {
+            crate::agents::Hire::Hired => {}
+            crate::agents::Hire::Problem { message, .. } => {
+                return Err(if message == crate::agents::name_taken_text(name) {
+                    message
+                } else {
+                    // Written for the host at their Mac ("this Mac", its commands): kept there.
+                    eprintln!("yoke: an Owner's new agent {name} wasn't started: {message}");
+                    couldnt()
+                });
+            }
+        }
+        // Whose agent it is: the host's, whose Mac and login it runs on. Started either way.
+        if let Err(e) =
+            crate::owners::hired(store, &p.id, name, crate::owners::current(self.bridge))
+        {
+            eprintln!("yoke: couldn't record {name}'s owner: {e}");
+        }
+        if let Err(e) = crate::hired_on::hired(store, &p.id, name, None) {
+            eprintln!("yoke: couldn't record {name}'s account: {e}");
+        }
+        Ok(())
+    }
 }
 
 /// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
@@ -4172,6 +4256,8 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Each new agent: its name and runtime.
+        pub hired: RefCell<Vec<(String, String)>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
@@ -4236,6 +4322,14 @@ pub(crate) mod tests {
                 entered: true,
                 author: author.clone(),
             })
+        }
+        /// `app` is already taken in the project.
+        fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
+            if name == "app" {
+                return Err(crate::agents::name_taken_text(name));
+            }
+            self.hired.borrow_mut().push((name.into(), backend.into()));
+            Ok(())
         }
         fn send(
             &self,

@@ -1338,12 +1338,23 @@ describe("toolbar", () => {
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     if (!owner) return;
-    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(true);
+    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(false);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
+    // Add agents asks the host's app, which starts the agent on the host's Mac.
+    byLabel(bar, "Add agents").click();
+    const adding = (await import("./dialogs")).dialogOverlay()!;
+    const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
+    expect(form).not.toBeNull();
+    expect(adding.querySelector('[name="folder"]')).toBeNull();
+    withText(adding, "Codex")!.closest("button")!.click();
+    form.querySelector<HTMLInputElement>('[name="cook"]')!.value = "helper";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
+    expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
