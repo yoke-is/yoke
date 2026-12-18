@@ -25,6 +25,10 @@ try {
   console.log({ onCard });
   assert.equal(onCard.text, 'Medium');
   assert.equal(onCard.border, 'rgb(124, 58, 237)');
+  // A screen reader hears the pill as a risk, not a bare "Medium" after the priority's own "Medium".
+  const heard = await card.ariaSnapshot();
+  console.log(heard);
+  assert.match(heard, /Medium risk/, 'a screen reader hears the card\'s risk as "Medium risk"');
   await card.screenshot({ path: `${out}/card-${tag}.png` });
 
   const all = await page.locator('.lanes .card[data-bead]').count();
@@ -34,6 +38,7 @@ try {
   console.log({ all, kept, inFilter });
   assert(kept < all, 'the risk filter narrows the lanes');
   assert.deepEqual(inFilter, onCard, 'the Filter row shows the same pill as the card');
+  assert.match(await page.locator('.board-facets .facet-chip[data-facet="risk"]').ariaSnapshot(), /Medium risk/, 'the Filter row\'s pill is heard as a risk too');
   await page.locator('.board-facets select[name="facet-size"]').selectOption('M');
   await page.screenshot({ path: `${out}/board-filter-${tag}.png` });
   await page.locator('.board-facets').screenshot({ path: `${out}/filter-row-${tag}.png` });

@@ -2043,8 +2043,9 @@ class Board {
   /** A risk level as the same pill on a card, in the task panel and in the Filter row: its name. */
   private riskChip(risk: RiskLevel, epic = false): HTMLElement {
     this.askRiskMeanings();
-    // The name alone on screen; a screen reader hears that it's a risk.
-    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, "aria-label": `${risk.name} risk`, ...(epic ? { "data-risk-epic": "" } : {}) }, risk.name);
+    // The name alone on screen; a screen reader hears that it's a risk. A plain span's
+    // aria-label is dropped, so the pill takes the role an aria-label is read on.
+    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, role: "img", "aria-label": `${risk.name} risk`, ...(epic ? { "data-risk-epic": "" } : {}) }, risk.name);
     pill.title = this.riskTitle(pill);
     return pill;
   }
