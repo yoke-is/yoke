@@ -37,6 +37,10 @@ describe("discussionOf", () => {
       ["01B", "Owner", false, "second"],
       ["agent_chat|a3", "otter", true, "epic-ep1 is done"],
     ]);
+    // A child task's id isn't its epic's; a child id is named by its display alias.
+    const child = [agent("c1", 1, "task-ep1.2 is blocked"), agent("c2", 2, "yoke-ep12 is unrelated")];
+    expect(discussionOf([], "yoke-ep1", child)).toEqual([]);
+    expect(discussionOf([], "yoke-ep1.2", child).map((l) => l.key)).toEqual(["agent_chat|c1"]);
     // With no turn about the epic, its agent lines are the whole discussion.
     expect(discussionOf([], "yoke-ep1", [agent("a2", 3, "epic-ep1 needs a test plan")]).map((l) => l.key)).toEqual(["agent_chat|a2"]);
   });
