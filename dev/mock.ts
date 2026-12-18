@@ -1369,6 +1369,16 @@ mockIPC(async (cmd, args) => {
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
+    case "linear_destinations":
+      return [
+        { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
+        { team_id: "t", team: "Product", key: "PR", project_id: null, project: null },
+      ];
+    case "change_task_tracker": {
+      const task_tracker = a.selection ? "linear" : "beads";
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker } : p));
+      return task_tracker;
+    }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.

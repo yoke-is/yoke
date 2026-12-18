@@ -139,6 +139,18 @@ export function beadTitle(projectId: string, id: string): string | undefined {
   return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.title;
 }
 
+// An in-flight read of the old tracker must never repopulate the new Board.
+const trackerRevision = new Map<string, number>();
+export function resetTracker(p: Project) {
+  trackerRevision.set(p.id, (trackerRevision.get(p.id) ?? 0) + 1);
+  heldBeads.delete(p.id);
+  forgetList(p);
+  noted.delete(p.id);
+  noteBeads(p.id, []);
+  noted.delete(p.id);
+  void loadBeadIds(p.id);
+}
+
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
@@ -146,10 +158,12 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     return;
   }
   loadingBeads.add(projectId);
+  const revision = trackerRevision.get(projectId);
   try {
     const known = heldBeads.get(projectId)?.version ?? null;
     const read = beadsRead();
     const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
+    if (revision !== trackerRevision.get(projectId)) return;
     const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
     if (!beads) throw new Error("The task list came back without its tasks.");
     heldBeads.set(projectId, { version: answer.version, beads });
@@ -161,6 +175,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render(SOON);
   } catch (e) {
+    if (revision !== trackerRevision.get(projectId)) return;
     heldBeads.delete(projectId);
     noted.delete(projectId);
     const where = state.projects.find((p) => p.id === projectId);

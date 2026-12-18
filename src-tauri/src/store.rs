@@ -243,10 +243,20 @@ struct ActionsFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    // The provider change and its log entry are one atomic projects.json write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tracker_changes: BTreeMap<String, Vec<TrackerChange>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     storage: BTreeMap<String, crate::storage::Plan>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preview_cleanup: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackerChange {
+    at: u64,
+    from: crate::storage::Tasks,
+    to: crate::storage::Tasks,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -427,11 +437,61 @@ impl Store {
         self.add_with_storage(new_id(), name, folder, kitchen, Default::default())
     }
 
+    pub(crate) fn storage_plans(&self) -> io::Result<BTreeMap<String, crate::storage::Plan>> {
+        Ok(self.load_projects_file()?.unwrap_or_default().storage)
+    }
+
     pub(crate) fn storage(&self, id: &str) -> io::Result<crate::storage::Plan> {
         Ok(self
             .load_projects_file()?
             .and_then(|f| f.storage.get(id).copied())
             .unwrap_or_default())
+    }
+
+    pub(crate) fn change_tracker(
+        &self,
+        id: &str,
+        from: crate::storage::Tasks,
+        to: crate::storage::Tasks,
+        apply: impl FnOnce(
+            crate::storage::Plan,
+            &dyn Fn() -> io::Result<()>,
+        ) -> crate::bridge::Result<()>,
+    ) -> crate::bridge::Result<()> {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let project = file
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found(id))?;
+        let old = file.storage.get(id).copied().unwrap_or_default();
+        if old.tasks != from {
+            return Err(crate::bridge::BridgeError::Refused(
+                "The task tracker changed. Reopen the project and try again.".into(),
+            ));
+        }
+        if project.improving && to != crate::storage::Tasks::Beads {
+            return Err(crate::bridge::BridgeError::Refused(
+                "Turn off Keep improving before changing trackers. Its schedule needs Beads."
+                    .into(),
+            ));
+        }
+        let plan = crate::storage::Plan { tasks: to, ..old };
+        if plan == Default::default() {
+            file.storage.remove(id);
+        } else {
+            file.storage.insert(id.to_owned(), plan);
+        }
+        file.tracker_changes
+            .entry(id.to_owned())
+            .or_default()
+            .push(TrackerChange {
+                at: crate::chat::now_ms(),
+                from,
+                to,
+            });
+        apply(old, &|| self.save_projects_file(&file))
     }
 
     pub(crate) fn add_with_storage(
@@ -544,6 +604,7 @@ impl Store {
             file.preview_cleanup.insert(id.into(), relay.into());
         }
         file.projects.retain(|p| p.id != id);
+        file.tracker_changes.remove(id);
         let plan = file.storage.remove(id);
         self.save_projects_file(&file)?;
         drop(_g);

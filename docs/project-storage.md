@@ -1,4 +1,4 @@
-# Choosing storage for a new project
+# Choosing project storage
 
 In **Host setup** or **Add project**, choose a location for each component under **Project storage**. Keeping all three defaults needs no account or database. Opening a folder already in Yoke preserves its settings. These choices apply to the new project only. They do not migrate earlier records.
 
@@ -30,7 +30,11 @@ The task document uses Beads fields such as `title`, `description`, `priority`, 
 
 ## Services
 
-**Linear** uses a team key and personal API key. Choose a dedicated team if only this project's work should appear on the Board. The whole team's active issue list is visible to the project. Create issues in Linear or with a connected agent. Add the `epic` label to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
+**Linear** can replace Beads on an existing project. On the host Mac, open **Board → Connect Linear** or use **Project details → Tasks** in Chat. Turn off Keep improving first if it is enabled. Paste a [personal API key](https://linear.app/docs/api-and-webhooks) from Linear into Yoke and choose **Load teams and projects**. Select the project and the team whose issues should appear. For projects shared across teams, each team appears separately. Only choose **Entire team** if you want everyone on the Board to see issues from every project in that team. Confirm with **Connect Linear**.
+
+Yoke uses the key on the host to read and update issues and comments. Give it access only to the team and operations you need. Your Beads tasks stay in place. **Manage Linear → Switch back to Beads** removes the saved Linear credential for this project and reopens its local tasks. Neither direction copies issues or changes memories or chat. Switching the Board does not change the instructions of work already running.
+
+During **Add project**, a Linear team key and personal API key connect the entire team. For one Linear project, add the folder with Beads first and then use **Connect Linear**. Create issues in Linear or with a connected agent. Add the `epic` label to represent an epic. Priority runs from P0 (Urgent) through P4 (no priority). Set up a Blocked workflow state to move a task to Blocked. An ambiguous member or state must be selected in Linear. Order epics in Linear.
 
 **MemoryStack** needs a trusted HTTPS API base including `/api/v1` and a key. The deployment must support direct memory import, listing, editing and deletion. Yoke uses the project ID as `user_id` and stores the project and key in metadata. Direct import preserves the original text and attribution.
 

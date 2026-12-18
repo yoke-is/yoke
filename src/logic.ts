@@ -7,6 +7,7 @@ export interface KitchenRef {
 }
 
 export interface Project {
+  task_tracker?: "beads" | "linear" | "postgres";
   id: string;
   name: string;
   folder: string;

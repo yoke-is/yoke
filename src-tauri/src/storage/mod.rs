@@ -1,5 +1,5 @@
-//! The host picks a route once, when adding a folder. Only the three provider
-//! names go into projects.json. Never serialize the connection details to a window.
+//! The host picks the providers on creation and can switch an existing Board.
+//! Keep credentials in Keychain. Never send stored secrets back to a window.
 use crate::bridge::{BridgeError, Result};
 #[cfg(not(test))]
 use crate::keychain;
@@ -11,6 +11,8 @@ use tests::keychain;
 
 mod chat;
 mod linear;
+mod tracker;
+pub(crate) use tracker::{linear_destinations, switch, verify_selection, Destination, Selection};
 mod memories;
 mod pg;
 mod tasks;
@@ -95,6 +97,7 @@ struct Credentials {
     team: String,
     #[serde(default)]
     team_id: String,
+    linear_project: Option<String>,
     endpoint: String,
     memorystack: String,
     archive: String,
@@ -171,6 +174,7 @@ impl Setup {
         let c = &self.credentials;
         if self.plan.tasks == Tasks::Linear {
             self.credentials.team_id = linear::team(dir, c)?;
+            self.credentials.linear_project = None;
         }
         let c = &self.credentials;
         if self.plan.memories == Memories::MemoryStack {
@@ -257,7 +261,11 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
              only if unassigned."
         )),
         Tasks::Linear => {
-            let team = credentials(store.dir(), id)?.team;
+            let creds = credentials(store.dir(), id)?;
+            let mut team = creds.team;
+            if let Some(project) = creds.linear_project {
+                team.push_str(&format!(", only issues in Linear project ID {project}"));
+            }
             Some(format!(
                 "Use only Linear team {team}. Use its native issue identifiers, workflow states
                  and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,

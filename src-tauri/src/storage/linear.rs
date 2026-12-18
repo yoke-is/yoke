@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 const ERROR: &str =
     "Linear couldn’t complete the request. Check your key, team and access in Linear.";
 const ISSUE: &str = "id identifier title description priority createdAt updatedAt completedAt
-team { id } state { name type } assignee { displayName } parent { identifier team { id } }
+project { id } team { id } state { name type } assignee { displayName } parent { identifier team { id } project { id } }
 labels(first:100) { nodes { id name } pageInfo { hasNextPage } }";
 
-fn query(dir: &Path, c: &Credentials, query: &str, variables: Value) -> Result<Value> {
+pub(super) fn query(dir: &Path, c: &Credentials, query: &str, variables: Value) -> Result<Value> {
     let response = http(dir)?
         .post("https://api.linear.app/graphql")
         .set("Authorization", &c.linear)
@@ -45,8 +45,12 @@ pub(super) fn team(dir: &Path, c: &Credentials) -> Result<String> {
     Ok(string(one, "id")?.into())
 }
 
-fn bead(v: &Value, team: &str) -> Result<Bead> {
-    if v["team"]["id"] != team || v["labels"]["pageInfo"]["hasNextPage"] != false {
+fn in_scope(v: &Value, team: &str, project: Option<&str>) -> bool {
+    v["team"]["id"] == team && project.is_none_or(|id| v["project"]["id"] == id)
+}
+
+fn bead(v: &Value, team: &str, project: Option<&str>) -> Result<Bead> {
+    if !in_scope(v, team, project) || v["labels"]["pageInfo"]["hasNextPage"] != false {
         return Err(refused(ERROR));
     }
     let labels: Vec<_> = nodes(&v["labels"])?
@@ -67,7 +71,7 @@ fn bead(v: &Value, team: &str) -> Result<Bead> {
         Some(n) if (1.0..=4.0).contains(&n) => n as i64 - 1,
         _ => 4,
     };
-    let parent = (v["parent"]["team"]["id"] == team)
+    let parent = in_scope(&v["parent"], team, project)
         .then(|| v["parent"]["identifier"].as_str())
         .flatten();
     serde_json::from_value(json!({
@@ -80,7 +84,7 @@ fn bead(v: &Value, team: &str) -> Result<Bead> {
     .map_err(|_| refused(ERROR))
 }
 
-fn next(connection: &Value) -> Result<Option<String>> {
+pub(super) fn next(connection: &Value) -> Result<Option<String>> {
     match connection["pageInfo"]["hasNextPage"].as_bool() {
         Some(true) => Ok(Some(
             string(&connection["pageInfo"], "endCursor")?.to_owned(),
@@ -97,16 +101,16 @@ pub(super) fn list(dir: &Path, c: &Credentials) -> Result<Vec<Bead>> {
         let data = query(
             dir,
             c,
-            "query($team:String!,$after:String){
-                team(id:$team){issues(first:50,after:$after){
+            "query($team:String!,$after:String,$filter:IssueFilter){
+                team(id:$team){issues(first:50,after:$after,filter:$filter){
                     nodes{ISSUE_FIELDS} pageInfo{hasNextPage endCursor}
                 }}
             }",
-            json!({"team":c.team_id,"after":after}),
+            json!({"team":c.team_id,"after":after, "filter":c.linear_project.as_ref().map(|id| json!({"project":{"id":{"eq":id}}}))}),
         )?;
         let page = &data["team"]["issues"];
         for row in nodes(page)? {
-            out.push(bead(row, &c.team_id)?)
+            out.push(bead(row, &c.team_id, c.linear_project.as_deref())?)
         }
         after = next(page)?;
         if after.is_none() {
@@ -123,8 +127,10 @@ fn issue(dir: &Path, c: &Credentials, key: &str) -> Result<Value> {
         json!({"id":key}),
     )?;
     let issue = data["issue"].take();
-    if issue["team"]["id"] != c.team_id {
-        return Err(refused("This issue belongs to another Linear team."));
+    if !in_scope(&issue, &c.team_id, c.linear_project.as_deref()) {
+        return Err(refused(
+            "This issue is outside the connected Linear team or project.",
+        ));
     }
     Ok(issue)
 }
@@ -132,7 +138,7 @@ fn issue(dir: &Path, c: &Credentials, key: &str) -> Result<Value> {
 pub(super) fn show(dir: &Path, c: &Credentials, key: &str) -> Result<BeadDetail> {
     let row = issue(dir, c, key)?;
     let mut detail = BeadDetail {
-        bead: bead(&row, &c.team_id)?,
+        bead: bead(&row, &c.team_id, c.linear_project.as_deref())?,
         comments: vec![],
     };
     let mut after = None::<String>;
@@ -141,13 +147,13 @@ pub(super) fn show(dir: &Path, c: &Credentials, key: &str) -> Result<BeadDetail>
             dir,
             c,
             "query($id:String!,$after:String){
-                issue(id:$id){team{id} comments(first:50,after:$after){
+                issue(id:$id){team{id} project{id} comments(first:50,after:$after){
                     nodes{body createdAt user{displayName}} pageInfo{hasNextPage endCursor}
                 }}
             }",
             json!({"id":row["id"],"after":after}),
         )?;
-        if data["issue"]["team"]["id"] != c.team_id {
+        if !in_scope(&data["issue"], &c.team_id, c.linear_project.as_deref()) {
             return Err(refused(ERROR));
         }
         let page = &data["issue"]["comments"];
@@ -288,10 +294,17 @@ fn maps_linear_issues_and_refuses_another_team() {
     let issue = json!({"team":{"id":"t"},"identifier":"ENG-2","title":"Test","priority":1.0,
         "labels":{"nodes":[{"name":"epic"}],"pageInfo":{"hasNextPage":false}},
         "state":{"type":"started","name":"Building"},"assignee":{"displayName":"Sam"}});
-    let task = bead(&issue, "t").unwrap();
+    let task = bead(&issue, "t", None).unwrap();
     assert_eq!(task.priority, Some(0));
     assert_eq!(task.status, "in_progress");
     assert_eq!(task.issue_type, "epic");
     assert_eq!(task.assignee.as_deref(), Some("Sam"));
-    assert!(bead(&issue, "other").is_err());
+    assert!(bead(&issue, "other", None).is_err());
+    assert!(bead(&issue, "t", Some("p")).is_err());
+    let mut scoped = issue;
+    scoped["project"] = json!({"id":"p"});
+    scoped["parent"] = json!({"team":{"id":"t"},"identifier":"ENG-1","project":{"id":"q"}});
+    assert!(bead(&scoped, "t", Some("q")).is_err());
+    assert!(bead(&scoped, "other", Some("p")).is_err());
+    assert!(bead(&scoped, "t", Some("p")).unwrap().parent.is_none());
 }

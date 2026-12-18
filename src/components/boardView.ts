@@ -6,7 +6,8 @@ import { discussionMessage, discussionOf } from "../epicDiscussionLogic";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, type DetailPresentation } from "../board";
-import { h } from "../dom";
+import { openLinear } from "./dialogs";
+import { button, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { accessIn, isGuestIn, roleIn } from "../role";
@@ -76,5 +77,9 @@ export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, content(p));
+  const linear = p.task_tracker === "linear";
+  const tracker = isGuestIn(p.id) || p.task_tracker === "postgres" ? null :
+    h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : "Tasks in Beads",
+      button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, tracker, content(p));
 }

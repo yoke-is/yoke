@@ -349,9 +349,10 @@ class Board {
 
   start() {
     this.refresh();
+    // The Linear API shares a request and complexity budget across the user’s apps.
     this.timer = window.setInterval(() => {
       if (!document.hidden) this.refresh();
-    }, POLL_MS);
+    }, this.project.task_tracker === "linear" ? 30_000 : POLL_MS);
     this.ageTimer = window.setInterval(() => {
       if (!document.hidden) this.tickAges();
     }, AGE_TICK_MS);

@@ -263,6 +263,7 @@ const HOST_ONLY: &[&str] = &[
     "canvas_save",
     "canvas_send",
     "canvas_stamp",
+    "change_task_tracker",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -285,6 +286,7 @@ const HOST_ONLY: &[&str] = &[
     "jobs_status",
     "kitchens_overview",
     "last_project_action",
+    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
     "phone_devices",
@@ -598,14 +600,63 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
+#[derive(Serialize)]
+struct ListedProject {
+    #[serde(flatten)]
+    project: Project,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_tracker: Option<storage::Tasks>,
+}
+
 #[tauri::command]
-async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project>> {
-    if g.mode() != guest::Mode::Host {
-        return Ok(g.projects());
-    }
-    let mut all = blocking(&b, |b| Ok(b.ensure_seeded()?)).await?;
-    all.extend(g.projects());
+async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedProject>> {
+    let mut all = if g.mode() == guest::Mode::Host {
+        blocking(&b, |b| {
+            let projects = b.ensure_seeded()?;
+            let plans = b.store().storage_plans()?;
+            Ok(projects
+                .into_iter()
+                .map(|project| ListedProject {
+                    task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
+                    project,
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?
+    } else {
+        vec![]
+    };
+    all.extend(g.projects().into_iter().map(|project| ListedProject {
+        project,
+        task_tracker: None,
+    }));
     Ok(all)
+}
+
+#[tauri::command]
+async fn linear_destinations(
+    b: State<'_, Bridge>,
+    id: String,
+    key: String,
+) -> R<Vec<storage::Destination>> {
+    blocking(&b, move |b| {
+        Ok(storage::linear_destinations(b.store(), &id, &key)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn change_task_tracker(
+    b: State<'_, Bridge>,
+    id: String,
+    selection: Option<storage::Selection>,
+) -> R<storage::Tasks> {
+    blocking(&b, move |b| {
+        let checked = storage::verify_selection(b.store(), &id, selection)?;
+        let _guard = b.swarm_lock();
+        Ok(storage::switch(b.store(), &id, checked)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1325,7 +1376,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 
 #[tauri::command]
 async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
+    blocking(&b, move |b| {
+        let _guard = b.swarm_lock();
+        Ok(b.store().set_improving(&id, on)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -6779,6 +6834,8 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            change_task_tracker,
+            linear_destinations,
             ensure_project_swarms,
             rename_project,
             set_chief,
