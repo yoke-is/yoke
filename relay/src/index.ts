@@ -36,6 +36,10 @@ export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv
  * sign-in; 1 took a host token, and apps that speak only 1 must not offer rooms here. */
 const PROTOCOL = 2;
 
+// Where a sign-in or sign-up with nothing to resume ends: from yoke.is, the web app. Any other host
+// keeps signInPage's default.
+const SIGN_IN_HOME = new Map([["https://yoke.is", "https://app.yoke.is/"]]);
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
@@ -155,7 +159,7 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
-    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin) }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
