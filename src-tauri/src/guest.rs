@@ -4584,7 +4584,10 @@ pub(crate) mod tests {
         );
         assert!(g.j.registry.is_none());
         g.on_frame(f, now);
-        assert_eq!(serde_json::json!(g.view(now).registry), value);
+        // Older hosts have no environment. The receiver must default only that field.
+        let mut expected = value;
+        expected["storage"]["environment"] = serde_json::json!("local");
+        assert_eq!(serde_json::json!(g.view(now).registry), expected);
         assert!(g.host_seen.is_none());
         assert_eq!(g.j.last_seq, 0);
         g.j.removed = true;
