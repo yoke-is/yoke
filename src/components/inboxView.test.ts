@@ -50,7 +50,9 @@ const events: ChatEvent[] = [
   { type: "posted", id: "q1", at: 30, file: "g", text: `${NEEDS_ANSWER_MARKER}\nDeploy now?` },
 ];
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The filter is kept in the module across draws, so each test starts with none.
+  (await import("./inboxView")).clearInboxFilter();
   room.held = [];
   room.answerHeld.mockReset();
   room.answerHeld.mockImplementation(async () => null);
@@ -580,7 +582,6 @@ it("a filter on an Inbox with nothing in it says nothing needs you, not that the
   [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P0")!.click();
   const el = inboxView();
   expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
 });
 
 it("orders Tasks that need you P0 first across blocked and labelled tasks", async () => {
@@ -603,8 +604,6 @@ it("says once that the filter hid everything, not that nothing needs you", async
   const el = inboxView();
   expect(el.querySelectorAll("section.inbox-section")).toHaveLength(0);
   expect([...el.querySelectorAll(".inbox-empty")].map((p) => p.textContent)).toEqual([FILTERED]);
-  // The filter is kept across draws: clear it for the tests after this one.
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
 });
 
 it("a task whose Board isn't read yet shows P… and stays under a priority filter; filters work when storage fails", async () => {

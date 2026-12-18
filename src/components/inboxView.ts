@@ -53,6 +53,9 @@ function saveFilter(f: InboxFilter) {
   render();
 }
 
+/** Show every item again: the filter bar's Clear. */
+export const clearInboxFilter = () => saveFilter(NO_FILTER);
+
 /** The filter as it applies to the projects the picker lists. */
 function filterNow(): InboxFilter {
   return inView(savedFilter(), ownProjects().map((p) => p.id));
@@ -93,7 +96,7 @@ function filterBar(f: InboxFilter): HTMLElement {
   pick.value = f.project ?? "";
   pick.addEventListener("change", () => saveFilter({ ...savedFilter(), project: pick.value || null }));
   // A filter kept from before says so, with a way back to everything.
-  const note = isFiltered(f) ? [h("span", { class: "inbox-filter-note" }, "Filtered: some items may be hidden."), button("Clear", () => saveFilter(NO_FILTER), "link")] : [];
+  const note = isFiltered(f) ? [h("span", { class: "inbox-filter-note" }, "Filtered: some items may be hidden."), button("Clear", clearInboxFilter, "link")] : [];
   return h("div", { class: "inbox-filter", role: "group", "aria-label": "Filter the Inbox" },
     h("span", { class: "muted" }, "Priority"), ...chips, pick, ...note);
 }
@@ -607,11 +610,12 @@ export function inboxView(): HTMLElement {
     markRead.disabled = true;
     markRead.title = "Show all to mark everything read";
   }
+  const needing = tasksNeedingYou();
   // One list: a section shows only while something is in it.
   const sections = [
     section("Needs you", inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null)),
-    needsYouSection(tasksNeedingYou(), news, now, f),
+    needsYouSection(needing, news, now, f),
     requestsSection(held, f),
     dmSection(dms, now, f),
     section("Mentions", inbox.mentions, now, f),
@@ -622,7 +626,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + tasksNeedingYou().length + held.length + dms.length + handsCount() > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
