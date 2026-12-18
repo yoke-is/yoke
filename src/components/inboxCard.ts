@@ -8,6 +8,8 @@ import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
+import { channelOfMessage } from "./channelsPanel";
+import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
@@ -198,7 +200,9 @@ export async function approve(source: CardSource): Promise<boolean> {
   let note = "";
   try {
     if (source.kind === "ask") {
-      reached = ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
+      // In the question's own channel: its words may be for the people chosen there alone.
+      const channel = isGuestIn(p.id) ? false : await channelOfMessage(p.id, source.item.key);
+      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
