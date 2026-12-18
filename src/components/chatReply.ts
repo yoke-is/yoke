@@ -2,7 +2,8 @@ import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import { Reply } from "lucide";
-import { button } from "../dom";
+import { button, h } from "../dom";
+import { decodeCardChat } from "../cardChatLogic";
 import { maskUrl } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
@@ -34,6 +35,8 @@ export function replyActions(
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */
 export function quotedContext(context: string, thread: ReplyThread): HTMLElement {
+  const card = decodeCardChat(context);
+  if (card) return h("div", { class: "sel-tag", title: card.about }, h("span", {}, "From an Inbox card"));
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
   const anchor = sourceAnchor(thread.events(), ref);
