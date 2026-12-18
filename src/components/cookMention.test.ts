@@ -400,6 +400,32 @@ describe("@ a cook", () => {
     expect(draft("@help how do I add an agent?")).toBeNull();
   });
 
+  it("lets the line go once the agent's question is too old to catch the draft", async () => {
+    vi.useFakeTimers({ now: 1_000_000_000 });
+    try {
+      const m = await load();
+      const { ANSWER_WINDOW_MS } = await import("../thread");
+      const now = Date.now();
+      m.chat.threads.set("p", [
+        { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+        { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+      ]);
+      const { composer } = await import("./composer");
+      const wrap = composer(p as never);
+      document.body.append(wrap);
+      const text = wrap.querySelector<TextBox>(".vc-text")!;
+      const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+      text.value = "main";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+      // No typing and no redraw: the line still follows the send's choice.
+      vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
+      expect(to.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const m = await load();

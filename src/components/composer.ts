@@ -260,6 +260,9 @@ function showRef(b: Built) {
   showTo(b);
 }
 
+/** How often a waiting draft's "Goes to" line is worked out again. */
+const TO_REFRESH_MS = 15_000;
+
 /** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
 function showTo(b: Built) {
   const p = current;
@@ -612,6 +615,11 @@ function build(): Built {
 
   text.addEventListener("input", suggest);
   text.addEventListener("input", () => showTo(b));
+  // An agent's question stops catching the next message after a while, with no redraw to say so.
+  const refresh = setInterval(() => {
+    if (built !== b) clearInterval(refresh);
+    else if (b.text.value) showTo(b);
+  }, TO_REFRESH_MS);
   function attachImages(transfer: DataTransfer | null): boolean {
     const p = current;
     if (!p || p.id !== shown?.id || switching || text.disabled) return false;
