@@ -2486,7 +2486,8 @@ pub struct Guest {
     halted: AtomicBool,
     /// The connection thread, so Resume waits for a halted one to end first.
     loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// Held for a whole join, so two at once can't both replace the room and save over each other.
+    /// Held for a whole join, and by a sign-in's retry, so neither can save the room it replaced
+    /// over the other's.
     joining: Mutex<()>,
 }
 
@@ -2623,6 +2624,7 @@ impl Guest {
 
     /// Someone signed in on this Mac: a joined room that shut them out gets another try.
     pub fn signed_in(&self) {
+        let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
         if self.with("", GuestRoom::forgive).unwrap_or(false) {
             self.connect_saved();
         }
@@ -6548,6 +6550,51 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
         assert_eq!(saved.j.key, first);
         assert_eq!(g.with("", |r| r.j.key.clone()).unwrap(), first);
+    }
+
+    #[test]
+    fn a_sign_in_during_a_rejoin_waits_and_leaves_the_new_join_saved() {
+        use std::sync::mpsc;
+        /// Says it was asked, then answers only when let go.
+        struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Redeem for Held {
+            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+                self.0.send(()).unwrap();
+                self.1.lock().unwrap().recv().unwrap();
+                Ok(("m1".into(), name.into()))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let g = shut_out(d.path(), GuestRoom::revoked);
+        let key = RoomKey::random().encode();
+        let link = format!("yoke://join/{}#k={key}&i=s", g.view().unwrap().room);
+        let (asked_tx, asked) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        let signed_in = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                let held = Held(asked_tx, Mutex::new(go_rx));
+                g.join_with(&link, "Sam", &held, &tokens())
+            });
+            asked.recv().unwrap();
+            let b = s.spawn(|| {
+                g.signed_in();
+                signed_in.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let early = signed_in.load(Ordering::SeqCst);
+            go.send(()).unwrap();
+            assert!(
+                !early,
+                "a sign-in retried the old room while a rejoin was redeeming"
+            );
+            assert!(a.join().unwrap().is_ok());
+            b.join().unwrap();
+        });
+        let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
+        assert_eq!(saved.j.key, key);
+        assert!(!saved.j.removed);
+        assert_eq!(g.with("", |r| r.j.key.clone()).unwrap(), key);
     }
 
     #[test]
