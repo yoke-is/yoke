@@ -94,9 +94,14 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
-    // A removed guest's reusable link is refused, so they need to leave and get a new invite.
-    const shut = state.joined?.removed || state.joined?.deleted || state.joined?.left_org;
-    return toast(shut
+    const gone = state.joined?.deleted || state.joined?.left_org;
+    // The relay lets a removed person back in through a reusable link (it carries the room key,
+    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
+    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
+    if (state.joined?.removed && !gone && reusable) {
+      return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
+    }
+    return toast(state.joined?.removed || gone
       ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
