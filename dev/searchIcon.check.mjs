@@ -54,7 +54,12 @@ async function checks(page, side, errors) {
     await page.waitForFunction((w) => Math.round(document.querySelector('nav.side').getBoundingClientRect().width) === w, width);
     // The hint shows down to a 221px sidebar and gives way below it, before the logo has to shrink.
     assert.equal(await hint.isVisible(), width >= 221, `the ⌘K hint at ${width}px`);
-    if (width >= 221) assert.equal(Math.round(await logo.evaluate((el) => el.getBoundingClientRect().width)), 92, `the logo is whole at ${width}px`);
+    // Whole means as wide as its picture is at the height it's drawn.
+    const [drawn, whole] = await logo.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return [r.width, (r.height * el.naturalWidth) / el.naturalHeight];
+    });
+    if (width >= 221) assert.ok(Math.abs(drawn - whole) < 1, `the logo is whole at ${width}px (${drawn} of ${whole})`);
     const fit = await side.locator('.side-top').evaluate((top) => {
       const box = top.getBoundingClientRect();
       return [...top.querySelectorAll('.lockup, .command-launch, .side-toggle')].every((el) => {
