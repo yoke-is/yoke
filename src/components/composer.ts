@@ -615,10 +615,11 @@ function build(): Built {
 
   text.addEventListener("input", suggest);
   text.addEventListener("input", () => showTo(b));
-  // An agent's question stops catching the next message after a while, with no redraw to say so.
+  // An agent's question stops catching the next message after a while, and the voice composer
+  // replaces the draft (emptied after a send, or dictated words) without an input event.
   const refresh = setInterval(() => {
     if (built !== b) clearInterval(refresh);
-    else if (b.text.value) showTo(b);
+    else showTo(b);
   }, TO_REFRESH_MS);
   function attachImages(transfer: DataTransfer | null): boolean {
     const p = current;

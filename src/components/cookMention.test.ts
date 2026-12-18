@@ -421,6 +421,13 @@ describe("@ a cook", () => {
       // No typing and no redraw: the line still follows the send's choice.
       vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
       expect(to.hidden).toBe(true);
+      // The voice composer empties the box after a send without an input event: the line still goes.
+      text.value = "Builder, fix it";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden).toBe(false);
+      text.value = "";
+      vi.advanceTimersByTime(20_000);
+      expect(to.hidden).toBe(true);
     } finally {
       vi.useRealTimers();
     }
