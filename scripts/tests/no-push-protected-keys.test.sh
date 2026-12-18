@@ -42,6 +42,10 @@ printf 'k = "%s"\n' "$sk_test" >"$repo/new.txt"
 expect block "git add new.txt && git commit -m x" "an untracked file the same command adds"
 CWD=$tmp expect block "git -C $repo commit -m x" "git -C names the repo, from another folder"
 CWD=$tmp expect allow "git commit -m x" "without -C, another folder isn't this repo"
+mkdir -p "$repo/sub"
+CWD=$repo/sub expect block "git add ../new.txt && git commit -m x" "from a subfolder, an untracked file above it"
+msg=$(jq -n --arg d "$repo" '{cwd: $d, tool_input: {command: "git commit -m x"}}' | bash "$hook" 2>&1)
+if grep -q '^  new.txt$' <<<"$msg"; then echo "ok   names the file that holds the key"; else echo "FAIL names the file: $msg"; failures=$((failures + 1)); fi
 rm -f "$repo/new.txt"
 printf '+%s\n' "$rk_live" >"$repo/plus.txt"; git -C "$repo" add plus.txt
 expect block "git commit -m x" "a key on a line that starts with +"

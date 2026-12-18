@@ -26,13 +26,18 @@ case $c in '') ;; /*) dir=$c ;; *) dir=$dir/$c ;; esac
 # This runs before the command does, so a `git add` in it hasn't staged anything yet, and -a,
 # -i or a pathspec commit unstaged changes. Check what is staged, unstaged and untracked.
 added() { git -C "$dir" diff --no-color -U0 "$@" 2>/dev/null | grep -E '^\+' | grep -Ev '^\+\+\+ '; }
-untracked() { (cd "$dir" 2>/dev/null && git ls-files -z -o --exclude-standard | xargs -0 grep -IhE -- "$pattern" 2>/dev/null); }
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || exit 0
+untracked() { (cd "$top" && git ls-files -z -o --exclude-standard | xargs -0 grep -IhE -- "$pattern" 2>/dev/null); }
 hits=$( { added --cached; added; untracked; } | grep -Eo -- "$pattern" | sort -u)
 [ -n "$hits" ] || exit 0
+# The changed or untracked files that hold one, to say where it is.
+files=$(cd "$top" && { git diff --name-only --cached; git diff --name-only; git ls-files -o --exclude-standard; } |
+  sort -u | while IFS= read -r f; do [ -f "$f" ] && grep -qIE -- "$pattern" "$f" && printf '%s\n' "$f"; done)
 {
   echo "Refused: this commit, or a change waiting in the checkout, adds a string GitHub push"
   echo "protection refuses at push time:"
   printf '  %s\n' $hits | sed -E 's/(_[A-Za-z0-9]{4})[A-Za-z0-9]+$/\1…/'
+  [ -z "$files" ] || { echo "in:"; printf '  %s\n' $files; }
   echo "If it's a made-up test value, escape a character (sk\\u005ftest_ in JSON or a string literal)"
   echo "or build it in the test. If it's a real key, take it out: it must not be committed at all."
 } >&2
