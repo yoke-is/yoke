@@ -358,4 +358,42 @@ describe("@ a cook", () => {
     await m.sendMessage(p as never, "main, please", context);
     expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
   });
+
+  it("names the agent a draft will reach before it is sent, as the send then reaches it", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+    const draft = (words: string) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      return to.hidden ? null : to.textContent;
+    };
+    // The Concierge, Yoke's default, isn't named.
+    expect(draft("")).toBeNull();
+    expect(draft("ask Builder how it's going")).toBeNull();
+    expect(draft("@AD what's next?")).toBeNull();
+    // An agent spoken to by name, or @-mentioned, is; so are several.
+    expect(draft("Builder, fix the flaky test")).toBe("Goes to Builder");
+    expect(draft("@codex-1 @claude-1 pair on this")).toBe("Goes to Builder and claude-1");
+    // Each named draft is sent where the line said.
+    for (const words of ["Builder, fix the flaky test", "ask Builder how it's going"]) {
+      const named = draft(words);
+      await m.sendMessage(p as never, words);
+      const sent = call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1] as { cook?: string };
+      expect(sent.cook ?? null).toBe(named ? "codex-1" : null);
+    }
+    // An answer to the question an agent just asked goes to that agent, and the line says so.
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    expect(draft("main")).toBe("Goes to Builder");
+    // Help keeps the message, whoever it names.
+    expect(draft("@help how do I add an agent?")).toBeNull();
+  });
 });

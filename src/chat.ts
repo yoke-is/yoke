@@ -304,6 +304,44 @@ export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
 const routeIn = (p: Project, text: string) =>
   isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
 
+/** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
+ *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
+ *  no one. */
+function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[]): boolean {
+  if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
+  if (continueHelp(text, threadTurns(p.id)) === text) return false;
+  const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
+  return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
+}
+
+/** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
+ *  name or answers, else the Concierge. `context` carries a chosen Reply. */
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[]): Target[] {
+  const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context), Date.now());
+  const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
+  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
+  return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
+}
+
+/**
+ * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
+ * that isn't `p`'s Concierge alone: worked out as `sendMessage` does. Empty for the Concierge, Help,
+ * or a Plow bot. `context` carries a chosen Reply, as the send gets it.
+ */
+export function draftRecipients(p: Project, text: string, context?: string): string[] {
+  if (!saysSomething(text) || isBareHelp(text)) return [];
+  if (isGuestIn(p.id)) {
+    const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
+    return g.kind === "cook" ? [g.label] : [];
+  }
+  const groups = agentGroups(p);
+  if (goesToHelp(p, text, text, groups)) return [];
+  const targets = hostTargets(p, text, text, context, groups);
+  const [only] = targets;
+  if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  return targets.flatMap((t) => (t.kind === "kitchen" || t.kind === "cook" ? [t.label] : []));
+}
+
 /**
  * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
  * staff). `context` (a selection's block) goes ahead of the text. With `help` false, an open Help
@@ -323,23 +361,9 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
   const groups = agentGroups(p);
-  if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
-  if (helpText !== text) {
-    const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
-    if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
-      return sendTo(p, p.id, helpText, context, undefined, false, sketches);
-    }
-  }
-  const select = () => {
-    const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context), Date.now());
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
-    // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
-    return targets[0].kind === "bot" || targets[0].kind === "setup"
-      ? [routeIn(p, text)]
-      : targets;
-  };
+  if (help && goesToHelp(p, text, recipientText, groups)) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
+  const select = () => hostTargets(p, text, recipientText, context, groups);
   let targets = select();
   if (targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.

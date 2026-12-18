@@ -5,7 +5,8 @@
 import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
+import { andList } from "../addAgent";
+import { chat, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { codeRanges } from "../markdown";
@@ -108,6 +109,8 @@ interface Built {
   wrap: HTMLElement;
   /** Says whose words are in the box while a project switch settles. */
   note: HTMLElement;
+  /** Names who the draft will reach when that isn't the Concierge. */
+  to: HTMLElement;
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
@@ -253,6 +256,18 @@ function showRef(b: Built) {
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
+  // A chosen Reply can change who the message reaches.
+  showTo(b);
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function showTo(b: Built) {
+  const p = current;
+  const reply = p ? replyFor(p.id) : null;
+  const names = p ? draftRecipients(p, b.text.value, reply ? encodeReply(reply) : undefined) : [];
+  const said = names.length ? `Goes to ${andList(names)}` : "";
+  if (b.to.textContent !== said) b.to.textContent = said;
+  b.to.hidden = !said;
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -596,6 +611,7 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  text.addEventListener("input", () => showTo(b));
   function attachImages(transfer: DataTransfer | null): boolean {
     const p = current;
     if (!p || p.id !== shown?.id || switching || text.disabled) return false;
@@ -664,8 +680,9 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
+  const to = h("p", { class: "composer-to", hidden: "", "aria-live": "polite" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }
