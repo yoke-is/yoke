@@ -32,6 +32,7 @@ describe("audit log rows", () => {
     expect(approvalText({ mode: "rule", by: "DROdio", rule: "Dragon answering Megan" })).toBe("Approved automatically by DROdio's rule: Dragon answering Megan");
     expect(approvalText({ mode: "approved_by", name: "DROdio" })).toBe("Approved by DROdio");
     expect(approvalText({ mode: "denied_by", name: "DROdio" })).toBe("Denied by DROdio");
+    expect(approvalText({ mode: "withdrawn_by", name: "DROdio" })).toBe("Withdrawn by DROdio");
     expect(approvalText({ mode: "not_required" })).toBe("No approval needed");
     expect(approvalText(undefined)).toBe("");
     expect(auditRows({ broken_at: null, entries: [entry({})] })[0].terms).toBe("");
