@@ -110,12 +110,15 @@ export function readingCard(text: string, turnId: string, events: readonly ChatE
   };
 }
 
-/** The beads a marker in the thread names and Yoke can read, so the Board can tell a held task
- *  with a card from one whose question couldn't be read. */
-export function readingsIn(events: readonly ChatEvent[], beads: Pick<BeadFacts, "ids" | "epic">): Set<string> {
+/** The beads a marker in project `project`'s thread names and Yoke can read, so the Board can tell
+ *  a held task with a card from one whose question couldn't be read. As the chat draws them: an
+ *  agent's final word on this project's own work, not on a message that went to another project. */
+export function readingsIn(events: readonly ChatEvent[], beads: Pick<BeadFacts, "ids" | "epic">, project: string): Set<string> {
   const out = new Set<string>();
+  const sentTo = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.to] as const] : [])));
   for (const e of events) {
     if (!agentsWord(e)) continue;
+    if (e.type === "reply" && (sentTo.get(e.id) ?? project) !== project) continue;
     const marker = readingMarker(e.text);
     const bead = marker && markedBead(marker.bead, beads);
     if (bead) out.add(bead);

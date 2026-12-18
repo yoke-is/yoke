@@ -86,6 +86,9 @@ describe("readingCard", () => {
     const resolved: ChatEvent[] = [...thread, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8M", at: 4_000, file: "r.md", text: `Agreed.\n<!-- yoke:resolved msg-${POST} -->` }];
     expect(readingCard(ok, POST, resolved, facts())!.closed).toBe("resolved");
     expect(readingCard(ok, POST, thread, facts({ column: () => "done" }))!.closed).toBe("done");
+    // A progress note doesn't settle it either.
+    const noted: ChatEvent[] = [...thread, { type: "reply", id: B, at: 4_000, file: "n.md", seq: 2, is_final: false, text: `<!-- yoke:resolved msg-${POST} -->` }];
+    expect(readingCard(ok, POST, noted, facts())!.closed).toBeNull();
     // A person can't close it by typing the marker.
     const typed: ChatEvent[] = [...thread, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8N", at: 4_000, text: `<!-- yoke:resolved msg-${POST} -->`, to: "p", label: "AD" }];
     expect(readingCard(ok, POST, typed, facts())!.closed).toBeNull();
@@ -94,14 +97,21 @@ describe("readingCard", () => {
 
 describe("readingsIn", () => {
   it("names the beads an agent's readable marker holds a card for", () => {
-    expect(readingsIn(thread, facts())).toEqual(new Set(["yoke-7k2.6"]));
+    expect(readingsIn(thread, facts(), "p")).toEqual(new Set(["yoke-7k2.6"]));
     // A person's message quoting a marker isn't the Concierge's card.
     const quoted: ChatEvent[] = [{ type: "sent", id: A, at: 1, text: ok, to: "p", label: "AD" }];
-    expect(readingsIn(quoted, facts())).toEqual(new Set());
+    expect(readingsIn(quoted, facts(), "p")).toEqual(new Set());
     const unread: ChatEvent[] = [{ type: "posted", id: POST, at: 1, file: "r.md", text: marker(`bead=task-7k2.6 a=msg-${A}`) }];
-    expect(readingsIn(unread, facts())).toEqual(new Set());
+    expect(readingsIn(unread, facts(), "p")).toEqual(new Set());
     // A progress note isn't the agent's word to people, as the chat draws no card for it.
     const progress: ChatEvent[] = [{ type: "reply", id: POST, at: 1, file: "r.md", seq: 1, is_final: false, text: ok }];
-    expect(readingsIn(progress, facts())).toEqual(new Set());
+    expect(readingsIn(progress, facts(), "p")).toEqual(new Set());
+    // An answer on a message that went to another project's work isn't this chat's card.
+    const elsewhere: ChatEvent[] = [
+      { type: "sent", id: B, at: 1, text: "Ask there", to: "other", label: "Other" },
+      { type: "reply", id: B, at: 2, file: "r.md", seq: null, is_final: true, text: ok },
+    ];
+    expect(readingsIn(elsewhere, facts(), "p")).toEqual(new Set());
+    expect(readingsIn(elsewhere, facts(), "other")).toEqual(new Set(["yoke-7k2.6"]));
   });
 });

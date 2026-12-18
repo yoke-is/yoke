@@ -2335,7 +2335,7 @@ class Board {
     // A task held for one reading: whether the chat has the Concierge's card for it to answer.
     // Before the thread has loaded, it says neither.
     const thread = chat.threads.get(this.project.id);
-    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }).has(b.id) } : undefined;
+    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
     const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
