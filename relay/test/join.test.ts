@@ -61,7 +61,7 @@ describe("join page", () => {
     expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
-  it("offers the existing staging shell for key-bearing yoke.is invites when opted in", async () => {
+  it("offers the existing staging shell for yoke.is invites when opted in", async () => {
     const production = "https://yoke.is";
     const staging = "https://relay-staging.yoke.is";
     const app = "https://app-staging.yoke.is";
@@ -79,7 +79,10 @@ describe("join page", () => {
     expect(releasedLink.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#${fragment}` });
     expect(releasedLink.els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
     expect(releasedLink.replaced).toEqual([`/join/${ROOM}`]);
-    for (const otherFragment of ["k=KEY&i=INV", `w=TOKEN&i=INV&relay=${staging}`, `k=KEY&i=INV&relay=${staging}.example`]) {
+    const single = fakeWindow(`${url}#w=TOKEN&i=INV&relay=${staging}`);
+    joinPage(single.w, webRelay, webApp);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#w=TOKEN&i=INV&relay=${staging}` });
+    for (const otherFragment of ["k=KEY&i=INV", `k=KEY&i=INV&relay=${staging}.example`]) {
       const other = fakeWindow(`${url}#${otherFragment}`);
       joinPage(other.w, webRelay, webApp);
       expect(other.els.open.hidden).toBe(true);
@@ -173,13 +176,14 @@ describe("join page", () => {
     expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
-    // A single-use invite carries a token in place of the room key. The browser app can't ask
-    // for a key yet, so it opens in the Mac app even where the browser app is ready.
+    // A single-use invite carries a token in place of the room key, which the browser app asks
+    // the host for, so on a phone, with no Mac app to open, it still has a way in.
     const single = fakeWindow(`https://yoke.is/join/${ROOM}#i=INV&w=TOKEN`);
     joinPage(single.w, "https://yoke.is", "https://app.yoke.is");
-    expect(single.els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
-    expect(single.els.open.hidden).toBe(true);
-    expect(single.els.download.hidden).toBe(false);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `https://app.yoke.is/join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
+    expect(single.els.mac.href).toBe(`yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is`);
+    expect(single.els.mac.className).not.toBe("button");
+    expect(single.els.download.hidden).toBe(true);
     expect(single.els.missing.hidden).toBe(true);
   });
 

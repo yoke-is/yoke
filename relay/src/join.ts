@@ -42,9 +42,10 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
   var mac = d.getElementById("mac")!;
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // The deployed web app must be ready on the relay named in the invitation. It can't yet
-  // ask for a room key, so a single-use invite, which carries none, opens in the Mac app.
-  var app = relay === webRelay && /(^|&)k=[^&]+/.test(frag) ? webApp : "";
+  // The deployed web app must be ready on the relay named in the invitation. It opens both
+  // kinds of invite: one with the room key, and a single-use one, whose token it uses to ask
+  // the host's app for the key.
+  var app = relay === webRelay ? webApp : "";
   var open = d.getElementById("open")!;
   open.hidden = !app;
   download.hidden = !!app;
