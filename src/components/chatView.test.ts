@@ -207,7 +207,44 @@ describe("a message Yoke says wasn't picked up", () => {
     // Nothing on the message yet: idle, it still has to pick it up.
     chat.threads.set("p", [sent]);
     expect(wait()).toMatch(/^Waiting for Concierge to pick it up, /);
+    // Yoke cut the ticket short: the lead may have started on it, so it isn't said to have to pick it up.
+    const cutShort = { ...yoke, id: "cut-short-m1", text: "<!-- yoke:needs-answer -->\nConcierge isn't working on your message." } as const;
+    for (const state of ["idle", "busy"]) {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
+      chat.threads.set("p", [sent, cutShort]);
+      expect(wait(), state).toMatch(/^Waiting for Concierge, \d/);
+    }
     app.state.status = new Map();
+  });
+});
+
+describe("a message to a cook", () => {
+  it("doesn't say an idle cook has yet to pick it up once it said something on it, or Yoke cut it short", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }, { name: "build", role: "cook", state: "idle", active: null }] }]]);
+    const sent = { type: "sent", id: "m1", at: Date.now(), text: "Fix the login page", to: "p", label: "Concierge", cook: "build" } as const;
+    const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
+    const wait = () => chatView(p as never).querySelector(".working")!.textContent!.replace(/, \d.*/, "");
+    try {
+      chat.threads.set("p", [sent]);
+      const name = wait().match(/^Waiting for (.+) to pick it up$/)?.[1];
+      expect(name).toBeTruthy();
+      const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+      const pickedUp = { ...yoke, id: "picked-up-m1", text: "build has now picked up your message." } as const;
+      const cutShort = { ...yoke, id: "cut-short-m1", text: "<!-- yoke:needs-answer -->\nbuild isn't working on your message." } as const;
+      for (const since of [progress, pickedUp, cutShort]) {
+        chat.threads.set("p", [sent, since]);
+        expect(wait(), since.type === "reply" ? "progress" : since.id).toBe(`Waiting for ${name}`);
+      }
+      // Yoke's note that it wasn't picked up still says it has to be.
+      chat.threads.set("p", [sent, progress, { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: build isn't working on your message." }]);
+      expect(wait()).toBe(`Waiting for ${name} to pick it up`);
+    } finally {
+      app.state.status = new Map();
+    }
   });
 });
 
