@@ -42,10 +42,19 @@ pub fn watch_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
         let folders = watch::folders(shared.lock().yoke());
         // Watch first, then scan, so a file written during the scan still wakes the wait.
         let w = watch::Watcher::new(&folders);
-        if let Err(e) = shared.lock().scan() {
+        let mut server = shared.lock();
+        if let Err(e) = server.scan() {
             eprintln!("yoked: reading ~/.yoke: {e}");
         }
-        w.wait(every);
+        // Writing into a file already there doesn't wake the wait, so one still being written
+        // is looked at again once it has had time to settle.
+        let wait = if server.unsettled() {
+            server::SETTLE.min(every)
+        } else {
+            every
+        };
+        drop(server);
+        w.wait(wait);
     }
 }
 

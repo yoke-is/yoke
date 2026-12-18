@@ -152,11 +152,13 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+/** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
+export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
   const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
-  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
+  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
@@ -273,7 +275,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
-  if (!isGuestIn(id) && (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id)))) return;
+  if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");

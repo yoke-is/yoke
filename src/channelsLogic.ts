@@ -104,6 +104,14 @@ export function channelAgentsLine(c: Channel, cooks: readonly { name: string; la
   return c.agents.map((a) => cooks.find((k) => k.name === a)?.label ?? a).join(", ");
 }
 
+/** The agent a message naming no one goes to in a channel holding only `agents`: `answered`, whose
+ *  question it answers, when the channel holds it, else the first one still in the project.
+ *  Undefined when none is, so the send is refused with the reason. */
+export function channelAgent<T extends { name: string }>(agents: readonly string[], cooks: readonly T[], answered?: string): T | undefined {
+  const here = agents.flatMap((name) => cooks.find((k) => k.name === name) ?? []);
+  return here.find((k) => k.name === answered) ?? here[0];
+}
+
 /** Who a channel row says it is for: nothing for everyone in the project, else the host and the
  *  people chosen, short ("for you + 2", or "for you" alone) and in full by name ("you, Bo and Cy"). Someone no longer in
  *  the room is counted, as "someone who left". */
