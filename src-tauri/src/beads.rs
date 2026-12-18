@@ -312,7 +312,7 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
-/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// of their asks, on it or an epic above it), isn't a retro lesson, and has no open blocker. This is the work order's
 /// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
@@ -328,11 +328,30 @@ fn has_ready_work(beads: &[Bead]) -> bool {
                 .labels
                 .iter()
                 .any(|l| matches!(l.as_str(), "retro" | "needs-you" | "one-reading"))
+            && !held_for_one_reading(b, beads)
             && !b
                 .dependencies
                 .iter()
                 .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
     })
+}
+
+/// Whether `b`, or an epic above it among `beads`, is labelled one-reading: two people's asks
+/// wait for one agreed reading, and the label may sit on the epic alone, so every task under it
+/// waits with it. A parent loop counts as not held.
+pub(crate) fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut at = Some(b);
+    while let Some(x) = at.filter(|x| seen.insert(x.id.as_str())) {
+        if x.labels.iter().any(|l| l == "one-reading") {
+            return true;
+        }
+        at = x
+            .parent
+            .as_deref()
+            .and_then(|p| beads.iter().find(|e| e.id == p));
+    }
+    false
 }
 
 /// One bead with its comments, for the card detail.
@@ -1647,6 +1666,55 @@ mod tests {
             has_ready_work(&[child, epic]),
             "an open parent epic blocks nothing"
         );
+    }
+
+    /// The one-reading hold may sit on an epic alone: every task under it waits with it.
+    #[test]
+    fn a_task_under_an_epic_held_for_one_reading_is_not_ready_work() {
+        let held = Bead {
+            issue_type: "epic".into(),
+            labels: vec!["one-reading".into()],
+            ..task("e", "open")
+        };
+        let sub = Bead {
+            issue_type: "epic".into(),
+            parent: Some("e".into()),
+            ..task("s", "open")
+        };
+        let child = Bead {
+            parent: Some("e".into()),
+            ..task("a", "open")
+        };
+        let grandchild = Bead {
+            parent: Some("s".into()),
+            ..task("b", "open")
+        };
+        assert!(!has_ready_work(&[held.clone(), child.clone()]));
+        assert!(!has_ready_work(&[
+            held.clone(),
+            sub.clone(),
+            grandchild.clone()
+        ]));
+        assert!(held_for_one_reading(
+            &grandchild,
+            &[held.clone(), sub.clone(), grandchild.clone()]
+        ));
+        let released = Bead {
+            labels: vec![],
+            ..held
+        };
+        assert!(has_ready_work(&[released, child]));
+        // A parent loop ends instead of spinning.
+        let a = Bead {
+            parent: Some("b".into()),
+            ..task("a", "open")
+        };
+        let b = Bead {
+            parent: Some("a".into()),
+            issue_type: "epic".into(),
+            ..task("b", "open")
+        };
+        assert!(!held_for_one_reading(&a, &[a.clone(), b]));
     }
 
     #[test]

@@ -45,6 +45,18 @@ it("never counts a task held until people agree one reading as claimable", () =>
   expect(claimableNow(held, new Map([[held.id, held]]))).toBe(false);
 });
 
+it("never counts a task under an epic held for one reading as claimable", () => {
+  const epic = bead("held-epic", { issue_type: "epic", labels: ["one-reading"] });
+  const sub = bead("sub", { issue_type: "epic", parent: "held-epic" });
+  const child = bead("child", { parent: "held-epic" });
+  const grandchild = bead("grandchild", { parent: "sub" });
+  const all = new Map([epic, sub, child, grandchild].map((b) => [b.id, b]));
+  expect(claimableNow(child, all)).toBe(false);
+  expect(claimableNow(grandchild, all)).toBe(false);
+  const free = { ...epic, labels: [] };
+  expect(claimableNow(child, new Map([[free.id, free], [child.id, child]]))).toBe(true);
+});
+
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
   const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
   const all = new Map(marked.map((b) => [b.id, b]));

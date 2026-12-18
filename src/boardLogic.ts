@@ -82,13 +82,24 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
+ *  open task, carrying none of the labels above and under no epic held for one reading. A task in progress with nobody on it isn't:
  *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
  *  later date, which the Board's tasks don't carry, so such a task still counts here. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
-    && !ancestorWaits(b, byId);
+    && !ancestorWaits(b, byId) && !heldForOneReading(b, byId);
+}
+
+/** Whether an epic above `b` is labelled one-reading: two people's asks wait for one agreed
+ *  reading, and the label may sit on the epic alone, so its tasks wait with it. */
+function heldForOneReading(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (up.labels.includes("one-reading")) return true;
+    seen.add(up.id);
+  }
+  return false;
 }
 
 /** Whether an epic above `b` waits on something open (in bd, only another epic can block an
