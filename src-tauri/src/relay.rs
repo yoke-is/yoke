@@ -1149,7 +1149,7 @@ fn session(
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
                             // aged out. Read without the room locked, as it can be slow.
-                            let before = lock().removals();
+                            let before = lock().changes();
                             match members.list() {
                                 Ok(list) => lock().merge_read(list, before),
                                 Err(e) => eprintln!("yoke: listing room members: {e}"),
