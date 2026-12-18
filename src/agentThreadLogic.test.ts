@@ -9,6 +9,7 @@ describe("threadPostError", () => {
   });
   it("says who a post reached when Stop held the rest, so it isn't sent to them twice", () => {
     expect(threadPostError({ kind: "invalid", message: "this post went only to eng1, AP" })).toEqual({ why: "It went only to eng1, AP. Post to the others by name.", went: true });
+    expect(threadPostError({ kind: "invalid", message: "invalid: this post went only to eng1" }).went).toBe(true);
   });
   it("never shows a refusal it doesn't know", () => {
     expect(threadPostError({ kind: "io", message: "No such file or directory (os error 2)" })).toEqual({ why: "Yoke couldn't post that. Try again.", went: false });

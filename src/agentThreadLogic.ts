@@ -20,7 +20,8 @@ const PARTIAL = "this post went only to ";
 export function threadPostError(error: unknown): { why: string; went: boolean } {
   const message = (error as { message?: unknown } | null)?.message;
   if (typeof message === "string") {
-    if (message.startsWith(PARTIAL)) return { why: `It went only to ${message.slice(PARTIAL.length)}. Post to the others by name.`, went: true };
+    const at = message.indexOf(PARTIAL);
+    if (at >= 0) return { why: `It went only to ${message.slice(at + PARTIAL.length)}. Post to the others by name.`, went: true };
     for (const [core, said] of REFUSALS) if (message.includes(core)) return { why: said, went: false };
   }
   return { why: "Yoke couldn't post that. Try again.", went: false };
