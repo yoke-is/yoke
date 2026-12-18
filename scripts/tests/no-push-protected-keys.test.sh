@@ -6,14 +6,15 @@ cd "$(dirname "$0")/../.."
 hook=$PWD/scripts/no-push-protected-keys.sh
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/no-push-keys.XXXXXX"); trap 'rm -rf "${tmp:?}"' EXIT
 repo=$tmp/repo
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init -q "$repo" && git -C "$repo" config user.email t@example.com && git -C "$repo" config user.name t
 printf 'old sk_%s_%s\n' test AAAAAAAAAAAAAAAAAAAAAAAA >"$repo/committed.txt"
-git -C "$repo" add committed.txt && git -C "$repo" commit -qm base
+git -C "$repo" add committed.txt && git -C "$repo" commit -qm base || { echo "FAIL setup: base commit"; exit 1; }
 
 failures=0
 # verdict COMMAND: "block" or "allow", from the hook's exit status for that Bash call in $repo.
 verdict() {
-  jq -n --arg c "$1" --arg d "$repo" '{tool_name: "Bash", cwd: $d, tool_input: {command: $c}}' |
+  jq -n --arg c "$1" --arg d "${CWD:-$repo}" '{tool_name: "Bash", cwd: $d, tool_input: {command: $c}}' |
     bash "$hook" >/dev/null 2>&1
   case ${PIPESTATUS[1]} in 0) echo allow ;; 2) echo block ;; *) echo "error ${PIPESTATUS[1]}" ;; esac
 }
@@ -28,7 +29,6 @@ sk_test="sk_test_$(printf 'A%.0s' {1..24})" rk_live="rk_live_$(printf 'B%.0s' {1
 
 stage "const key = \"$sk_test\";"
 expect block "git commit -m fixture" "a staged Stripe test secret key"
-expect block "git add f.txt && git commit -m x" "after an add in the same command"
 expect allow "git status" "a command that isn't a commit"
 expect allow "git log --grep commit" "'commit' only as an argument"
 reset
@@ -38,12 +38,23 @@ reset
 stage "const key = \"sk\\u005ftest_AAAAAAAAAAAAAAAAAAAAAAAA\";"
 expect allow "git commit -m x" "an escaped prefix passes"
 reset
+printf 'k = "%s"\n' "$sk_test" >"$repo/new.txt"
+expect block "git add new.txt && git commit -m x" "an untracked file the same command adds"
+CWD=$tmp expect block "git -C $repo commit -m x" "git -C names the repo, from another folder"
+CWD=$tmp expect allow "git commit -m x" "without -C, another folder isn't this repo"
+rm -f "$repo/new.txt"
+printf '+%s\n' "$rk_live" >"$repo/plus.txt"; git -C "$repo" add plus.txt
+expect block "git commit -m x" "a key on a line that starts with +"
+reset; rm -f "$repo/plus.txt"
+printf '%s\n' "$sk_test" >"$repo/.gitignore-me"; printf '.gitignore-me\n.gitignore\n' >"$repo/.gitignore"
+expect allow "git commit -m x" "an ignored file isn't checked"
+rm -f "$repo/.gitignore-me" "$repo/.gitignore"
 stage 'sk_test_short'
 expect allow "git commit -m x" "too short to be a key"
 reset
 printf 'new %s\n' "$rk_live" >>"$repo/committed.txt"
-expect allow "git commit -m x" "an unstaged change isn't committed"
-expect block "git commit -am x" "unless -a commits it"
+expect block "git commit -am x" "an unstaged change -a commits"
+expect block "git commit -m x" "an unstaged change is refused before it is committed later"
 reset
 printf 'unrelated\n' >>"$repo/committed.txt"
 expect allow "git commit -am x" "a key already committed isn't added again"
