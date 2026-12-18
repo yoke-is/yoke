@@ -330,7 +330,7 @@ let adding = false;
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
   adding = true;
   try {

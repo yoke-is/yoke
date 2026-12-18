@@ -106,6 +106,7 @@ mod speech_meter;
 pub mod spend;
 pub mod starter_ci;
 pub mod stop;
+mod storage;
 pub mod store;
 pub mod task_changes;
 pub mod team;
@@ -1248,6 +1249,7 @@ async fn add_project(
     folder: String,
     host: String,
     kitchen: String,
+    storage: Option<storage::Setup>,
 ) -> R<Project> {
     blocking(&b, move |b| {
         let host = if host.trim().is_empty() {
@@ -1262,7 +1264,13 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
+        Ok(setup::open_with_storage(
+            b,
+            &host,
+            folder.trim(),
+            &name,
+            storage.unwrap_or_default(),
+        )?)
     })
     .await
 }
@@ -2126,7 +2134,11 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.has_beads()));
     }
-    blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(b.store().storage(&id)?.tasks != storage::Tasks::Beads || b.has_beads(&project)?)
+    })
+    .await
 }
 
 /// Host setup's steps and whether each is done.
@@ -2247,8 +2259,21 @@ async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
 
 /// Start the sous in `folder` and add it as a project.
 #[tauri::command]
-async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
-    blocking(&b, move |b| Ok(setup::open(b, &folder)?)).await
+async fn setup_open(
+    b: State<'_, Bridge>,
+    folder: String,
+    storage: Option<storage::Setup>,
+) -> R<Project> {
+    blocking(&b, move |b| {
+        Ok(setup::open_with_storage(
+            b,
+            store::LOCAL,
+            &folder,
+            "",
+            storage.unwrap_or_default(),
+        )?)
+    })
+    .await
 }
 
 #[tauri::command]

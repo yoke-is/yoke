@@ -4,6 +4,7 @@
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::said::{self, Said};
+use crate::storage::{self, Change, TaskStore};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -112,6 +113,20 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        let tasks = store.list()?;
+        let blocked = blocked_tasks(&tasks);
+        return Ok(tasks
+            .into_iter()
+            .filter(|t| {
+                t.status == "open"
+                    && t.issue_type != "epic"
+                    && t.assignee.as_deref().is_none_or(str::is_empty)
+                    && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                    && !blocked.contains(&t.id)
+            })
+            .collect());
+    }
     parse_list(&bd(
         b,
         project,
@@ -127,11 +142,32 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
     )?)
 }
 
+fn blocked_tasks(tasks: &[Bead]) -> std::collections::BTreeSet<String> {
+    let open: std::collections::HashSet<_> = tasks
+        .iter()
+        .filter(|t| t.status != "closed")
+        .map(|t| &t.id)
+        .collect();
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == "blocked"
+                || t.dependencies
+                    .iter()
+                    .any(|d| d.dep_type == "blocks" && open.contains(&d.depends_on_id))
+        })
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 /// Use the tracker's dependency rules, including blockers outside this project.
 pub(crate) fn blocked_ids(
     b: &KitchenBridge,
     project: &Project,
 ) -> Result<std::collections::BTreeSet<String>> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        return Ok(blocked_tasks(&store.list()?));
+    }
     Ok(parse_list(&bd_read(b, project, &["blocked", "--json"])?)?
         .into_iter()
         .map(|bead| bead.id)
@@ -146,15 +182,20 @@ pub(crate) fn transfer_tasks(
     to: &str,
     before_write: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<String>> {
-    if !b.has_beads(project)? {
+    let remote = TaskStore::for_project(b.store(), &project.id)?;
+    if remote.is_none() && !b.has_beads(project)? {
         return Ok(Vec::new());
     }
     let who = format!("--assignee={from}");
-    let tasks: Vec<_> = parse_list(&bd_read(
-        b,
-        project,
-        &["list", &who, "--limit", "0", "--json"],
-    )?)?
+    let tasks: Vec<_> = if let Some(store) = &remote {
+        store.list()?
+    } else {
+        parse_list(&bd_read(
+            b,
+            project,
+            &["list", &who, "--limit", "0", "--json"],
+        )?)?
+    }
     .into_iter()
     .filter(|task| {
         task.assignee.as_deref() == Some(from)
@@ -175,7 +216,19 @@ pub(crate) fn transfer_tasks(
     let actor = b.host_author().name;
     args.extend([assignee.as_str(), "--actor", actor.as_str()]);
     before_write()?;
-    bd(b, project, &args)?;
+    if let Some(store) = remote {
+        for task in &tasks {
+            store.write(
+                &task.id,
+                Change::Edit(&Write::Assignee {
+                    assignee: to.to_string(),
+                }),
+                &actor,
+            )?;
+        }
+    } else {
+        bd(b, project, &args)?;
+    }
     Ok(tasks
         .iter()
         .map(|task| format!("task-{}", task.id.rsplit('-').next().unwrap_or(&task.id)))
@@ -191,6 +244,13 @@ pub fn list_since(
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        let tasks = store.list()?;
+        let version = version_of(&serde_json::to_string(&tasks).map_err(std::io::Error::other)?);
+        b.note_idle(&project.id, is_idle(&tasks));
+        let held = known == Some(version.as_str());
+        return Ok((version, (!held).then_some(tasks)));
+    }
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -345,6 +405,10 @@ pub(crate) fn show_checked(
     before_comments: impl FnOnce() -> Result<()>,
 ) -> Result<BeadDetail> {
     check_bead_id(id)?;
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        before_comments()?;
+        return store.show(id);
+    }
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
@@ -383,6 +447,11 @@ const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
 /// project's own Mac, in the C locale so its message for a missing file reads the same everywhere.
 /// A tracker with no such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    if b.store().storage(&project.id)?.tasks != storage::Tasks::Beads {
+        return Err(BridgeError::Refused(
+            "This tracker doesn’t provide a Beads change history.".into(),
+        ));
+    }
     changes_within(b, project, id, EVENTS_REFUSED_TTL)
 }
 
@@ -658,6 +727,7 @@ pub fn last_comments(
 ) -> Result<std::collections::BTreeMap<String, String>> {
     static KNOWN: std::sync::OnceLock<std::sync::Mutex<CommentTimes>> = std::sync::OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
+    let remote = TaskStore::for_project(b.store(), &project.id)?;
     let counts: std::collections::HashMap<String, u64> = list(b, project)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
@@ -692,9 +762,12 @@ pub fn last_comments(
         let at = match held {
             Some(at) => at,
             None => {
-                let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
-                    .and_then(|out| parse_comments(&out))
-                else {
+                let result = match &remote {
+                    Some(store) => store.show(id).map(|d| d.comments),
+                    None => bd_read(b, project, &["comments", id, "--json"])
+                        .and_then(|out| parse_comments(&out)),
+                };
+                let Ok(comments) = result else {
                     continue;
                 };
                 let at = comments.into_iter().filter_map(|c| c.created_at).max();
@@ -720,6 +793,9 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
             "priority {priority} is not 0-4"
         )));
     }
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        return store.write(id, Change::Priority(priority), &b.host_author().name);
+    }
     bd(
         b,
         project,
@@ -742,6 +818,9 @@ pub struct SavedMemory {
 
 /// The project's saved memories, highest priority first, then by key.
 pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
+    if let Some(items) = storage::read_memories(b.store(), &project.id)? {
+        return parse_memories(&serde_json::to_string(&items).map_err(std::io::Error::other)?);
+    }
     parse_memories(&bd(b, project, &["memories", "--json"])?)
 }
 
@@ -758,6 +837,9 @@ pub fn remember(
 ) -> Result<()> {
     let said = credit(&memories(b, project)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
+    if storage::save_memory(b.store(), &project.id, key, &args[6], false)? {
+        return Ok(());
+    }
     bd(
         b,
         project,
@@ -769,7 +851,11 @@ pub fn remember(
 /// Delete memory `key` (`bd forget`) as `host`, returning it as it was so it can be restored.
 pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Result<SavedMemory> {
     let was = find(&memories(b, project)?, key)?;
-    bd(b, project, &forget_args(key, host)?).map(|_| was)
+    let args = forget_args(key, host)?;
+    if storage::delete_memory(b.store(), &project.id, key)? {
+        return Ok(was);
+    }
+    bd(b, project, &args).map(|_| was)
 }
 
 /// Put back a memory `forget` deleted, with its text, priority and the human it came from.
@@ -782,6 +868,9 @@ pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str
         )));
     }
     let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
+    if storage::save_memory(b.store(), &project.id, &m.key, &args[6], true)? {
+        return Ok(());
+    }
     bd(
         b,
         project,
@@ -948,6 +1037,7 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
+    let remote = TaskStore::for_project(b.store(), &project.id)?;
     let starts = matches!(w, Write::Status { status } if status == "in_progress");
     let gives = match w {
         Write::Assignee { assignee } => Some(assignee.trim()).filter(|a| !a.is_empty()),
@@ -957,10 +1047,14 @@ pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &
     let guarded = gives.is_some()
         && !crate::rule_check::blocking_labels(b.store().dir(), &project.id).is_empty();
     if starts || guarded {
-        let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+        let bead = if let Some(store) = &remote {
+            store.show(id)?.bead
+        } else {
+            parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?
+        };
         if starts {
             if let Some(why) = start_refusal(&bead) {
                 return Err(BridgeError::Refused(why));
@@ -968,6 +1062,9 @@ pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &
         }
         let agent = gives.or(bead.assignee.as_deref()).unwrap_or_default();
         crate::rule_check::guard(b, project, &bead, agent, actor)?;
+    }
+    if let Some(store) = remote {
+        return store.write(id, Change::Edit(w), actor);
     }
     for args in commands {
         bd(

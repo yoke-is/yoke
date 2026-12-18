@@ -299,6 +299,7 @@ impl Threads {
             name: project.name.clone(),
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
+            storage: crate::storage::brief(b.store(), project)?,
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);

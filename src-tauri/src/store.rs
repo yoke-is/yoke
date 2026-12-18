@@ -244,6 +244,8 @@ struct ActionsFile {
 struct ProjectsFile {
     projects: Vec<Project>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    storage: BTreeMap<String, crate::storage::Plan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preview_cleanup: BTreeMap<String, String>,
 }
 
@@ -422,10 +424,28 @@ impl Store {
         folder: &str,
         kitchen: KitchenRef,
     ) -> io::Result<Project> {
+        self.add_with_storage(new_id(), name, folder, kitchen, Default::default())
+    }
+
+    pub(crate) fn storage(&self, id: &str) -> io::Result<crate::storage::Plan> {
+        Ok(self
+            .load_projects_file()?
+            .and_then(|f| f.storage.get(id).copied())
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn add_with_storage(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
-            id: new_id(),
+            id,
             name: name.trim().to_string(),
             folder: folder.to_string(),
             kitchen,
@@ -435,6 +455,9 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
+        if plan != Default::default() {
+            file.storage.insert(p.id.clone(), plan);
+        }
         file.projects.push(p.clone());
         self.save_projects_file(&file)?;
         Ok(p)
@@ -514,7 +537,13 @@ impl Store {
             file.preview_cleanup.insert(id.into(), relay.into());
         }
         file.projects.retain(|p| p.id != id);
-        self.save_projects_file(&file)
+        let plan = file.storage.remove(id);
+        self.save_projects_file(&file)?;
+        drop(_g);
+        if plan.is_some_and(|p| p.remote()) {
+            crate::storage::disconnect(id);
+        }
+        Ok(())
     }
 
     pub fn pending_preview_cleanup(&self) -> io::Result<BTreeMap<String, String>> {

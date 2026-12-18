@@ -1536,6 +1536,7 @@ impl KitchenBridge {
         let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
@@ -2179,6 +2180,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
     }
 }
 

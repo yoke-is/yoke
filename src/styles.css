@@ -669,6 +669,13 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }
+.project-storage { min-width: 0; padding: 12px 0 0; border: 0; margin: 0; display: grid; gap: 10px; }
+.project-storage legend { padding: 0; font-weight: 600; }
+.storage-components { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+.storage-components select, .storage-components label, .storage-options input { min-width: 0; width: 100%; }
+.storage-options { display: grid; gap: 8px; }
+.storage-options .link { justify-self: start; }
+.project-storage p { margin: 0; line-height: 1.4; }
 .form-view .add-form h2, .add-own { margin: 0; font-size: 16px; }
 /* Add project's two ways in, one under the other. */
 .form-view:not(.welcome) > .add-form + .add-form, .add-own { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--line); }
