@@ -1,7 +1,7 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
-import { beadTitle, chat, savedThread, writableAgents } from "../chat";
+import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
@@ -23,6 +23,83 @@ import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
+import { priorityIcon } from "./chiclet";
+import { priorityLabel } from "../boardLogic";
+import { beadReferences } from "../beadReferenceLogic";
+import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
+
+const FILTER_KEY = "yoke.inbox.filter";
+
+/** The filter picked, read from storage once and then kept here, so it works even when storage doesn't. */
+let picked: InboxFilter | null = null;
+
+function savedFilter(): InboxFilter {
+  if (picked) return picked;
+  try {
+    picked = readFilter(localStorage.getItem(FILTER_KEY));
+  } catch {
+    picked = NO_FILTER;
+  }
+  return picked;
+}
+
+function saveFilter(f: InboxFilter) {
+  picked = f;
+  try {
+    localStorage.setItem(FILTER_KEY, JSON.stringify(f));
+  } catch {
+    // Kept for this window only; the Inbox still filters.
+  }
+  render();
+}
+
+/** Show every item again: the filter bar's Clear. */
+export const clearInboxFilter = () => saveFilter(NO_FILTER);
+
+/** The filter as it applies to the projects the picker lists. */
+function filterNow(): InboxFilter {
+  return inView(savedFilter(), ownProjects().map((p) => p.id));
+}
+
+/** A task's priority, as its project's Board read it: undefined until it is read. */
+const taskPriority = (project: string, id: string): Priority => beadPriority(project, id);
+
+/** A chat item's priority: the most urgent task it names, or a "P1:" at its start. */
+function itemPriority(project: string, text: string): Priority {
+  const named = beadReferences(text, chat.beadIds.get(project) ?? new Set<string>()).map((r) => r.id);
+  return chatPriority(text, named, (id) => beadPriority(project, id));
+}
+
+/** Keep what `f` keeps, in priority order, P0 first, each with its priority, worked out once. */
+function ordered<T>(items: readonly T[], f: InboxFilter, project: (i: T) => string, priority: (i: T) => Priority, at: (i: T) => number = () => 0): { item: T; p: Priority }[] {
+  const rated = items.map((item) => ({ item, p: priority(item) })).filter((x) => keeps(f, project(x.item), x.p));
+  return byPriority(rated, (x) => x.p, (x) => at(x.item));
+}
+
+/** The Inbox's empty line when the filter hides everything in it. */
+export const FILTERED = "Nothing here matches the filter.";
+
+const choiceName = (c: PriorityChoice) => (c === "none" ? "None" : `P${c}`);
+
+/** Filter the Inbox by priority (none picked shows all) and by project. */
+function filterBar(f: InboxFilter): HTMLElement {
+  const chips = PRIORITY_CHOICES.map((c) => {
+    const on = f.priorities.includes(c);
+    const b = button(choiceName(c), () => saveFilter(toggle(savedFilter(), c)), on ? "inbox-filter-chip on" : "inbox-filter-chip");
+    b.setAttribute("aria-pressed", String(on));
+    b.title = c === "none" ? "Items with no priority" : `${priorityLabel(c)} items`;
+    return b;
+  });
+  const pick = h("select", { class: "inbox-filter-project", "aria-label": "Project" },
+    h("option", { value: "" }, "All projects"),
+    ...ownProjects().map((p) => h("option", { value: p.id }, p.name))) as HTMLSelectElement;
+  pick.value = f.project ?? "";
+  pick.addEventListener("change", () => saveFilter({ ...savedFilter(), project: pick.value || null }));
+  // A filter kept from before says so, with a way back to everything.
+  const note = isFiltered(f) ? [h("span", { class: "inbox-filter-note" }, "Filtered: some items may be hidden."), button("Clear", clearInboxFilter, "link")] : [];
+  return h("div", { class: "inbox-filter", role: "group", "aria-label": "Filter the Inbox" },
+    h("span", { class: "muted" }, "Priority"), ...chips, pick, ...note);
+}
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -145,14 +222,21 @@ function tasksNeedingYou(): { project: string; id: string }[] {
 
 /** The tasks waiting on the host: blocked ones they answer for, then those labelled needs-you.
  *  Left out when there are none. */
-function needsYouSection(tasks: { project: string; id: string }[], news: TaskNews[], now: number): HTMLElement | null {
-  if (!tasks.length && !news.length) return null;
+function needsYouSection(allTasks: { project: string; id: string }[], allNews: TaskNews[], now: number, f: InboxFilter): HTMLElement | null {
+  // One order for both kinds, P0 first; at one priority, blocked news (newest first) leads.
+  const both = ordered<{ news: TaskNews } | { task: { project: string; id: string } }>(
+    [...allNews.map((news) => ({ news })), ...allTasks.map((task) => ({ task }))], f,
+    (x) => ("news" in x ? x.news.project : x.task.project),
+    (x) => ("news" in x ? taskPriority(x.news.project, x.news.id) : taskPriority(x.task.project, x.task.id)),
+    (x) => ("news" in x ? x.news.at : 0));
+  if (!both.length) return null;
   const title = "Tasks that need you";
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
-  const blocked = news.map((n) => {
+  const blocked = (n: TaskNews, p: Priority) => {
     const project = projectName(n.project);
     const row = button([
       inboxKindIcon(beadKind(n.project, n.id)),
+      priorityIcon(p),
       h("span", { class: "inbox-project" }, project),
       h("span", { class: "inbox-who" }, "Blocked"),
       h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
@@ -160,23 +244,24 @@ function needsYouSection(tasks: { project: string; id: string }[], news: TaskNew
     ], () => openNews(n), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     return h("li", {}, row);
-  });
-  const labelled = tasks.map((t) => {
+  };
+  const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
     const row = button([
       inboxKindIcon(beadKind(t.project, t.id)),
+      priorityIcon(p),
       h("span", { class: "inbox-project" }, project),
       h("span", { class: "inbox-who" }, "Needs you"),
       h("span", { class: "inbox-text" }, firstLine(beadTitle(t.project, t.id) ?? t.id, 160)),
     ], () => openTaskCard(t.project, t.id), "inbox-item");
     row.setAttribute("title", `Open in ${project}'s Board`);
     return h("li", {}, row);
-  });
+  };
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
-    h("h2", {}, title, h("span", { class: "inbox-count" }, String(tasks.length + news.length))),
-    h("ul", { class: "inbox-items" }, ...blocked, ...labelled),
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(both.length))),
+    h("ul", { class: "inbox-items" }, ...both.map(({ item, p }) => ("news" in item ? blocked(item.news, p) : labelled(item.task, p)))),
   );
 }
 
@@ -211,7 +296,10 @@ function answerRequest(x: HeldRequest, approve: boolean) {
   });
 }
 
-function requestsSection(items: HeldRequest[]): HTMLElement | null {
+function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null {
+  // A request has no priority to filter by and waits on the host's Approve, so only the project
+  // filter applies: a priority filter never hides one.
+  const items = ordered(all, { ...f, priorities: [] }, (x) => x.project.id, () => null).map((x) => x.item);
   if (!items.length) return null;
   const title = "Requests to your agents";
   return h(
@@ -233,6 +321,7 @@ function requestsSection(items: HeldRequest[]): HTMLElement | null {
         "li",
         { class: "inbox-request" },
         inboxKindIcon("chat"),
+        priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
         h("span", { class: "inbox-request-text" }, x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
@@ -254,16 +343,18 @@ function openConversation(i: DmInboxItem) {
   openDm(i.project, i.with);
 }
 
-function dmSection(items: DmInboxItem[], now: number): HTMLElement | null {
+function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement | null {
+  const items = ordered(all, f, (i) => i.project, () => null, (i) => i.at);
   if (!items.length) return null;
   const title = "Direct messages";
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
     h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
-    h("ul", { class: "inbox-items" }, ...items.map((i) => {
+    h("ul", { class: "inbox-items" }, ...items.map(({ item: i, p }) => {
       const row = button([
         inboxKindIcon("chat"),
+        priorityIcon(p),
         h("span", { class: "inbox-project" }, i.projectName),
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, `${firstLine(i.text, 160)}${i.unread > 1 ? ` (${i.unread} new)` : ""}`),
@@ -411,15 +502,17 @@ function handlesIn(project: string): string[] {
   return p ? ownHandles(p) : [];
 }
 
-function section(title: string, items: InboxItem[], now: number, answer = false): HTMLElement | null {
+function section(title: string, all: InboxItem[], now: number, f: InboxFilter, answer = false): HTMLElement | null {
+  const items = ordered(all, f, (i) => i.project, (i) => itemPriority(i.project, i.text), (i) => i.at);
   if (!items.length) return null;
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
     h("h2", {}, title, h("span", { class: "inbox-count" }, String(items.length))),
-    h("ul", { class: "inbox-items" }, ...items.map((i) => {
+    h("ul", { class: "inbox-items" }, ...items.map(({ item: i, p }) => {
       const row = button([
         inboxKindIcon("chat"),
+        priorityIcon(p),
         h("span", { class: "inbox-project" }, i.projectName),
         h("span", { class: "inbox-who" }, i.who),
         h("span", { class: "inbox-text" }, inboxLine(i.text, [...names(now), ...handlesIn(i.project)])),
@@ -495,12 +588,14 @@ function applySearch(sections: (HTMLElement | null)[]): HTMLElement | null {
  *  looked, across every project. */
 export function inboxView(): HTMLElement {
   const now = Date.now();
+  const f = filterNow();
   const inbox = currentInbox(now);
   const news = taskNews();
   const dms = directMessages();
   const held = requests();
   const unread = inboxUnread(inbox) + news.length + dms.length;
-  const markRead = button("Mark all read", () => {
+  // It reads every item, so under a filter it says it reaches the hidden ones too.
+  const markRead = button(isFiltered(f) ? "Mark all read, hidden ones too" : "Mark all read", () => {
     markSeen(savedThreads());
     for (const i of inbox.mentions) if (i.mention) markOpened(browserStore(), i.project, i.mention);
     // Done news isn't listed, but it is this Mac's news too: it goes with the rest.
@@ -515,24 +610,29 @@ export function inboxView(): HTMLElement {
     markRead.disabled = true;
     markRead.title = "Show all to mark everything read";
   }
+  const needing = tasksNeedingYou();
   // One list: a section shows only while something is in it.
   const sections = [
-    section("Needs you", inbox.answer, now, true),
-    handsSection(),
-    needsYouSection(tasksNeedingYou(), news, now),
-    requestsSection(held),
-    dmSection(dms, now),
-    section("Mentions", inbox.mentions, now),
-    section("New in your threads", inbox.replies, now),
+    section("Needs you", inbox.answer, now, f, true),
+    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null)),
+    needsYouSection(needing, news, now, f),
+    requestsSection(held, f),
+    dmSection(dms, now, f),
+    section("Mentions", inbox.mentions, now, f),
+    section("New in your threads", inbox.replies, now, f),
   ].filter((s): s is HTMLElement => s !== null);
   // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
   const note = applySearch(sections);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
-  const empty = searching || !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
+  // A filter that hides everything says so, rather than that nothing waits.
+  // The filter hid something only when the Inbox holds something at all.
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + handsCount() > 0;
+  const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, searchField(), markRead),
+    filterBar(f),
     note,
     ...(sections.length ? sections : [empty]),
     // Mentions are found by the host's name, which can't be read yet.

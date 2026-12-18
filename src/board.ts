@@ -35,6 +35,7 @@ import {
   beadLabel,
   COLUMNS,
   claimableNow,
+  deferredKey,
   inLineOrder,
   placeInLine,
   workOrder,
@@ -326,6 +327,8 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  /** `deferredKey` when last drawn. */
+  private drawnDeferred = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
@@ -364,7 +367,7 @@ class Board {
     // bd takes a second or more to list; a board starts from the project's last list (its own
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
-    if (!room) this.staleFilter = savedStaleFilter(project.id);
+    this.staleFilter = savedStaleFilter(project.id);
     this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
@@ -410,7 +413,7 @@ class Board {
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -1219,6 +1222,7 @@ class Board {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
+    this.drawnDeferred = deferredKey(this.beads ?? []);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;
@@ -1289,7 +1293,7 @@ class Board {
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     if (!this.presentation) nodes.push(this.kindsBar());
-    if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
+    if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1366,9 +1370,16 @@ class Board {
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
-  /** When the task last moved, its newest comment counted. */
+  /** When the task last moved, its newest comment counted. On a guest's board that is as the host
+   *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
+    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
     return lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
+  private roomTimes(): boolean {
+    return (this.beads ?? []).some((b) => b.last_comment !== undefined);
   }
 
   /** In-progress cards and which of them the stale filter keeps now. */
@@ -1802,7 +1813,7 @@ class Board {
       ),
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "in_progress" ? this.age(b) : null,
       column === "done" && !this.room ? this.shipping(b) : null,
       // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
       column === "backlog" ? this.place(b) : null,

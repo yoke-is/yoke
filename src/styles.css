@@ -82,6 +82,23 @@ input, select { font: inherit; color: inherit; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
 .compact-guest .chat .col { width: min(680px, 100% - 24px); }
+/* On a touch screen every control in a narrow guest window is a 44px target. A Mac's pointer is never
+   coarse, so its layout doesn't change. A small mark that shouldn't look bigger (the Inbox badge, a
+   card's id pill) gets the extra reach as an invisible ::after or a transparent border. */
+@media (pointer: coarse) {
+  /* The segment's border and padding take 4px of --sub-h, so its buttons are 44px. */
+  .compact-guest { --sub-bar-h: 61px; }
+  .compact-guest .sub-bar { --sub-h: 48px; }
+  .compact-guest .app-bar :is(.modes button, .bar-act) { min-width: 44px; min-height: 44px; justify-content: center; }
+  .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
+  /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
+  .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
+  .compact-guest .build-bar button.badge.needs-step::after { content: ""; position: absolute; inset: -14px; }
+  .compact-guest :is(dd button.link, .agent .caret.agent-pill) { min-height: 44px; }
+  /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
+  .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
+  .compact-guest .card .task-id-pill { margin-bottom: 15px; }
+}
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
@@ -418,14 +435,17 @@ input, select { font: inherit; color: inherit; }
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: var(--rail-gap, 4px); touch-action: none; user-select: none; }
 .rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
-.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: #c9c6bf; transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
+.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--mention) 40%, var(--white)); transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
-.rail-line i.hot { background: var(--faint); }
+/* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
+.rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
 .rail-answers { background: none; pointer-events: none; }
 .rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
+/* Not the gray chip `.mention` gives an @-name in a message's text. */
+.rail-answer.mention { background: none; box-shadow: none; }
 .rail-answer.mention::before { background: var(--mention); }
 .rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
@@ -658,6 +678,7 @@ button.person-mention:hover, button.person-mention:focus-visible { text-decorati
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
+.composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
 .vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; }
@@ -1236,6 +1257,17 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-head { align-items: center; gap: 12px; }
 .inbox .inbox-search { flex: 1; max-width: 360px; margin-right: auto; padding: 6px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
 .inbox .inbox-search-note { margin-top: 12px; margin-bottom: 0; color: var(--muted); }
+.inbox .inbox-filter { display: flex; align-items: center; gap: 4px; margin-top: 10px; flex-wrap: wrap; }
+.inbox .inbox-filter > .muted { margin-right: 4px; font-size: 12px; }
+.inbox .inbox-filter-chip { min-width: 30px; padding: 2px 6px; border: 1px solid var(--line, #d8d5cc); border-radius: var(--radius-chip); background: none; font: 600 11px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; }
+.inbox .inbox-filter-chip.on { background: var(--ink, #1f1e1a); border-color: var(--ink, #1f1e1a); color: var(--white, #fff); }
+.inbox .inbox-filter-project { margin-left: 8px; font-size: 12px; }
+.inbox .inbox-filter-note { margin-left: 8px; color: var(--muted); font-size: 12px; }
+/* The priority chiclet, as on the Board: P0 red … P3 gray, P4 outlined, "P–" dashed for none. */
+.inbox .prio { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap; font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc); }
+.inbox .prio.outline { background: #fff; color: var(--muted); border: 1px solid #cfccc4; }
+.inbox .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--muted); border: 1px dashed #cfccc4; }
+.inbox .hands-list h3 .prio { vertical-align: 2px; }
 .inbox .inbox-section { margin-top: 18px; }
 /* Bigger than the rows and set out to their left, so each section stands out. */
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 6px -12px; }
@@ -1243,7 +1275,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .side .inbox-badge { margin-left: auto; background: var(--white); }
 .side .inbox-badge.unread { background: var(--bad); color: var(--white); }
 .inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
-.inbox .inbox-item { display: grid; grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
+.inbox .inbox-item { display: grid; grid-template-columns: max-content max-content max-content max-content minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
 .inbox .inbox-item:hover, .inbox .inbox-item:focus-visible { background: var(--side); }
 .inbox .inbox-project { max-width: 140px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-who { max-width: 110px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1251,21 +1283,23 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 /* A review pill has its own column, so the times line up on rows with and without one. */
-.inbox .inbox-item > .review-badge { grid-column: 5; }
-.inbox .inbox-item > .inbox-ago { grid-column: 6; }
+.inbox .inbox-item > .review-badge { grid-column: 6; }
+.inbox .inbox-item > .inbox-ago { grid-column: 7; }
 /* What an item is (a chat message, an epic or a task), as a small icon leading its row. */
 .inbox .inbox-kind { display: inline-flex; align-self: center; color: var(--muted); }
 .hands-list h3 .inbox-kind, .hands-live h3 .inbox-kind { margin-right: 6px; vertical-align: -2px; }
 .inbox .inbox-empty { margin-top: 18px; }
-@media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } .inbox .inbox-item > .inbox-ago { grid-column: 3; grid-row: 1; } .inbox .inbox-item > .review-badge { grid-column: 1 / -1; justify-self: start; } }
+/* After the kind icon: the item's priority. */
+.inbox .inbox-prio { align-self: center; }
+@media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } .inbox .inbox-item > .inbox-ago { grid-column: 4; grid-row: 1; } .inbox .inbox-item > .review-badge { grid-column: 1 / -1; justify-self: start; } }
 .inbox > * { width: min(860px, 100% - 64px); margin-inline: auto; }
 /* A request to the agents: what it says in full, since Approve sends exactly that. */
-.inbox .inbox-request { display: grid; grid-template-columns: max-content max-content max-content minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 8px; }
+.inbox .inbox-request { display: grid; grid-template-columns: max-content max-content max-content max-content minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 8px; }
 .inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
 .inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
-@media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 3; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
+@media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
 .side .unread-badge, .agent-log-button .unread-badge { display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }
@@ -1333,3 +1367,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .msg .reaction-picker { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; display: flex; gap: 2px; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
 .msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
 .msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }
+
+/* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on
+   an iPad. A Mac reports a fine pointer, so the app keeps its sizes there. The floor has to beat
+   each field's own size. */
+@media (pointer: coarse) {
+  :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=button], [type=submit], [type=reset], [type=image]), textarea, select, [contenteditable]:not([contenteditable=false])) { font-size: 16px !important; }
+}
