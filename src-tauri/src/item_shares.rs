@@ -1163,6 +1163,38 @@ mod tests {
     }
 
     #[test]
+    fn a_404_that_isnt_the_relays_own_keeps_the_link_for_the_next_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, _requests) = serve(3, |at, _| {
+            match at {
+            0 => reply("201 Created", ""),
+            1 => "HTTP/1.1 404 Not Found\r\ncontent-type: text/html\r\ncontent-length: 22\r\nconnection: close\r\n\r\n<h1>404 Not Found</h1>".into(),
+            _ => reply("404 Not Found", r#"{"error":"not_found"}"#),
+        }
+        });
+        let token: Token = Arc::new(|| Ok("host-token".into()));
+        let store = Shares::new(dir.path().into());
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        // A proxy's page: the link may still be live, so it is kept.
+        assert!(store.forget_project(PROJECT, &room.relay, &token).is_err());
+        assert!(store.get(PROJECT, &target, &room).unwrap().is_some());
+        // The relay's own answer: no such link, so there is nothing left to keep.
+        store.forget_project(PROJECT, &room.relay, &token).unwrap();
+        assert!(store.load().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_lost_visibility_reply_stops_copying_and_refresh_until_confirmed() {
         let dir = tempfile::tempdir().unwrap();
         let (room, api, requests) = serve(3, |at, _| match at {

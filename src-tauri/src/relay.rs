@@ -611,11 +611,15 @@ impl Api {
         self.change_item_share("DELETE", id, None, &|| true)
     }
 
-    /// Revoke a removed project's link. A room the relay no longer has holds no link either.
+    /// Revoke a removed project's link. A room the relay no longer has holds no link either. Only
+    /// the relay's own answer counts: a proxy's 404 page says nothing about the link.
     pub(crate) fn forget_item_share(&self, id: &str) -> Result<(), String> {
         match self.item_request("DELETE", id, &|| true)?.call() {
             Ok(response) if response.status() == 204 => Ok(()),
-            Err(ureq::Error::Status(404, _)) => Ok(()),
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
+                _ => Err(SHARING_FAILED.into()),
+            },
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(item_share_error(error)),
         }
