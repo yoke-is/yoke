@@ -1,6 +1,7 @@
 declare namespace Cloudflare {
   interface Env {
     CREDITS: DurableObjectNamespace<import("../src/credits").CreditAccount>;
+    PROJECTS: DurableObjectNamespace<import("../src/projects").ProjectServer>;
     ROOMS: DurableObjectNamespace<import("../src/room").Room>;
     DIRECTORY: DurableObjectNamespace<import("../src/mail").Directory>;
     MAILBOX: DurableObjectNamespace<import("../src/mail").Mailbox>;

@@ -96,6 +96,7 @@ function menu(p: Person | null): HTMLElement {
           item("Delete account", then(() => openAccount("delete", p.user_id))),
         )
       : null,
+    p && browserGuest ? item("Yoke Server", then(() => void call("web_project_directory"))) : null,
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),

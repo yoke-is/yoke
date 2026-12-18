@@ -1,5 +1,5 @@
 # Yoke room relay: one Durable Object per room forwards sealed frames between the
-# host's and guests' Yoke apps and keeps a short backlog. It never sees plaintext.
+# host's and guests' Yoke apps and keeps a short backlog. ProjectServer stores explicit directory metadata separately.
 #
 # The top level is the staging Worker on its own hostname, so a bare `wrangler deploy`
 # never touches yoke.is itself. Production is `--env production` (routes on yoke.is).
@@ -75,6 +75,10 @@ class_name = "Mailbox"
 name = "DEPLOY_METERS"
 class_name = "DeployMeter"
 
+[[durable_objects.bindings]]
+name = "PROJECTS"
+class_name = "ProjectServer"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -90,6 +94,15 @@ new_sqlite_classes = ["Directory", "Mailbox"]
 [[migrations]]
 tag = "v4-deploy-meters"
 new_sqlite_classes = ["DeployMeter"]
+
+[[migrations]]
+tag = "v5-projects"
+new_sqlite_classes = ["ProjectServer"]
+
+[[ratelimits]]
+name = "PROJECTS_RL"
+namespace_id = "1006"
+simple = { limit = 60, period = 60 }
 
 # POST /api/rooms, per client IP (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -112,6 +125,8 @@ routes = [
   { pattern = "yoke.is/preview/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/projects", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/projects/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
@@ -132,6 +147,7 @@ routes = [
   { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
+  { name = "PROJECTS", class_name = "ProjectServer" },
   { name = "ROOMS", class_name = "Room" },
   { name = "CREDITS", class_name = "CreditAccount" },
   { name = "DIRECTORY", class_name = "Directory" },
@@ -139,6 +155,7 @@ durable_objects.bindings = [
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
 ]
 ratelimits = [
+  { name = "PROJECTS_RL", namespace_id = "1007", simple = { limit = 60, period = 60 } },
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },
   { name = "SPEECH_RL", namespace_id = "1005", simple = { limit = 30, period = 60 } },
 ]

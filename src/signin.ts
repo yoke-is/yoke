@@ -153,7 +153,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, takes down any preview sites you published, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. Credits left on the account can't be used after this." +
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, takes down any preview sites you published, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. It removes your Yoke Server projects, their invitations and your memberships. Credits left on the account can't be used after this." +
               (browserGuest
                 ? " It signs you out and deletes this browser's project history and any unsent messages."
                 : " It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac."),

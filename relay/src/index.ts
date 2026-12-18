@@ -3,6 +3,7 @@ import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
+import { ProjectServer, projects } from "./projects";
 import { deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
@@ -18,7 +19,7 @@ import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
+export { ProjectServer, Room, CreditAccount, Directory, Mailbox, DeployMeter };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -26,6 +27,8 @@ interface RateLimiter {
 
 export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv {
   ROOMS: DurableObjectNamespace<Room>;
+  PROJECTS: DurableObjectNamespace<ProjectServer>;
+  PROJECTS_RL?: RateLimiter;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
@@ -163,6 +166,8 @@ const handler = {
     if (pathname === "/api/health") {
       return request.method === "GET" ? json({ service: "yoke-relay", protocol: PROTOCOL }) : json({ error: "method_not_allowed" }, 405);
     }
+
+    if (pathname === "/api/projects" || pathname.startsWith("/api/projects/")) return projects(request, env);
 
     if (pathname === "/api/rooms") {
       if (request.method === "POST") return createRoom(request, env);

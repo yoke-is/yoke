@@ -1,0 +1,51 @@
+.server-directory {
+  width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 24px;
+  margin: auto; border: 1px solid var(--line); border-radius: 10px; color: var(--ink);
+  background: var(--white); box-shadow: 0 20px 80px #15140f30; overflow: auto; overflow-wrap: anywhere;
+}
+.server-directory::backdrop { background: #15140f45; }
+.server-directory header, .server-directory .sd-row, .server-directory button:not([hidden]) {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+.server-directory header { margin-right: 30px; color: var(--muted); font-weight: 500; }
+.server-directory h2 { font: 650 22px/1.3 var(--display); margin: 12px 0 16px; outline: none; }
+.server-directory h3 { font-size: 15px; margin: 0 0 6px; }
+.server-directory .sd-note, .server-directory dt { color: var(--muted); font-size: 12.5px; margin: 0; }
+.sd-page, .sd-plan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.sd-grow { flex: 1 1 130px; min-width: 0; }
+.sd-row + .sd-row, .sd-page > section, .server-directory dl { padding-top: 14px; border-top: 1px solid var(--line); }
+.sd-status { background: var(--side); padding: 3px 6px; border-radius: 4px; font-size: 12px; }
+.sd-status.invited { background: #ffedc0; }
+.server-directory .sd-row > svg { color: var(--muted); }
+.server-directory button, .server-directory summary { cursor: pointer; }
+.server-directory button:not(.dialog-x) {
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; background: var(--white); font-weight: 500;
+}
+.server-directory button.sd-primary { background: var(--amber); border-color: var(--amber); }
+.server-directory button.sd-remove, .server-directory button.sd-back, .server-directory button.sd-undo {
+  border-color: transparent; color: var(--muted); padding: 4px 0;
+}
+.server-directory button.sd-remove { color: var(--danger); justify-self: start; }
+.server-directory button.sd-back { margin-left: auto; }
+.server-directory button:not(.dialog-x):hover { border-color: var(--muted); }
+.server-directory label:not([hidden]) { display: grid; gap: 5px; font-weight: 500; min-width: 0; }
+.server-directory input, .server-directory select, .server-directory textarea {
+  font: 400 13px var(--text); padding: 8px; min-width: 0; width: 100%; background: var(--white);
+  color: var(--ink); border: 1px solid #c6c4bc; border-radius: 6px; resize: vertical;
+}
+.sd-pair, .sd-invite { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.sd-invite { grid-template-columns: minmax(0, 1fr) auto auto; margin-top: 14px; }
+.sd-plan > .sd-row { justify-content: end; }
+.server-directory dl { display: grid; grid-template-columns: 32% minmax(0, 1fr); gap: 10px; margin: 0; }
+.server-directory dd { margin: 0; user-select: text; }
+.server-directory a { color: var(--ink); text-underline-offset: 3px; }
+.server-directory section .sd-row { margin-top: 12px; }
+.server-directory details { padding: 10px 12px; border-radius: 6px; background: var(--side); }
+.server-directory details > * + * { margin-top: 8px; }
+.server-directory code { display: block; user-select: text; }
+.server-directory [role=status]:not(:empty) { margin-top: 12px; color: var(--muted); }
+@media (max-width: 500px) {
+  .server-directory { padding: 16px; }
+  .sd-pair, .sd-invite { grid-template-columns: minmax(0, 1fr); }
+  .server-directory button:not(.dialog-x) { min-height: 38px; }
+}

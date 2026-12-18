@@ -269,6 +269,7 @@ export function welcome(start: () => void): HTMLElement {
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+      person && button("Yoke Server", () => void call("web_project_directory"), "btn web-server-open"),
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))

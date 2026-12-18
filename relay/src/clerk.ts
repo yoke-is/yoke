@@ -212,7 +212,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
 }
 
 /** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined, requireVerifiedEmail = false): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -226,11 +226,13 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[]; has_image?: boolean; image_url?: string;
+    email_addresses?: { id: string; email_address: string; verification?: { status?: string } }[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
-  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const primary = data.email_addresses?.find((e) => e.id === data.primary_email_address_id);
+  if (requireVerifiedEmail && (!data.primary_email_address_id || primary?.verification?.status !== "verified")) return null;
+  const email = primary?.email_address ?? "";
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
 }

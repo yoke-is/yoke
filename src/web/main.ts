@@ -2,6 +2,8 @@ import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
+import { openProjectDirectory } from "./projectDirectory";
+import { projectApi } from "./projectDirectoryLogic";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
@@ -72,6 +74,9 @@ async function bootWeb() {
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
     switch (cmd) {
+      case "web_project_directory":
+        openProjectDirectory(projectApi(relay, () => client.auth.getAccessToken()));
+        return undefined as T;
       case "web_shared_item": {
         const item = sharedItem;
         if (args.signedIn) sharedItem = null;
