@@ -135,7 +135,7 @@ fn sweep_ready(task: &Bead) -> bool {
         && !task.labels.iter().any(|label| {
             matches!(
                 label.as_str(),
-                "blocked" | "needs-you" | "retro" | "risk:very-high"
+                "blocked" | "needs-you" | "retro" | "risk:very-high" | "one-reading"
             )
         })
 }
@@ -154,10 +154,11 @@ Challenge each blocked item using current PRs, the default branch and blocker st
 only when you can verify it is shipped, already satisfied or a duplicate. Remove only
 dependencies you can prove are stale. A closed but unmerged PR does not prove delivery.
 Keep real dependencies, external holds and requests that still need the person. Never remove
-needs-you from very-high risk work. Record each verified change as a Sweep: comment on the
-task with the verdict and evidence. If a person still needs to act and the existing request is
-vague, make the final comment start with Unblock: and say exactly what to do and why. Skip
-duplicate comments on unchanged items.
+needs-you from very-high risk work. Never remove one-reading or pick a reading for a task
+labelled one-reading: it waits for people to agree one reading. Record each verified change
+as a Sweep: comment on the task with the verdict and evidence. If a person still needs to act
+and the existing request is vague, make the final comment start with Unblock: and say exactly
+what to do and why. Skip duplicate comments on unchanged items.
 ";
 
 const HANDOFF_INSTRUCTIONS: &str = "
@@ -165,8 +166,8 @@ After checking blockers, read the authoritative ready list and live swarm status
 preamble's work order, allocation and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, assigned
-work, retros, explicit blockers, needs-you and risk:very-high. Skip an item with an active PR
-or worktree. Recheck the agent before each handoff. Claim atomically for that agent with
+work, retros, explicit blockers, needs-you, one-reading and risk:very-high. Skip an item with
+an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that agent with
 bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
 queueing is conclusively rejected, release only your still-unmodified claim. If delivery is
@@ -1578,13 +1579,30 @@ mod selection_tests {
         ));
     }
     #[test]
+    fn a_sweep_leaves_a_task_held_for_one_reading_alone() {
+        let b = super::tests::task("held", "open", &["one-reading", "needs-you"]);
+        let text = prompt(&[&b], true, true);
+        let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
+        ));
+        assert!(one_line
+            .contains("retros, explicit blockers, needs-you, one-reading and risk:very-high"));
+    }
+    #[test]
     fn an_idle_handoff_needs_open_ready_work_without_an_owner_or_hold() {
         use super::tests::task;
         let mut ready = task("ready", "open", &[]);
         assert!(sweep_ready(&ready));
         ready.assignee = Some("existing-cook".into());
         assert!(!sweep_ready(&ready));
-        for label in ["blocked", "needs-you", "retro", "risk:very-high"] {
+        for label in [
+            "blocked",
+            "needs-you",
+            "retro",
+            "risk:very-high",
+            "one-reading",
+        ] {
             assert!(!sweep_ready(&task("held", "open", &[label])));
         }
         assert!(!sweep_ready(&task("closed", "closed", &[])));

@@ -386,16 +386,19 @@ pub fn is_help(text: &str) -> bool {
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
-/// (needs-access) they need a credential, dashboard, deploy or release a cook may not have, or
-/// (blocked, stalled) the Board shows the task in Blocked, which `bd ready` doesn't know.
-pub(crate) const PULL_SKIPS: &str = "retro,needs-you,needs-access,risk:very-high,blocked,stalled";
+/// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
+/// (one-reading) two people's asks wait for one agreed reading, or (blocked, stalled) the Board
+/// shows the task in Blocked, which `bd ready` doesn't know.
+pub(crate) const PULL_SKIPS: &str =
+    "retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
-/// at once. It never claims a needs-you, needs-access, very-high, blocked or stalled task, and
+/// at once. It never claims a needs-you, needs-access, very-high, one-reading, blocked or stalled
+/// task, and
 /// skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -1462,6 +1465,45 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
     }
 
     #[test]
+    fn overlapping_asks_from_two_people_are_combined_or_held_for_one_reading() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rule in [
+            "read who asked for each: the msg- its description cites, and its Accountable person",
+            // Asks that fit together are combined without asking anyone; the earlier asker is told.
+            "if the two asks fit together (one adds to the other, nothing contradicts), go ahead, record the combined reading with bd comment ID \"Reading: <the combined reading>\", and tell the earlier asker with [I];",
+            // Conflicting asks: no work, the hold label and the marker the card is drawn from.
+            "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
+            "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
+            "The same person asking twice is not this case: their later message wins.",
+        ] {
+            assert!(one_line.contains(rule), "missing: {rule}");
+        }
+    }
+
+    #[test]
+    fn the_latest_reading_comment_wins_over_the_description() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ."
+        ));
+    }
+
+    #[test]
+    fn no_agent_starts_or_continues_work_held_for_one_reading() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "Never start or continue work on a bead labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
+        ));
+        // The Concierge's own "never idle" claim skips it too.
+        assert!(
+            one_line.contains("claim the first task it can take that isn't labelled one-reading")
+        );
+    }
+
+    #[test]
     fn an_ask_that_open_work_covers_is_answered_with_that_work_and_its_epic() {
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1473,7 +1515,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
         ));
         assert!(one_line.contains(
-            "comments to what you ask the user, your answers, and a feature ask that open work already covers"
+            "comments to what you ask the user, your answers, a \"Reading: \", and a feature ask that open work already covers"
         ));
     }
 
@@ -1762,7 +1804,7 @@ kitchen() {{ {ticket}; }}",
         // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,blocked,stalled"
+                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled"
             ),
             "{out}"
         );
@@ -1870,6 +1912,19 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             !out.contains("update x-1") && !out.contains("update x-2"),
             "{out}"
         );
+    }
+
+    /// A task held until two people agree one reading of their asks waits for them, not a cook.
+    #[test]
+    fn a_task_held_for_one_reading_is_skipped() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Held","labels":["risk:low","one-reading"]},{"id":"x-2","priority":2,"title":"Free","labels":["risk:low"]}]"#;
+        let (code, out) = pull(ready, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(!out.contains("update x-1"), "{out}");
     }
 
     #[test]
@@ -2004,7 +2059,9 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(t.contains("You route\n  only the judgment calls."));
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
-        assert!(t.contains("(never needs-you, needs-access, risk:very-high, blocked or stalled;"));
+        assert!(t.contains(
+            "(never needs-you, needs-access, risk:very-high, one-reading, blocked or stalled;"
+        ));
         assert!(
             t.contains(&format!("`{}`", pull_next())),
             "one code span, so the agent copies it whole"
