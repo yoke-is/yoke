@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -274,16 +274,20 @@ describe("@ a cook", () => {
 
   // "Go on" is a steer: it shows to the host and an admitted Owner, and to no one else.
   it.each([
-    ["the host", null, true, true],
-    ["an Owner", "owner", true, true],
-    ["an Owner not let in yet", "owner", false, false],
-    ["a Collaborator", "collaborator", true, false],
-    ["a Viewer", "viewer", true, false],
-  ] as const)("offers the way back after an interrupt to %s only if they may steer", async (_, access, admitted, steers) => {
+    ["the host", null, {}, true],
+    ["an Owner", "owner", {}, true],
+    ["an Owner not let in yet", "owner", { admitted: false }, false],
+    ["a removed Owner", "owner", { removed: true }, false],
+    ["an Owner in a browser", "owner", {}, false, true],
+    ["a Collaborator", "collaborator", {}, false],
+    ["a Viewer", "viewer", {}, false],
+  ] as [string, string | null, object, boolean, boolean?][])("offers the way back after an interrupt to %s only if they may steer", async (_, access, room, steers, browser = false) => {
+    if (browser) vi.doMock("../platform", () => ({ browserGuest: true }));
+    onTestFinished(() => void vi.doUnmock("../platform"));
     app.state.status = new Map([["p", idle("codex-1")]]);
     if (access) {
       app.state.role = "guest";
-      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted, access } });
+      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access, ...room } });
     }
     const m = await load();
     if (access) m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;

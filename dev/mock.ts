@@ -1673,9 +1673,11 @@ mockIPC(async (cmd, args) => {
         // unless the agent is at YOLO (or lets Sam's requests through).
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
-        const own = (await agentMock("agent_autonomy", { id: a.id, cook: cook ?? "" })) as { level: string; approves: { id: string }[] };
-        if (guestIn(a.id) && own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
+        if (guestIn(a.id)) {
+          const own = (await agentMock("agent_autonomy", { id: a.id, cook })) as { level: string; approves: { id: string }[] };
+          if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
+        }
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
