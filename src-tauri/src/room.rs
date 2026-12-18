@@ -96,11 +96,21 @@ pub const VIEWER_ONLY: &str = "Viewers can only look";
 /// names the file's path on the host's Mac.
 const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
 
-/// A Library error as a guest may see it. The Library's own messages pass; a file that can't
-/// be parsed is logged on the host and answered without its path.
 /// What an Owner's Memory ask hears while the host's app can't tell whose Memory to read.
 const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a moment.";
+/// What an Owner's Memory ask hears when the host hasn't turned Memory on for the project.
+pub(crate) const MEMORY_OFF: &str = "The host hasn't turned on Memory for this project.";
 
+/// Whether the host ticked `project` for Memory, as its saved settings say.
+fn memory_on(store: &Path, project: &str) -> bool {
+    crate::store::read_json::<crate::store::Config>(&store.join("config.json"))
+        .ok()
+        .flatten()
+        .is_some_and(|c| c.sparkle_projects.iter().any(|p| p == project))
+}
+
+/// A Library error as a guest may see it. The Library's own messages pass; a file that can't
+/// be parsed is logged on the host and answered without its path.
 fn guest_library_error(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::InvalidData {
         eprintln!("yoke: answering a guest's Library ask: {e}");
@@ -2189,7 +2199,7 @@ impl HostRoom {
         };
         let answer = message.and_then(|(header, payload)| {
             let ask =
-                serde_json::from_slice(&header).map_err(|e| format!("not a Library ask: {e}"))?;
+                serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             self.library_answer(member, ask, payload, members)
         });
         let (reply, payload) =
@@ -2263,6 +2273,9 @@ impl HostRoom {
                     |r| r == RoomRole::Owner,
                     crate::library_room::OWNERS_MEMORY,
                 )?;
+                if !memory_on(&self.store_dir, &self.room.project) {
+                    return Err(MEMORY_OFF.into());
+                }
                 let dir = (self.memory_dir)(&self.store_dir).map_err(|e| {
                     eprintln!("yoke: an Owner's Memory ask found no Memory folder: {e}");
                     MEMORY_UNREADY.to_string()
@@ -5898,12 +5911,18 @@ pub(crate) mod tests {
         h: &mut HostRoom,
         members: &FakeMembers,
     ) -> Option<crate::library_room::Reply> {
-        use crate::library_room::{open, Ask, Assembler, REPLY_KIND};
-        let frames = h.on_frame(
-            library_ask(h, "m1", &Ask::Memory {}),
-            &FakeSous::default(),
-            members,
-        );
+        let ask = library_ask(h, "m1", &crate::library_room::Ask::Memory {});
+        answer_to(h, ask, members)
+    }
+
+    /// The host's whole answer to `ask`, which it sends to m1 alone.
+    fn answer_to(
+        h: &mut HostRoom,
+        ask: Frame,
+        members: &FakeMembers,
+    ) -> Option<crate::library_room::Reply> {
+        use crate::library_room::{open, Assembler, REPLY_KIND};
+        let frames = h.on_frame(ask, &FakeSous::default(), members);
         if frames.is_empty() {
             return None;
         }
@@ -5941,7 +5960,49 @@ pub(crate) mod tests {
         let file = dir.join("memory").join(format!("{}.json", h.room.project));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, cache.to_string()).unwrap();
+        memory_ticked(dir, &[&h.room.project]);
         h
+    }
+
+    /// The host's saved settings, with Memory on for `projects`.
+    fn memory_ticked(dir: &Path, projects: &[&str]) {
+        let config = serde_json::json!({ "sparkle_projects": projects });
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    }
+
+    #[test]
+    fn an_owner_hears_that_the_host_has_memory_off_not_that_it_found_nothing() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        memory_ticked(dir.path(), &["another"]);
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_OFF.into()
+            })
+        );
+    }
+
+    #[test]
+    fn an_owner_of_an_older_host_hears_to_update_not_its_parser() {
+        use crate::library_room::{memory_refusal, seal, Reply, MEMORY_HOST_UPDATE};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        // An ask this host doesn't know, as `memory` is to a host from before it.
+        let unknown = serde_json::json!({ "op": "memory_from_later" });
+        let parts = seal(&h.key, Sender::Guest, "r1", "q1", &unknown, &[]).unwrap();
+        let ask = Frame {
+            from: Some("m1".into()),
+            ..parts.into_iter().next().unwrap()
+        };
+        let Some(Reply::Refused { error }) = answer_to(&mut h, ask, &sam()) else {
+            panic!("an unknown ask is refused");
+        };
+        assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
     }
 
     #[test]

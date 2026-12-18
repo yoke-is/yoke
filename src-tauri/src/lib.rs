@@ -4659,7 +4659,6 @@ async fn memory_feedback(
     .await
 }
 
-/// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 /// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
 /// read from the host's app over the room. Nothing goes to Sparkle for it.
 #[tauri::command]
@@ -4693,6 +4692,7 @@ async fn room_memory(
     .await
 }
 
+/// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
     b: State<'_, Bridge>,

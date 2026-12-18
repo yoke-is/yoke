@@ -217,11 +217,12 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
 /// item a find came from, which stays on the host's Mac. Reading sends nothing to Sparkle.
 pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::sparkle::Moment> {
-    let crate::sparkle::MemoryState::Ready {
-        moments, feedback, ..
-    } = crate::sparkle::cached(dir, project)
-    else {
-        return Vec::new();
+    // A cache that is missing or can't be read gives no finds, as it does for the host.
+    let (moments, feedback) = match crate::sparkle::cached(dir, project) {
+        crate::sparkle::MemoryState::Ready {
+            moments, feedback, ..
+        } => (moments, feedback),
+        _ => (Vec::new(), Vec::new()),
     };
     moments
         .into_iter()
@@ -236,11 +237,14 @@ pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::spar
 /// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
-    if error.to_ascii_lowercase().starts_with("not a library ask") {
+    if error.starts_with(NOT_AN_ASK) {
         return MEMORY_HOST_UPDATE.into();
     }
     error
 }
+
+/// How the host's app starts its answer to a header it can't read as an [`Ask`].
+pub const NOT_AN_ASK: &str = "not a Library ask";
 
 /// What an Owner's window says when the host's Yoke predates sharing Memory.
 pub const MEMORY_HOST_UPDATE: &str =
@@ -761,14 +765,19 @@ mod tests {
     }
 
     #[test]
-    fn an_older_host_that_cant_read_a_memory_ask_says_to_update() {
-        // What an older host's parser answers, as the guest's wait gives it back.
-        let old =
-            serde_json::from_str::<Ask>(r#"{"op":"memory"}"#.replace("memory", "mem").as_str())
-                .map(|_| ())
-                .map_err(|e| format!("not a Library ask: {e}."))
-                .unwrap_err();
-        assert_eq!(memory_refusal(old), MEMORY_HOST_UPDATE);
-        assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
+    fn a_guest_never_learns_which_library_item_a_memory_find_came_from() {
+        let find: crate::sparkle::Moment = serde_json::from_value(serde_json::json!({
+            "id": "m1", "kind": "memory", "title": null, "text": "Ship behind a flag",
+            "speaker": {"key": "human:AD", "name": "AD"}, "at": 1, "turn_ids": [],
+            "library_item": "lib-1",
+        }))
+        .unwrap();
+        let sent = Reply::Memory {
+            moments: vec![find],
+        }
+        .for_guests();
+        let sent = serde_json::to_string(&sent).unwrap();
+        assert!(!sent.contains("lib-1"), "{sent}");
+        assert!(sent.contains("Ship behind a flag"), "{sent}");
     }
 }

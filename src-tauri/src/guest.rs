@@ -4026,6 +4026,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_hosts_memory() {
+        use crate::library_room::{Ask, OWNERS_MEMORY};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        for access in [RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&Ask::Memory {}, &[]).unwrap_err(),
+                format!("{OWNERS_MEMORY}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
+    }
+
+    #[test]
     fn a_guest_sees_the_hosts_library_and_adds_to_it_only_as_their_role_allows() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
