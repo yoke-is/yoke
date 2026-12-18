@@ -10,6 +10,7 @@ on:
     paths:
       - relay/**
       - src/invitePath.ts
+      - src/serverProjectPlan.ts
   workflow_dispatch:
 
 permissions:

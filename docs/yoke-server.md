@@ -54,7 +54,7 @@ A worker using the owner's authorization can publish its WSS origin under an age
 
 Addresses are public identifiers to anyone who knows the route pattern. They confer no authority. The worker must independently authenticate each client, check membership and the requested permission, and close revoked sessions. Never send a Yoke bearer token to a worker origin learned from the directory. The server has no stream or terminal endpoint. The worker and client still need a direct authenticated transport for live viewing and typing.
 
-Account deletion removes owned directory projects, that account's memberships and pending invitations for its last known email. A one-way account identifier remains to block in-flight requests from recreating a deleted account.
+Account deletion removes owned directory projects, that account's memberships and pending invitations for its current verified primary email. A one-way account identifier remains to block in-flight requests from recreating a deleted account.
 
 ## Local verification
 

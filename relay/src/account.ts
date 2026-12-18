@@ -61,7 +61,7 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("item_shares_revoke_failed", 502);
   }
   try {
-    await env.PROJECTS.get(env.PROJECTS.idFromName(person.issuer)).purge(person.user);
+    await env.PROJECTS.get(env.PROJECTS.idFromName(person.issuer)).purge(person.user, person.issuer);
   } catch {
     return answer("project_deletion_failed", 502);
   }

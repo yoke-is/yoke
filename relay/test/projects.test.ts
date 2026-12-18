@@ -25,8 +25,9 @@ beforeEach(async () => {
       .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
       .setSubject("user_" + user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(key));
   }
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const { origin, pathname } = new URL(String(url));
+    if (origin === "https://sparkle.test" && init?.method === "DELETE") return new Response(null, { status: 204 });
     expect(origin).toBe("https://api.clerk.test");
     const id = pathname.split("/").pop()!;
     const name = id.slice(5);
@@ -158,7 +159,7 @@ it("supports decline, fresh invites, leave and cascading account deletion", asyn
   await call("guest", "DELETE", path + "/members/" + second.membership);
   await invite();
   const server = env.PROJECTS.get(env.PROJECTS.idFromName(env.CLERK_ISSUER));
-  await server.purge("user_owner");
+  await server.purge("user_owner", env.CLERK_ISSUER);
   expect((await call("guest")).projects).toEqual([]);
   await call("owner", "GET", "", undefined, 403);
   await runInDurableObject(server, (_, state) => {
@@ -178,4 +179,18 @@ it("keeps browser access on the exact directory routes and Yoke origins", async 
   expect((await preflight(app, "/members")).headers.get("access-control-allow-methods")).toBe("POST");
   expect((await preflight(app, "/consoles/ada/type")).headers.get("access-control-allow-origin")).toBeNull();
   expect((await preflight(app + ".evil.example", "")).headers.get("access-control-allow-origin")).toBeNull();
+});
+
+it.each([false, true])("account deletion clears invitations at the verified current address, previous visit = %s", async visited => {
+  if (visited) await call("guest");
+  primary = "updated@example.org";
+  const { id } = await call("owner", "POST", "", project, 201);
+  const path = "/" + id;
+  await call("owner", "POST", path + "/members", { email: primary }, 201);
+  await call("owner", "POST", path + "/members", { email: "other@example.org" }, 201);
+  const removed = await worker.fetch(new Request("https://relay.test/api/account", {
+    method: "DELETE", headers: { authorization: "Bearer " + tokens.get("guest") },
+  }), { ...settings, ROOMS_RL: undefined });
+  expect(removed.status, await removed.text()).toBe(204);
+  expect((await call("owner", "GET", path)).members).toEqual([expect.objectContaining({ email: "other@example.org" })]);
 });

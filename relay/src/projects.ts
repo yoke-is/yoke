@@ -64,7 +64,7 @@ export class ProjectServer extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS users(subject TEXT PRIMARY KEY, email TEXT, name TEXT);
+      CREATE TABLE IF NOT EXISTS users(subject TEXT PRIMARY KEY, email TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS deleted(subject TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS projects(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -83,12 +83,15 @@ export class ProjectServer extends DurableObject<Env> {
     `);
   }
 
-  async purge(user: string) {
+  async purge(user: string, issuer: string) {
     const subject = await sha256(user);
+    // An invitation may predate the first directory visit or a change of primary address.
+    const pending = this.sql.exec("SELECT 1 FROM members WHERE subject IS NULL LIMIT 1").toArray().length;
+    const current = pending ? await profile(this.env, user, issuer, true) : null;
     this.ctx.storage.transactionSync(() => {
       // Fence requests whose profile check raced account deletion.
       this.sql.exec("INSERT OR IGNORE INTO deleted VALUES (?)", subject);
-      this.sql.exec("DELETE FROM members WHERE subject IS NULL AND email=(SELECT email FROM users WHERE subject=?)", subject);
+      if (current?.email) this.sql.exec("DELETE FROM members WHERE subject IS NULL AND email=?", current.email.toLowerCase());
       this.sql.exec("DELETE FROM users WHERE subject=?", subject);
     });
   }
@@ -110,8 +113,8 @@ export class ProjectServer extends DurableObject<Env> {
     const { subject, email, name } = actor;
     const sql = this.sql;
     if (sql.exec("SELECT 1 FROM deleted WHERE subject=?", subject).toArray().length) return error(403, "account_deleted");
-    sql.exec(`INSERT INTO users VALUES (?,?,?) ON CONFLICT(subject) DO UPDATE SET email=excluded.email,name=excluded.name
-      WHERE email!=excluded.email OR name!=excluded.name`, subject, email, name);
+    sql.exec(`INSERT INTO users VALUES (?,?) ON CONFLICT(subject) DO UPDATE SET email=excluded.email
+      WHERE email!=excluded.email`, subject, email);
     if (!id) {
       if (method === "POST") return this.save(actor, body);
       const links = sql.exec(`SELECT p.id,p.name,p.environment,m.id AS membership,u.email AS owner_email,
