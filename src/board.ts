@@ -1452,7 +1452,7 @@ class Board {
       if (!Object.values(got).includes(null)) this.blockedVersion = version;
       const open = this.detail?.id;
       const before = open ? this.blockedComments.get(open) : undefined;
-      // A task whose read failed is missing from the answer: what was read of it before stands
+      // A task whose read failed answers null and is skipped: what was read of it before stands
       // until it leaves the blocked tasks.
       const asked = new Set(ids);
       for (const id of [...this.blockedComments.keys()]) if (!asked.has(id)) this.blockedComments.delete(id);
