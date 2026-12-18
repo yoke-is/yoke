@@ -1,0 +1,1137 @@
+{
+  "positives": [
+    {
+      "name": "prefix sk-ant-api03-",
+      "input": "Use sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix sk-",
+      "input": "Use sk-AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "sk-AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix spk\u005flive_",
+      "input": "Use spk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "spk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix ghp_",
+      "input": "Use ghp_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "ghp_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix github_pat_",
+      "input": "Use github_pat_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "github_pat_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix xoxb-",
+      "input": "Use xoxb-AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "xoxb-AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix sk\u005ftest_",
+      "input": "Use sk\u005ftest_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "sk\u005ftest_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix rk\u005flive_",
+      "input": "Use rk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "rk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix pk\u005flive_",
+      "input": "Use pk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "pk\u005flive_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix npm_",
+      "input": "Use npm_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "npm_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix glpat-",
+      "input": "Use glpat-AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "glpat-AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix AIza",
+      "input": "Use AIzaAAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "AIzaAAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix xapp-1-",
+      "input": "Use xapp-1-AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "xapp-1-AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "prefix shpat_",
+      "input": "Use shpat_AAAAAAAAAAAAAAAAAAAAAAAA for the build.",
+      "hidden": [
+        [
+          "s",
+          "shpat_AAAAAAAAAAAAAAAAAAAAAAAA"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "AWS example key",
+      "input": "aws id AKIAIOSFODNN7EXAMPLE in the doc",
+      "hidden": [
+        [
+          "s",
+          "AKIAIOSFODNN7EXAMPLE"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "JWT",
+      "input": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLWZvci10ZXN0cy1vbmx5.",
+      "hidden": [
+        [
+          "s",
+          "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJlLWZvci10ZXN0cy1vbmx5"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "PEM block",
+      "input": "key:\n-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEAexample\n-----END PRIVATE KEY-----\nthanks",
+      "hidden": [
+        [
+          "s",
+          "-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEAexample\n-----END PRIVATE KEY-----"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "PEM block cut before its END line",
+      "input": "here it is -----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu",
+      "hidden": [
+        [
+          "s",
+          "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "key split by a zero-width space",
+      "input": "token ghp_ABCDEFGHIJ\u200bKLMNOPQRSTUVWX ok",
+      "hidden": [
+        [
+          "s",
+          "ghp_ABCDEFGHIJ\u200bKLMNOPQRSTUVWX"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "hex word of 24",
+      "input": "commit 0123456789abcdef01234567 landed",
+      "hidden": [
+        [
+          "s",
+          "0123456789abcdef01234567"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "full SHA",
+      "input": "merged at 9fceb02d0ae598e95dc970b74767f19372d61af8 today",
+      "hidden": [
+        [
+          "s",
+          "9fceb02d0ae598e95dc970b74767f19372d61af8"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "UUID",
+      "input": "agent 123e4567-e89b-12d3-a456-426614174000 is up",
+      "hidden": [
+        [
+          "s",
+          "123e4567-e89b-12d3-a456-426614174000"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": ".env line",
+      "input": "DATABASE_URL=postgres://app:s3cret@db.internal:5432/app",
+      "hidden": [
+        [
+          "v",
+          "postgres://app:s3cret@db.internal:5432/app"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "export line",
+      "input": "export OPENAI_API_KEY=example-not-a-real-key",
+      "hidden": [
+        [
+          "s",
+          "OPENAI_API_KEY=example-not-a-real-key"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "YAML password",
+      "input": "password: correct-horse-battery",
+      "hidden": [
+        [
+          "v",
+          "correct-horse-battery"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "JSON key",
+      "input": "{\"api_key\": \"example-value-123\", \"page\": 2}",
+      "hidden": [
+        [
+          "v",
+          "example-value-123"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "inline setting",
+      "input": "run with SENTRY_DSN=https://abc@o1.ingest.example.io/42 set",
+      "hidden": [
+        [
+          "v",
+          "https://abc@o1.ingest.example.io/42 set"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "token in a URL query at the floor",
+      "input": "GET https://api.example.com/v1/items?access_token=abc123def456&page=2 works",
+      "hidden": [
+        [
+          "v",
+          "abc123def456"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "token in a URL query",
+      "input": "GET https://api.example.com/v1/items?access_token=abc123def456&page=2 works",
+      "hidden": [
+        [
+          "v",
+          "https://api.example.com/v1/items?access_token=abc123def456&page=2"
+        ]
+      ]
+    },
+    {
+      "name": "signed S3 URL",
+      "input": "Download: https://acme-uploads.s3.amazonaws.com/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261217&X-Amz-Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024",
+      "hidden": [
+        [
+          "s",
+          "https://acme-uploads.s3.amazonaws.com/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261217&X-Amz-Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024"
+        ]
+      ]
+    },
+    {
+      "name": "Yoke invite link",
+      "input": "Join here: https://yoke.is/join/arcanist/owner/room1#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&i=abc",
+      "hidden": [
+        [
+          "s",
+          "https://yoke.is/join/arcanist/owner/room1#k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&i=abc"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "Yoke app link",
+      "input": "open yoke://join/room1#k=AAAA&i=abc now",
+      "hidden": [
+        [
+          "k",
+          "yoke://join/room1#k=AAAA&i=abc"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "stream link",
+      "input": "watch https://app.yoke.is/live/room1/s1#k=BBBB",
+      "hidden": [
+        [
+          "k",
+          "https://app.yoke.is/live/room1/s1#k=BBBB"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "Chief share link",
+      "input": "notes at https://chief.bot/shared/chat/abc123.",
+      "hidden": [
+        [
+          "k",
+          "https://chief.bot/shared/chat/abc123"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "Zoom link",
+      "input": "call: https://us02web.zoom.us/j/81234567890?pwd=abcDEF123",
+      "hidden": [
+        [
+          "v",
+          "https://us02web.zoom.us/j/81234567890?pwd=abcDEF123"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "Google Doc",
+      "input": "spec (https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit)",
+      "hidden": [
+        [
+          "s",
+          "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "preview host",
+      "input": "see my-branch.pages.dev/app for it",
+      "hidden": [
+        [
+          "k",
+          "my-branch.pages.dev/app"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "Slack webhook",
+      "input": "post to https://hooks.slack.com/services/T000/B000/XXXX",
+      "hidden": [
+        [
+          "k",
+          "https://hooks.slack.com/services/T000/B000/XXXX"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL http://localhost:5173/admin",
+      "input": "check http://localhost:5173/admin please",
+      "hidden": [
+        [
+          "u",
+          "http://localhost:5173/admin"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL https://grafana.internal:3000/d/abc",
+      "input": "check https://grafana.internal:3000/d/abc please",
+      "hidden": [
+        [
+          "u",
+          "https://grafana.internal:3000/d/abc"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL http://build-01.corp/status",
+      "input": "check http://build-01.corp/status please",
+      "hidden": [
+        [
+          "u",
+          "http://build-01.corp/status"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL http://nas.local/share",
+      "input": "check http://nas.local/share please",
+      "hidden": [
+        [
+          "u",
+          "http://nas.local/share"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL http://staging/",
+      "input": "check http://staging/ please",
+      "hidden": [
+        [
+          "u",
+          "http://staging/"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL http://10.0.4.17:8080/",
+      "input": "check http://10.0.4.17:8080/ please",
+      "hidden": [
+        [
+          "u",
+          "http://10.0.4.17:8080/"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "private URL https://admin:hunter2@db.example.com/",
+      "input": "check https://admin:hunter2@db.example.com/ please",
+      "hidden": [
+        [
+          "u",
+          "https://admin:hunter2@db.example.com/"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "ssh remote",
+      "input": "git@github.com:acme/private-repo.git is the remote",
+      "hidden": [
+        [
+          "u",
+          "git@github.com:acme/private-repo.git"
+        ]
+      ]
+    },
+    {
+      "name": "public URL",
+      "input": "see https://github.com/acme/private-repo/pull/12, thanks",
+      "hidden": [
+        [
+          "u",
+          "https://github.com/acme/private-repo/pull/12"
+        ]
+      ]
+    },
+    {
+      "name": "bare www URL",
+      "input": "at www.example.com/pricing today",
+      "hidden": [
+        [
+          "u",
+          "www.example.com/pricing"
+        ]
+      ]
+    },
+    {
+      "name": "email",
+      "input": "Mail dana.example+yoke@example.com today.",
+      "hidden": [
+        [
+          "e",
+          "dana.example+yoke@example.com"
+        ]
+      ]
+    },
+    {
+      "name": "US phone",
+      "input": "Call +1 (415) 555-0132 after 5.",
+      "hidden": [
+        [
+          "p",
+          "+1 (415) 555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "dotted phone",
+      "input": "cell 415.555.0198",
+      "hidden": [
+        [
+          "p",
+          "415.555.0198"
+        ]
+      ]
+    },
+    {
+      "name": "UK phone",
+      "input": "office +44 20 7946 0958",
+      "hidden": [
+        [
+          "p",
+          "+44 20 7946 0958"
+        ]
+      ]
+    },
+    {
+      "name": "street address",
+      "input": "Ship to 1600 Example Avenue, Springfield, IL 62704 by Friday",
+      "hidden": [
+        [
+          "a",
+          "1600 Example Avenue, Springfield, IL 62704"
+        ]
+      ]
+    },
+    {
+      "name": "address with unit",
+      "input": "221B Baker Street, Apt 4 is the office",
+      "hidden": [
+        [
+          "a",
+          "221B Baker Street, Apt 4"
+        ]
+      ]
+    },
+    {
+      "name": "ZIP+4",
+      "input": "zip 94103-1234",
+      "hidden": [
+        [
+          "a",
+          "94103-1234"
+        ]
+      ]
+    },
+    {
+      "name": "Mac home path",
+      "input": "log at /Users/dana/projects/yoke/log.txt",
+      "hidden": [
+        [
+          "h",
+          "dana"
+        ]
+      ]
+    },
+    {
+      "name": "Linux home path",
+      "input": "in /home/rowan/.config",
+      "hidden": [
+        [
+          "h",
+          "rowan"
+        ]
+      ]
+    },
+    {
+      "name": "Windows home path",
+      "input": "C:\\Users\\dana\\Desktop",
+      "hidden": [
+        [
+          "h",
+          "dana"
+        ]
+      ]
+    },
+    {
+      "name": "tilde home",
+      "input": "see ~dana/notes",
+      "hidden": [
+        [
+          "h",
+          "dana"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4",
+      "input": "server 10.0.4.17 is down",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.17"
+        ]
+      ]
+    },
+    {
+      "name": "IPv6",
+      "input": "node fe80::1ff:fe23:4567:890a is up",
+      "hidden": [
+        [
+          "i",
+          "fe80::1ff:fe23:4567:890a"
+        ]
+      ]
+    },
+    {
+      "name": "card",
+      "input": "card 4111 1111 1111 1111 on file",
+      "hidden": [
+        [
+          "c",
+          "4111 1111 1111 1111"
+        ]
+      ]
+    },
+    {
+      "name": "member full name",
+      "input": "Ask Dana Example about it",
+      "hidden": [
+        [
+          "n",
+          "Dana Example"
+        ]
+      ]
+    },
+    {
+      "name": "member first name and mention",
+      "input": "@rowan can you pair with dana?",
+      "hidden": [
+        [
+          "n",
+          "rowan"
+        ],
+        [
+          "n",
+          "dana"
+        ]
+      ]
+    },
+    {
+      "name": "member who shares an agent's first name",
+      "input": "Maple Testperson owns this; maple runs it",
+      "hidden": [
+        [
+          "n",
+          "Maple Testperson"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 with a port",
+      "input": "db at 10.0.4.17:8080 now",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.17"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 CIDR",
+      "input": "allow 10.0.4.0/24 only",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.0"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 range",
+      "input": "pool 10.0.0.1-10.0.0.9",
+      "hidden": [
+        [
+          "i",
+          "10.0.0.1"
+        ],
+        [
+          "i",
+          "10.0.0.9"
+        ]
+      ]
+    },
+    {
+      "name": "labelled IPv4",
+      "input": "host:10.0.4.17",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.17"
+        ]
+      ]
+    },
+    {
+      "name": "private IPv4 that looks like a phone",
+      "input": "gateway 192.168.100.200",
+      "hidden": [
+        [
+          "i",
+          "192.168.100.200"
+        ]
+      ]
+    },
+    {
+      "name": "tel link",
+      "input": "tel:+14155550132",
+      "hidden": [
+        [
+          "p",
+          "+14155550132"
+        ]
+      ]
+    },
+    {
+      "name": "labelled phone",
+      "input": "phone:415-555-0132",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone with an extension",
+      "input": "desk 415-555-0132x45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "labelled card",
+      "input": "card:4111111111111111",
+      "hidden": [
+        [
+          "c",
+          "4111111111111111"
+        ]
+      ]
+    },
+    {
+      "name": "passphrase with spaces",
+      "input": "password: correct horse battery staple",
+      "hidden": [
+        [
+          "v",
+          "correct horse battery staple"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "bearer token",
+      "input": "Authorization: Bearer abc123",
+      "hidden": [
+        [
+          "v",
+          "Bearer abc123"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "quoted value with an escaped quote",
+      "input": "{\"secret\": \"pa\\\"ss word\"}",
+      "hidden": [
+        [
+          "v",
+          "pa\\\"ss word"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "email with an accented local part",
+      "input": "write to jos\u00e9@example.com",
+      "hidden": [
+        [
+          "e",
+          "jos\u00e9@example.com"
+        ]
+      ]
+    },
+    {
+      "name": "email in another script",
+      "input": "\u7528\u6237@example.com",
+      "hidden": [
+        [
+          "e",
+          "\u7528\u6237@example.com"
+        ]
+      ]
+    },
+    {
+      "name": "text hidden in tag characters",
+      "input": "hi\udb40\udc73\udb40\udc6b\udb40\udc2d\udb40\udc61\udb40\udc6e\udb40\udc74\udb40\udc2d\udb40\udc61\udb40\udc70\udb40\udc69\udb40\udc30\udb40\udc33\udb40\udc2d\udb40\udc68\udb40\udc69\udb40\udc64\udb40\udc64\udb40\udc65\udb40\udc6e bye",
+      "hidden": [
+        [
+          "x",
+          "\udb40\udc73\udb40\udc6b\udb40\udc2d\udb40\udc61\udb40\udc6e\udb40\udc74\udb40\udc2d\udb40\udc61\udb40\udc70\udb40\udc69\udb40\udc30\udb40\udc33\udb40\udc2d\udb40\udc68\udb40\udc69\udb40\udc64\udb40\udc64\udb40\udc65\udb40\udc6e"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "key split by a variation selector",
+      "input": "token ghp_ABCDEFGHIJ\ufe0fKLMNOPQRSTUVWX ok",
+      "hidden": [
+        [
+          "s",
+          "ghp_ABCDEFGHIJ\ufe0fKLMNOPQRSTUVWX"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "two credentials in one query",
+      "input": "https://x.example/cb?token=abc&password=hunter2",
+      "hidden": [
+        [
+          "v",
+          "abc"
+        ],
+        [
+          "v",
+          "hunter2"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "two credentials in free text",
+      "input": "key=abc password=hunter2",
+      "hidden": [
+        [
+          "v",
+          "abc password=hunter2"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "query credential then a header (its closing quote is hidden too)",
+      "input": "curl \"https://x.example/?token=abc\" -H 'X-Api-Key: zzz'",
+      "hidden": [
+        [
+          "v",
+          "abc"
+        ],
+        [
+          "v",
+          "zzz'"
+        ]
+      ],
+      "floor": true
+    },
+    {
+      "name": "phone with an alternative after a slash",
+      "input": "lines 415-555-0132/0133",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone after a label and a slash",
+      "input": "Fax/415-555-0132",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 ending a sentence with no space",
+      "input": "from 10.0.4.17.Then it failed",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.17"
+        ]
+      ]
+    },
+    {
+      "name": "phone with the extension x45",
+      "input": "desk 415-555-0132x45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone with the extension X45",
+      "input": "desk 415-555-0132X45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone with the extension EXT45",
+      "input": "desk 415-555-0132EXT45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone with the extension Ext.45",
+      "input": "desk 415-555-0132Ext.45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "phone with the extension ext 45",
+      "input": "desk 415-555-0132ext 45",
+      "hidden": [
+        [
+          "p",
+          "415-555-0132"
+        ]
+      ]
+    },
+    {
+      "name": "number in a path segment (blurred on purpose)",
+      "input": "open /orders/4155550132/items",
+      "hidden": [
+        [
+          "p",
+          "4155550132"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 ending a lowercase sentence with no space",
+      "input": "from 10.0.4.17.then it failed",
+      "hidden": [
+        [
+          "i",
+          "10.0.4.17"
+        ]
+      ]
+    },
+    {
+      "name": "IPv4 at the start of a host name (blurred on purpose)",
+      "input": "see 1.2.3.4.example.com",
+      "hidden": [
+        [
+          "i",
+          "1.2.3.4"
+        ]
+      ]
+    }
+  ],
+  "negatives": [
+    {
+      "name": "bead ids",
+      "input": "yoke-26fvy.3 blocks yoke-26fvy.2 and task-760w.1; yoke-1234567890 too"
+    },
+    {
+      "name": "short SHAs",
+      "input": "fixed in a1b2c3d and 0123456789ab"
+    },
+    {
+      "name": "23 hex characters",
+      "input": "id 0123456789abcdef0123456 stays"
+    },
+    {
+      "name": "dates and times",
+      "input": "2026-12-17 23:12 and 17/12/2026, Dec 17, 2026 at 12:30:45"
+    },
+    {
+      "name": "versions",
+      "input": "v0.1.26, 1.2.3 and 10.15.7"
+    },
+    {
+      "name": "prose with numbers",
+      "input": "We have 12 tasks, 3 agents and 450 lines; 100 viewers and 3 streams max, 24 hours."
+    },
+    {
+      "name": "markdown",
+      "input": "## Done when\n- **Bold** and `code` and [link text](#anchor)\n> quote"
+    },
+    {
+      "name": "code identifiers",
+      "input": "crate::secrets::redact(&text), Vec::new() and fit_beads_within"
+    },
+    {
+      "name": "file paths",
+      "input": "Read AGENTS.md, src/web/seal.ts and docs/README.md"
+    },
+    {
+      "name": "agent names",
+      "input": "maple picked up the task; otter reviewed it"
+    },
+    {
+      "name": "host's own name",
+      "input": "Hollis Quent opened the stream"
+    },
+    {
+      "name": "emoji with ZWJ",
+      "input": "\ud83d\udc69\u200d\ud83d\udcbb shipped it \ud83c\udf89"
+    },
+    {
+      "name": "right-to-left text",
+      "input": "\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645"
+    },
+    {
+      "name": "empty setting",
+      "input": "STRIPE_KEY="
+    },
+    {
+      "name": "note line",
+      "input": "TODO: fix the flaky test"
+    },
+    {
+      "name": "Yoke docs",
+      "input": "see https://yoke.is/docs/sharing for how"
+    },
+    {
+      "name": "ports and ratios",
+      "input": "Port 3000 and 8080, ratio 3:4"
+    },
+    {
+      "name": "money",
+      "input": "It costs $1,250.00 per month"
+    },
+    {
+      "name": "snake_case names with key prefixes",
+      "input": "my_pk_column_name, npm_package_version and run_npm_install_step"
+    },
+    {
+      "name": "author field",
+      "input": "author: the build bot"
+    },
+    {
+      "name": "subdivision flag",
+      "input": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f go"
+    },
+    {
+      "name": "snake_case names whose tail has a digit",
+      "input": "row_pk_v2_index and user_npm_token_v2"
+    },
+    {
+      "name": "number followed by a word starting with x",
+      "input": "ticket 4155550132xyz"
+    },
+    {
+      "name": "number followed by a word starting with ext",
+      "input": "ticket 4155550132extra"
+    }
+  ],
+  "floor_negatives": [
+    {
+      "name": "path with an @ segment",
+      "input": "see example.com/@user/profile"
+    },
+    {
+      "name": "email at the floor",
+      "input": "mail dana@example.com"
+    },
+    {
+      "name": "public URL at the floor",
+      "input": "see https://github.com/acme/repo"
+    },
+    {
+      "name": "public host that starts with numbers",
+      "input": "see https://1.2.3.4.example.com/page"
+    }
+  ]
+}

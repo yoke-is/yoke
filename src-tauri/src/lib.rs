@@ -72,6 +72,7 @@ pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
+pub mod redact;
 pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
@@ -93,6 +94,7 @@ mod session_inbox;
 pub mod session_members;
 pub mod setup;
 mod share_image;
+pub mod share_privacy;
 mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
