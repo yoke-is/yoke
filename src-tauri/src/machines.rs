@@ -520,12 +520,6 @@ fn pair_steps(
     };
     rows.put(m).map_err(|e| (Step::Welcome, e))?;
     let w = wait_welcome(ends, &host, started, stopped)?;
-    if w.key.as_deref().is_some_and(|k| !key::valid(k)) {
-        return Err((
-            Step::Welcome,
-            "The node answered without a valid key".into(),
-        ));
-    }
     if current(ends, &w) {
         return Ok(w);
     }
@@ -568,6 +562,12 @@ fn wait_welcome(
             return Err((Step::Welcome, "Everything was stopped".into()));
         }
         match ask(ends, host) {
+            Ok(Some(w)) if w.key.as_deref().is_some_and(|k| !key::valid(k)) => {
+                return Err((
+                    Step::Welcome,
+                    "The node answered without a valid key".into(),
+                ));
+            }
             Ok(Some(w)) => return Ok(w),
             Err(why) => return Err((Step::Welcome, why)),
             Ok(None) => {}

@@ -709,6 +709,23 @@ fn pairing_pins_the_first_key_shown_even_when_the_reinstalled_node_shows_none() 
 }
 
 #[test]
+fn a_key_that_isnt_valid_fails_the_pairing_before_and_after_a_reinstall() {
+    let bad = || keyed("1.2.0", true, "c2hvcnQ");
+    for answers in [vec![bad()], vec![welcome("1.1.0", true), bad()]] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = pair(&ends(&world(answers)), dir.path(), "imac", NEVER);
+        assert_eq!(
+            m.state,
+            State::Failed {
+                step: Step::Welcome,
+                reason: "The node answered without a valid key".into()
+            }
+        );
+        assert_eq!(m.key, None);
+    }
+}
+
+#[test]
 fn an_update_pins_the_first_key_shown_and_refuses_another() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
