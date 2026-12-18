@@ -50,6 +50,24 @@ afterEach(() => {
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
+describe("the web app's first screen", () => {
+  it("tells a signed-in person with no joined projects why it is empty", async () => {
+    platform.browser = true;
+    const { loadPerson } = await import("./signin");
+    Object.assign(app.state, { role: "fresh" });
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
+    expect(welcome(() => {}).querySelector(".web-no-projects")).toBeNull();
+    await loadPerson();
+    const empty = welcome(() => {});
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector("textarea[name=link]")).not.toBeNull();
+    app.state.projects = [{ id: "r", name: "Rocket" }];
+    const listed = welcome(() => {});
+    expect(listed.querySelector(".web-no-projects")).toBeNull();
+    expect(listed.textContent).toContain("Rocket");
+  });
+});
+
 describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "k" }, chief: "" };
   it("asks before a guest still in the project leaves", async () => {
