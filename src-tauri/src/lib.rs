@@ -3957,21 +3957,29 @@ async fn library_list(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     id: String,
-) -> R<Vec<library::Item>> {
+) -> R<Vec<library::Shown>> {
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(
                 g.library(&id, &library_room::Ask::List {}, &[])
                     .and_then(|r| match r {
-                        (library_room::Reply::Items { items }, _) => Ok(items),
+                        (library_room::Reply::Items { items }, _) => Ok(shown(items, false)),
                         _ => Err(library_room::OTHER_REPLY.into()),
                     }),
             )
         })
         .await;
     }
-    blocking(&b, move |b| Ok(project_library(b, &id)?.list()?)).await
+    blocking(&b, move |b| {
+        Ok(shown(project_library(b, &id)?.list()?, true))
+    })
+    .await
+}
+
+/// Items for the window; see [`library::Item::shown`].
+fn shown(items: Vec<library::Item>, host: bool) -> Vec<library::Shown> {
+    items.into_iter().map(|i| i.shown(host)).collect()
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
@@ -3981,7 +3989,7 @@ async fn library_add(
     g: GuestState<'_>,
     id: String,
     item: library::NewItem,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
@@ -3989,7 +3997,7 @@ async fn library_add(
             from_room((|| {
                 let (ask, payload) = library_room::add_ask(item)?;
                 match g.library(&id, &ask, &payload)? {
-                    (library_room::Reply::Added { item }, _) => Ok(item),
+                    (library_room::Reply::Added { item }, _) => Ok(item.shown(false)),
                     _ => Err(library_room::OTHER_REPLY.into()),
                 }
             })())
@@ -3999,13 +4007,7 @@ async fn library_add(
     blocking(&b, move |b| {
         let by = b.host_author().name;
         let p = b.store().get_project(&id)?;
-        Ok(library::Library::add_for(
-            b.store(),
-            &p.id,
-            item,
-            &by,
-            chat::now_ms(),
-        )?)
+        Ok(library::Library::add_for(b.store(), &p.id, item, &by, chat::now_ms())?.shown(true))
     })
     .await
 }
@@ -4080,7 +4082,7 @@ async fn library_add_attachment(
     id: String,
     msg: String,
     path: String,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         // A project on another Mac names files there; this reads only this Mac's.
@@ -4092,7 +4094,9 @@ async fn library_add_attachment(
         }
         let library = project_library(b, &id)?;
         let by = b.host_author().name;
-        Ok(library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?)
+        Ok(library
+            .add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?
+            .shown(true))
     })
     .await
 }
@@ -4114,11 +4118,11 @@ async fn library_change_in_room(
     id: String,
     ask: library_room::Ask,
     payload: Vec<u8>,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
         from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
-            (library_room::Reply::Changed { item }, _) => Ok(item),
+            (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
     })
@@ -4148,7 +4152,7 @@ async fn library_edit(
     id: String,
     item: String,
     change: library::Edit,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     if g.mode_in(&id) != guest::Mode::Host {
         let words = change.text.is_some();
         let payload = change.text.unwrap_or_default().into_bytes();
@@ -4161,7 +4165,10 @@ async fn library_edit(
         return library_change_in_room(&b, &g, id, ask, payload).await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.edit(&item, change, &b.host_author().name, chat::now_ms())?)
+        let host = b.host_author().name;
+        Ok(project_library(b, &id)?
+            .edit(&item, change, &host, chat::now_ms())?
+            .shown(true))
     })
     .await
 }
@@ -4173,13 +4180,16 @@ async fn library_remove(
     g: GuestState<'_>,
     id: String,
     item: String,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     if g.mode_in(&id) != guest::Mode::Host {
         return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
             .await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.remove(&item, &b.host_author().name, chat::now_ms())?)
+        let host = b.host_author().name;
+        Ok(project_library(b, &id)?
+            .remove(&item, &host, chat::now_ms())?
+            .shown(true))
     })
     .await
 }
@@ -4192,7 +4202,7 @@ async fn library_restore(
     id: String,
     item: String,
     edit: Option<library::UndoEdit>,
-) -> R<library::Item> {
+) -> R<library::Shown> {
     if g.mode_in(&id) != guest::Mode::Host {
         return library_change_in_room(
             &b,
@@ -4210,7 +4220,8 @@ async fn library_restore(
         Ok(match edit {
             Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
             None => lib.restore(&item, &host, now)?,
-        })
+        }
+        .shown(true))
     })
     .await
 }
