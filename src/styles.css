@@ -718,12 +718,14 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
 
 /* Agents panel (chat view only) */
-/* When the list runs past the bottom, a shade there says there is more. The white cover scrolls
-   with the content and hides the shade once the end of the list is in view. */
+/* When the list runs past the bottom, a shade there says there is more, edged by a line that fades
+   out before it reaches the chat's line on the left. The white cover scrolls with the content and
+   hides both once the end of the list is in view. */
 .panel {
   padding: 18px 16px; overflow: auto;
   background:
-    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 48px no-repeat local,
+    linear-gradient(rgba(255, 255, 255, 0), var(--white) 40%) bottom / 100% 56px no-repeat local,
+    linear-gradient(to right, rgba(21, 20, 15, 0) 4px, var(--rule) 72px) left 0 bottom 28px / 100% 1px no-repeat scroll,
     linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.1)) bottom / 100% 28px no-repeat scroll,
     var(--white);
 }
