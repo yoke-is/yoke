@@ -8940,10 +8940,17 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             is_final: true,
             text: "on it".into(),
         };
-        let out = h.broadcast(&[said("s1", "private"), reply, said("g1", "public")]);
+        let mut events = vec![said("s1", "private"), reply.clone(), said("g1", "public")];
+        let out = h.broadcast(&events);
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].kind, "event");
         assert_eq!(h.shown(), 3);
+        // Kept in the room's file: a reply after a restart stays on the Mac too.
+        let saved = std::fs::read_to_string(d.path().join("host/rooms/P.json")).unwrap();
+        assert!(saved.contains("\"withheld\""), "{saved}");
+        assert!(crate::channels::take_withheld("P-unplaced").is_empty());
+        events.push(reply);
+        assert!(h.broadcast(&events).is_empty());
     }
 
     #[test]

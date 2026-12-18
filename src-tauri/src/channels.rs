@@ -89,7 +89,8 @@ static WITHHELD: std::sync::Mutex<BTreeMap<String, std::collections::BTreeSet<St
     std::sync::Mutex::new(BTreeMap::new());
 
 /// Keep `project`'s message `message` from the room: it was sent in a private channel and
-/// couldn't be placed there. Until Yoke quits, by when the room has passed it over for good.
+/// couldn't be placed there. Call it while the message's `Sending` is held, so the room takes it
+/// (`take_withheld`) into its own file before it shares anything after it.
 pub fn withhold(project: &str, message: &str) {
     let mut held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
     held.entry(project.to_string())
@@ -97,13 +98,10 @@ pub fn withhold(project: &str, message: &str) {
         .insert(message.to_string());
 }
 
-/// Whether thread event `e` of `project` belongs to a message kept from the room (`withhold`).
-pub fn withheld(project: &str, e: &crate::chat::Event) -> bool {
-    let Some(id) = message_of(e) else {
-        return false;
-    };
-    let held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
-    held.get(project).is_some_and(|ids| ids.contains(id))
+/// The messages of `project` withheld since the last call, for the room to keep.
+pub fn take_withheld(project: &str) -> std::collections::BTreeSet<String> {
+    let mut held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.remove(project).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -500,7 +498,7 @@ pub fn is_private(dir: &Path, project: &str, channel: &str) -> Result<bool> {
 }
 
 /// The message thread event `e` belongs to; none for something posted unasked.
-fn message_of(e: &crate::chat::Event) -> Option<&str> {
+pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
         Event::Sent { id, .. }

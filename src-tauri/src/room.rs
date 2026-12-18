@@ -382,6 +382,10 @@ pub struct Room {
     /// What each member was last handed of those keys, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
+    /// Messages sent in a private channel that couldn't be placed there, by id: none of their
+    /// events is shared (`channels::withhold`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    withheld: BTreeSet<String>,
 }
 
 /// A private channel's keys. No Debug: it holds them.
@@ -3754,6 +3758,12 @@ impl HostRoom {
     /// (`channel_keys`). Runs with the room locked (from `apply`), which holds up the relay
     /// connection: keep it fast, and do slow work in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+        // Kept in the room's file first, so a restart doesn't share what was withheld.
+        let withheld = crate::channels::take_withheld(&self.room.project);
+        if !withheld.is_empty() {
+            self.room.withheld.extend(withheld);
+            self.persist();
+        }
         // `events` were read before this: a message sent in a channel since is placed by the
         // time its hold ends, so the channels read after the check below place it.
         if crate::channels::sending(&self.room.project) {
@@ -3782,7 +3792,9 @@ impl HostRoom {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
-            if crate::channels::withheld(&self.room.project, &e) {
+            let held =
+                crate::channels::message_of(&e).is_some_and(|m| self.room.withheld.contains(m));
+            if held {
                 eprintln!(
                     "yoke: a message in a private channel that wasn't placed stays on this Mac"
                 );
@@ -3800,7 +3812,7 @@ impl HostRoom {
             }
             // Without a relay that carries both the keys and the frames, it stays on this Mac.
             match self.channel_key(&channel.id) {
-                Some(key) if self.channel_relay && self.dm_relay && self.me.is_some() => {
+                Some(key) if self.channel_relay && self.dm_relay => {
                     out.push(self.out_with(&key, CHANNEL, &id, &e))
                 }
                 _ => eprintln!(
@@ -4725,6 +4737,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
+        withheld: BTreeSet::new(),
     }
 }
 
