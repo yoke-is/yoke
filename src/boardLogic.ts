@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
   depends_on_id: string;
@@ -88,13 +89,27 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task, carrying none of the labels above and not deferred past `now` (bd's ready list
- *  hides such a task until then). A task in progress with nobody on it isn't: the claim command
- *  reads only open ones. A deferral date the Board can't read doesn't hide the task. */
+ *  open task, carrying none of the labels above, under nothing held for one reading and not
+ *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
+ *  read doesn't hide the task. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
-    && !ancestorWaits(b, byId) && !(Date.parse(b.defer_until ?? "") > now);
+    && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+/** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
+ *  people's asks wait for one agreed reading, and the label may sit on the parent alone, so its
+ *  tasks wait with it. */
+function heldForOneReading(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (up.labels.includes("one-reading")) return true;
+    seen.add(up.id);
+  }
+  return false;
 }
 
 /** The ids of tasks deferred past `now`, as one key: when it changes, a deferral has passed and
@@ -157,6 +172,9 @@ export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string |
 export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
   if (!needsYou(b)) return heldWhy(b, byId);
   const blockers = openBlockers(b, byId);
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU)) {
+    return blockers.length ? `${ONE_READING_WHY}; waiting on ${blockers.join(", ")}` : ONE_READING_WHY;
+  }
   return blockers.length ? `Needs you; waiting on ${blockers.join(", ")}` : "Needs you";
 }
 
@@ -194,11 +212,23 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
+  // A task that also needs its person for something else keeps that ask's own note and Approve.
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    return {
+      blocked, why, blockers, approve: false,
+      blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
+      // Without the thread it says neither that the card is there nor that it isn't.
+      proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
+        : reading.card ? "The Concierge's card in the chat shows both asks and its proposed reading." : "The agent's question couldn't be read.",
+      how: reading === undefined ? "Answer it in the project's chat."
+        : reading.card ? "Answer the card in the chat." : "Ask the Concierge to post both asks and its proposed reading again.",
+    };
+  }
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -259,9 +289,10 @@ export interface BeadMark {
   words: string;
 }
 
-/** It's open and labelled needs-you: waiting on its person. */
+/** It's open and waits on a person: labelled needs-you, or one-reading (two people's asks that
+ *  wait for one agreed reading). */
 export function needsYou(b: Bead): boolean {
-  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+  return b.status !== "closed" && (b.labels.includes(NEEDS_YOU) || b.labels.includes(ONE_READING));
 }
 
 /**
@@ -464,14 +495,15 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
 
 /** The label for a bead only its project's person can move: a login, a token, a decision. */
 export const NEEDS_YOU = "needs-you";
+/** Why a task held for one reading is in Blocked. */
+export const ONE_READING_WHY = "Two people's asks need one reading";
 
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
   const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
-  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -740,6 +772,25 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
+/** A comment bd took from this window, with how many like it the task listed when it was
+ *  posted: it is bd's own once a read lists more than that. */
+export interface Posted {
+  comment: Comment;
+  before: number;
+}
+
+const sameComment = (a: Comment, b: Comment) => a.author === b.author && a.text.trim() === b.text.trim();
+
+export function posted(comment: Comment, listed: readonly Comment[]): Posted {
+  return { comment, before: listed.filter((c) => sameComment(c, comment)).length };
+}
+
+/** The posted comments a read of the task doesn't list yet: a slow or failed read, or one that
+ *  started before the write, would otherwise take a comment bd already holds off the task. */
+export function unlisted(mine: readonly Posted[], listed: readonly Comment[]): Posted[] {
+  return mine.filter((p) => listed.filter((c) => sameComment(c, p.comment)).length <= p.before);
+}
+
 /** One change of who is Accountable for a task, as the host's app logged it. */
 export interface AccountableChange {
   at: number;
@@ -859,4 +910,15 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
+}
+
+/** Why a change to a task didn't happen, in plain words with the next step, for the toast after
+ *  "Couldn't change task-x: ". A refusal Yoke worded for the person is shown as it is; bd's own
+ *  text (a command name, "database is locked") never is. */
+export function refusalWords(e: { kind: string; message: string }): string {
+  if (e.kind === "refused") return e.message;
+  if (e.kind === "timeout") return "the task list didn't answer in time. Try again in a moment.";
+  if (e.kind === "unreachable") return "couldn't reach the task list. Try again once it's reachable.";
+  if (/\b(locked|busy)\b/i.test(e.message)) return "the task list is busy with another change. Try again in a moment.";
+  return "the task list didn't take it. Try again, and use Report a problem if it keeps happening.";
 }

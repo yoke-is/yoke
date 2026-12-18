@@ -827,7 +827,7 @@ pub(crate) fn follow_up(
     }
     if let Some(need) = verdict.human_only.filter(|_| owner) {
         let title = need.title.clone();
-        if crate::hands::collect(bridge, hash, project, source, need.clone()).is_ok() {
+        if crate::hands::collect_reply(bridge, hash, project, source, need.clone(), text).is_ok() {
             if verdict.urgent {
                 markers.push_str("<!-- yoke:needs-answer -->\n");
             }
@@ -2750,7 +2750,7 @@ pub(crate) fn reviewed_text(
     }
     let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
-        if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
+        if crate::hands::collect_reply(bridge, &hash, &project.id, source, need, text).is_err() {
             return Ok(Some(format!(
                 "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
             )));

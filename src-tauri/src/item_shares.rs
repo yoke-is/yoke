@@ -315,7 +315,17 @@ impl Shares {
             if let Some(link) = shares[at].view() {
                 return Ok(link);
             }
-            if matches!(shares[at].publication, Publication::Revoking) {
+            let share = &shares[at];
+            let superseded = matches!(share.publication, Publication::Pending { .. })
+                && (share.visibility != visibility
+                    || share.digest
+                        != fingerprint(&snapshot_bytes(target, snapshot, &snapshot.who)?));
+            if superseded {
+                // The earlier POST may have landed with what the host no longer asks for. Its
+                // record stays until the relay confirms the id is gone.
+                api.revoke_item_share(&share.id)?;
+                self.prepare(&mut shares, project, target, snapshot, visibility, room)?
+            } else if matches!(shares[at].publication, Publication::Revoking) {
                 // Finish an earlier explicit revoke before a new link can be made.
                 self.finish_revoke(&mut shares, at, api)?;
                 self.prepare(&mut shares, project, target, snapshot, visibility, room)?
@@ -927,7 +937,7 @@ mod tests {
             .create(
                 PROJECT,
                 &target,
-                &changed,
+                &selected,
                 Visibility::Anyone,
                 &room,
                 &api,
@@ -947,6 +957,64 @@ mod tests {
         assert!(!restarted
             .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
             .unwrap());
+    }
+
+    #[test]
+    fn a_retry_with_another_visibility_text_or_mention_revokes_the_unconfirmed_create_first() {
+        let content = format!("{CONTENT} @Dragon");
+        let (target, first_text) = item(Kind::Task, &content);
+        let (_, mut mentioning) = item(Kind::Task, &content);
+        mentioning.who = crate::item_share_mentions::known(
+            serde_json::from_value(serde_json::json!([{ "name": "Dragon", "agent": "claude" }]))
+                .unwrap(),
+        );
+        let (_, later_text) = item(Kind::Task, "text the host chose to share later");
+        for (snapshot, visibility, wire) in [
+            (&first_text, Visibility::Members, "members"),
+            (&later_text, Visibility::Anyone, "anyone"),
+            (&mentioning, Visibility::Anyone, "anyone"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (room, api, requests) = serve(4, |at, _| match at {
+                0 | 1 => reply("503 Service Unavailable", "{}"),
+                2 => reply("204 No Content", ""),
+                _ => reply("201 Created", ""),
+            });
+            let store = Shares::new(dir.path().into());
+            let create = |snapshot: &Snapshot, visibility| {
+                store.create(PROJECT, &target, snapshot, visibility, &room, &api, &|| {
+                    true
+                })
+            };
+            assert!(create(&first_text, Visibility::Anyone).is_err());
+            let first = incoming(&requests).lines().next().unwrap().to_string();
+            // The first POST may have landed: it is taken down before anything else is sent.
+            assert!(create(snapshot, visibility).is_err());
+            let revoke = incoming(&requests);
+            assert_eq!(
+                revoke.lines().next().unwrap(),
+                first.replacen("POST", "DELETE", 1)
+            );
+            assert!(store.get(PROJECT, &target, &room).unwrap().is_none());
+            let link = create(snapshot, visibility).unwrap();
+            assert!(incoming(&requests).starts_with("DELETE "));
+            let post = incoming(&requests);
+            assert!(post.starts_with("POST ") && !post.starts_with(&first));
+            assert_eq!(body(&post)["visibility"], wire);
+            assert!(link.visibility == visibility);
+            let mut expected = serde_json::to_value(snapshot).unwrap();
+            if !snapshot.who.is_empty() {
+                expected["mentions"] = serde_json::json!([{ "name": "Dragon", "agent": "claude" }]);
+            }
+            assert_eq!(
+                decrypt(&link, body(&post)["sealed"].as_str().unwrap()),
+                expected
+            );
+            // The same request again is the same link: nothing more is sent.
+            assert_eq!(create(snapshot, visibility).unwrap().url, link.url);
+            assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+            assert_eq!(log(dir.path()).lines().count(), 1);
+        }
     }
 
     #[test]

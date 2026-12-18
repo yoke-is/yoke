@@ -42,10 +42,10 @@ describe("image references in a host's thread", () => {
 
   it("fetch each image once, and again after a failure", async () => {
     const fetch = vi.fn().mockRejectedValueOnce(new Error("gone")).mockResolvedValue(PNG);
-    await expect(imageData(REF, fetch)).rejects.toThrow("gone");
+    await expect(imageData(REF, "01T", fetch)).rejects.toThrow("gone");
     await tick();
-    expect(await imageData(REF, fetch)).toBe(PNG);
-    expect(await imageData(REF, fetch)).toBe(PNG);
+    expect(await imageData(REF, "01T", fetch)).toBe(PNG);
+    expect(await imageData(REF, "01T", fetch)).toBe(PNG);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -81,7 +81,7 @@ describe("text leaving the window", () => {
 describe("a message's referenced image", () => {
   it("holds the image's own size while it loads, so nothing moves when it arrives", async () => {
     call.mockResolvedValue(PNG);
-    const shown = messageImage(`${REF}.900.3201`, "tall");
+    const shown = messageImage(`${REF}.900.3201`, "tall", "01T");
     const img = shown.querySelector("img")!;
     expect(decodeURIComponent(img.getAttribute("src")!)).toBe('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="900" height="3201"/>');
     expect(shown.querySelector(".message-image.loading.sized")).not.toBeNull();
@@ -93,7 +93,7 @@ describe("a message's referenced image", () => {
 
   it("is fetched only when it comes near the view, then drawn at once on a redraw", async () => {
     call.mockResolvedValue(PNG);
-    const first = messageImage(REF, "shot");
+    const first = messageImage(REF, "shot", "01T");
     const img = first.querySelector("img")!;
     expect(img.getAttribute("src")).toBeNull();
     expect(first.querySelector(".message-image.loading")).not.toBeNull();
@@ -101,11 +101,11 @@ describe("a message's referenced image", () => {
 
     near();
     await tick();
-    expect(call).toHaveBeenCalledWith("chat_image", { reference: REF });
+    expect(call).toHaveBeenCalledWith("chat_image", { id: "01T", reference: REF });
     expect(img.getAttribute("src")).toBe(PNG);
     expect(first.querySelector(".loading")).toBeNull();
 
-    const redrawn = messageImage(REF, "shot");
+    const redrawn = messageImage(REF, "shot", "01T");
     expect(redrawn.querySelector("img")!.getAttribute("src")).toBe(PNG);
     expect(call).toHaveBeenCalledTimes(1);
   });
@@ -113,7 +113,7 @@ describe("a message's referenced image", () => {
   it("says it couldn't load when the thread no longer has it", async () => {
     call.mockRejectedValue({ kind: "not_found", message: "That image is no longer in this thread." });
     const missing = vi.fn();
-    const shown = messageImage(REF, "shot", undefined, 1, missing);
+    const shown = messageImage(REF, "shot", "01T", undefined, 1, missing);
     near();
     await tick();
     expect(missing).toHaveBeenCalledOnce();
@@ -123,7 +123,7 @@ describe("a message's referenced image", () => {
   });
 
   it("an inline image still shows straight away", () => {
-    expect(messageImage(PNG, "shot").querySelector("img")!.getAttribute("src")).toBe(PNG);
+    expect(messageImage(PNG, "shot", null).querySelector("img")!.getAttribute("src")).toBe(PNG);
     expect(call).not.toHaveBeenCalled();
   });
 });

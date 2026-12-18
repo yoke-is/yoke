@@ -1,7 +1,8 @@
 # One reading for overlapping asks
 
 Status: agreed (the three questions below are decided). Piece 1 (the Concierge rule and the
-hold label) and piece 4 (the Accountable fact line) are built; the rest is not yet.
+hold label), piece 2 (the read-only card, red on the Board and Inbox) and piece 4 (the Accountable
+fact line) are built; the rest is not yet.
 
 ## The problem
 

@@ -13,9 +13,9 @@ import { tellAboutTask } from "../attention";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
-interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
+interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
-let snapshot: Snapshot = { items: [], last_shown: null };
+let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
@@ -25,12 +25,13 @@ export function handsCount(): number {
   return state.role === "host" ? pending().length + screenCount() : 0;
 }
 
-/** The tasks in `project` that an unhandled checklist item already stands for, so the Inbox lists
- *  and counts each of them once, with its steps. */
+/** The tasks in `project` that a checklist item already stands for, so the Inbox lists and counts
+ *  each of them once, with its steps. One marked handled stays out of the Needs you rows too: the
+ *  person already dealt with what it asks. */
 export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
-  return new Set(pending().filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
 }
 
 export async function refreshHands(force = false) {

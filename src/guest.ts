@@ -94,9 +94,14 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
-    // A removed guest's reusable link is refused, so they need to leave and get a new invite.
-    const shut = state.joined?.removed || state.joined?.deleted || state.joined?.left_org;
-    return toast(shut
+    const gone = state.joined?.deleted || state.joined?.left_org;
+    // The relay lets a removed person back in through a reusable link (it carries the room key,
+    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
+    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
+    if (state.joined?.removed && !gone && reusable) {
+      return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
+    }
+    return toast(state.joined?.removed || gone
       ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
@@ -506,7 +511,9 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = !browserGuest && admittedOwner(p?.id ?? v.room);
+  const owner = browserGuest
+    ? v.access === "owner" && v.admitted && !v.removed && v.connected
+    : !!admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
@@ -516,10 +523,11 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
-    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
+    ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     ...(p ? projectAccountableGuest(p) : []),
     h("dt", {}, "Jobs"),
-    h("dd", {}, button(owner ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
+    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );
@@ -694,7 +702,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
       "div",
       { class: "msg me pending" },
       m.context
-        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       h("div", { class: "bubble" }, m.text),
       h(
