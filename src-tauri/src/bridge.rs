@@ -2638,6 +2638,11 @@ fn parse_resolved(stdout: &str) -> ToolPaths {
     t
 }
 
+/// A PATH that holds this Mac's `kitchen`, `bd`, `plow` and `ssh`, as its login shell finds them.
+pub fn local_tools_path() -> Result<String> {
+    resolve_tools_locally().map(|t| local_path(&t))
+}
+
 fn local_path(tools: &ToolPaths) -> String {
     let all: Vec<&str> = ["kitchen", "bd", "plow", "ssh"]
         .iter()
@@ -2949,7 +2954,7 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
-fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
+pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
         kitchens: Vec<KitchenInfo>,
