@@ -4,8 +4,9 @@
 //! A project keeps one thread (`chat.rs`). A channel is a view of it: `channels/<project>.json`
 //! lists the channels the host added and the channel each message was sent in. A message the
 //! file doesn't place, and everything Yoke or an agent posts unasked, is in General; a reply is
-//! in the channel of the message it answers. The file is the host's, on the host's Mac: the file
-//! itself never goes to the room.
+//! in the channel of the message it answers. The file is the host's, on the host's Mac: each
+//! person let in to the project's room is sent only the channels they can read (`shared_with`),
+//! sealed and routed to them alone.
 //!
 //! A channel the host adds can hold only some of the project's agents: a message the host sends
 //! there goes only to one of them, never to the Concierge or another agent (`refusal`).
@@ -373,8 +374,56 @@ pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
 }
 
-/// Why a message to `cook` (the Concierge when `None` or `sous`) can't be sent in `channel`: the
-/// channel holds only some agents and `cook` isn't one of them. `None` when it can go.
+impl Channel {
+    /// Whether the room member `member` can read it.
+    pub fn open_to(&self, member: &str) -> bool {
+        (self.people.as_ref()).is_none_or(|p| p.iter().any(|x| x == member))
+    }
+
+    /// Why a message to `cook` (the Concierge when `None` or `sous`) can't be sent in it: it
+    /// holds only some agents and `cook` isn't one of them. `None` when it can go.
+    pub fn refusal(&self, cook: Option<&str>) -> Option<String> {
+        let agents = self.agents.as_deref()?;
+        let cook = cook.filter(|c| *c != "sous");
+        if cook.is_some_and(|cook| agents.iter().any(|a| a == cook)) {
+            return None;
+        }
+        let names = agents
+            .iter()
+            .map(|a| format!("@{a}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "Only {names} can be asked in {}. Write to one of them, or send this in General.",
+            self.name
+        ))
+    }
+}
+
+/// The added channels of `view` that the room member `member` can read, each with only those of
+/// its people who are still `let_in`.
+pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> Vec<Channel> {
+    (view.channels.iter())
+        .filter(|c| c.id != GENERAL && c.open_to(member))
+        .cloned()
+        .map(|mut c| {
+            if let Some(people) = &mut c.people {
+                people.retain(|p| let_in(p));
+            }
+            c
+        })
+        .collect()
+}
+
+/// What an invited person's window draws: General, then the channels shared with them.
+pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View {
+    view_of(Saved {
+        channels: channels.to_vec(),
+        placed,
+    })
+}
+
+/// Why a message to `cook` can't be sent in `channel` (`Channel::refusal`).
 pub fn refusal(
     dir: &Path,
     project: &str,
@@ -385,25 +434,8 @@ pub fn refusal(
         return Ok(None);
     }
     let saved = load(dir, project)?;
-    let Some(c) = saved.channels.iter().find(|c| c.id == channel) else {
-        return Ok(None);
-    };
-    let Some(agents) = c.agents.as_deref() else {
-        return Ok(None);
-    };
-    let cook = cook.filter(|c| *c != "sous");
-    if cook.is_some_and(|cook| agents.iter().any(|a| a == cook)) {
-        return Ok(None);
-    }
-    let names = agents
-        .iter()
-        .map(|a| format!("@{a}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Ok(Some(format!(
-        "Only {names} can be asked in {}. Write to one of them, or send this in General.",
-        c.name
-    )))
+    let channel = saved.channels.iter().find(|c| c.id == channel);
+    Ok(channel.and_then(|c| c.refusal(cook)))
 }
 
 /// Record that message `message` is sent in `channel`, before it is (`send_placed`). General
@@ -427,8 +459,13 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
 /// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it. What was posted unasked is
 /// in General.
 pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
+    added_of(view, e).filter(|c| c.people.is_some())
+}
+
+/// The added channel thread event `e` is in; none for General.
+pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
     let placed = view.placed.get(message_of(e)?)?;
-    (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
+    (view.channels.iter()).find(|c| &c.id == placed)
 }
 
 /// The message thread event `e` belongs to; none for something posted unasked.
@@ -459,12 +496,18 @@ pub fn send_placed<T>(
     channel: Option<&str>,
     send: impl FnOnce(Option<String>) -> Result<T>,
 ) -> Result<T> {
+    send(place_new(dir, project, channel)?)
+}
+
+/// The id to send a new message in `channel` under, recorded there; none for General, which
+/// needs no record.
+pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Option<String>> {
     let Some(channel) = channel.filter(|c| *c != GENERAL) else {
-        return send(None);
+        return Ok(None);
     };
     let message = crate::store::new_id();
     place(dir, project, &message, channel)?;
-    send(Some(message))
+    Ok(Some(message))
 }
 
 /// Forget the project's channels, and their log, with the project.

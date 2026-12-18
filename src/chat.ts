@@ -745,10 +745,8 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   return failures.length < targets.length;
 }
 
-/** The channel the host is sending in, taken when they press Send. An invited person's message
- *  goes to the whole thread. */
+/** The channel on screen when the person presses Send, which the message goes in. */
 function channelFor(p: Project): string | undefined {
-  if (isGuestIn(p.id)) return undefined;
   const c = currentChannel(p.id);
   if (c === GENERAL) return undefined;
   sendingIn(p.id, c);

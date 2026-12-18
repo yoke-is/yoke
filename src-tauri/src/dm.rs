@@ -51,11 +51,15 @@ pub enum Sealed {
         secret: String,
     },
     /// From the host's app: the keys of each private channel this person is in, by channel id,
-    /// one per epoch, oldest first. The whole set each time, so it replaces the last one.
+    /// one per epoch, oldest first, and the channels they can read. The whole set each time, so
+    /// it replaces the last one.
     Channels {
         from: String,
         to: String,
         keys: std::collections::BTreeMap<String, Vec<String>>,
+        /// None from a host whose Yoke doesn't share its channels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<SharedChannels>,
     },
     /// To the host's app, from an invited person's: it can read private channels. One that can't
     /// is older and says nothing, so silence is what tells the host.
@@ -63,6 +67,19 @@ pub enum Sealed {
         from: String,
         to: String,
     },
+}
+
+/// The project's channels as one invited person may see them: never one they can't read.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedChannels {
+    /// The added ones, in the order they were added.
+    pub channels: Vec<crate::channels::Channel>,
+    /// The names of the people those channels are for, by member id.
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
+    /// Message id → channel, for messages the room was sent before each said its own.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub placed: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -616,6 +633,7 @@ mod tests {
                 from: "host-me".into(),
                 to: "bo".into(),
                 keys: [(channel.to_string(), keys)].into(),
+                shared: None,
             };
             let f = seal(&key, Sender::Host, "r1", &handed);
             open(

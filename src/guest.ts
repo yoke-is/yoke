@@ -13,6 +13,7 @@ import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
+import { channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
@@ -692,12 +693,16 @@ function ackLine(p: Pending, v: GuestView): string {
   }
 }
 
+/** The host's app said this message didn't go: it stays until the person dismisses it. */
+export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
+
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
-  return v.outbox.map((m) => {
-    const done = m.ack?.status === "refused" || m.ack?.status === "failed";
+  // One that didn't go shows in its channel, which the Channels panel marks.
+  return channelTurns(p.id, v.outbox).map((m) => {
+    const done = notSent(m);
     return h(
       "div",
       { class: "msg me pending" },

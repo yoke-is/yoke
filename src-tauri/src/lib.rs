@@ -2555,12 +2555,15 @@ async fn chat_send(
     if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
-            (true, Some(cook)) => from_room(g.steer(&id, cook, &text)).map(Some),
+            (true, Some(cook)) => {
+                from_room(g.steer(&id, cook, &text, channel.as_deref())).map(Some)
+            }
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, cook) => {
                 let cook = cook.filter(|c| *c != "sous");
-                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+                from_room(g.send(&id, &text, context.as_deref(), cook, channel.as_deref()))
+                    .map(|()| None)
             }
         })
         .await;
@@ -2619,7 +2622,7 @@ async fn chat_send(
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
-/// an invited person's Yoke reads only what is sealed for them (`room.rs`).
+/// an invited person's window reads the ones shared with them in `guest_view`.
 #[tauri::command]
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
