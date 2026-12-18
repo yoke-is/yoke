@@ -57,6 +57,7 @@
 //   knightwatch=unreadable  Knightwatch's settings can't be read
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
+//   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
 //   lifecycle           history from a short-lived agent that is gone
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
@@ -84,6 +85,8 @@
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   one-mac             agent capacity comes from this Mac alone
+//   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
+//                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
@@ -157,7 +160,7 @@ import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
-import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
@@ -535,9 +538,21 @@ let projectAccountableVersion = 0;
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
 const jobChanges = new Map<string, MockJob[]>();
+type MockBreak = { bead: string; title: string; assignee: string };
+/** `?leads`: whether each job's rules hold, as `rule_check::JobStatus` gives it, and the exceptions accepted. */
+const jobStatus = new Map<string, { version: number; rules: { id: string; verdict: string; breaks: MockBreak[] }[]; blocked: number; flag?: string }>();
+const acceptedBreaks = new Set<string>();
+if (params.has("leads")) {
+  const copy = { id: "r1", text: "Only copywriters write customer-facing copy.", check: { label: "copy", allowed: ["copywriter"], fallback: "Copy goes to a copywriter" }, blocking: true };
+  const review = { id: "r2", text: "Every PR gets a reviewer before merge.", check: { label: "review", allowed: ["reviewer"], fallback: "Ask a reviewer to take it" } };
+  jobs.set("marketing", { on: true, lead: "reviewer", workers: ["ops", "guest"], rules: [copy], version: 2 });
+  jobs.set("engineering", { on: true, lead: "app", workers: ["mock"], rules: [review], version: 1 });
+  jobStatus.set("marketing", { version: 2, blocked: 1, flag: "Copy goes to a copywriter", rules: [{ id: "r1", verdict: "exception", breaks: [{ bead: "yoke-7k2.5", title: "Rewrite the pricing page headline", assignee: "ops" }] }] });
+  jobStatus.set("engineering", { version: 1, blocked: 0, flag: "Ask a reviewer to take it", rules: [{ id: "r2", verdict: "exception", breaks: [{ bead: "yoke-7k2.7", title: "Merge the sample beads", assignee: "mock" }] }] });
+}
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
-type MockChannel = { id: string; name: string; at: number; agents?: string[] };
+type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
@@ -1072,6 +1087,24 @@ if (params.has("asked") && !thread(seed[0].id).some((e) => e.id === "01ASKED")) 
   record(seed[0].id, { type: "sent", id: "01ASKED", at: Date.now() - 120_000, text: "Scale the countdown with how sure the transcript is.", to: seed[0].id, label: "AD" });
   const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6");
   if (b) b.description = "Filed from msg-01ASKED.";
+}
+
+// `?onereading`: Priya asked for one thing, the host later asked for another, and the Concierge labelled
+// task-7k2.6 one-reading: its card shows both asks. A second card, on task-7k2.4, names a message this
+// chat doesn't have, and that task isn't held.
+if (params.has("onereading")) {
+  const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6") as { labels: string[] } | undefined;
+  if (b && !b.labels.includes("one-reading")) b.labels.push("one-reading");
+}
+if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH4EQDN36ZJBBQ8H")) {
+  const at = Date.now() - 3 * 86_400_000;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record(seed[0].id, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8H", at, text: "Make the countdown shorter when the transcript is confident, so quick notes send fast.", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "reply", id: "01MA2R7PVQZH4EQDN36ZJBBQ8H", at: at + 60_000, file: "a.md", seq: null, is_final: true, text: "Filed as yoke-7k2.6." });
+  const now = Date.now() - 20 * 60_000;
+  record(seed[0].id, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now, text: "Keep the countdown a fixed 3 seconds. A changing countdown is confusing.", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now + 60_000, file: "b.md", seq: null, is_final: true, text: "<!-- yoke:one-reading bead=task-7k2.6 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01MA2R7PVQZH4EQDN36ZJBBQ8J -->\nThese two asks pull task-7k2.6 opposite ways, so I've held it.\n\nProposed reading: keep 3 seconds as the default, and shorten it to 1.5 seconds only when the transcript is confident. I recommend Agree: it keeps the countdown predictable and still lets quick notes send fast." });
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -1670,9 +1703,21 @@ mockIPC(async (cmd, args) => {
       if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}) };
+      const people = (args as { people?: string[] }).people;
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
+    }
+    // As channels.rs's set_people: who the channel is for, and who it was for before (for Undo).
+    case "channel_people": {
+      const { channel: id, people } = args as { channel: string; people?: string[] };
+      if (id === "general") throw { kind: "invalid", message: "General is for everyone in the project." };
+      const c = mockChannels(a.id).channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is gone." };
+      const before = c.people ?? null;
+      if (people) c.people = [...new Set(people)];
+      else delete c.people;
+      return { view: channelsView(a.id), before };
     }
     case "channel_remove": {
       const saved = mockChannels(a.id);
@@ -1935,6 +1980,19 @@ mockIPC(async (cmd, args) => {
     }
     case "jobs_list":
       return jobsView();
+    case "jobs_status":
+      return Object.fromEntries([...jobs].filter(([, j]) => j.on).map(([k, j]) => {
+        const s = jobStatus.get(k) ?? { version: j.version, blocked: 0, rules: [] };
+        const rules = s.rules.map((r) => ({ ...r, breaks: r.breaks.filter((b) => !acceptedBreaks.has(`${k}:${r.id}:${b.bead}`)) }));
+        const to_review = rules.reduce((n, r) => n + r.breaks.length, 0);
+        return [k, { ...s, rules: rules.map((r) => ({ ...r, verdict: r.breaks.length ? "exception" : "checked" })), to_review, flag: to_review || s.blocked ? s.flag : null }];
+      }));
+    case "jobs_accept": {
+      const { job, rule, bead, undo } = args as { job: string; rule: string; bead: string; undo: boolean };
+      if (undo) acceptedBreaks.delete(`${job}:${rule}:${bead}`);
+      else acceptedBreaks.add(`${job}:${rule}:${bead}`);
+      return null;
+    }
     case "jobs_start_over":
       return null;
     case "jobs_set": {
@@ -2307,6 +2365,9 @@ mockIPC(async (cmd, args) => {
     case "set_switch_at":
       localStorage.setItem(SWITCH_AT_KEY, String(a.percent));
       return a.percent;
+    case "set_agent_sessions":
+      localStorage.setItem(AGENT_SESSIONS_KEY, a.on ? "on" : "off");
+      return a.on;
     case "set_backlog_sweep":
       localStorage.setItem(BACKLOG_SWEEP_KEY, String(a.enabled));
       return a.enabled;
@@ -2464,6 +2525,16 @@ mockIPC(async (cmd, args) => {
       }
       return dismissedFinds(project);
     }
+    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers with what its
+    // Memory found, without the ones it dismissed or which Library item a find came from.
+    case "room_memory": {
+      if (!guestIn(a.id)) throw { kind: "invalid", message: "This project's Memory is on this Mac." };
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host let in can open the project's Memory." };
+      await new Promise((r) => setTimeout(r, 200));
+      const dismissed = dismissedFinds(a.id);
+      const moments = foundMoments(a.id).filter((m) => !dismissed.some((d) => d.moment === m.id)).map((m) => ({ ...m, library_item: undefined }));
+      return { state: "ready", moments, feedback: [], missing: [] };
+    }
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
@@ -2559,7 +2630,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

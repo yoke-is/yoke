@@ -153,6 +153,9 @@ const PROMPT = {
 
 const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 
+/** Settings' "Count agent sessions on this Mac" switch: on unless set to "off". */
+export const AGENT_SESSIONS_KEY = "yoke-mock-agent-sessions";
+
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {
   switch (cmd) {
     case "agent_aliases":
@@ -243,6 +246,16 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       // A line no longer on screen is refused, as kitchen's --expect does.
       if (!a.text.trim() || a.text.includes("GONE")) throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
       return null;
+    case "agent_sessions": {
+      if (localStorage.getItem(AGENT_SESSIONS_KEY) === "off") return null;
+      // A few sessions a day over the last months, from a fixed pattern so shots repeat.
+      const out: [string, number][] = [];
+      for (let back = 0; back < 120; back++) {
+        const runs = [3, 0, 1, 5, 2, 0, 4][back % 7] * (back % 11 === 0 ? 0 : 1);
+        for (let i = 0; i < runs; i++) out.push([new Date(Date.now() - back * 86_400_000 - i * 3_600_000).toISOString(), 10 + i]);
+      }
+      return out;
+    }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }

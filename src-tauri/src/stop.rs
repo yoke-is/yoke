@@ -1152,8 +1152,12 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
+    "agent_sessions",
+    "set_agent_sessions",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
@@ -1278,6 +1282,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable",
     "project_accountable_set",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",

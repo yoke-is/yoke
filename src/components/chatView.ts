@@ -1,4 +1,6 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { readingCard, type BeadFacts } from "../readingLogic";
+import { readingCard as readingCardView } from "./readingCard";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
@@ -23,7 +25,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -58,7 +60,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom } from "../attention";
 import { promptCards } from "./promptCard";
-import { waitingCards } from "../room";
+import { admittedMembers, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -370,7 +372,7 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p)) : null, s.el, rail.el);
+  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name }))) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -451,7 +453,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
@@ -838,9 +840,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // The Concierge's word that two people's asks need one reading: both asks show above its
+    // proposal. Only for this project's own work, whose asks are in this thread.
+    const reading = r.isFinal && !t.bot && !elsewhere ? readingCard(r.text, t.id, chat.threads.get(p.id) ?? [], readingFacts(p.id)) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
@@ -852,6 +857,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
           share: messageSecretLink(p, replyKey, who, () => display),
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
+      reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
@@ -913,6 +919,20 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
   }
   return f;
+}
+
+/** What the chat knows of a project's beads, for a one-reading card. */
+function readingFacts(project: string): BeadFacts {
+  const marks = chat.beadMarks.get(project);
+  const columns = chat.beadColumns.get(project);
+  const owners = chat.beadOwners.get(project);
+  return {
+    ids: chat.beadIds.get(project) ?? new Set(),
+    epic: (id) => marks?.get(id)?.epic,
+    held: chat.beadHeld.get(project) ?? new Set(),
+    column: (id) => columns?.get(id),
+    owner: (id) => owners?.get(id),
+  };
 }
 
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
@@ -990,7 +1010,10 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
+    const events = chat.threads.get(p.id) ?? [];
+    const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -1001,13 +1024,15 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // but it did pick it up.
   const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
   const confirmed = sous?.state === "busy" && picked;
+  // Yoke cut the ticket short: the lead may have started on it.
+  const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
   // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = !picked && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   const lead = confirmed
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked
+      : !sous || doubted || picked || unsure
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? `Waiting for ${name}, who is busy`

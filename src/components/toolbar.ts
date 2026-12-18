@@ -126,7 +126,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
-  if (state.view === "memory" && !guestHere()) return of(p, "Memory", () => setView("memory"));
+  if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
 
@@ -157,7 +157,7 @@ function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElemen
 function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
-  if (view === "library") return null;
+  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
@@ -180,7 +180,7 @@ export function buildBar(p: Project): HTMLElement {
   // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs) : null);
+  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs, p.id) : null);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */

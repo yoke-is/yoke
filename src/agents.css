@@ -178,3 +178,27 @@
 .owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }
+
+/* Leads view: a Leads | All agents control, then one row per job that opens to its exceptions and agents. */
+.agents-view { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.06); }
+.agents-view .seg { padding: 3px 10px; border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; }
+.agents-view .seg.on { background: #fff; color: inherit; box-shadow: 0 1px 2px rgba(21, 20, 15, 0.12); }
+.agents.leads > .job { list-style: none; padding: 4px 0; }
+.job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.job-head .caret { flex: 1 1 120px; min-width: 0; display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; background: transparent; color: inherit; text-align: left; }
+.job-head .caret > svg { flex: none; color: var(--muted); transition: transform 0.12s; }
+.job-head .caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.job-title { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.job-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.job-who { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.job-badge { flex: none; margin-inline-start: auto; padding: 1px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--muted); }
+.job-badge.red { background: #f6dcd8; color: var(--bad); }
+.job-badge.amber { background: #fff0cc; color: #6b4a00; }
+.job-line { margin: 2px 0 0 18px; font-size: 12px; color: var(--muted); }
+.job-line.urgent { color: var(--bad); }
+.job > .note { margin: 2px 0 0 18px; font-size: 12px; }
+.job-body { margin: 4px 0 0 16px; padding: 0; }
+.job-card { list-style: none; margin: 0 0 6px; padding: 8px 10px; border-radius: 8px; background: rgba(21, 20, 15, 0.04); }
+.job-card p { margin: 0 0 4px; }
+.job-card .job-acts { display: flex; gap: 12px; margin: 0; }
+.job-card button.link { padding: 0; font-size: 12px; }

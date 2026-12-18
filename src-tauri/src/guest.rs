@@ -267,6 +267,7 @@ impl Redeem for RelayRedeem {
                     (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
+                    (503, "room_unavailable") => crate::relay::ROOM_UNAVAILABLE.into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
@@ -1585,6 +1586,11 @@ impl GuestRoom {
         if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
+        if matches!(ask, crate::library_room::Ask::Memory {})
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -1889,6 +1895,14 @@ impl GuestRoom {
         (self.j.agents.as_ref())
             .map(|a| a["jobs"].clone())
             .filter(|j| j.is_object())
+    }
+
+    /// Whether each job's rules hold, as the host worked it out with the agents
+    /// (`rule_check::JobStatus` by job); None when it sent none.
+    pub fn job_status(&self) -> Option<serde_json::Value> {
+        (self.j.agents.as_ref())
+            .map(|a| a["job_status"].clone())
+            .filter(|s| s.is_object())
     }
 
     /// The jobs after this guest's change, shown at once rather than put back by the
@@ -4018,6 +4032,30 @@ pub(crate) mod tests {
         g.hello(true, None, Some(RoomRole::Collaborator));
         let err = g.queue_library(&edit("x"), b"").unwrap_err();
         assert_eq!(err, format!("{OWNERS_EDIT}."));
+    }
+
+    #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_hosts_memory() {
+        use crate::library_room::{Ask, OWNERS_MEMORY};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        for access in [RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&Ask::Memory {}, &[]).unwrap_err(),
+                format!("{OWNERS_MEMORY}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
     }
 
     #[test]
@@ -6310,6 +6348,33 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_room_that_fails_on_redeem_is_named_not_blamed_on_sign_in() {
+        for (body, want) in [
+            (
+                r#"{"error":"room_unavailable"}"#,
+                crate::relay::ROOM_UNAVAILABLE,
+            ),
+            (
+                r#"{"error":"identity_unavailable"}"#,
+                "Yoke's sign-in service can't be reached right now. Try again in a minute.",
+            ),
+        ] {
+            let (base, t) = http_once(503, body);
+            let invite = Invite {
+                relay: base,
+                room: ROOM.into(),
+                key: None,
+                token: None,
+                secret: "inv".into(),
+                name: String::new(),
+            };
+            let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+            t.join().unwrap();
+            assert_eq!(got, Err(want.to_string()));
+        }
+    }
+
+    #[test]
     fn redeeming_signs_in_with_clerk_and_explains_a_non_member() {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
@@ -7966,7 +8031,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         fn admit(&self, m: &str) -> Result<(), String> {
             self.people.admit(m)
         }
-        fn revoke(&self, m: &str) -> Result<(), String> {
+        fn revoke(&self, m: &str) -> Result<bool, String> {
             self.people.revoke(m)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {

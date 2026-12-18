@@ -4,6 +4,7 @@ pub mod accountable;
 pub mod accounts;
 pub mod agent_autonomy;
 pub mod agent_models;
+pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
@@ -139,6 +140,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "agent_sessions",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -146,6 +148,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     "deploy_inspect",
@@ -178,6 +181,7 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "set_agent_sessions",
     "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -291,7 +295,6 @@ const HOST_ONLY: &[&str] = &[
     "item_share_visibility",
     "jobs_accept",
     "jobs_start_over",
-    "jobs_status",
     "kitchens_overview",
     "last_project_action",
     "list_kitchens",
@@ -416,7 +419,9 @@ const GUEST_SAFE: &[&str] = &[
     "accountable_set",
     "jobs_list",
     "jobs_set",
+    "jobs_status",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -2466,12 +2471,31 @@ async fn channel_add(
     id: String,
     name: String,
     agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, people, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` for `people`, room member ids (everyone in the project
+/// when absent). Logged; its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_people(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    people: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
 }
@@ -3321,10 +3345,16 @@ async fn jobs_set(
 #[tauri::command]
 async fn jobs_status(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
-) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+) -> R<Option<serde_json::Value>> {
+    // A member reads what the host worked out with the agents it sent.
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.job_status()));
+    }
     blocking(&b, move |b| {
-        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+        let status = rule_check::read(b, &b.store().get_project(&id)?)?;
+        Ok(Some(serde_json::json!(status)))
     })
     .await
 }
@@ -3529,6 +3559,8 @@ struct SettingsView {
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
     backlog_sweep: bool,
+    /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
+    agent_sessions: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -3643,6 +3675,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             auto_update: !c.no_auto_update,
             switch_at,
             backlog_sweep: c.backlog_sweep,
+            agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -3814,6 +3847,72 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+/// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
+/// Shipped chart: each one's start time and message count. None while Settings has it off.
+#[tauri::command]
+async fn agent_sessions(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<Vec<(String, u32)>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let on = || !b.config().no_agent_sessions;
+        if !on() {
+            return Ok(None);
+        }
+        let project = b.store().get_project(&id)?;
+        if !project.is_local() {
+            return Ok(Some(Vec::new()));
+        }
+        let homes = agent_sessions_homes(b.store());
+        let found =
+            agent_sessions::sessions(b.store().dir(), &homes, &project.folder, &on, &|| {
+                stop.is_stopped()
+            })?;
+        Ok(found)
+    })
+    .await
+}
+
+/// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
+/// account folder Yoke knows.
+fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    use agent_sessions::Kind;
+    let own = store::home();
+    let mut homes = vec![
+        (Kind::Claude, own.join(".claude")),
+        (Kind::Codex, own.join(".codex")),
+    ];
+    for acc in accounts::saved(store).unwrap_or_default() {
+        let kind = match acc.provider.as_str() {
+            "claude" => Kind::Claude,
+            "codex" => Kind::Codex,
+            _ => continue,
+        };
+        if !acc.dir.is_empty() {
+            homes.push((kind, std::path::PathBuf::from(&acc.dir)));
+        }
+    }
+    homes.sort_by(|a, b| a.1.cmp(&b.1));
+    homes.dedup_by(|a, b| a.1 == b.1);
+    homes
+}
+
+#[tauri::command]
+async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_agent_sessions(on)?;
+        applog::write(if on {
+            "Counting agent sessions on the Shipped chart turned on in Settings"
+        } else {
+            "Counting agent sessions on the Shipped chart turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4685,6 +4784,39 @@ async fn memory_feedback(
             &hold,
         )
         .map_err(BridgeError::Invalid)?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
+/// read from the host's app over the room. Nothing goes to Sparkle for it.
+#[tauri::command]
+async fn room_memory(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's Memory is on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(match g.library(&id, &library_room::Ask::Memory {}, &[]) {
+            Ok((library_room::Reply::Memory { moments }, _)) => Ok(sparkle::MemoryState::Ready {
+                moments,
+                feedback: Vec::new(),
+                missing: Vec::new(),
+                reading: false,
+                notice: None,
+                key: None,
+                ask_agents: false,
+            }),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(library_room::memory_refusal(e)),
+        })
     })
     .await
 }
@@ -5603,9 +5735,7 @@ async fn item_share_create(
         }
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
-                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
-                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
-                snapshot
+                item_share_snapshots::shared_message(&bridge, &id, &target, title, text)?
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
@@ -7077,6 +7207,7 @@ pub fn run() {
             jobs_set,
             channels_list,
             channel_add,
+            channel_people,
             channel_remove,
             jobs_start_over,
             jobs_status,
@@ -7147,6 +7278,7 @@ pub fn run() {
             library_memory_available,
             library_make_memories,
             memory_read,
+            room_memory,
             memories_list,
             memory_save,
             memory_forget,
@@ -7177,6 +7309,8 @@ pub fn run() {
             set_auto_update,
             set_switch_at,
             set_backlog_sweep,
+            agent_sessions,
+            set_agent_sessions,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -8503,7 +8637,7 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_task_changes"].contains(cmd),
+                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
                 "{cmd}"
             );
         }

@@ -663,6 +663,25 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turning it off also deletes what was kept of the sessions.
+    pub fn set_agent_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Agent sessions weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_agent_sessions = !on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
     pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -1840,6 +1859,68 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
+        &self,
+        project: &Project,
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
+            check_id(slot)?;
+        }
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "listing replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     /// Finished files in the project's outbox on the sous's machine, by name.
     pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
         check_id(&project.id)?;
@@ -2451,6 +2532,27 @@ for n; do
   [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
 done
 exit "$missing"
+"#;
+
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+  done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+done
 "#;
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
@@ -5753,6 +5855,20 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn agent_sessions_count_by_default_and_turning_them_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().no_agent_sessions);
+        let kept = bridge.store().dir().join(crate::agent_sessions::FILE);
+        fs::write(&kept, "{}").unwrap();
+        assert!(!bridge.set_agent_sessions(false).unwrap());
+        assert!(bridge.store().load_config().unwrap().no_agent_sessions);
+        assert!(!kept.exists());
+        assert!(bridge.set_agent_sessions(true).unwrap());
+        assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
-    parse_list(&bd(
+    let ready = parse_list(&bd(
         b,
         project,
         &[
@@ -128,7 +128,25 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
             "--limit",
             "0",
         ],
-    )?)
+    )?)?;
+    // The one-reading hold may sit on a parent alone, an epic or a task with child tasks, and
+    // such a parent is often assigned or in progress, so not in the ready list: read every open
+    // bead when a ready task has a parent.
+    if ready.iter().all(|t| t.parent.is_none()) {
+        return Ok(ready);
+    }
+    let open = parse_list(&bd(b, project, &["list", "--json", "--limit", "0"])?)?;
+    Ok(without_held(ready, &open))
+}
+
+/// `ready` without the tasks under a bead held for one reading, looked up in `open` and in
+/// `ready` itself.
+fn without_held(ready: Vec<Bead>, open: &[Bead]) -> Vec<Bead> {
+    let lookup: Vec<Bead> = open.iter().chain(&ready).cloned().collect();
+    ready
+        .into_iter()
+        .filter(|t| !held_for_one_reading(t, &lookup))
+        .collect()
 }
 
 /// Use the tracker's dependency rules, including blockers outside this project.
@@ -337,7 +355,7 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
-/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker. This is the work order's
 /// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
@@ -353,11 +371,30 @@ fn has_ready_work(beads: &[Bead]) -> bool {
                 .labels
                 .iter()
                 .any(|l| matches!(l.as_str(), "retro" | "needs-you" | "one-reading"))
+            && !held_for_one_reading(b, beads)
             && !b
                 .dependencies
                 .iter()
                 .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
     })
+}
+
+/// Whether `b`, or a bead above it among `beads` (an epic or a task with child tasks), is
+/// labelled one-reading: two people's asks wait for one agreed reading, and the label may sit on
+/// the parent alone, so every task under it waits with it. A parent loop counts as not held.
+pub(crate) fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut at = Some(b);
+    while let Some(x) = at.filter(|x| seen.insert(x.id.as_str())) {
+        if x.labels.iter().any(|l| l == "one-reading") {
+            return true;
+        }
+        at = x
+            .parent
+            .as_deref()
+            .and_then(|p| beads.iter().find(|e| e.id == p));
+    }
+    false
 }
 
 /// One bead with its comments, for the card detail.
@@ -891,8 +928,8 @@ pub fn blocked_comments(
     let map = all.get_or_insert_default();
     let mut tasks = map.remove(&key).unwrap_or(known);
     tasks.extend(read);
-    // Only what the Board still asks about is kept.
-    tasks.retain(|id, _| ids.contains(id));
+    // The Board and the Inbox ask about different tasks, so what's kept is whatever bd still lists.
+    tasks.retain(|id, _| counts.contains_key(id));
     let out = wanted
         .iter()
         .map(|(id, count)| {
@@ -1590,6 +1627,10 @@ mod tests {
         blocked_comments(&rig.bridge, &p, &ids).unwrap();
         assert_eq!(reads(), 1, "same count: the comments already read stand");
 
+        blocked_comments(&rig.bridge, &p, &ids[1..]).unwrap();
+        blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 1, "asking about other tasks forgets nothing");
+
         list(2);
         comments(
             r#"[{"author":"ops","text":"Unblock:\nThe blocker: x","created_at":"2026-12-18T00:34:06Z"},
@@ -1928,6 +1969,97 @@ mod tests {
             has_ready_work(&[child, epic]),
             "an open parent epic blocks nothing"
         );
+    }
+
+    /// A held epic is often assigned, in progress or blocked, so not in `bd ready`'s list: the
+    /// ready work is checked against the epic list too.
+    #[test]
+    fn ready_work_leaves_out_a_task_whose_held_epic_is_not_itself_ready() {
+        let held = Bead {
+            issue_type: "epic".into(),
+            labels: vec!["one-reading".into()],
+            ..task("e", "in_progress")
+        };
+        let under = Bead {
+            parent: Some("e".into()),
+            ..task("a", "open")
+        };
+        let free = task("b", "open");
+        let kept = without_held(vec![under.clone(), free.clone()], &[held]);
+        assert_eq!(kept, vec![free.clone()]);
+        assert_eq!(
+            without_held(vec![under.clone(), free.clone()], &[]).len(),
+            2
+        );
+    }
+
+    /// The hold may sit on a task whose child tasks wait with it: the parents are read from
+    /// every open bead, not only the epics, which is all `bd list --type epic` returns.
+    #[test]
+    fn ready_work_leaves_out_a_task_under_a_task_held_for_one_reading() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let replacement = "case \"$1\" in\n  ready) echo '[{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  list) case \" $* \" in *\" --type epic \"*) echo '[]'; exit 0 ;; esac\n    echo '[{\"id\":\"p\",\"status\":\"in_progress\",\"issue_type\":\"task\",\"labels\":[\"one-reading\"]},{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  instructions)";
+        std::fs::write(&path, script.replacen(needle, replacement, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let ids: Vec<String> = ready_work(&rig.bridge, &p)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, ["b"]);
+    }
+
+    /// The one-reading hold may sit on an epic alone: every task under it waits with it.
+    #[test]
+    fn a_task_under_an_epic_held_for_one_reading_is_not_ready_work() {
+        let held = Bead {
+            issue_type: "epic".into(),
+            labels: vec!["one-reading".into()],
+            ..task("e", "open")
+        };
+        let sub = Bead {
+            issue_type: "epic".into(),
+            parent: Some("e".into()),
+            ..task("s", "open")
+        };
+        let child = Bead {
+            parent: Some("e".into()),
+            ..task("a", "open")
+        };
+        let grandchild = Bead {
+            parent: Some("s".into()),
+            ..task("b", "open")
+        };
+        assert!(!has_ready_work(&[held.clone(), child.clone()]));
+        assert!(!has_ready_work(&[
+            held.clone(),
+            sub.clone(),
+            grandchild.clone()
+        ]));
+        assert!(held_for_one_reading(
+            &grandchild,
+            &[held.clone(), sub.clone(), grandchild.clone()]
+        ));
+        let released = Bead {
+            labels: vec![],
+            ..held
+        };
+        assert!(has_ready_work(&[released, child]));
+        // A parent loop ends instead of spinning.
+        let a = Bead {
+            parent: Some("b".into()),
+            ..task("a", "open")
+        };
+        let b = Bead {
+            parent: Some("a".into()),
+            issue_type: "epic".into(),
+            ..task("b", "open")
+        };
+        assert!(!held_for_one_reading(&a, &[a.clone(), b]));
     }
 
     #[test]

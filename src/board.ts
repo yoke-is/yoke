@@ -42,6 +42,7 @@ import {
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  NEEDS_YOU,
   laneSummary,
   summarizeEpic,
   blockedWhy,
@@ -105,6 +106,8 @@ import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, splitBeadIds, type BeadMention } from "./thread";
+import { ONE_READING, readingsIn } from "./readingLogic";
+import { chat } from "./chat";
 import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
@@ -250,6 +253,8 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Open cards a list poll is reading again; the next poll waits for that read. */
+  private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
@@ -445,7 +450,7 @@ class Board {
       else if (this.detail) void this.reloadAccountable();
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
-      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
+      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id) && !this.reloading.has(this.detail.id)) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -791,11 +796,16 @@ class Board {
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
     const latest = this.startRead(this.detailReads, id);
+    // Marked, so the next list poll doesn't start another read that would outdate this one.
+    const mark = {};
+    this.reloading.set(id, mark);
     try {
       void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      // The panel's own comments-only read is older than this one.
+      this.panelComments.delete(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
@@ -814,6 +824,8 @@ class Board {
         this.detail.data = err;
         this.render();
       }
+    } finally {
+      if (this.reloading.get(id) === mark) this.reloading.delete(id);
     }
   }
 
@@ -2312,9 +2324,11 @@ class Board {
       const size = sizeOf(b);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels }, true);
-      // Drawn from the list, the box uses comments read on their own, when there are any.
-      const early = fromList ? this.earlyComments(b.id) : undefined;
-      const unblock = this.unblockSection(known, byId, early ?? data.comments, !!fromList && !early);
+      // The box uses comments read on their own when they hold more than the copy drawn: none
+      // when drawn from the list, or a saved copy older than the Board's latest comment read.
+      const early = this.earlyComments(b.id);
+      const newer = early && (fromList || early.length > data.comments.length) ? early : undefined;
+      const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
@@ -2438,10 +2452,15 @@ class Board {
 
   /** Its instructions may contain code blocks, so the text sits in divs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
-    const plan = unblockPlan(b, byId, comments, !this.room);
+    const held = b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU);
+    // A task held for one reading: whether the chat has the Concierge's card for it to answer.
+    // Before the thread has loaded, it says neither.
+    const thread = chat.threads.get(this.project.id);
+    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
+    const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
-    if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
+    if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       // A long label is cut short on one line; the tooltip carries all of it.
