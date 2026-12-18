@@ -91,15 +91,16 @@ pub struct Look<'a> {
 }
 
 /// The chat messages that comments cite as asks, in order: a comment that starts `Log: ` is an
-/// agent's status note, so what it names isn't someone's ask. Any other comment's citation counts,
+/// agent's status note, and one that starts `Unblock: ` an agent's ask of the host, so what
+/// either names isn't someone's ask. Any other comment's citation counts,
 /// so one that names a message for another reason ("conflicts with msg-…") tells its sender too:
 /// a notice too many, never a decision.
 pub fn asked_in<'t>(comments: impl IntoIterator<Item = &'t str>) -> Vec<String> {
     let mut asks: Vec<String> = Vec::new();
-    for text in comments
-        .into_iter()
-        .filter(|t| !t.trim_start().starts_with("Log: "))
-    {
+    for text in comments.into_iter().filter(|t| {
+        let t = t.trim_start();
+        !t.starts_with("Log: ") && !t.starts_with("Unblock: ")
+    }) {
         for m in CITED.captures_iter(text) {
             if !asks.iter().any(|a| *a == m[1]) {
                 asks.push(m[1].to_string());
@@ -551,6 +552,7 @@ mod tests {
             vec![
                 "Ana asked for this too: msg-01ANA".into(),
                 "Log: answered msg-01BO in the thread".into(),
+                "Unblock: approve merging the fix msg-01BO asked about".into(),
             ],
         );
         let tasks = |status: &str| json!([{"id": "dans", "status": status, "created_by": "fern", "description": "From msg-01DAN."}]);

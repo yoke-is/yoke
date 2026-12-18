@@ -3595,6 +3595,10 @@ impl Gathered {
 
 /// The most tasks whose comments one look reads.
 const ASKS_PER_LOOK: usize = 8;
+/// After this long reading comments, a look starts no more reads: a read can take seconds on a
+/// busy tracker, and the session thread that runs the look also answers the relay
+/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
+const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
 pub fn gather(
@@ -3614,10 +3618,15 @@ pub fn gather(
         let beads = sous.beads();
         if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
             let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
-            // Each is a bd call: after a bulk close, the rest are read at the next looks.
+            // Each is a bd call: after a bulk close, the rest are read at the next looks. A task
+            // not read here is absent from `asks`, so it stays due without counting as a failure.
             tasks.truncate(ASKS_PER_LOOK);
-            if !tasks.is_empty() {
-                asks = sous.asks(&tasks);
+            let until = std::time::Instant::now() + ASKS_FOR;
+            for task in &tasks {
+                if std::time::Instant::now() >= until {
+                    break;
+                }
+                asks.extend(sous.asks(std::slice::from_ref(task)));
             }
         }
         // After the tasks, which can take seconds to read: someone picked before a task changed
@@ -4329,11 +4338,14 @@ pub(crate) mod tests {
         pub comments: RefCell<BTreeMap<String, Vec<String>>>,
         /// The tasks each `asks` read the comments of.
         pub asked: RefCell<Vec<Vec<String>>>,
+        /// How long reading one task's comments takes.
+        pub read_takes: std::cell::Cell<std::time::Duration>,
     }
 
     impl Sous for FakeSous {
         fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
             self.asked.borrow_mut().push(tasks.to_vec());
+            std::thread::sleep(self.read_takes.get() * tasks.len() as u32);
             let comments = self.comments.borrow();
             (tasks.iter())
                 .map(|id| {
@@ -7232,6 +7244,26 @@ pub(crate) mod tests {
         assert!(err.unwrap_err().contains("kitchen down"));
         assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
         assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn slow_comment_reads_stop_starting_once_a_look_has_spent_its_time() {
+        let sous = FakeSous::default();
+        sous.read_takes.set(std::time::Duration::from_millis(700));
+        *sous.beads.borrow_mut() = serde_json::json!([]);
+        let due: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+        let started = std::time::Instant::now();
+        let found = gather(&sous, true, &|_| due.clone());
+        // The session thread answers the relay between looks: a bulk close on a slow tracker
+        // mustn't hold it past HOST_GONE_AFTER. The tasks not read are absent, so they stay due.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        let read: Vec<_> = found.asks.keys().cloned().collect();
+        assert!(!read.is_empty() && read.len() < due.len(), "{read:?}");
+        assert_eq!(read, due[..read.len()]);
     }
 
     #[test]
