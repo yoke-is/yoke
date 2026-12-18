@@ -35,11 +35,11 @@ try {
   const panel = page.locator('aside.panel');
   const agent = (name) => panel.locator('li.agent', { has: page.getByRole('button', { name: `Details for ${name}`, exact: true }) });
   const dragon = agent('Dragon');
-  const ap = panel.locator('.remote-group .agent', { has: page.getByRole('button', { name: 'Pool House iMac', exact: true }) });
+  const ap = panel.locator('.remote-cook[data-cook="sous"]');
   const local = [agent('app'), agent('mock')];
   const remote = [agent('ph-1'), agent('ph-2')];
   await dragon.waitFor();
-  await ap.getByText(/^AP ·/).waitFor();
+  await ap.waitFor();
   await remote[1].waitFor();
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.fonts.ready);

@@ -39,16 +39,21 @@ async function view(withFacts = true) {
     const { agents } = await import("../agents"); agents.briefs.set(remote.id, brief);
     const { noteBeads } = await import("../chat"); noteBeads(remote.id, beads as never);
   }
-  const { remoteGroup } = await import("./remoteAgents");
+  const { macRows } = await import("./remoteAgents");
+  const { h } = await import("../dom");
   const { remoteAgentRow } = await import("./agentsPanel");
-  return remoteGroup(local as never, remoteAgentRow)!;
+  return h("ul", {}, ...macRows(local as never, remoteAgentRow));
 }
 
 it("lists every remote cook under its Mac with backend marks, live state and the correct task pill", async () => {
   const { setOpen } = await import("../agentOpen");
   for (const a of cooks.slice(1)) setOpen(remote.id, a.name, true);
   const el = await view();
-  const rows = [...el.querySelectorAll<HTMLElement>('.remote-cook')];
+  // The Mac's row, then its lead drawn as this Mac's lead is, with its agents nested under it.
+  expect(el.querySelector('.mac-head .name')?.textContent).toBe("Pool House iMac");
+  const lead = el.querySelector<HTMLElement>('.remote-cook[data-cook="sous"]')!;
+  expect([lead.querySelector('.name')?.textContent, lead.classList.contains('agent-child'), lead.querySelector('.kind')?.getAttribute('title')]).toEqual(["AP", false, expect.stringContaining("Claude")]);
+  const rows = [...el.querySelectorAll<HTMLElement>('.remote-cook.agent-child')];
   expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(["ph-1", "ph-2", "ph-3", "ph-4"]);
   expect(rows.map((r) => r.querySelector('.kind')?.getAttribute('title'))).toEqual(expect.arrayContaining([expect.stringContaining("Codex"), expect.stringContaining("Claude")]));
   expect(rows.map((r) => r.querySelector('.task-pill .pill-id')?.textContent)).toEqual(["task-ph1", "task-ph2", "task-ph3", "task-ph4"]);
@@ -140,16 +145,16 @@ it("a remote cook's Instructions select its Mac's project first, so the dialog s
 
 it("lists no remote cooks in someone else's project: they aren't its agents", async () => {
   app.state.role = "guest";
-  expect(await view()).toBeNull();
+  expect((await view()).children).toHaveLength(0);
 });
 
 it("updates membership and states from a new bridge snapshot without showing stale cooks", async () => {
   await view();
   app.state.status.set(remote.id, { kitchen_id: "r", agents: [{ ...cooks[0] }, { ...cooks[1], state: "stopped" }] });
   const el = await view();
-  expect(el.querySelectorAll('.remote-cook')).toHaveLength(1);
-  expect(el.querySelector('.remote-cook .kind')?.getAttribute('title')).toContain('stopped');
-  expect(el.querySelector('.remote-cook')?.classList).not.toContain('mark-green');
+  expect(el.querySelectorAll('.remote-cook.agent-child')).toHaveLength(1);
+  expect(el.querySelector('.remote-cook.agent-child .kind')?.getAttribute('title')).toContain('stopped');
+  expect(el.querySelector('.remote-cook.agent-child')?.classList).not.toContain('mark-green');
 });
 
 it("shows checking and unreachable states instead of cached cook rows", async () => {
