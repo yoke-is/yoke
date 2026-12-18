@@ -205,6 +205,36 @@ describe("sendMessage", () => {
     }
   });
 
+  it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
+    const { composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    const typed = (text: string) => sendMessage(fanHome as never, text, undefined, true, text, [], true);
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      expect(composerAgent(fanHome as never)).toBeUndefined();
+      await typed("What's next?");
+      choose(fanHome.id, "c1");
+      expect(composerAgent(fanHome as never)?.name).toBe("dragon");
+      expect(draftRecipients(fanHome as never, "What's next?")).toHaveLength(1);
+      await typed("What's next?");
+      // Naming the Concierge still asks it, for the backend to refuse with the reason.
+      await typed("@AP what's next?");
+      await sendMessage(fanHome as never, "Approved.", undefined, false);
+      expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, "c1"]]);
+    } finally {
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
   it("queues one separately identifiable send for each of three mentioned agents", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();
