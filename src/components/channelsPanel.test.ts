@@ -255,22 +255,22 @@ describe("the Channels panel", () => {
 
   it("changes the agents a channel holds, marks one no longer in the project, and Undo sets the earlier list back", async () => {
     saved = { ...saved, channels: [...saved.channels, { id: "c-room", name: "room", at: 9, agents: ["app", "dev"] } as never] };
-    app.state.status.set("s", { agents: [] });
-    panel.channelsOf("s");
+    app.state.status.set("t", { agents: [] });
+    panel.channelsOf("t");
     await flush();
-    const s = { id: "s" } as never;
+    const s = { id: "t" } as never;
     const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
     const drawWith = () => document.body.replaceChildren(panel.channelsPanel(s, [], new Set(), cooks));
-    panel.choose("s", "c-room");
+    panel.choose("t", "c-room");
     drawWith();
     const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-room"]')!;
     const gone = () => row().closest("li")!.querySelector(".channel-gone")?.textContent;
     expect(gone()).toBe("dev isn't in this project any more.");
     // Before the project's agents are read, none is said to have left.
-    app.state.status.set("s", "loading");
+    app.state.status.set("t", "loading");
     drawWith();
     expect(gone()).toBeUndefined();
-    app.state.status.set("s", { agents: [] });
+    app.state.status.set("t", { agents: [] });
     drawWith();
 
     document.querySelector<HTMLButtonElement>(".channel-agents-edit")!.click();
@@ -285,7 +285,7 @@ describe("the Channels panel", () => {
     }
     document.querySelector<HTMLButtonElement>(".channel-agents-save")!.click();
     await flush();
-    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "s", channel: "c-room", agents: ["app", "rev"] });
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "rev"] });
     drawWith();
     expect(row().querySelector(".channel-agents")?.textContent).toBe("App, Rev");
     expect(gone()).toBeUndefined();
@@ -293,12 +293,12 @@ describe("the Channels panel", () => {
 
     document.querySelector<HTMLButtonElement>(".channel-agents-undo")!.click();
     await flush();
-    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "s", channel: "c-room", agents: ["app", "dev"] });
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "dev"] });
     drawWith();
     expect(row().querySelector(".channel-agents")?.textContent).toBe("App, dev");
     expect(document.querySelector(".channel-agents-undo")).toBeNull();
     // General holds every agent: nothing to change there.
-    panel.choose("s", "general");
+    panel.choose("t", "general");
     drawWith();
     expect(document.querySelector(".channel-agents-edit")).toBeNull();
   });
