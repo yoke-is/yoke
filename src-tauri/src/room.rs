@@ -1430,8 +1430,11 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    // Only the latest join counts as the relay vouching through a domain.
-                    self.room.domain_joins.remove(id);
+                    // Only the latest join counts as the relay vouching through a domain. A frame
+                    // naming no invite is only a changed name or photo.
+                    if f.invite.is_some() {
+                        self.room.domain_joins.remove(id);
+                    }
                     let domain = f
                         .invite
                         .as_deref()
@@ -8471,9 +8474,40 @@ pub(crate) mod tests {
             r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
         h.on_frame(relay_frame(left), &sous, &relay);
         h.on_frame(domain_joined(3, "m1", "single", false), &sous, &relay);
-        let (_, ask) = key_ask(&h, 4, "m1", &token);
-        h.on_frame(ask, &sous, &relay);
+        let (secret, ask) = key_ask(&h, 4, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
         assert!(!h.member("m1").unwrap().admitted);
+        assert!(!hands_key(&h, &out, &secret, &token));
+        // Vouched for, then removed and back: the relay's returning frame takes the mark away.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        let back = format!(
+            r#"{{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","name":"Ada","invite":"{}","returning":true}}"#,
+            v.id
+        );
+        h.on_frame(relay_frame(&back), &sous, &relay);
+        assert!(h.room.domain_joins.is_empty());
+    }
+
+    #[test]
+    fn a_changed_name_or_photo_keeps_the_relays_word_on_a_domain_join() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let links = FakeLinks::default();
+        let relay = asking(&["m1"]);
+        let mut h = linked_room(d.path());
+        let v = h.add_domain("ibm.com", RoomRole::Viewer, &links).unwrap();
+        let token = crate::guest::parse_link(&v.url, "").unwrap().token.unwrap();
+        h.on_frame(domain_joined(1, "m1", &v.id, true), &sous, &relay);
+        // The relay's profile refresh names no invite.
+        let renamed = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","name":"Ada L","role":"viewer"}"#;
+        h.on_frame(relay_frame(renamed), &sous, &relay);
+        let (secret, ask) = key_ask(&h, 3, "m1", &token);
+        let out = h.on_frame(ask, &sous, &relay);
+        assert!(h.member("m1").is_some_and(|m| m.admitted));
+        assert!(hands_key(&h, &out, &secret, &token));
     }
 
     #[test]
