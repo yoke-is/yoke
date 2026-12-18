@@ -380,6 +380,19 @@ describe("pauseBanner with agents Yoke holds", () => {
     // The same name in another project isn't held.
     expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
   });
+
+  it("says when Yoke tries again after a move that couldn't start, and that a Move back waits for the person", () => {
+    const both = [cook("eng"), cook("qa")];
+    const retry = [{ project: "p1", cook: "eng", retry_at: NOW + 1800 }, { project: "p1", cook: "qa", retry_at: NOW + 3000 }];
+    expect(pauseBanner(accounts, both, NOW, retry)!.text).toContain("A move didn't start: Yoke tries again on its own in 30 minutes. Press Move paused agents to move them to “Work” now.");
+    expect(pauseBanner(accounts, both, NOW, retry.map((h) => ({ ...h, retry_at: NOW + 20 })))!.text).toContain("tries again on its own in a minute.");
+    const dotted = [acct("claude-default", "Main", 100), acct("w", "w@example.com", 5)];
+    expect(pauseBanner(dotted, both, NOW, retry)!.text).toContain("to move them to “w@example.com” now.");
+    const mixed = [retry[0], { project: "p1", cook: "qa" }];
+    const text = pauseBanner(accounts, both, NOW, mixed)!.text;
+    expect(text).not.toContain("tries again");
+    expect(text).toContain("Yoke won't move them on its own after a Move back or a move that needs checking, and waits an hour after a move that couldn't start: press Move paused agents to move them to “Work”.");
+  });
 });
 
 describe("pausedStillClosed", () => {

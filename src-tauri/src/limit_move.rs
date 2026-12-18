@@ -33,6 +33,10 @@ static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const REFUSED: &str = "refused";
 /// The `detail` of a refused line whose account's sign-in couldn't be checked.
 const UNCHECKED: &str = "unchecked";
+/// The `detail` of a failed line whose lead account change never started.
+const LEAD_NOT_STARTED: &str = "The lead account change couldn't start. Check the lead's live screen and the destination account.";
+/// How long the watcher leaves an agent whose move couldn't start before trying it again.
+const RETRY_AFTER: i64 = 60 * 60;
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
@@ -327,7 +331,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     attempt(m, mv, how)
 }
 
-/// Apply `mv`; a failure is logged, so the watcher leaves that agent alone until a person acts.
+/// Apply `mv`; a failure is logged, so the watcher leaves that agent alone for a while
+/// ([`held_agents`]).
 fn attempt(m: &dyn Mover, mut mv: Move, how: &str) -> Result<Outcome> {
     match m.apply(&mv, how) {
         Ok(Applied::Moved(renamed)) => {
@@ -538,14 +543,22 @@ pub struct HandoffFailure {
 pub struct Held {
     pub project: String,
     pub cook: String,
+    /// When the watcher tries it again, for an agent whose move couldn't start; none for one
+    /// that waits for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<i64>,
 }
 
-pub fn move_state(store: &Store, switch_at: u8) -> Result<MoveState> {
+pub fn move_state(store: &Store, switch_at: u8, now: i64) -> Result<MoveState> {
     Ok(MoveState {
         last: last_move(store)?,
-        held: held_agents(store)?
+        held: held_until(store, now)?
             .into_iter()
-            .map(|(project, cook)| Held { project, cook })
+            .map(|((project, cook), retry_at)| Held {
+                project,
+                cook,
+                retry_at,
+            })
             .collect(),
         switch_at,
         failures: handoff_failures(store)?,
@@ -601,11 +614,18 @@ fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
     Ok(latest.into_values().collect())
 }
 
-/// Agents the watcher leaves alone: their latest logged move was a person's move back, or a
-/// failed attempt. A person's own press of Move paused agents still moves them. The log knows an
-/// agent only by name, so a name whose agent was replaced and retired isn't held: whoever has it
-/// now is another agent.
-pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
+/// Agents the watcher leaves alone at `now`: their latest logged move was a person's move back,
+/// or a failed attempt. A person's own press of Move paused agents still moves them. An attempt
+/// that failed before anything was handed over (the replacement couldn't start, say) holds the
+/// agent for [`RETRY_AFTER`] only, so one passing fault doesn't leave it paused until someone
+/// looks. The log knows an agent only by name, so a name whose agent was replaced and retired
+/// isn't held: whoever has it now is another agent.
+pub fn held_agents(store: &Store, now: i64) -> Result<BTreeSet<(String, String)>> {
+    Ok(held_until(store, now)?.into_keys().collect())
+}
+
+/// [`held_agents`], each with when the watcher tries it again, if it does.
+fn held_until(store: &Store, now: i64) -> Result<BTreeMap<(String, String), Option<i64>>> {
     let text = move_log(store)?;
     let mut latest = std::collections::BTreeMap::new();
     for v in text
@@ -627,6 +647,10 @@ pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
             && v["detail"]
                 .as_str()
                 .is_some_and(|d| d.starts_with(OLD_RETIRED));
+        // A handover problem is logged with its detail; a move that never started has none.
+        let retry_at = (v["how"] == "failed"
+            && v["detail"].as_str().is_none_or(|d| d == LEAD_NOT_STARTED))
+        .then(|| v["at"].as_i64().unwrap_or(0).saturating_add(RETRY_AFTER));
         if let (Some(p), Some(c)) = (v["project"].as_str(), name) {
             if let Some(old) = v["cook"].as_str().filter(|old| *old != c) {
                 latest.remove(&(p.to_string(), old.to_string()));
@@ -635,26 +659,23 @@ pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
                 latest.remove(&(p.to_string(), c.to_string()));
                 continue;
             }
-            latest.insert(
-                (p.to_string(), c.to_string()),
-                matches!(
-                    v["how"].as_str(),
-                    Some(
-                        "undo"
-                            | "failed"
-                            | HANDOFF_PENDING
-                            | LEAD_PENDING
-                            | LEAD_BUTTON_PENDING
-                            | LEAD_UNDO_PENDING
-                    )
-                ),
-            );
+            let holds = matches!(
+                v["how"].as_str(),
+                Some(
+                    "undo"
+                        | "failed"
+                        | HANDOFF_PENDING
+                        | LEAD_PENDING
+                        | LEAD_BUTTON_PENDING
+                        | LEAD_UNDO_PENDING
+                )
+            ) && retry_at.is_none_or(|at| now < at);
+            latest.insert((p.to_string(), c.to_string()), holds.then_some(retry_at));
         }
     }
     Ok(latest
         .into_iter()
-        .filter(|(_, undo)| *undo)
-        .map(|(k, _)| k)
+        .filter_map(|(k, held)| held.map(|retry_at| (k, retry_at)))
         .collect())
 }
 
@@ -1153,7 +1174,7 @@ pub enum PlanHow {
     /// A replacement starts on the new account and takes over its tickets.
     Replaced,
     /// A failed move or a Move back: the watcher leaves it until the person presses Move paused
-    /// agents once it has paused on its limit.
+    /// agents once it has paused on its limit, or, after a move that couldn't start, for an hour.
     Held,
     Concierge,
     /// A lead its Kitchen can cut over that can't move yet: it is blocked, already moving, or an
@@ -1274,7 +1295,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         &agents,
         &saved,
         crate::owners::current(b).as_ref(),
-        &held_agents(store)?,
+        &held_agents(store, now_secs())?,
         b.config().switch_at().is_some(),
     ))
 }
@@ -1318,7 +1339,7 @@ impl Mover for Live<'_> {
     }
 
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
-        held_agents(self.b.store())
+        held_agents(self.b.store(), now_secs())
     }
 
     fn switch_at(&self) -> Option<f64> {
@@ -1536,7 +1557,7 @@ impl Mover for Live<'_> {
                 m,
                 "failed",
                 now_secs(),
-                Some("The lead account change couldn't start. Check the lead's live screen and the destination account."),
+                Some(LEAD_NOT_STARTED),
             );
         }
         let detail = match error {
@@ -2370,7 +2391,7 @@ mod tests {
             )
         );
         assert_eq!(last_move(&store).unwrap().map(|l| l.moved), Some(m.clone()));
-        assert!(held_agents(&store)
+        assert!(held_agents(&store, NOW)
             .unwrap()
             .contains(&(m.project.clone(), "qa".to_string())));
         assert_eq!(handoff_failures(&store).unwrap().len(), 1);
@@ -2603,7 +2624,7 @@ mod tests {
         let store = Store::new(dir.path().to_path_buf());
         let m = eng_to_work();
         log_move(&store, &m, "auto", NOW).unwrap();
-        assert!(held_agents(&store).unwrap().is_empty());
+        assert!(held_agents(&store, NOW).unwrap().is_empty());
         let back = Move {
             from: m.to.clone(),
             to: m.from.clone(),
@@ -2611,11 +2632,11 @@ mod tests {
         };
         log_move(&store, &back, "undo", NOW + 1).unwrap();
         assert_eq!(
-            held_agents(&store).unwrap(),
+            held_agents(&store, NOW).unwrap(),
             [("p".to_string(), "eng".to_string())].into()
         );
         log_move(&store, &m, "button", NOW + 2).unwrap();
-        assert!(held_agents(&store).unwrap().is_empty());
+        assert!(held_agents(&store, NOW).unwrap().is_empty());
     }
 
     #[test]
@@ -3196,12 +3217,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last_move(&store).unwrap(), None);
-        assert!(held_agents(&store)
+        assert!(held_agents(&store, NOW)
             .unwrap()
             .contains(&("p".into(), "eng".into())));
         log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
         assert_eq!(
-            serde_json::to_value(move_state(&store, 0).unwrap()).unwrap(),
+            serde_json::to_value(move_state(&store, 0, NOW).unwrap()).unwrap(),
             serde_json::json!({
                 "last": null,
                 "held": [],
@@ -3210,7 +3231,7 @@ mod tests {
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
-        assert!(move_state(&store, 0).unwrap().failures.is_empty());
+        assert!(move_state(&store, 0, NOW).unwrap().failures.is_empty());
     }
 
     /// Kitchen marks the ticket a limit stopped `paused`, not `interrupted`, and leaves it so when
@@ -3297,7 +3318,7 @@ mod tests {
             cook: "qa".into(),
             ..eng.clone()
         };
-        let held = || held_agents(store).unwrap();
+        let held = || held_agents(store, NOW).unwrap();
         let names = |n: &[&str]| -> BTreeSet<(String, String)> {
             n.iter().map(|n| ("p".into(), n.to_string())).collect()
         };
@@ -3541,20 +3562,97 @@ mod tests {
         let m = eng_to_work();
         log_move(&store, &m, "failed", NOW).unwrap();
         assert_eq!(
-            held_agents(&store).unwrap(),
+            held_agents(&store, NOW).unwrap(),
             [("p".to_string(), "eng".to_string())].into()
         );
         assert_eq!(last_move(&store).unwrap(), None);
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
-            serde_json::to_value(move_state(&store, 85).unwrap()).unwrap(),
-            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
+            serde_json::to_value(move_state(&store, 85, NOW).unwrap()).unwrap(),
+            serde_json::json!({
+                "last": null,
+                "held": [{"project": "p", "cook": "eng", "retry_at": NOW + RETRY_AFTER}],
+                "switch_at": 85
+            })
         );
         let f = Failing {
             logged: RefCell::default(),
         };
         assert!(move_next(&f, NOW, "auto").is_err());
         assert_eq!(*f.logged.borrow(), ["failed eng"]);
+    }
+
+    #[test]
+    fn the_watcher_tries_a_move_that_couldnt_start_again_after_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let held = |now| held_agents(&store, now).unwrap();
+        let names = |n: &[&str]| -> BTreeSet<(String, String)> {
+            n.iter().map(|n| ("p".into(), n.to_string())).collect()
+        };
+        let eng = eng_to_work();
+        let move_of = |cook: &str| Move {
+            cook: cook.into(),
+            ..eng.clone()
+        };
+        // The replacement couldn't start: nothing was handed over and the old agent stayed.
+        let error = rehire(&hands(Ok(Some("the Mac is busy".into()))), &eng, &[], &[]).unwrap_err();
+        let live_failure = |m: &Move, error: &BridgeError, at| {
+            let detail = match error {
+                BridgeError::Failed(message) => message.strip_prefix(HANDOFF_PROBLEM),
+                _ => None,
+            };
+            log_move_detail(&store, m, "failed", at, detail).unwrap();
+        };
+        live_failure(&eng, &error, NOW);
+        // The lead's account change that never started is the same.
+        log_move_detail(
+            &store,
+            &move_of("sous"),
+            "failed",
+            NOW,
+            Some(LEAD_NOT_STARTED),
+        )
+        .unwrap();
+        // A Move back, and a handover that needs checking, hold for good.
+        let back = move_of("back");
+        log_move(&store, &back, "undo", NOW).unwrap();
+        let check = "The new agent is ready but Yoke couldn't confirm that the old one stopped.";
+        log_move_detail(&store, &move_of("qa"), "failed", NOW, Some(check)).unwrap();
+
+        assert_eq!(
+            held(NOW + RETRY_AFTER - 1),
+            names(&["back", "eng", "qa", "sous"])
+        );
+        assert_eq!(held(NOW + RETRY_AFTER), names(&["back", "qa"]));
+        assert_eq!(held(NOW + 24 * RETRY_AFTER), names(&["back", "qa"]));
+        let state = move_state(&store, 90, NOW + 60).unwrap();
+        let retry: BTreeMap<_, _> = state
+            .held
+            .iter()
+            .map(|h| (h.cook.as_str(), h.retry_at))
+            .collect();
+        assert_eq!(
+            retry,
+            [
+                ("back", None),
+                ("eng", Some(NOW + RETRY_AFTER)),
+                ("qa", None),
+                ("sous", Some(NOW + RETRY_AFTER)),
+            ]
+            .into()
+        );
+
+        // The watcher tries eng again; failing again holds it another hour.
+        let mut f = fake(false, false);
+        f.held = held(NOW + RETRY_AFTER);
+        assert!(matches!(
+            move_next(&f, NOW + RETRY_AFTER, "auto").unwrap(),
+            Outcome::Moved { moved } if moved.cook == "eng"
+        ));
+        live_failure(&eng, &error, NOW + RETRY_AFTER);
+        assert!(held(NOW + 2 * RETRY_AFTER - 1).contains(&("p".into(), "eng".into())));
+        assert!(!held(NOW + 2 * RETRY_AFTER).contains(&("p".into(), "eng".into())));
     }
 
     struct Failing {
