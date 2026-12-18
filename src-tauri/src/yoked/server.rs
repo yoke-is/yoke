@@ -37,6 +37,7 @@ pub struct Server {
     started: Instant,
     status: Option<Value>,
     kitchen_version: Option<String>,
+    key: Option<String>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
 }
@@ -112,6 +113,7 @@ impl Server {
             started: Instant::now(),
             status: None,
             kitchen_version,
+            key: None,
             waiting: HashMap::new(),
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -127,6 +129,11 @@ impl Server {
     /// `~/.yoke`, whose files it watches.
     pub fn yoke(&self) -> &Path {
         &self.yoke
+    }
+
+    /// The node's public key, shown to each client that connects.
+    pub fn set_key(&mut self, key: String) {
+        self.key = Some(key);
     }
 
     pub fn last(&self) -> u64 {
@@ -235,6 +242,7 @@ impl Server {
                     node: VERSION.into(),
                     mac: mac_name(),
                     methods: Self::methods(),
+                    key: self.key.clone(),
                 };
                 (
                     Message::ok(id, serde_json::to_value(c).expect("serializable")),

@@ -7,6 +7,7 @@
 pub mod call;
 pub mod contract;
 pub mod done;
+pub mod key;
 pub mod kitchen;
 pub mod log;
 pub mod server;
