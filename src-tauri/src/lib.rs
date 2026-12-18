@@ -125,6 +125,7 @@ pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
+pub mod yoked;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -2584,17 +2585,17 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
-        // Until it is placed, the room shares none of the thread: a private channel's message
-        // mustn't go out sealed for everyone first.
-        // Any channel but General: one can be made private while the message is on its way.
-        let _sending = channel.as_deref().map(|_| channels::begin_sending(&id));
-        let sent = (|| -> bridge::Result<Event> {
+        // Recorded in its channel before it goes out (`channels::send_placed`).
+        let sent = channels::send_placed(b.store().dir(), &id, channel.as_deref(), |message| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
-                return t.steer_cook(b, &id, &to, cook, &text);
+                return match message {
+                    Some(m) => t.steer_cook_with_id(b, &id, &to, cook, &text, m),
+                    None => t.steer_cook(b, &id, &to, cook, &text),
+                };
             }
             // Yoke's own setup message for a switch the host turned, to the lead.
             if unwatched {
-                return t.send_setup_from_host(b, &id, &to, &text);
+                return t.send_setup_from_host(b, &id, &to, &text, message);
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
@@ -2609,23 +2610,9 @@ async fn chat_send(
                 group_id,
                 &sketches.unwrap_or_default(),
                 intake,
+                message,
             )
-        })()?;
-        let sent_id = match &sent {
-            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id.as_str()),
-            _ => None,
-        };
-        if let (Some(c), Some(message)) = (channel.as_deref(), sent_id) {
-            // Sent already: a failed record leaves the message in General, never unsent.
-            if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
-                eprintln!("yoke: a message was sent but not placed in its channel: {err}");
-                // Never shared as General's: a private channel's stays on this Mac instead, and so
-                // does one whose channel can't be read now either.
-                if channels::is_private(b.store().dir(), &id, c).unwrap_or(true) {
-                    channels::withhold(&id, message);
-                }
-            }
-        }
+        })?;
         Ok(Some(sent))
     })
     .await
