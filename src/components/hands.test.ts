@@ -7,14 +7,18 @@ const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
 vi.mock("../agentPrompts", () => ({ prompts: live }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
-vi.mock("../chat", () => ({ chat: { beadIds: new Map() } }));
+const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
+vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
 const snap = (items = [{ ...item }]) => ({ items, last_shown: null });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
-const draw = (hands: typeof import("./hands")) => document.body.replaceChildren(hands.handsSection()!);
+const draw = (hands: typeof import("./hands")) => {
+  const s = hands.handsSection();
+  document.body.replaceChildren(...(s ? [s] : []));
+};
 
 it("lists each human-only item with its steps in the Inbox, and saves Mark handled with Undo", async () => {
   const hands = await import("./hands");
@@ -71,11 +75,28 @@ it("lists agents' live on-screen choices in the same section and counts them", a
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
 });
-it("says when nothing needs the person", async () => {
+it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
+  live.open.set("p", [{ id: "prompt" }]);
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect(hands.handsSection(() => false, () => null, () => true)?.textContent).toContain("Approve once");
+  expect(hands.handsSection(() => false, () => null, (p) => p !== "p")).toBeNull();
+});
+it("leaves its section out of the Inbox when nothing needs the person", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect([hands.handsCount(), hands.handsSection()]).toEqual([0, null]);
+});
+it("marks an item from a task as a task, from an epic as an epic, and any other, and a live choice, as chat", async () => {
+  marks.set("p", new Map([["e-1", { epic: true }]]));
+  live.open.set("p", [{ id: "prompt" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([{ ...item }, { ...item, id: "two", source: "task/p/t-1" }, { ...item, id: "three", source: "task/p/e-1" }]));
   await hands.refreshHands(true); draw(hands);
-  expect([hands.handsCount(), document.body.textContent]).toEqual([0, "Only you can doNothing only you can do right now."]);
+  expect([...document.querySelectorAll("h3 .inbox-kind")].map((k) => k.getAttribute("aria-label"))).toEqual(["Chat", "Task", "Epic", "Chat"]);
+  marks.clear();
 });
 it("leaves the Inbox for the prompt's project chat before its live view", async () => {
   live.open.set("p", [{ id: "cut-off" }]);
@@ -142,4 +163,20 @@ it("names the tasks that an unhandled item stands for, per project", async () =>
   app.call.mockResolvedValue(snap([{ ...item, source: "task/p/yoke-human" }, { ...item, id: "two", source: "task/p/yoke-done", done: true }, { ...item, id: "three", project: "q", source: "task/q/yoke-other" }]));
   await hands.refreshHands(true);
   expect([[...hands.handsTaskIds("p")], [...hands.handsTaskIds("q")]]).toEqual([["yoke-human"], ["yoke-other"]]);
+});
+it("gives each item its task's priority, lists P0 first and handled last, and keeps only what the Inbox filter keeps", async () => {
+  const hands = await import("./hands");
+  const task = (id: string, t: string, done = false) => ({ ...item, id, source: `task/p/${t}`, need: { title: id, steps: [] }, done });
+  app.call.mockResolvedValue(snap([task("low", "t-3"), task("none", "x"), { ...item, id: "plain", need: { title: "plain", steps: [] } }, task("urgent", "t-0"), task("handled", "t-00", true)]));
+  await hands.refreshHands(true);
+  const pri: Record<string, number> = { "t-3": 3, "t-0": 0, "t-00": 0 };
+  const priority = (_p: string, t: string | null) => (t ? pri[t] ?? null : null);
+  const titles = () => [...document.querySelectorAll("[data-hands-id] h3")].map((h) => h.textContent);
+  document.body.replaceChildren(hands.handsSection(() => true, priority)!);
+  expect(titles()).toEqual(["P0 urgent", "P– none", "P– plain", "P3 low", "P0 handled"]);
+  document.body.replaceChildren(hands.handsSection((_p, t) => priority("p", t) === 0, priority)!);
+  expect(titles()).toEqual(["P0 urgent", "P0 handled"]);
+  // The count is what the filter shows; with nothing shown, the section is left out, as when empty.
+  expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
+  expect(hands.handsSection(() => false, priority)).toBeNull();
 });

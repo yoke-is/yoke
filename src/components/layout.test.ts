@@ -281,12 +281,41 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("opens Memory from its row just above Search, and leaves it out for a guest", async () => {
+  it("puts People, Library and Memory indented under the current project's name, following it", async () => {
+    const { sidebar } = await import("./sidebar");
+    const other = { ...p, id: "q", name: "Site" };
+    const saved = app.selectedProject;
+    try {
+      const el = sidebar();
+      const group = el.querySelector<HTMLElement>(".project-sections")!;
+      // Right under the project's name, before anything else in the sidebar.
+      expect(group.previousElementSibling?.className).toBe("project-switcher");
+      expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
+      // Another project picked: the same pages, now named for it.
+      app.state.projects = [p, other];
+      app.state.selected = "q";
+      app.selectedProject = () => other;
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: People, Library, Memory");
+      // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
+      const { setSideCollapsed } = await import("./panes");
+      setSideCollapsed(true);
+      const rail = sidebar();
+      expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
+    } finally {
+      (await import("./panes")).setSideCollapsed(false);
+      app.state.projects = [p];
+      app.state.selected = "p";
+      app.selectedProject = saved;
+    }
+  });
+
+  it("opens Memory from its row, the last of the project's pages, and leaves it out for a guest", async () => {
     const { sidebar } = await import("./sidebar");
     try {
       app.state.mode = { kind: "settings" };
       const memory = withText(sidebar(), "Memory")!;
-      expect([memory.nextElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Search⌘K", null]);
+      expect([memory.nextElementSibling, memory.parentElement?.className, memory.getAttribute("aria-current")]).toEqual([null, "project-sections", null]);
       expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
       memory.click();
       expect([app.state.mode, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "memory"]);
@@ -1338,12 +1367,23 @@ describe("toolbar", () => {
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     if (!owner) return;
-    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(true);
+    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(false);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
+    // Add agents asks the host's app, which starts the agent on the host's Mac.
+    byLabel(bar, "Add agents").click();
+    const adding = (await import("./dialogs")).dialogOverlay()!;
+    const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
+    expect(form).not.toBeNull();
+    expect(adding.querySelector('[name="folder"]')).toBeNull();
+    withText(adding, "Codex")!.closest("button")!.click();
+    form.querySelector<HTMLInputElement>('[name="cook"]')!.value = "helper";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
+    expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });

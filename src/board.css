@@ -62,6 +62,16 @@
 .board-view .lane:first-child { border-left: 0; padding-left: 0; }
 .board-view .lane-cards { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; padding: 1px; min-height: 0; }
 .board-view .lane-empty, .board-view .more { color: var(--b-faint); font-size: 12px; margin: 4px 2px; }
+/* Phone width (a browser only; the Mac window is never this narrow): Epics and the lanes stack, each
+   at full width, and the Board scrolls down instead of sideways. */
+@media (max-width: 720px) {
+  .board-view .board-main { flex-direction: column; overflow-x: hidden; overflow-y: auto; padding: 12px 14px 18px; gap: 14px; }
+  .board-view .epics { width: auto; overflow-y: visible; }
+  .board-view .lanes { grid-template-columns: minmax(0, 1fr); flex: none; min-width: 0; gap: 14px; }
+  .board-view .lane, .board-view .lane:first-child { padding: 0; border-left: 0; }
+  .board-view .lane + .lane { border-top: 1px solid var(--b-rule); padding-top: 10px; }
+  .board-view .lane-cards { overflow-y: visible; }
+}
 
 .board-view .card {
   text-align: left; cursor: pointer; width: 100%;
@@ -82,7 +92,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip:not(:where(.task-id-pill, .msg-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill)) {
+.board-view .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -145,6 +155,12 @@
 .board-view .drawer-head .task-title:not(:focus) {
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+}
+/* At phone width a read-only title wraps: a touch screen has no tooltip to show the rest. The host's
+   title is an editable one-line field and keeps its fade. */
+@media (max-width: 720px) {
+  .board-view .drawer-head { align-items: flex-start; }
+  .board-view .drawer-head h2.task-title, .board-view .drawer-head h2.task-title:not(:focus) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
 }
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
@@ -405,6 +421,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 /* An in-progress card's last line: how long since its task last moved. */
 .board-view .card .card-age { margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+/* A done task's shipping stage: PR open, Merged or In production. */
+.board-view .card .card-ship { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .card-ship[hidden] { display: none; }
 /* "In progress, not updated in": always over the lanes on the host's board. */
 .board-view .board-stale select,
 .board-view .board-stale input {
@@ -423,3 +442,5 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .card.epic-card .line { color: rgba(255, 255, 255, 0.72); }
 .board-view .card.epic-card .why { color: rgba(255, 255, 255, 0.88); }
 .board-view .card.epic-card .why.needs-you { color: #ff9b8f; }
+.board-view .card .work-order { margin: 4px 0 0; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
+.board-view .lane .lane-order-note { margin: -2px 0 8px; font: 400 11.5px/1.35 system-ui, sans-serif; color: var(--muted); }
