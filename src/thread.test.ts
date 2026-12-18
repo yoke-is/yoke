@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -330,6 +330,47 @@ describe("turns", () => {
     // A poll that predates the cancel keeps it.
     const cancel: ChatEvent = { type: "cancelled", id: "A", at: 5 };
     expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
+  });
+
+  it("drops a message its sender deleted, for everyone, and only that one", () => {
+    const events: ChatEvent[] = [
+      { type: "sent", id: "a", group_id: "g", at: 0, text: "@ap @dragon hi", to: "I", label: "AP" },
+      { type: "sent", id: "b", group_id: "g", at: 1, text: "@ap @dragon hi", to: "Y", label: "Dragon", cook: "dragon" },
+      { type: "sent", id: "c", at: 2, text: "keep me", to: "I", label: "AP" },
+      { type: "sent", id: "d", at: 3, text: "only cancelled", to: "I", label: "AP" },
+      { type: "cancelled", id: "a", at: 4, deleted: true },
+      { type: "cancelled", id: "b", at: 4, deleted: true },
+      { type: "cancelled", id: "d", at: 4 },
+    ];
+    expect(turns(events).map((t) => [t.id, !!t.cancelled])).toEqual([["c", false], ["d", true]]);
+    // A delete that stopped after one send of a group leaves the message showing, the rest open.
+    const partway = events.filter((e) => !(e.type === "cancelled" && e.id === "b"));
+    expect(turns(partway).map((t) => [t.id, !!t.cancelled])).toEqual([["a", true], ["b", false], ["c", false], ["d", true]]);
+  });
+
+  it("lets the owner delete their own message only while no agent has replied to any send of it", () => {
+    const now = 1_000;
+    const mine = (id: string, extra: Partial<ChatEvent> = {}): ChatEvent => ({ type: "sent", id, group_id: "g", at: 0, text: "hi", to: "I", label: "AP", ...extra } as ChatEvent);
+    const group = (more: ChatEvent[] = []) => turns([mine("a"), mine("b", { cook: "dragon" }), ...more]);
+    expect(canDelete(group(), HOST, now)).toBe(true);
+    // The front desk's receipt is a note, not an agent's reply.
+    const receipt: ChatEvent = { type: "reply", id: "b", at: 1, file: "b.md", seq: null, is_final: false, text: "<!-- yoke:front-desk-receipt -->Passed on." };
+    expect(canDelete(group([receipt]), HOST, now)).toBe(true);
+    for (const after of [
+      { type: "reply", id: "b", at: 1, file: "b.md", seq: 1, is_final: false, text: "On it." },
+      { type: "reply", id: "a", at: 1, file: "a.md", seq: null, is_final: true, text: "Done." },
+      { type: "cancelled", id: "a", at: 1 },
+    ] as ChatEvent[]) expect(canDelete(group([after]), HOST, now)).toBe(false);
+    // Someone else's message, an invited person's own, or one past the day isn't theirs to delete here.
+    const guest: Author = { role: "guest", id: "g1", name: "Lena" };
+    expect(canDelete(group(), guest, now)).toBe(false);
+    expect(canDelete(turns([mine("x", { author: guest })]), guest, now)).toBe(false);
+    expect(canDelete(group(), HOST, 24 * 60 * 60 * 1000)).toBe(false);
+    expect(canDelete([], HOST, now)).toBe(false);
+    // A delete that stopped after one send can be finished; once all are deleted there's nothing left.
+    expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST, now)).toBe(true);
+    const both = group([{ type: "cancelled", id: "a", at: 1, deleted: true }]).map((t) => ({ ...t, deleted: true }));
+    expect(canDelete(both, HOST, now)).toBe(false);
   });
 
   it("makes a posted message its own answered turn that isn't the viewer's", () => {

@@ -12,9 +12,10 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
+import { channelTurns, channelsPanel, revealChannel } from "./channelsPanel";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -22,7 +23,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -226,7 +227,10 @@ function groupTurns(turns: Turn[]) {
 }
 
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
-const mainTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+
+/** What the chat shows: the host's channel on screen, or an invited person's whole thread. */
+const mainTurns = (id: string) => isGuestIn(id) ? chatTurns(id) : channelTurns(id, chatTurns(id));
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -241,6 +245,8 @@ export function chatView(p: Project): HTMLElement {
   // reader at the very top stays there, to see the notice and project details above the turns.
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
+  // A message asked for from elsewhere opens the channel it is in.
+  const channelsRead = jump?.project !== p.id || isGuestIn(p.id) || revealChannel(p.id, jump.key, jump);
   const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -308,7 +314,7 @@ export function chatView(p: Project): HTMLElement {
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
-  const target = jump?.project === p.id
+  const target = jump?.project === p.id && channelsRead
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
     : null;
   if (target) {
@@ -362,7 +368,9 @@ export function chatView(p: Project): HTMLElement {
     }
     rail.layout();
   });
-  const body = h("div", { class: "thread-box" }, s.el, rail.el);
+  // What waits on the person, by message id, so a channel not on screen still says it has some.
+  const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -773,9 +781,18 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
       return [body, ...names].filter(Boolean).join("\n\n");
     };
+    // The message as the thread has it now: a kept row outlives the turns it was drawn from.
+    const sends = () => {
+      const ids = new Set(group.map((x) => x.id));
+      return threadTurns(p.id).filter((x) => ids.has(x.id));
+    };
     const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+      remove: mine ? {
+        allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
+        run: () => void deleteMessage(p, sends()),
+      } : null,
     })];
     const sent = h(
       "div",
