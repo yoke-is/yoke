@@ -434,3 +434,67 @@ it("a blocked task whose comments couldn't be read is asked about again on the n
   await vi.advanceTimersByTimeAsync(2 * POLL_MS + 1);
   expect(asks()).toBe(2);
 });
+
+/** A backend whose `bead_show` takes `slow` ms once set, answering with what bd held when asked. */
+function slowShow() {
+  const store = { list: [{ ...needsYou }], comments: [{ author: "ops", text: unblock, created_at: null as string | null }], slow: 0 };
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    const snap = JSON.parse(JSON.stringify(store)) as typeof store;
+    if (cmd === "bead_show" && store.slow) await new Promise((ok) => setTimeout(ok, store.slow));
+    if (cmd === "beads_list") return snap.list;
+    if (cmd === "bead_show") return { bead: snap.list[0], comments: snap.comments };
+    if (cmd === "bead_comments") return snap.comments;
+    if (cmd === "bead_blocked_comments") return Object.fromEntries((args!.beads as string[]).map((id) => [id, snap.comments]));
+    throw new Error(cmd);
+  });
+  /** A new Unblock note, which changes bd's list too. */
+  const newNote = () => {
+    store.comments.push({ author: "ops", text: unblock.replace("merged but not live", "live but stale"), created_at: null });
+    store.list = [{ ...store.list[0], title: `${store.list[0].title}.` }];
+  };
+  return { store, call, newNote };
+}
+
+it("an open panel shows a new Unblock note from the Board's comment read while bd is slow, and its read of the task finishes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = slowShow();
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  void openBead("demo-1");
+  const why = () => el.querySelector(".drawer .unblock.needs-you .why")?.textContent;
+  await vi.waitFor(() => expect(why()).toBe("The docs are merged but not live."));
+  b.store.slow = SLOW_BD_MS;
+  b.newNote();
+  const shows = () => b.call.mock.calls.filter(([c]) => c === "bead_show").length;
+  const before = shows();
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(why()).toBe("The docs are live but stale."));
+  // Polls meanwhile wait for the read already running instead of outdating it with another.
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
+  expect(shows() - before).toBe(1);
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (2)"));
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+});
+
+it("a panel reopened from its saved copy shows a newer Unblock note from the Board's comment read", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = slowShow();
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  const why = () => el.querySelector(".drawer .unblock.needs-you .why")?.textContent;
+  await vi.waitFor(() => expect(why()).toBe("The docs are merged but not live."));
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+  b.store.slow = SLOW_BD_MS;
+  b.newNote();
+  const asks = () => b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length;
+  const asked = asks();
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(asks()).toBe(asked + 1));
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(why()).toBe("The docs are live but stale."));
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+});

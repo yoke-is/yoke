@@ -1585,6 +1585,11 @@ impl GuestRoom {
         if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
+        if matches!(ask, crate::library_room::Ask::Memory {})
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -4018,6 +4023,30 @@ pub(crate) mod tests {
         g.hello(true, None, Some(RoomRole::Collaborator));
         let err = g.queue_library(&edit("x"), b"").unwrap_err();
         assert_eq!(err, format!("{OWNERS_EDIT}."));
+    }
+
+    #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_hosts_memory() {
+        use crate::library_room::{Ask, OWNERS_MEMORY};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        for access in [RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&Ask::Memory {}, &[]).unwrap_err(),
+                format!("{OWNERS_MEMORY}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
     }
 
     #[test]

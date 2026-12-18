@@ -552,6 +552,21 @@ input, select { font: inherit; color: inherit; }
 .agent-chat-body > .who { float: right; margin: 0 0 0 8px; }
 .agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
 .agent-chat-log .msg :is(p, ul, ol) { font-size: inherit; line-height: inherit; }
+/* Two people's asks side by side, above the Concierge's proposed reading. Red while it waits on a person. */
+.reading-card { margin: 6px 0 8px; padding: 10px 12px; border: 1px solid var(--bad, #a61b1b); border-radius: var(--radius-control); }
+.reading-card.closed { border-color: var(--line); }
+.reading-card .reading-head p { margin: 0 0 8px; }
+.reading-card .reading-head b { color: var(--bad, #a61b1b); }
+.reading-card.closed .reading-head p { color: var(--muted); }
+.reading-asks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.reading-ask { min-width: 0; padding: 8px 10px; border-radius: var(--radius-control); background: var(--side); }
+.reading-ask h4, .reading-card h4.reading-proposal { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.reading-ask .reading-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.reading-ask .reading-words { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-ask.missing .reading-who { color: var(--ink); }
+.reading-ask.missing p.muted { margin: 0; font-size: 12px; }
+.reading-card .reading-hold { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.reading-card h4.reading-proposal { margin: 10px 0 0; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }

@@ -71,6 +71,12 @@ fn recent() -> Vec<String> {
     RING.lines()
 }
 
+/// The lines kept so far, for a test that a line was logged.
+#[cfg(test)]
+pub(crate) fn recent_lines() -> Vec<String> {
+    recent()
+}
+
 /// Send this process's stderr through a pipe: each line still reaches the original stderr and is also
 /// kept in the ring. Call once, early in `run()`.
 #[cfg(unix)]

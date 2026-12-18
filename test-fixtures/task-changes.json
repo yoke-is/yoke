@@ -5,6 +5,7 @@
     { "id": "label-blocked", "status": "open" },
     { "id": "label-stalled", "status": "in_progress" },
     { "id": "label-needs-you", "status": "in_progress" },
+    { "id": "label-one-reading", "status": "in_progress" },
     { "id": "blocker", "status": "closed" },
     { "id": "blocker-reopened", "status": "open", "dependencies": [{ "depends_on_id": "blocker", "type": "blocks" }] },
     { "id": "waits-on-finished", "status": "open" },
@@ -24,6 +25,7 @@
     { "id": "label-blocked", "status": "open", "labels": ["blocked"] },
     { "id": "label-stalled", "status": "in_progress", "labels": ["stalled"] },
     { "id": "label-needs-you", "status": "in_progress", "labels": ["needs-you"] },
+    { "id": "label-one-reading", "status": "in_progress", "labels": ["one-reading"] },
     { "id": "blocker", "status": "open" },
     { "id": "blocker-reopened", "status": "open", "dependencies": [{ "depends_on_id": "blocker", "type": "blocks" }] },
     { "id": "waits-on-finished", "status": "open", "dependencies": [{ "depends_on_id": "finished", "type": "blocks" }] },
@@ -44,6 +46,7 @@
     "label-blocked": "blocked",
     "label-stalled": "blocked",
     "label-needs-you": "blocked",
+    "label-one-reading": "blocked",
     "blocker-reopened": "blocked",
     "blocked-then-finished": "done",
     "reopened-as-blocked": "blocked"

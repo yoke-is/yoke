@@ -84,6 +84,8 @@
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   one-mac             agent capacity comes from this Mac alone
+//   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
+//                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
@@ -1072,6 +1074,24 @@ if (params.has("asked") && !thread(seed[0].id).some((e) => e.id === "01ASKED")) 
   record(seed[0].id, { type: "sent", id: "01ASKED", at: Date.now() - 120_000, text: "Scale the countdown with how sure the transcript is.", to: seed[0].id, label: "AD" });
   const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6");
   if (b) b.description = "Filed from msg-01ASKED.";
+}
+
+// `?onereading`: Priya asked for one thing, the host later asked for another, and the Concierge labelled
+// task-7k2.6 one-reading: its card shows both asks. A second card, on task-7k2.4, names a message this
+// chat doesn't have, and that task isn't held.
+if (params.has("onereading")) {
+  const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6") as { labels: string[] } | undefined;
+  if (b && !b.labels.includes("one-reading")) b.labels.push("one-reading");
+}
+if (params.has("onereading") && !thread(seed[0].id).some((e) => e.id === "01MA2R7PVQZH4EQDN36ZJBBQ8H")) {
+  const at = Date.now() - 3 * 86_400_000;
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record(seed[0].id, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8H", at, text: "Make the countdown shorter when the transcript is confident, so quick notes send fast.", to: seed[0].id, label: "AD", author: priya });
+  record(seed[0].id, { type: "reply", id: "01MA2R7PVQZH4EQDN36ZJBBQ8H", at: at + 60_000, file: "a.md", seq: null, is_final: true, text: "Filed as yoke-7k2.6." });
+  const now = Date.now() - 20 * 60_000;
+  record(seed[0].id, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now, text: "Keep the countdown a fixed 3 seconds. A changing countdown is confusing.", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01MA2R7PVQZH4EQDN36ZJBBQ8J", at: now + 60_000, file: "b.md", seq: null, is_final: true, text: "<!-- yoke:one-reading bead=task-7k2.6 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01MA2R7PVQZH4EQDN36ZJBBQ8J -->\nThese two asks pull task-7k2.6 opposite ways, so I've held it.\n\nProposed reading: keep 3 seconds as the default, and shorten it to 1.5 seconds only when the transcript is confident. I recommend Agree: it keeps the countdown predictable and still lets quick notes send fast." });
+  record(seed[0].id, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8K", at: now + 120_000, file: "c.md", text: "<!-- yoke:one-reading bead=task-7k2.4 a=msg-01MA2R7PVQZH4EQDN36ZJBBQ8H b=msg-01M9MAJBPEPKKS6V7RJBGMYF00 -->\nThe speech detector may also conflict with an older ask.\n\nProposed reading: detect pauses of 2 seconds or more. I recommend Keep both if the older ask was about something else." });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -2463,6 +2483,16 @@ mockIPC(async (cmd, args) => {
         localStorage.setItem(`yoke-mock-feedback-${project}`, JSON.stringify(actions));
       }
       return dismissedFinds(project);
+    }
+    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers with what its
+    // Memory found, without the ones it dismissed or which Library item a find came from.
+    case "room_memory": {
+      if (!guestIn(a.id)) throw { kind: "invalid", message: "This project's Memory is on this Mac." };
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host let in can open the project's Memory." };
+      await new Promise((r) => setTimeout(r, 200));
+      const dismissed = dismissedFinds(a.id);
+      const moments = foundMoments(a.id).filter((m) => !dismissed.some((d) => d.moment === m.id)).map((m) => ({ ...m, library_item: undefined }));
+      return { state: "ready", moments, feedback: [], missing: [] };
     }
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));
