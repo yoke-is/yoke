@@ -2315,9 +2315,9 @@ async fn chat_send(
         return Err(invalid(why));
     }
     let unwatched = unwatched.unwrap_or(false);
-    if unwatched && (mode != guest::Mode::Host || steer || cook.as_deref() != Some("sous")) {
+    if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
         return Err(invalid(
-            "Only the host's setup message to the Concierge goes unwatched.",
+            "This message can go only to the Concierge, from you.",
         ));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
@@ -2425,6 +2425,12 @@ fn steer_refusal(
         return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
     }
     None
+}
+
+/// Whether an unwatched send is refused: it is only the host's own queued message to the
+/// Concierge, as Yoke's setup for a switch they turned.
+fn unwatched_refusal(mode: guest::Mode, unwatched: bool, steer: bool, cook: Option<&str>) -> bool {
+    unwatched && (mode != guest::Mode::Host || steer || cook != Some("sous"))
 }
 
 /// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
@@ -7693,6 +7699,30 @@ mod tests {
                 vec!["c_cmd".to_string()]
             ]
         );
+    }
+
+    #[test]
+    fn only_the_hosts_queued_message_to_the_concierge_goes_unwatched() {
+        use crate::guest::Mode;
+        assert!(!super::unwatched_refusal(
+            Mode::Host,
+            true,
+            false,
+            Some("sous")
+        ));
+        for (mode, steer, cook) in [
+            (Mode::Guest, false, Some("sous")),
+            (Mode::Fresh, false, Some("sous")),
+            (Mode::Host, true, Some("sous")),
+            (Mode::Host, false, Some("eng1")),
+            (Mode::Host, false, None),
+        ] {
+            assert!(
+                super::unwatched_refusal(mode, true, steer, cook),
+                "{mode:?} {steer} {cook:?}"
+            );
+            assert!(!super::unwatched_refusal(mode, false, steer, cook));
+        }
     }
 
     #[test]

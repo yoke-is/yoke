@@ -54,7 +54,7 @@ struct Waiting {
     session: Option<String>,
     replacement: Option<String>,
     noted: bool,
-    /// Yoke's own setup message: a held agent takes it once it runs again, so only a ticket
+    /// Yoke's own setup message: a paused agent takes it once it runs again, so only a ticket
     /// the swarm dropped or an agent that can't take it is worth the person's attention.
     unwatched: bool,
 }
@@ -367,7 +367,8 @@ impl Threads {
                     }
                     Pickup::Stuck { why, over } => {
                         let again = std::mem::replace(&mut wait.stuck, true);
-                        let waits_its_turn = m.unwatched && !over && matches!(why, Why::Held(_));
+                        let waits_its_turn =
+                            m.unwatched && !over && matches!(why, Why::Held("paused"));
                         if again && lasting(wait.since) && !m.noted && !waits_its_turn {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
@@ -1091,6 +1092,11 @@ mod tests {
                 vec![("sous", idle())],
                 "queued",
                 "Not picked up: AP isn't working",
+            ),
+            (
+                vec![("sous", blocked())],
+                "queued",
+                "Not picked up: AP is blocked",
             ),
         ] {
             let s = Swarm::on(LOCAL);
