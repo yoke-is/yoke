@@ -146,6 +146,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     "deploy_inspect",
@@ -2460,12 +2461,31 @@ async fn channel_add(
     id: String,
     name: String,
     agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, people, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` for `people`, room member ids (everyone in the project
+/// when absent). Logged; its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_people(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    people: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
 }
@@ -7090,6 +7110,7 @@ pub fn run() {
             jobs_set,
             channels_list,
             channel_add,
+            channel_people,
             channel_remove,
             jobs_start_over,
             jobs_status,

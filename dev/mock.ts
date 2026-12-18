@@ -539,7 +539,7 @@ const jobs = new Map<string, MockJob>();
 const jobChanges = new Map<string, MockJob[]>();
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
-type MockChannel = { id: string; name: string; at: number; agents?: string[] };
+type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
@@ -1690,9 +1690,21 @@ mockIPC(async (cmd, args) => {
       if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
       const agents = (args as { agents?: string[] }).agents;
       if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}) };
+      const people = (args as { people?: string[] }).people;
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}), ...(people ? { people: [...new Set(people)] } : {}) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
+    }
+    // As channels.rs's set_people: who the channel is for, and who it was for before (for Undo).
+    case "channel_people": {
+      const { channel: id, people } = args as { channel: string; people?: string[] };
+      if (id === "general") throw { kind: "invalid", message: "General is for everyone in the project." };
+      const c = mockChannels(a.id).channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is gone." };
+      const before = c.people ?? null;
+      if (people) c.people = [...new Set(people)];
+      else delete c.people;
+      return { view: channelsView(a.id), before };
     }
     case "channel_remove": {
       const saved = mockChannels(a.id);
