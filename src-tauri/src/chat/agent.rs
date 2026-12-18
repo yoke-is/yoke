@@ -450,7 +450,8 @@ impl Threads {
             let (posts, since) = agent_posts_in_a_row(&events);
             if posts >= MAX_AGENT_POSTS_IN_A_ROW {
                 // One note for each run of posts: the person's last word names it.
-                let file = format!("agent-thread-paused-{}.md", since.unwrap_or("start"));
+                let since = format!("{:x}", Sha256::digest(since.unwrap_or("").as_bytes()));
+                let file = format!("agent-thread-paused-{}.md", &since[..16]);
                 self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post."))?;
                 return Ok(false);
             }
@@ -865,13 +866,22 @@ fn one_shot_in_flight(events: &[Event]) -> usize {
 /// Marks the paused note as waiting on the person, so the project shows it until they write.
 const PAUSED_NOTE: &str = "<!-- yoke:needs-answer -->";
 
-/// The id of `event` when it is a person's own word in the project: a message, a steer, or a line
-/// they wrote to an @-bot. Yoke's own setup messages and its outbox handoffs are not.
+/// The id of `event` when it is the host's own word in the project: a message, a steer, or a line
+/// they wrote to an @-bot. Yoke's own setup messages and its outbox handoffs are not, and neither
+/// is an invited person's message, which reaches the agents only once the host lets it.
 fn person_spoke(event: &Event) -> Option<&str> {
+    let host = |author: &Author| author.role == Role::Host;
     match event {
-        Event::Sent { id, unwatched, .. } if !unwatched => Some(id),
-        Event::Steered { id, .. } => Some(id),
-        Event::Bot { id, role, .. } if role == "me" && !id.starts_with("plow-outbox-") => Some(id),
+        Event::Sent {
+            id,
+            unwatched,
+            author,
+            ..
+        } if !unwatched && host(author) => Some(id),
+        Event::Steered { id, author, .. } if host(author) => Some(id),
+        Event::Bot {
+            id, role, author, ..
+        } if role == "me" && host(author) && !id.starts_with("plow-outbox-") => Some(id),
         _ => None,
     }
 }
@@ -883,6 +893,7 @@ fn agent_posts_in_a_row(events: &[Event]) -> (usize, Option<&str>) {
         if let Some(id) = person_spoke(event) {
             return (posts.len(), Some(id));
         }
+        // Only posts count: an answer to one goes back to its sender alone and starts no turn.
         if let Event::AgentChat {
             thread: Some(post),
             reply_to: None,
@@ -1543,6 +1554,10 @@ mod tests {
 
     /// The person writes in the project's chat; `unwatched` makes it Yoke's own setup message.
     fn person_says(t: &Threads, source: &Project, id: &str, unwatched: bool) {
+        says(t, source, id, unwatched, Role::Host);
+    }
+
+    fn says(t: &Threads, source: &Project, id: &str, unwatched: bool, role: Role) {
         let sent = Event::Sent {
             id: id.into(),
             at: now_ms(),
@@ -1551,7 +1566,10 @@ mod tests {
             label: String::new(),
             cook: None,
             context: None,
-            author: Author::default(),
+            author: Author {
+                role,
+                ..Author::default()
+            },
             ticket: None,
             group_id: None,
             unwatched,
@@ -1803,8 +1821,9 @@ mod tests {
             "it waits on the person"
         );
 
-        // Yoke's own setup message is not the person's word.
+        // Neither Yoke's own setup message nor an invited person's message is the host's word.
         person_says(&t, &source, "setup", true);
+        says(&t, &source, "guest", false, Role::Guest);
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(tickets(&rig).len(), MAX_AGENT_POSTS_IN_A_ROW);
 
@@ -1817,6 +1836,22 @@ mod tests {
         );
         assert!(!held.exists());
         assert_eq!(agent_posts_in_a_row(&t.load(&source.id).unwrap()).0, 1);
+
+        // A second run of posts pauses again, with a note of its own.
+        for n in 1..MAX_AGENT_POSTS_IN_A_ROW {
+            thread_post(
+                &rig,
+                &source,
+                &format!("q{n}.md"),
+                "AD",
+                &format!("@eng1 again {n}"),
+            );
+            t.outbox(&rig.bridge, &source.id).unwrap();
+        }
+        thread_post(&rig, &source, "last.md", "AD", "@eng1 and again");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(tickets(&rig).len(), 2 * MAX_AGENT_POSTS_IN_A_ROW);
+        assert_eq!(paused(&t), 2);
     }
 
     #[test]
