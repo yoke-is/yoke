@@ -2,12 +2,13 @@
 
 export type Step = "room" | "key" | "token" | "copy" | "settings" | "handoff" | "agent" | "welcome";
 
-export type Machine = { host: string } & (
+export type Machine = { host: string; problem?: string | null } & (
   | { state: "unpaired" }
   | { state: "pairing"; step: Step; reason: string | null }
   | { state: "paired"; version: string }
   | { state: "needs_update"; version: string }
   | { state: "failed"; step: Step; reason: string }
+  | { state: "leftover"; reason: string }
 );
 
 export interface MachineRows {
@@ -50,19 +51,32 @@ export interface MachineLine {
   action: { kind: Action; label: string } | null;
 }
 
-export function machineLine(host: string, m: Machine | undefined, available: boolean): MachineLine {
-  const pair = { kind: "pair" as const, label: "Keep agents connected" };
-  if (!m || m.state === "unpaired") return { text: null, tone: "muted", action: available ? pair : null };
+/**
+ * The row's words and control. `ours` says a project of the person's still runs on the Mac: Yoke
+ * pairs or updates only such a Mac, so another is offered only Unpair (or Remove, after a failure).
+ */
+export function machineLine(host: string, m: Machine | undefined, available: boolean, ours = true): MachineLine {
+  const pair = available && ours ? { kind: "pair" as const, label: "Keep agents connected" } : null;
+  if (!m || m.state === "unpaired") return { text: null, tone: "muted", action: pair };
+  const unpair = (label: string) => (available ? { kind: "unpair" as const, label } : null);
   switch (m.state) {
     case "pairing":
       // A reason means it is held up, which the person may have to act on: it stays in words.
       return { text: m.reason ? `Pairing waits: ${m.reason}` : `${DOING[m.step]}…`, tone: m.reason ? "warn" : "muted", action: null };
     case "paired":
-      return { text: "Agents stay connected", tone: "ok", action: available ? { kind: "unpair", label: "Unpair" } : null };
+      return m.problem
+        ? { text: `Agents stay connected. Updating Yoke's server didn't work: ${m.problem}`, tone: "warn", action: unpair("Unpair") }
+        : { text: "Agents stay connected", tone: "ok", action: unpair("Unpair") };
     case "needs_update":
-      return { text: `${host} needs Yoke's server updated`, tone: "warn", action: available ? { kind: "update", label: "Update" } : null };
+      return {
+        text: m.problem ? `${host} needs Yoke's server updated. The last try didn't work: ${m.problem}` : `${host} needs Yoke's server updated`,
+        tone: "warn",
+        action: available && ours ? { kind: "update", label: "Update" } : unpair("Unpair"),
+      };
     case "failed":
-      return { text: `Couldn't ${DOES[m.step]}: ${m.reason}`, tone: "error", action: available ? pair : null };
+      return { text: `Couldn't ${DOES[m.step]}: ${m.reason}`, tone: "error", action: pair ?? unpair("Remove") };
+    case "leftover":
+      return { text: `Unpaired, but ${m.reason}`, tone: "warn", action: unpair("Try again") };
   }
 }
 

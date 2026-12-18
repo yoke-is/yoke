@@ -80,6 +80,11 @@ pub enum State {
         step: Step,
         reason: String,
     },
+    /// Unpaired: its token is revoked, but this Mac's key or the other Mac's server folder is
+    /// still to remove. Unpair tries again.
+    Leftover {
+        reason: String,
+    },
 }
 
 /// One Mac's row in `machines.json`.
@@ -97,6 +102,12 @@ pub struct Machine {
     /// When the pairing started, in seconds since the epoch.
     #[serde(default)]
     pub started: u64,
+    /// Why the last update didn't go, while the Mac keeps its older server.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// When an update was last tried, in seconds since the epoch.
+    #[serde(default)]
+    pub tried: u64,
 }
 
 impl Machine {
@@ -107,9 +118,14 @@ impl Machine {
             room: None,
             done: Vec::new(),
             started: 0,
+            problem: None,
+            tried: 0,
         }
     }
 }
+
+/// A `welcome` from an older server starts an update at most this often.
+pub const UPDATE_EVERY: u64 = 60 * 60;
 
 /// What `welcome` says that pairing acts on.
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +151,7 @@ pub trait Remote: Send + Sync {
     /// Write the handoff file, mode 0600, with its body on stdin only.
     fn write_handoff(&self, host: &str, body: &str) -> Result<(), String>;
     fn remove_handoff(&self, host: &str) -> Result<(), String>;
+    /// Write and load the agent. `plist` names the other Mac's home `@HOME@`: put its home there.
     fn load_agent(&self, host: &str, plist: &str) -> Result<(), String>;
     fn unload_agent(&self, host: &str) -> Result<(), String>;
     /// Restart the loaded agent, after a new binary.
@@ -179,7 +196,11 @@ impl Keys for Keychain {
     fn get(&self, host: &str) -> Result<Option<[u8; 32]>, String> {
         let got = crate::keychain::get(KEY_SERVICE, host)
             .map_err(|code| format!("the Keychain refused the key ({code})"))?;
-        Ok(got.and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok()))
+        got.map(|k| {
+            <[u8; 32]>::try_from(k.as_slice())
+                .map_err(|_| "the Keychain's key for this Mac isn't 32 bytes".to_string())
+        })
+        .transpose()
     }
     fn delete(&self, host: &str) -> Result<(), String> {
         crate::keychain::delete(KEY_SERVICE, host)
@@ -266,12 +287,6 @@ impl Busy {
         busy.insert(host.to_string())
             .then(|| Busy(host.to_string()))
     }
-
-    pub fn held(host: &str) -> bool {
-        BUSY.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(host)
-    }
 }
 
 impl Drop for Busy {
@@ -285,7 +300,7 @@ impl Drop for Busy {
 /// The ends pairing uses in the app: SSH through the bridge. The relay's machine rooms and the
 /// bundled `yoked` aren't in this build yet, so until they are, pairing says so and starts nothing.
 pub fn app_ends(bridge: std::sync::Arc<crate::bridge::KitchenBridge>) -> Result<Ends, String> {
-    let _remote = over_ssh(bridge);
+    drop(bridge);
     Err("Keeping agents connected isn't in this version of Yoke yet.".into())
 }
 
@@ -335,6 +350,7 @@ pub fn plist(program: &[String], home: &str) -> String {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
+    let home = esc(home);
     let args: String = program
         .iter()
         .map(|a| {
@@ -370,20 +386,28 @@ pub fn plist(program: &[String], home: &str) -> String {
     )
 }
 
-/// Run one step: record it as under way, do it, and on success add it to `done`.
+/// Run one step: record it as under way, do it, and add it to `done`. A step on the other Mac
+/// can stop partway (a dropped connection leaves half a file), so it is in `done` before it
+/// runs and undone even when it fails; its undo is harmless when there is nothing to undo.
 fn step(
     rows: &Machines,
     m: &mut Machine,
     s: Step,
     f: impl FnOnce(&mut Machine) -> Result<(), String>,
 ) -> Result<(), (Step, String)> {
+    let partway = matches!(s, Step::Copy | Step::Settings | Step::Handoff | Step::Agent);
     m.state = State::Pairing {
         step: s,
         reason: None,
     };
+    if partway {
+        m.done.push(s);
+    }
     rows.put(m).map_err(|e| (s, e))?;
     f(m).map_err(|e| (s, e))?;
-    m.done.push(s);
+    if !partway {
+        m.done.push(s);
+    }
     rows.put(m).map_err(|e| (s, e))
 }
 
@@ -573,38 +597,49 @@ fn wait_newer(
     }
 }
 
-/// What a `welcome` from a paired Mac means for its row: an older `yoked` is updated at once,
-/// another protocol major waits for the person's Update.
-pub fn on_welcome(ends: &Ends, dir: &Path, host: &str, w: &Welcome) -> Machine {
+/// What a `welcome` from a paired Mac means for its row: an older `yoked` is updated, at most
+/// once an hour; another protocol major waits for the person's Update. Blocks while it updates,
+/// so a caller runs it off any thread that must answer quickly.
+pub fn on_welcome(
+    ends: &Ends,
+    dir: &Path,
+    host: &str,
+    w: &Welcome,
+    stopped: &dyn Fn() -> bool,
+) -> Machine {
     let rows = Machines::new(dir);
     let mut m = rows.get(host);
     if !matches!(m.state, State::Paired { .. } | State::NeedsUpdate { .. }) {
         return m;
     }
-    m.state = if w.protocol != ends.yoked.protocol() {
-        State::NeedsUpdate {
+    let same = w.protocol == ends.yoked.protocol();
+    m.state = if same {
+        State::Paired {
             version: w.version.clone(),
         }
     } else {
-        State::Paired {
+        State::NeedsUpdate {
             version: w.version.clone(),
         }
     };
     let _ = rows.put(&m);
-    if w.protocol == ends.yoked.protocol() && older(&w.version, &ends.yoked.version()) {
-        return update(ends, dir, host, &|| false);
+    let due = now_secs().saturating_sub(m.tried) >= UPDATE_EVERY;
+    if same && older(&w.version, &ends.yoked.version()) && due && !stopped() {
+        return update(ends, dir, host, stopped);
     }
     m
 }
 
-/// Install the bundled `yoked` on a paired Mac again and wait for its new `welcome`.
+/// Install the bundled `yoked` on a paired Mac again and wait for its new `welcome`. When it
+/// doesn't go, the row keeps its state and says why.
 pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -> Machine {
     let rows = Machines::new(dir);
     let mut m = rows.get(host);
-    let before = m.state.clone();
-    let (State::Paired { version } | State::NeedsUpdate { version }) = &before else {
+    if !matches!(m.state, State::Paired { .. } | State::NeedsUpdate { .. }) {
         return m;
-    };
+    }
+    m.tried = now_secs();
+    let _ = rows.put(&m);
     let room = m.room.clone().unwrap_or_default();
     let result = (|| {
         let key = ends
@@ -634,27 +669,30 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
     match result {
         Ok(v) => {
             m.state = State::Paired { version: v };
+            m.problem = None;
             let _ = rows.put(&m);
             rows.log("update", &m, "updated", None);
         }
         Err(e) => {
-            m.state = State::NeedsUpdate {
-                version: version.clone(),
-            };
-            let _ = rows.put(&m);
             rows.log("update", &m, &format!("failed: {e}"), None);
+            m.problem = Some(e);
+            let _ = rows.put(&m);
         }
     }
     m
 }
 
 /// Unpair `host`: revoke its token first, then delete the key here, then remove the agent and
-/// its folder over SSH if the Mac answers. A relay that won't revoke leaves it paired.
+/// its folder over SSH if the Mac answers. A relay that won't revoke leaves it paired; a key or
+/// folder that stays leaves the row as `Leftover`, for Unpair to try again.
 pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
     let rows = Machines::new(dir);
     let mut m = rows.get(host);
-    if matches!(m.state, State::Pairing { .. }) {
-        return Err(format!("{host} is still pairing"));
+    match m.state {
+        State::Pairing { .. } => return Err(format!("{host} is still pairing")),
+        // Never pairing's files removed from a Mac Yoke didn't pair.
+        State::Unpaired => return Err(format!("{host} isn't paired")),
+        _ => {}
     }
     if let Some(room) = &m.room {
         ends.relay
@@ -665,19 +703,21 @@ pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
     if let Err(e) = ends.keys.delete(host) {
         left.push(e);
     }
-    let reached = ends.remote.remove_all(host);
-    let outcome = match &reached {
-        Ok(()) => "unpaired".to_string(),
-        Err(e) => format!("unpaired; the Mac's folder stays until it is reachable: {e}"),
-    };
-    m.state = State::Unpaired;
-    m.done.clear();
-    rows.log("unpair", &m, &outcome, Some("pair"));
-    m.room = None;
-    rows.put(&m)?;
-    if !left.is_empty() {
-        return Err(left.join("; "));
+    if let Err(e) = ends.remote.remove_all(host) {
+        left.push(format!("its server stays until {host} is reachable: {e}"));
     }
+    m.done.clear();
+    m.problem = None;
+    if left.is_empty() {
+        m.state = State::Unpaired;
+        rows.log("unpair", &m, "unpaired", Some("pair"));
+        m.room = None;
+    } else {
+        let reason = left.join("; ");
+        rows.log("unpair", &m, &format!("unpaired; {reason}"), Some("pair"));
+        m.state = State::Leftover { reason };
+    }
+    rows.put(&m)?;
     Ok(m)
 }
 
@@ -685,17 +725,20 @@ pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
 /// them and mark them failed.
 pub fn settle_interrupted(ends: &Ends, dir: &Path) {
     let rows = Machines::new(dir);
-    for (_, mut m) in rows.all() {
-        let Some(_busy) = Busy::take(&m.host) else {
+    for host in rows.all().into_keys() {
+        let Some(_busy) = Busy::take(&host) else {
             continue;
         };
-        if let State::Pairing { step: s, .. } = m.state {
-            fail(ends, &rows, &mut m, s, "Yoke quit while pairing".into());
-        } else if matches!(m.state, State::Failed { .. }) && !m.done.is_empty() {
-            let State::Failed { step: s, reason } = m.state.clone() else {
-                continue;
-            };
-            fail(ends, &rows, &mut m, s, reason);
+        // Read again now that no thread can change it: one may have just finished.
+        let mut m = rows.get(&host);
+        match m.state.clone() {
+            State::Pairing { step: s, .. } => {
+                fail(ends, &rows, &mut m, s, "Yoke quit while pairing".into())
+            }
+            State::Failed { step: s, reason } if !m.done.is_empty() => {
+                fail(ends, &rows, &mut m, s, reason)
+            }
+            _ => {}
         }
     }
 }

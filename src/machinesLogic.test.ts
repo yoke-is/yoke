@@ -31,3 +31,18 @@ it("is busy only while a Mac is pairing", () => {
   expect(busy({ available: true, machines: [at({ state: "paired", version: "1" })] })).toBe(false);
   expect(busy({ available: true, machines: [at({ state: "pairing", step: "room", reason: null })] })).toBe(true);
 });
+
+it("offers only Unpair, or Remove after a failure, on a Mac where no project of the person's runs", () => {
+  expect(machineLine("old", undefined, true, false).action).toBeNull();
+  expect(machineLine("old", at({ state: "failed", step: "copy", reason: "x" }), true, false).action).toEqual({ kind: "unpair", label: "Remove" });
+  expect(machineLine("old", at({ state: "needs_update", version: "2" }), true, false).action).toEqual({ kind: "unpair", label: "Unpair" });
+});
+
+it("says what an unpair left behind and what an update that didn't go said", () => {
+  expect(machineLine("imac", at({ state: "leftover", reason: "its server stays until imac is reachable" }), true)).toEqual({
+    text: "Unpaired, but its server stays until imac is reachable", tone: "warn", action: { kind: "unpair", label: "Try again" },
+  });
+  expect(machineLine("imac", at({ state: "paired", version: "1", problem: "imac didn't answer over SSH" }), true).text).toBe(
+    "Agents stay connected. Updating Yoke's server didn't work: imac didn't answer over SSH",
+  );
+});

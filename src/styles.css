@@ -18,6 +18,7 @@
   --danger: #8a1c12;
   /* Green for text, such as Copied: the status green --ok is too light for it. */
   --ok-text: #20733f;
+  --warn-text: #8a5a00;
   --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
   --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
   /* Names the board and settings sheets use. */
@@ -713,7 +714,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs .muted { color: var(--muted); }
 .macs .mac-pairing { margin: 2px 0 6px; overflow-wrap: anywhere; }
 .macs .mac-pairing.ok { color: var(--ok-text); }
-.macs .mac-pairing.warn { color: #8a5a00; }
+.macs .mac-pairing.warn { color: var(--warn-text); }
 .macs .mac-pairing.error { color: var(--danger); }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }

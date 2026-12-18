@@ -16,6 +16,11 @@ pub struct Ssh {
 const CALL: Duration = Duration::from_secs(30);
 /// `_` isn't in the base64 alphabet, so no data line can end the heredoc early.
 const END: &str = "YOKE_DATA_END";
+/// The last line each script prints. A script cut off partway (a dropped connection inside a
+/// heredoc) can still exit 0, so only this line says it ran to the end.
+const DONE: &str = "YOKE_SCRIPT_DONE";
+/// A script's own refusal, in words for the row, is its last stderr line after this.
+const SAYS: &str = "yoke: ";
 
 impl Ssh {
     pub fn new(run: Box<Run>) -> Self {
@@ -24,15 +29,24 @@ impl Ssh {
 
     /// Runs one script. Errors are in the app's own words: an ssh error never reaches the row.
     fn sh(&self, host: &str, what: &str, script: &str) -> Result<String, String> {
+        let script = format!("{script}printf '\\n%s\\n' {DONE}\n");
         // A big copy gets time in proportion: 30 s plus 1 s per 100 kB.
         let timeout = CALL + Duration::from_millis(script.len() as u64 / 100);
         let unreachable = || format!("{host} didn't answer over SSH");
-        let (code, out, err) = (self.run)(host, script, timeout).map_err(|_| unreachable())?;
-        match code {
-            0 => Ok(out),
-            255 => Err(unreachable()),
-            // Exit 3 is a script's own refusal, in its own words.
-            3 => Err(err.trim().lines().last().unwrap_or_default().to_string()),
+        let (code, out, err) = (self.run)(host, &script, timeout).map_err(|_| unreachable())?;
+        let said = err
+            .trim()
+            .lines()
+            .last()
+            .and_then(|l| l.strip_prefix(SAYS))
+            .map(str::to_string);
+        match (code, said) {
+            (0, _) => match out.trim_end().strip_suffix(DONE) {
+                Some(out) => Ok(out.trim_end_matches('\n').to_string()),
+                None => Err(unreachable()),
+            },
+            (255, _) => Err(unreachable()),
+            (_, Some(said)) => Err(said),
             _ => Err(format!("{what} on {host} didn't work (exit {code})")),
         }
     }
@@ -40,7 +54,8 @@ impl Ssh {
 
 fn prelude() -> String {
     format!(
-        "set -e\nd=\"$HOME\"/{f}\nlabel={l}\nplist=\"$HOME/Library/LaunchAgents/$label.plist\"\n",
+        "set -e\nd=\"$HOME\"/{f}\nlabel={l}\nplist=\"$HOME/Library/LaunchAgents/$label.plist\"\n\
+         old=\"$HOME/.yoke/yoked-log\"\n",
         f = sh_quote(FOLDER),
         l = sh_quote(LABEL)
     )
@@ -73,12 +88,16 @@ fn write_file(name: &str, bytes: &[u8]) -> String {
 const BOOTOUT: &str =
     "launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\nrm -f \"$plist\"\n";
 
+/// The log an unpair kept aside goes once it is a day old.
+const OLD_LOG: &str =
+    "if [ -d \"$old\" ] && [ -n \"$(find \"$old\" -maxdepth 0 -mtime +0)\" ]; then rm -rf \"$old\"; fi\n";
+
 impl Remote for Ssh {
     fn install(&self, host: &str, binary: &[u8], sha256: &str) -> Result<(), String> {
         let script = format!(
-            "{p}(umask 077; mkdir -p \"$d/bin\")\ntmp=\"$d/bin/.yoked.new\"\nrm -f \"$tmp\"\n{put}\
-             got=$(shasum -a 256 \"$tmp\" | cut -d' ' -f1)\n\
-             if [ \"$got\" != {sha} ]; then rm -f \"$tmp\"; echo \"the copy's SHA-256 didn't match\" >&2; exit 3; fi\n\
+            "{p}{OLD_LOG}(umask 077; mkdir -p \"$d/bin\")\ntmp=\"$d/bin/.yoked.new\"\nrm -f \"$tmp\"\n{put}\
+             sum=$(shasum -a 256 \"$tmp\" 2>/dev/null) || {{ rm -f \"$tmp\"; echo '{SAYS}this Mac has no shasum to check the copy' >&2; exit 1; }}\n\
+             if [ \"${{sum%% *}}\" != {sha} ]; then rm -f \"$tmp\"; echo \"{SAYS}the copy's SHA-256 didn't match\" >&2; exit 1; fi\n\
              chmod 755 \"$tmp\"\nmv -f \"$tmp\" \"$d/bin/yoked\"\n",
             p = prelude(),
             put = put(binary),
@@ -88,7 +107,10 @@ impl Remote for Ssh {
     }
 
     fn remove_binary(&self, host: &str) -> Result<(), String> {
-        let script = format!("{}rm -f \"$d/bin/yoked\"\n", prelude());
+        let script = format!(
+            "{}rm -f \"$d/bin/yoked\" \"$d/bin/.yoked.new\"\n",
+            prelude()
+        );
         self.sh(host, "removing Yoke's server", &script).map(drop)
     }
 
@@ -102,7 +124,10 @@ impl Remote for Ssh {
     }
 
     fn remove_settings(&self, host: &str) -> Result<(), String> {
-        let script = format!("{}rm -f \"$d/machine.json\"\n", prelude());
+        let script = format!(
+            "{}rm -f \"$d/machine.json\" \"$d/.machine.json.tmp\"\n",
+            prelude()
+        );
         self.sh(host, "removing the server's settings", &script)
             .map(drop)
     }
@@ -126,11 +151,15 @@ impl Remote for Ssh {
     }
 
     fn load_agent(&self, host: &str, plist: &str) -> Result<(), String> {
+        // The agent runs in the logged-in person's session, which exists only while someone is
+        // logged in there. A `bootout` finishes after it returns, so `bootstrap` tries twice.
         let script = format!(
-            "{p}mkdir -p \"$HOME/Library/LaunchAgents\"\ntmp=\"$plist.tmp\"\nrm -f \"$tmp\"\n{put}\
-             sed \"s#@HOME@#$HOME#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
+            "{p}launchctl print \"gui/$(id -u)\" >/dev/null 2>&1 || {{ echo '{SAYS}no one is logged in on this Mac' >&2; exit 1; }}\n\
+             mkdir -p \"$HOME/Library/LaunchAgents\"\ntmp=\"$plist.tmp\"\nrm -f \"$tmp\"\n{put}\
+             home=$(printf '%s' \"$HOME\" | sed 's/[#&\\\\]/\\\\&/g')\n\
+             sed \"s#@HOME@#$home#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
              launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\n\
-             launchctl bootstrap \"gui/$(id -u)\" \"$plist\"\n",
+             launchctl bootstrap \"gui/$(id -u)\" \"$plist\" 2>/dev/null || {{ sleep 1; launchctl bootstrap \"gui/$(id -u)\" \"$plist\"; }}\n",
             p = prelude(),
             put = put(plist.as_bytes())
         );
@@ -158,11 +187,10 @@ impl Remote for Ssh {
     }
 
     fn remove_all(&self, host: &str) -> Result<(), String> {
-        // The log stays a day beside the folder, for a look after an unpair; a later pair or
-        // unpair clears one that is older.
+        // The log is kept aside, beside the folder, for a look after an unpair; the next pair or
+        // unpair on that Mac removes it once it is a day old.
         let script = format!(
-            "{p}{BOOTOUT}old=\"$HOME/.yoke/yoked-log\"\n\
-             if [ -d \"$old\" ] && [ -n \"$(find \"$old\" -maxdepth 0 -mtime +0)\" ]; then rm -rf \"$old\"; fi\n\
+            "{p}{BOOTOUT}{OLD_LOG}\
              if [ -d \"$d/log\" ]; then rm -rf \"$old\"; mv \"$d/log\" \"$old\"; touch \"$old\"; fi\n\
              rm -rf \"$d\"\n",
             p = prelude()
@@ -188,7 +216,7 @@ mod tests {
         fs::write(
             &stand_in,
             format!(
-                "#!/bin/sh\necho \"$*\" >> {}\n[ \"$1\" != bootout ] || exit 113\n",
+                "#!/bin/sh\necho \"$*\" >> {}\n[ \"$1\" != bootout ] || exit 113\n[ \"$1\" != print ] || [ ! -e \"$HOME/logged-out\" ] || exit 113\n",
                 sh_quote(log.to_str().unwrap())
             ),
         )
@@ -314,11 +342,32 @@ mod tests {
         assert_eq!(
             calls.lines().collect::<Vec<_>>(),
             [
+                format!("print gui/{uid}"),
                 format!("bootout gui/{uid}/is.yoke.yoked"),
                 format!("bootstrap gui/{uid} {}", at.display()),
                 format!("kickstart -k gui/{uid}/is.yoke.yoked"),
                 format!("bootout gui/{uid}/is.yoke.yoked"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_home_with_sed_characters_is_written_as_it_is_and_no_login_is_named() {
+        let dir = tempfile::Builder::new().prefix("a#b&c").tempdir().unwrap();
+        let (ssh, _) = local(dir.path());
+        let plist = super::super::plist(&["~/bin/yoked".into()], "@HOME@");
+        ssh.load_agent("imac", &plist).unwrap();
+        let written =
+            fs::read_to_string(dir.path().join("Library/LaunchAgents/is.yoke.yoked.plist"))
+                .unwrap();
+        assert!(written.contains(&format!(
+            "<string>{}/bin/yoked</string>",
+            dir.path().display()
+        )));
+        fs::write(dir.path().join("logged-out"), "").unwrap();
+        assert_eq!(
+            ssh.load_agent("imac", &plist).unwrap_err(),
+            "no one is logged in on this Mac"
         );
     }
 
@@ -351,6 +400,29 @@ mod tests {
         assert_eq!(
             ssh.remove_binary("imac").unwrap_err(),
             "imac didn't answer over SSH"
+        );
+        // A script cut off partway can exit 0 without reaching its end.
+        let cut = Ssh::new(Box::new(|_, _, _| Ok((0, "partial".into(), String::new()))));
+        assert_eq!(
+            cut.remove_binary("imac").unwrap_err(),
+            "imac didn't answer over SSH"
+        );
+        let gone = Ssh::new(Box::new(|_, _, _| Err("timed out".into())));
+        assert_eq!(
+            gone.remove_binary("imac").unwrap_err(),
+            "imac didn't answer over SSH"
+        );
+        // A tool's own exit code is no refusal of the script's: its words stay off the row.
+        let tool = Ssh::new(Box::new(|_, _, _| {
+            Ok((
+                3,
+                String::new(),
+                "Boot-out failed: 3: No such process".into(),
+            ))
+        }));
+        assert_eq!(
+            tool.restart_agent("imac").unwrap_err(),
+            "restarting Yoke's server on imac didn't work (exit 3)"
         );
     }
 }
