@@ -774,8 +774,23 @@ fn a_welcome_this_mac_cant_check_keeps_the_row_and_says_why() {
         );
         assert!(matches!(m.state, State::Paired { .. }), "{why}: {m:?}");
         assert_eq!(m.problem.as_deref(), Some(why));
+        assert_eq!(Machines::new(dir.path()).get("imac"), m, "saved as shown");
         assert_eq!(m.key.as_deref(), Some(IMAC));
     }
+    let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+    assert!(!log.contains("\"welcome\""), "nothing refused: {log}");
+    // Once the Keychain answers again, the next welcome clears it.
+    w.lock().unwrap().no_key = false;
+    w.lock().unwrap().fail = None;
+    let m = on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &welcome("1.2.0", true).unwrap(),
+        NEVER,
+    );
+    assert_eq!(m.problem, None);
+    assert_eq!(Machines::new(dir.path()).get("imac").problem, None);
 }
 
 #[test]

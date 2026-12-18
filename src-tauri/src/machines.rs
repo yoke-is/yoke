@@ -622,6 +622,11 @@ pub fn on_welcome(
             version: w.version.clone(),
         }
     };
+    // A node as new as this app's, checked against this Mac's key, leaves nothing to say; an
+    // older one keeps what its last update said until the next one.
+    if !older(&w.version, &ends.yoked.version()) {
+        m.problem = None;
+    }
     let _ = rows.put(&m);
     let due = now_secs().saturating_sub(m.tried) >= UPDATE_EVERY;
     if w.compatible && older(&w.version, &ends.yoked.version()) && due && !stopped() {
