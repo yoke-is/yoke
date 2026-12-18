@@ -6122,6 +6122,7 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
         Ok(limit_move::move_state(
             b.store(),
             b.config().switch_at().unwrap_or(0),
+            limit_move::now_secs(),
         )?)
     })
     .await

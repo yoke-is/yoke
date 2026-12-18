@@ -241,6 +241,8 @@ export interface PausedCook {
 export interface HeldCook {
   project: string;
   cook: string;
+  /** When the watcher tries it again (seconds), after a move that couldn't start. */
+  retry_at?: number;
 }
 
 /** Kitchen's pause text starts with the CLI's error type ("rate_limit: You've hit…"), or is that
@@ -304,8 +306,9 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}`, key };
   if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.`, key };
 
-  const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
-  const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
+  const heldAs = (x: PausedCook) => held.find((h) => h.project === x.project && h.cook === x.name);
+  const claude = hit.filter((x) => providerOf(x) === "claude");
+  const waits = claude.every(heldAs);
   // The button ignores the proactive threshold. Off still lets the watcher move paused agents.
   const automaticTargets = !waits && switchAt !== null
     ? moveTargets(accounts, a, nowSec, full, Math.min(switchAt || 80, 80))
@@ -313,7 +316,11 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const automatic = automaticTargets?.known[0] ?? automaticTargets?.unread;
   const press = `Press Move paused agents to move them to “${manual.label}”.`;
   let next = press;
-  if (waits) next = `Yoke won't move them on its own after a failed move or a Move back: press Move paused agents to move them to “${manual.label}”.`;
+  const retries = claude.map((x) => heldAs(x)?.retry_at);
+  if (waits && claude.length && retries.every((at) => at !== undefined)) {
+    const minutes = Math.max(1, Math.ceil((Math.min(...(retries as number[])) - nowSec) / 60));
+    next = `A move didn't start: Yoke tries again on its own in ${minutes === 1 ? "a minute" : `${minutes} minutes`}. Press Move paused agents to move them to “${manual.label}” now.`;
+  } else if (waits) next = `Yoke won't move them on its own after a Move back or a move that needs checking, and waits an hour after a move that couldn't start: press Move paused agents to move them to “${manual.label}”.`;
   else if (automatic) {
     next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
     if (automatic.id !== manual.id) next += ` ${press}`;

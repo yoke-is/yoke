@@ -74,6 +74,7 @@
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
 //   movefail            moving a limit-paused agent to another account fails
+//   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
 //   noauto              automatic updates are off
@@ -1292,7 +1293,9 @@ mockIPC(async (cmd, args) => {
   }
   if (cmd === "agent_last_move") return {
     last: lastMove,
-    held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
+    held: movedBack || params.has("moveretry")
+      ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
+      : [],
     switch_at: switchAt(),
   };
   // As limit_move::classify reads the sample swarm: everything but its own Claude agents stays.
