@@ -8023,7 +8023,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         fn admit(&self, m: &str) -> Result<(), String> {
             self.people.admit(m)
         }
-        fn revoke(&self, m: &str) -> Result<(), String> {
+        fn revoke(&self, m: &str) -> Result<bool, String> {
             self.people.revoke(m)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {
