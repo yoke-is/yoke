@@ -56,9 +56,11 @@ try {
   // A click on another sidebar row while the menu is open does what it says, and closes the menu.
   await trigger.click();
   await menu.waitFor();
-  await side.getByRole('button', { name: 'Library', exact: true }).click();
-  await page.locator('main.library').waitFor();
-  assert.equal(await menu.count(), 0, 'closed by the click on Library');
+  // The open menu covers the project's own pages under it, so the row clicked is the Inbox above it.
+  const inboxRow = side.locator('button.add', { hasText: 'Inbox' });
+  await inboxRow.click();
+  await side.locator('button.add[aria-current="page"]', { hasText: 'Inbox' }).waitFor();
+  assert.equal(await menu.count(), 0, 'closed by the click on the Inbox');
 
   // New project opens the add form.
   await trigger.click();

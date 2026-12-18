@@ -1,7 +1,8 @@
 /** Who is Accountable for a task: always a person, never an agent. The host chooses it on the task
  *  page (kept by Yoke, not bd, so agents can't change it); otherwise it comes from the task's epic,
  *  then from whoever created it when that's a person, then from whoever wrote the chat message the
- *  task was filed from (agents cite it as msg-<id>), then the project's host. */
+ *  task was filed from (agents cite it as msg-<id>), then the project's own Accountable person (the
+ *  pick under the empty id) while they may be, then the project's host. */
 
 import { arciName, resolveArci, type ArciEntry } from "./arciPeople";
 
@@ -103,7 +104,11 @@ export function sentPicks(chosen: unknown, ids: unknown): Record<string, ArciEnt
   return out;
 }
 
-export type AccountableFrom = "chosen" | "epic" | "creator" | "message" | "host";
+export type AccountableFrom = "chosen" | "epic" | "creator" | "message" | "project" | "host";
+
+/** Where `chosen` keeps the project's own Accountable person: no task has an empty id
+ *  (`PROJECT` in src-tauri/src/accountable.rs). */
+export const PROJECT = "";
 
 interface Task {
   id: string;
@@ -123,7 +128,7 @@ function sourceMessages(t: Task): string[] {
 }
 
 /** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id: a member by
- *  id with their name, the host (and picks from before ids) by name. */
+ *  id with their name, the host (and picks from before ids) by name; the project's own under `PROJECT`. */
 export function accountableFor(
   b: Task,
   byId: ReadonlyMap<string, Task>,
@@ -147,6 +152,10 @@ export function accountableFor(
     const display = people.find((p) => nameKey(p) === nameKey(name));
     return display ? { name: display } : undefined;
   };
+  const projectPick = chosen[PROJECT];
+  const fromProject = projectPick === undefined ? undefined : typeof projectPick === "string" ? person(projectPick) : person(projectPick.name, identity ? projectPick.id : undefined);
+  // The host picked by name is the host's own default, not a pick.
+  const project = fromProject === owner ? undefined : fromProject;
   const seen = new Set<string>();
   const of = (t: Task): AccountablePerson => {
     seen.add(t.id);
@@ -161,8 +170,8 @@ export function accountableFor(
     const epic = t.parent ? byId.get(t.parent) : undefined;
     if (epic && !seen.has(epic.id)) {
       const up = of(epic);
-      // An epic that only falls back to the host leaves the task its own creator or message.
-      if (up.from !== "host") return { ...up, from: "epic" };
+      // An epic that only falls back to the project's default leaves the task its own creator or message.
+      if (up.from !== "host" && up.from !== "project") return { ...up, from: "epic" };
     }
     // bd records the creator by name (its --actor), never by sign-in id.
     const creator = person(t.created_by);
@@ -173,18 +182,18 @@ export function accountableFor(
       const author = by ? (by.host ? owner : person(by.name, by.id)) : undefined;
       if (author) return { ...author, from: "message" };
     }
-    return { ...owner, from: "host" };
+    return project ? { ...project, from: "project" } : { ...owner, from: "host" };
   };
   return of(b);
 }
 
 /** The picker's line for the default, saying where it comes from. */
 export function defaultLabel(a: { name: string; from: AccountableFrom }): string {
-  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "host" ? "project owner" : "";
+  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "project" ? "Accountable for the project" : a.from === "host" ? "project owner" : "";
   return why ? `${a.name} (${why})` : a.name;
 }
 
-const FROM: readonly AccountableFrom[] = ["chosen", "epic", "creator", "message", "host"];
+const FROM: readonly AccountableFrom[] = ["chosen", "epic", "creator", "message", "project", "host"];
 
 /** The defaults a host's Mac sent with its tasks, for those whose default turned on a cited chat
  *  message, by task id. One in a shape this board doesn't know is left out. */

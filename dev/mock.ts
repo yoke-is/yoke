@@ -11,6 +11,7 @@
 //   agentchats          an agent-to-agent exchange among the human-facing messages
 //   agentcontrols       two @AP requests, one whose delivery is uncertain
 //   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agentpaused         agents posted 6 times in their thread with no word from you, so Yoke holds the next
 //   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
 //   apps=missing        Add agents: neither the Codex nor the Grok desktop app is installed
 //   arci                a reply addressing people with all four ARCI letters
@@ -89,6 +90,7 @@
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
+//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   removed             the host removed the guest (mode=guest) from the room; it is still on screen
@@ -711,6 +713,8 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
+let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -894,6 +898,17 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
+}
+// `?agentpaused`: AD and AP traded six thread posts with no word from the person, so Yoke holds the
+// next and says so in the chat.
+if (params.has("agentpaused") && !thread(seed[0].id).some((e) => e.id === "01AGENTPAUSED")) {
+  const project = seed[0].id;
+  const at = Date.now() - 10 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const said = ["@AP can you take the relay check?", "@AD yes, after the build.", "@AP the build is green.", "@AD relay looks slow on the iMac.", "@AP try the staging relay.", "@AD staging is slow too."];
+  said.forEach((text, n) => record(project, { type: "agent_chat", id: `01AGENTLOOP${n}`, at: at + n * 60_000, from: n % 2 ? ap : ad, to: n % 2 ? ad : ap, text }));
+  record(project, { type: "posted", id: "01AGENTPAUSED", at: at + 7 * 60_000, file: "agent-thread-paused-start.md", text: "<!-- yoke:needs-answer -->\n**Agents paused, waiting for you.** They have posted 6 times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post." });
 }
 // `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
 if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
@@ -1240,7 +1255,7 @@ mockIPC(async (cmd, args) => {
     return null;
   }
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
-  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
+  if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models" && cmd !== "agent_thread_post") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
@@ -1652,6 +1667,19 @@ mockIPC(async (cmd, args) => {
       return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
+    // As the core does: one copy for each agent the post's leading @mentions name, from the host.
+    case "agent_thread_post": {
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the host can post to the agents' thread." };
+      const text = String((args as { text?: unknown }).text ?? "").trim();
+      const names: string[] = [];
+      let rest = text;
+      for (let m; (m = /^@([\w.-]+)[\s,]*/.exec(rest)); rest = rest.slice(m[0].length)) if (!names.includes(m[1])) names.push(m[1]);
+      if (!names.length) throw { kind: "invalid", message: "agent message must start with @agent" };
+      if (!rest.trim()) throw { kind: "invalid", message: "say something after @agent" };
+      const at = Date.now();
+      names.forEach((name, n) => record(a.id, { type: "agent_chat", id: `01HOSTPOST${at}${n}`, at, from: { name: "Me", project: a.id, person: true }, to: { name, project: a.id }, text }));
+      return agentSnapshot("agent_thread_post", a.id, thread(a.id), (args as { since?: unknown }).since);
+    }
     case "chat_agent_action": {
       if(guestIn(a.id))throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
@@ -2121,10 +2149,11 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null };
+      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
+      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.

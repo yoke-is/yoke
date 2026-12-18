@@ -8,7 +8,7 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import { turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine } from "../attention";
-import { ownHandles, showAnswerInChat, showInChat } from "./chatView";
+import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
 import { browserStore, markOpened, mentionMarks, openedIn, withMentionMarks } from "../mentionMarksLogic";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
@@ -22,6 +22,7 @@ import { openInboxCard } from "./inboxCard";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { decodeCardChat, type CardChat } from "../cardChatLogic";
 import { answerHeld, heldRequests, type HeldRequest } from "../room";
+import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -60,6 +61,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
   const handles = own.map(ownHandles);
+  const selves = own.map(selfHandles);
   const opened = own.map((p) => openedIn(browserStore(), p.id));
   let read = readCursors(chat.viewer);
   const start = startCursors(projects, threads, read);
@@ -72,7 +74,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], [...opened[i]]];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
@@ -82,7 +84,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const marked = withMentionMarks(listed, own.map((p, i) => {
     const turns = turnsOf([...(threads.get(p.id) ?? [])]);
     const answers = new Set(listed.answer.filter((a) => a.project === p.id).map((a) => a.key));
-    return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now) };
+    return { project: p.id, projectName: p.name, turns, unread: mentionMarks(turns, viewerIn(p.id), handles[i], opened[i], answers, now, selves[i]) };
   }));
   // A mention inside a card is read there. The lead's answers there stay listed: the main chat hides
   // them, and the person's card message already took the question off Needs you, so this row
@@ -275,6 +277,11 @@ function dmSection(items: DmInboxItem[], now: number): HTMLElement | null {
 
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
+  // A search ends when the Inbox is left, so coming back never hides an item that needs you.
+  if (state.mode.kind !== "inbox" && query) {
+    query = "";
+    if (field) field.value = "";
+  }
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
@@ -432,6 +439,58 @@ function section(title: string, items: InboxItem[], now: number, answer = false)
   );
 }
 
+/** What the Inbox's search field holds; empty shows every item. */
+let query = "";
+/** One field kept across redraws, so polling never takes the caret or a half-typed word from it. */
+let field: HTMLInputElement | null = null;
+
+/** Open the Inbox showing only what matches `q` (⌘K's "Search the Inbox"). */
+export function searchInbox(q: string) {
+  query = q;
+  if (field) field.value = q;
+  setMode({ kind: "inbox" });
+}
+
+function searchField(): HTMLInputElement {
+  if (field) return field;
+  const input = h("input", { type: "search", class: "inbox-search", "aria-label": "Search the Inbox", placeholder: "Search the Inbox", autocomplete: "off", spellcheck: "false" });
+  input.value = query;
+  input.addEventListener("input", () => { query = input.value; render(); });
+  input.addEventListener("keydown", (e) => {
+    // Escape clears a search first; an empty field lets it close the Inbox as usual.
+    if (e.key !== "Escape" || !input.value) return;
+    e.preventDefault();
+    input.value = query = "";
+    render();
+  });
+  return (field = input);
+}
+
+/** Hide the items in `sections` that don't hold every searched word, and any section left with none.
+ *  An item is a row of a section's list, or a project's live prompts under Only you can do. */
+function applySearch(sections: (HTMLElement | null)[]): HTMLElement | null {
+  const words = searchWords(query);
+  if (!words.length) return null;
+  let shown = 0;
+  let total = 0;
+  for (const s of sections) {
+    if (!s) continue;
+    const items = [...s.querySelectorAll<HTMLElement>(":scope > ul > li, :scope > .hands-live")];
+    let here = 0;
+    for (const item of items) {
+      const hit = matchesAll(item.textContent ?? "", words);
+      item.hidden = !hit;
+      if (hit) here++;
+    }
+    s.hidden = !here;
+    shown += here;
+    total += items.length;
+  }
+  const showAll = button("Show all", () => searchInbox(""), "link");
+  showAll.title = "Clear the search and show every Inbox item";
+  return h("p", { class: "inbox-search-note", role: "status" }, searchSummary(shown, total, query), " ", showAll);
+}
+
 /** Your inbox: what waits on your answer, mentions of you, and replies in your threads since you last
  *  looked, across every project. */
 export function inboxView(): HTMLElement {
@@ -450,6 +509,12 @@ export function inboxView(): HTMLElement {
     render();
   }, "link");
   markRead.disabled = !unread;
+  // Mark all read would clear items the search hides, which the person can't see.
+  const searching = searchWords(query).length > 0;
+  if (searching) {
+    markRead.disabled = true;
+    markRead.title = "Show all to mark everything read";
+  }
   // One list: a section shows only while something is in it.
   const sections = [
     section("Needs you", inbox.answer, now, true),
@@ -460,12 +525,15 @@ export function inboxView(): HTMLElement {
     section("Mentions", inbox.mentions, now),
     section("New in your threads", inbox.replies, now),
   ].filter((s): s is HTMLElement => s !== null);
+  // A search says what it found, "Nothing in the Inbox matches" included, in place of the empty line.
+  const note = applySearch(sections);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
-  const empty = nameKnown() ? h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.") : null;
+  const empty = searching || !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
     { class: "form-view inbox" },
-    h("div", { class: "inbox-head" }, markRead),
+    h("div", { class: "inbox-head" }, searchField(), markRead),
+    note,
     ...(sections.length ? sections : [empty]),
     // Mentions are found by the host's name, which can't be read yet.
     nameKnown() ? null : h("p", { class: "muted inbox-note" }, "Mentions of you show once Yoke knows your name."),
