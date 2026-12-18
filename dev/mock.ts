@@ -90,6 +90,7 @@
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
+//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   removed             the host removed the guest (mode=guest) from the room; it is still on screen
@@ -695,6 +696,8 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
+let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -2091,10 +2094,11 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null };
+      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
+      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
