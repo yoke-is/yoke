@@ -8,7 +8,8 @@ import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
-import { channelOfMessage } from "./channelsPanel";
+import { channelOfMessage, choose, forChosenPeople } from "./channelsPanel";
+import { GENERAL } from "../channelsLogic";
 import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
@@ -186,9 +187,13 @@ export function closeInboxCard() {
 }
 
 /** Where a send from the card goes: a question's own channel, since its words may be for the people
- *  chosen there alone; a task's, General. Null when the question's channel can't be read. */
-async function cardChannel(p: Project, source: CardSource): Promise<string | false | null> {
-  return source.kind !== "ask" || isGuestIn(p.id) ? false : channelOfMessage(p.id, source.item.key);
+ *  chosen there alone; a task's, General. Null when the question's channel can't be read. One to
+ *  the lead stays there only for chosen people: a channel of chosen agents would refuse the lead,
+ *  and what is said in it is everyone's anyway. */
+async function cardChannel(p: Project, source: CardSource, toLead = false): Promise<string | false | null> {
+  if (source.kind !== "ask" || isGuestIn(p.id)) return false;
+  const channel = await channelOfMessage(p.id, source.item.key);
+  return toLead && channel && !forChosenPeople(p.id, channel) ? false : channel;
 }
 
 /** Record the approval: in the chat for a question, as a task comment for a blocked task. */
@@ -245,7 +250,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   t.sending = true;
   t.problem = "";
   render();
-  const channel = await cardChannel(p, source).catch(() => null);
+  const channel = await cardChannel(p, source, true).catch(() => null);
   const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
   t.sending = false;
   if (ok) {
@@ -273,7 +278,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   t.problem = "";
   moving.add(key);
   render();
-  const channel = await cardChannel(p, source).catch(() => null);
+  const channel = await cardChannel(p, source, true).catch(() => null);
   const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel)
     .catch(() => false);
   moving.delete(key);
@@ -292,6 +297,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   closeInboxCard();
   setMode({ kind: "view" });
   select(p.id);
+  choose(p.id, channel || GENERAL);
   setView("chat");
   return true;
 }

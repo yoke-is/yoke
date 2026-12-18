@@ -94,6 +94,11 @@ export async function channelOfMessage(project: string, key: string): Promise<st
   return view ? channelOf({ id: key.split("#")[0] }, view) : null;
 }
 
+/** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
+export function forChosenPeople(project: string, id: string): boolean {
+  return !!views.get(project)?.channels.find((c) => c.id === id)?.people;
+}
+
 /** Record where a message just sent went, so the chat shows it there before the next read. */
 export function placeSent(project: string, message: string, channel: string) {
   if (channel === GENERAL) return;

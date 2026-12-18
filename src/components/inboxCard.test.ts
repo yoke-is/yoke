@@ -19,7 +19,11 @@ const chat = vi.hoisted(() => ({
   chat: { sendError: new Map<string, string>() },
 }));
 vi.mock("../chat", () => chat);
-const channels = vi.hoisted(() => ({ channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general") }));
+const channels = vi.hoisted(() => ({
+  channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general"),
+  forChosenPeople: vi.fn((_p: string, _id: string) => false),
+  choose: vi.fn(),
+}));
 vi.mock("./channelsPanel", () => channels);
 
 const detail: BeadDetail = {
@@ -41,6 +45,9 @@ beforeEach(() => {
   chat.threadTurns.mockReturnValue([]);
   channels.channelOfMessage.mockReset();
   channels.channelOfMessage.mockResolvedValue("general");
+  channels.forChosenPeople.mockReset();
+  channels.forChosenPeople.mockReturnValue(false);
+  channels.choose.mockReset();
 });
 
 it("approves a question in the channel it was asked in, and sends nothing when that can't be read", async () => {
@@ -271,7 +278,7 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   closeInboxCard();
 });
 
-it("Discuss on a question goes in the channel it was asked in, a task's in General, and nothing goes when the channel can't be read", async () => {
+it("Discuss on a question goes in the channel for chosen people it was asked in, a task's in General, and nothing goes when the channel can't be read", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
   const item = { project: "p", projectName: "Yoke", key: "q5#1", at: 1, who: "vale", asker: "vale", text: "Offer Acme the secret price?" };
@@ -281,6 +288,7 @@ it("Discuss on a question goes in the channel it was asked in, a task's in Gener
     el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
   };
   channels.channelOfMessage.mockResolvedValue("c1");
+  channels.forChosenPeople.mockImplementation((_p, id) => id === "c1");
   chat.threadTurns.mockReturnValue([
     { id: "d1", at: 2, text: "Why?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q5#1", about: "vale asks: Offer Acme the secret price?" }), replies: [] },
   ]);
@@ -293,6 +301,22 @@ it("Discuss on a question goes in the channel it was asked in, a task's in Gener
   buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
   expect(chat.sendToLead.mock.calls[1][3]).toBe("c1");
+  // The chat opens on the channel it was posted in.
+  await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
+  expect(channels.choose).toHaveBeenCalledWith("p", "c1");
+
+  // A channel of chosen agents doesn't hold the lead, and is open to everyone: General.
+  chat.sendToLead.mockClear();
+  channels.channelOfMessage.mockResolvedValue("c2");
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  await say("Why that price?");
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  expect(chat.sendToLead.mock.calls[0][3]).toBe(false);
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
+  expect(chat.sendToLead.mock.calls[1][3]).toBe(false);
+  await vi.waitFor(() => expect(channels.choose).toHaveBeenLastCalledWith("p", "general"));
 
   chat.sendToLead.mockClear();
   channels.channelOfMessage.mockResolvedValue(null);
