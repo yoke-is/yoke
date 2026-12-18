@@ -633,7 +633,13 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const repoHistory = new Map<string, string[][]>();
+const mockRegistry = (id: string) => {
+  const edits = repoHistory.get(id) ?? [];
+  return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
+    storage: { tasks: "beads", memories: "markdown", chat: "webdav" } };
+};
+const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1378,6 +1384,15 @@ mockIPC(async (cmd, args) => {
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
+    }
+    case "project_registry": {
+      const history = repoHistory.get(a.id) ?? [];
+      if (a.edit) {
+        history.push((a.edit as unknown as { repositories: string[] }).repositories.filter(Boolean));
+        repoHistory.set(a.id, history);
+      }
+      return { registry: mockRegistry(a.id), previous: history.length ? history.at(-2) ?? ["team/app","team/api"] : null,
+        room: rooms.has(a.id) ? "0123456789abcdef0123456789abcdef" : null, online: rooms.has(a.id), supported: true };
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));

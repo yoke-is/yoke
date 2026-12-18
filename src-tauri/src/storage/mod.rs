@@ -239,13 +239,15 @@ pub(crate) use tasks::{Change, TaskStore};
 /// never travel to a worker, including a worker on a remote Mac.
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(crate) struct Brief {
+    pub registry: String,
     pub tasks: Option<String>,
     pub memories: Option<String>,
 }
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
-    let plan = store.storage(id)?;
+    let (registry, _) = store.registry(id, None)?;
+    let plan = registry.storage;
     let tasks = match plan.tasks {
         Tasks::Beads => None,
         Tasks::Postgres => Some(format!(
@@ -286,5 +288,9 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
              updating an existing record by its id."
         )),
     };
-    Ok(Brief { tasks, memories })
+    Ok(Brief {
+        tasks,
+        memories,
+        registry: registry.instructions(crate::registry::saved_room(store.dir(), id).as_deref()),
+    })
 }

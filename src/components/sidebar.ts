@@ -6,7 +6,8 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { openRegistry } from "./projectRegistry";
+import { FolderGit2, Bell, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
@@ -100,6 +101,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     h("div", { class: "side-lists" }, list),
     h("div", { class: "grow" }),
+    selectedProject() ? button([icon(FolderGit2), label("Project registry")], () => {
+      const project = selectedProject();
+      if (project) navigate(() => openRegistry(project));
+    }, "add") : null,
     peopleRow(navigate),
     browserGuest ? null : libraryRow(navigate),
     memoryRow(),

@@ -355,6 +355,8 @@ pub struct Joined {
     #[serde(default)]
     agents: Option<serde_json::Value>,
     #[serde(default)]
+    registry: Option<crate::registry::Registry>,
+    #[serde(default)]
     outbox: Vec<Pending>,
     /// The host's id, as the relay stamps the `from` of its frames (from `hello`).
     #[serde(default)]
@@ -386,6 +388,7 @@ pub const MOVE_FAILED: &str =
 /// What the window shows about the room.
 #[derive(Debug, Clone, Serialize)]
 pub struct GuestView {
+    pub registry: Option<crate::registry::Registry>,
     pub room: String,
     pub member: String,
     pub name: String,
@@ -652,6 +655,7 @@ impl GuestRoom {
             events: BTreeMap::new(),
             beads: None,
             agents: None,
+            registry: None,
             outbox: Vec::new(),
             host: None,
             legacy_token: None,
@@ -1281,7 +1285,7 @@ impl GuestRoom {
         }
         if matches!(
             f.kind.as_str(),
-            "presence" | "event" | "beads" | "agents" | "yjs" | "ack"
+            "presence" | "event" | "beads" | "agents" | "yjs" | "ack" | "registry"
         ) && matches!(
             crate::seal::check_version(&body),
             Err(crate::seal::SealError::Version)
@@ -1290,6 +1294,16 @@ impl GuestRoom {
             return;
         }
         match f.kind.as_str() {
+            "registry" => {
+                // A cached directory is neither a live heartbeat nor a chat cursor.
+                if self.let_in().is_ok() && !self.j.removed {
+                    if let Some((_, registry)) = self.open_body("registry", &body, None) {
+                        self.j.registry = Some(registry);
+                        self.persist();
+                    }
+                }
+                return;
+            }
             "presence" if crate::library_room::is_library(&body) => {
                 self.host_seen = Some(now);
                 if let Err(e) = self.on_library(&body, now) {
@@ -1436,6 +1450,7 @@ impl GuestRoom {
         if carried {
             std::fs::rename(&from, &to)?;
         }
+        self.j.registry = None;
         self.j.room = m.room.clone();
         self.j.relay = m.relay.clone();
         self.j.member = member;
@@ -1760,6 +1775,11 @@ impl GuestRoom {
 
     pub fn view(&self, now: Instant) -> GuestView {
         GuestView {
+            registry: self
+                .j
+                .registry
+                .clone()
+                .filter(|_| self.let_in().is_ok() && !self.j.removed && !self.other_account),
             room: self.j.room.clone(),
             member: self.j.member.clone(),
             name: self.j.name.clone(),
@@ -4543,6 +4563,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn registry_is_sealed_to_one_room_and_does_not_fake_a_live_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let now = Instant::now();
+        let value = serde_json::json!({"project_id":"P", "revision":1, "repositories":["team/private"], "storage":{"tasks":"linear","memories":"markdown","chat":"webdav"}});
+        let mut f = h.snapshot("registry", &value).unwrap();
+        assert!(!f.body.as_ref().unwrap().contains("private"));
+        f.from = Some(HOST.into());
+        g.j.admitted = false;
+        g.on_frame(f.clone(), now);
+        assert!(g.j.registry.is_none());
+        g.j.admitted = true;
+        g.on_frame(
+            Frame {
+                from: Some("other".into()),
+                ..f.clone()
+            },
+            now,
+        );
+        assert!(g.j.registry.is_none());
+        g.on_frame(f, now);
+        assert_eq!(serde_json::json!(g.view(now).registry), value);
+        assert!(g.host_seen.is_none());
+        assert_eq!(g.j.last_seq, 0);
+        g.j.removed = true;
+        assert!(g.view(now).registry.is_none());
+    }
+
+    #[test]
     fn the_hosts_messages_go_by_the_name_they_share_now() {
         use crate::chat::Author;
         let d = tempfile::tempdir().unwrap();
@@ -5351,6 +5400,17 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
+        let (registry, _) = bridge
+            .store()
+            .registry(
+                &own.id,
+                Some(crate::registry::Edit {
+                    revision: 0,
+                    repositories: vec![format!("team/{project}"), format!("team/{project}-docs")],
+                }),
+            )
+            .unwrap();
+        tell("registry", &serde_json::to_string(&registry).unwrap());
         // Its agents answer each ticket in the file the ticket names.
         std::fs::write(
             tools.path().join("ticket-hook"),
@@ -5440,12 +5500,19 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 |e| matches!(e, Event::Sent { text: t, author, .. } if t == text && author.id == other_member),
             )
         };
-        assert_eq!(guest.projects()[0].name, theirs);
+        // Current named invites carry a lower-case slug. Check the actual host
+        // project ID and repository list independently of that display label.
+        assert_eq!(guest.projects()[0].name, theirs.to_lowercase());
         assert_eq!(
             bridge.store().load_projects().unwrap().unwrap(),
             std::slice::from_ref(&own)
         );
-        done("sees the shared project next to its own");
+        let expected: crate::registry::Registry = serde_json::from_str(&hear("registry")).unwrap();
+        assert_ne!(expected.project_id, own.id);
+        wait_for("the other project's registry", 45, || {
+            guest.view().and_then(|v| v.registry).as_ref() == Some(&expected)
+        });
+        done("sees the other project's registry next to its own");
 
         // Each writes in the other's project, whose agents answer there and nowhere else.
         let talk = |guest: &Guest, threads: &Threads, times: usize| {
@@ -5476,6 +5543,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (guest, rooms, threads) = launch();
         assert_eq!(is(&guest), (Mode::Host, Mode::Host, Mode::Guest));
         online(&rooms);
+        assert_eq!(guest.view().unwrap().registry, Some(expected));
         talk(&guest, &threads, 2);
         done("has both after starting again");
         tell("again", "");

@@ -1225,6 +1225,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_projects",
     "notify",
     "remove_project",
+    "project_registry",
     "rename_project",
     "set_badge",
     "set_chief",

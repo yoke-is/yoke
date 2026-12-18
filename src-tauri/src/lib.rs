@@ -72,6 +72,7 @@ pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
+pub mod registry;
 pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
@@ -294,6 +295,7 @@ const HOST_ONLY: &[&str] = &[
     "remove_bot_alias",
     "remove_project",
     "rename_bot_alias",
+    "project_registry",
     "rename_project",
     "room_act",
     "room_create",
@@ -1271,6 +1273,28 @@ async fn add_project(
             &name,
             storage.unwrap_or_default(),
         )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn project_registry(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    edit: Option<registry::Edit>,
+) -> R<registry::View> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let (registry, previous) = b.store().registry(&id, edit)?;
+        let (room, online, supported) = rooms.registry_status(&id);
+        Ok(registry::View {
+            registry,
+            previous,
+            room,
+            online,
+            supported,
+        })
     })
     .await
 }
@@ -6780,6 +6804,7 @@ pub fn run() {
             list_projects,
             add_project,
             ensure_project_swarms,
+            project_registry,
             rename_project,
             set_chief,
             front_desks,
