@@ -417,6 +417,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_list",
     "jobs_set",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -4682,6 +4683,39 @@ async fn memory_feedback(
     .await
 }
 
+/// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
+/// read from the host's app over the room. Nothing goes to Sparkle for it.
+#[tauri::command]
+async fn room_memory(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's Memory is on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(match g.library(&id, &library_room::Ask::Memory {}, &[]) {
+            Ok((library_room::Reply::Memory { moments }, _)) => Ok(sparkle::MemoryState::Ready {
+                moments,
+                feedback: Vec::new(),
+                missing: Vec::new(),
+                reading: false,
+                notice: None,
+                key: None,
+                ask_agents: false,
+            }),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(library_room::memory_refusal(e)),
+        })
+    })
+    .await
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
@@ -7126,6 +7160,7 @@ pub fn run() {
             library_memory_available,
             library_make_memories,
             memory_read,
+            room_memory,
             memories_list,
             memory_save,
             memory_forget,
@@ -8482,7 +8517,7 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_task_changes"].contains(cmd),
+                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
                 "{cmd}"
             );
         }

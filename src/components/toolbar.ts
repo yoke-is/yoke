@@ -126,7 +126,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
-  if (state.view === "memory" && !guestHere()) return of(p, "Memory", () => setView("memory"));
+  if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
 
@@ -157,7 +157,7 @@ function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElemen
 function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
-  if (view === "library") return null;
+  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
