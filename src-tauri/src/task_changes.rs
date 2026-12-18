@@ -126,7 +126,12 @@ impl Changes {
 /// As the Board's columns have it (`columnOf` in src/boardLogic.ts).
 fn state(b: &Bead, by_id: &HashMap<&str, &Bead>) -> Option<State> {
     let open = |id: &str| by_id.get(id).is_some_and(|b| b.status != "closed");
-    let held = |label: &String| matches!(label.as_str(), "needs-you" | "blocked" | "stalled");
+    let held = |label: &String| {
+        matches!(
+            label.as_str(),
+            "needs-you" | "one-reading" | "blocked" | "stalled"
+        )
+    };
     if b.status == "closed" {
         Some(State::Done)
     } else if b.status == "blocked"

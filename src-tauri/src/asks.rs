@@ -11,6 +11,14 @@ use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
+/// The board label for a task held until two people agree one reading of their asks: it waits on
+/// a person too.
+pub const ONE_READING: &str = "one-reading";
+
+/// Whether an open bead with `labels` waits on a person, as the Board's `needsYou` reads it.
+pub fn waits_on_person(labels: &[String]) -> bool {
+    labels.iter().any(|l| l == NEEDS_YOU || l == ONE_READING)
+}
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;

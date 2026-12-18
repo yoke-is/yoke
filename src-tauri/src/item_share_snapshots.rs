@@ -77,7 +77,6 @@ pub fn task_snapshot(
     Ok(snapshot)
 }
 
-const NEEDS_YOU: &str = "needs-you";
 /// As the Board reads them (`BLOCK_LABELS` in src/boardLogic.ts).
 const BLOCK_LABELS: [&str; 2] = ["blocked", "stalled"];
 /// The most task and epic pills one item carries; the rest show as plain words.
@@ -88,7 +87,7 @@ fn is_epic(bead: &Bead) -> bool {
 }
 
 fn needs_you(bead: &Bead) -> bool {
-    bead.status != "closed" && bead.labels.iter().any(|l| l == NEEDS_YOU)
+    bead.status != "closed" && crate::asks::waits_on_person(&bead.labels)
 }
 
 /// A task's Board column, as `columnOf` in src/boardLogic.ts works it out.
