@@ -598,7 +598,7 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
 
 /** The Concierge's ticket for a comment posted on a card. */
 export function commentTicket(b: Bead, actor: string, text: string): string {
-  return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
+  return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}. Ask them to reply in a comment on that task in the project’s tracker.`;
 }
 
 /** A human-facing label; bd calls and stored bead identities keep the canonical id. */

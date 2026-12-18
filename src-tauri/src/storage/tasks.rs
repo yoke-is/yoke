@@ -85,7 +85,11 @@ impl<'a> TaskStore<'a> {
         }
         let mut db = pg::connect(self.dir, &self.credentials)?;
         let mut tx = db.transaction().map_err(pg::failure)?;
-        let row=tx.query_one("SELECT task, comments, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM yoke.tasks WHERE project_id=$1 AND id=$2 FOR UPDATE", &[&self.id,&key]).map_err(pg::failure)?;
+        let row = tx.query_one(
+            r#"SELECT task, comments, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+               FROM yoke.tasks WHERE project_id=$1 AND id=$2 FOR UPDATE"#,
+            &[&self.id,&key],
+        ).map_err(pg::failure)?;
         let mut task: Value = row.try_get(0).map_err(pg::failure)?;
         let mut comments: Value = row.try_get(1).map_err(pg::failure)?;
         let now: String = row.try_get(2).map_err(pg::failure)?;

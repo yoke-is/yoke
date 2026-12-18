@@ -218,3 +218,109 @@ fn postgres_round_trip() {
     assert!(keychain::get(SERVICE, id).unwrap().is_none());
     assert_eq!(store.storage(id).unwrap(), Plan::default());
 }
+
+fn responses(
+    replies: Vec<(&'static str, &'static str)>,
+) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            tx.send(crate::relay::read_whole(&mut stream)).unwrap();
+            stream
+                .write_all(crate::relay::json_reply(status, body).as_bytes())
+                .unwrap();
+        }
+    });
+    (base, rx)
+}
+
+#[test]
+fn memorystack_reads_every_page_and_rejects_a_failed_or_foreign_list() {
+    let (endpoint, rx) = responses(vec![
+        (
+            "200 OK",
+            r#"{"success":true,"results":[{"metadata":{"yoke_project":"other"}}],"next_cursor":"abc"}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"success":true,"results":[{"id":"m_1","metadata":{"yoke_project":"P","yoke_key":"color"},"content":"Ink"}]}"#,
+        ),
+        ("200 OK", r#"{"success":false,"results":[]}"#),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let c = Credentials {
+        endpoint,
+        memorystack: "example".into(),
+        ..Default::default()
+    };
+    let entries = memories::list_stack(dir.path(), "P", &c).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries["color"].1, "Ink");
+    let first = rx.recv().unwrap();
+    assert!(first.contains("user_id=P") && first.contains("Bearer example"));
+    assert!(rx.recv().unwrap().contains("cursor=abc"));
+    assert!(memories::list_stack(dir.path(), "P", &c).is_err());
+}
+
+#[test]
+fn webdav_does_not_checkpoint_an_unconfirmed_write() {
+    let (archive_url, rx) = responses(vec![
+        ("200 OK", "login"),
+        (
+            "207 Multi-Status",
+            "<d:multistatus><d:collection/></d:multistatus>",
+        ),
+        ("202 Accepted", ""),
+        ("207 Multi-Status", ""),
+        ("200 OK", "login"),
+        ("200 OK", "login"),
+        ("412 Precondition Failed", ""),
+        ("200 OK", "event\n"),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let c = Credentials {
+        archive: archive_url,
+        username: "sample".into(),
+        password: "example".into(),
+        ..Credentials::default()
+    };
+    assert!(chat::check_folder(tmp.path(), &c).is_err());
+    chat::check_folder(tmp.path(), &c).unwrap();
+    let id = "T";
+    let plan = Plan {
+        chat: Chat::WebDav,
+        ..Plan::default()
+    };
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            plan,
+        )
+        .unwrap();
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    std::fs::create_dir_all(tmp.path().join("threads")).unwrap();
+    std::fs::write(tmp.path().join("threads/T.jsonl"), "event\n").unwrap();
+    let path = tmp.path().join("chat-archive/T.json");
+    for _ in 0..3 {
+        assert!(archive(&store, id, &|| false).is_err());
+        assert!(!path.exists());
+    }
+    archive(&store, id, &|| false).unwrap();
+    assert_eq!(crate::store::read_json::<u64>(&path).unwrap(), Some(6));
+    let sent = rx.try_iter().collect::<Vec<_>>();
+    assert!(sent[2].starts_with("PUT /T-00000000000000000000.jsonl"));
+    assert!(sent[2].contains("If-None-Match: *"));
+    assert!(sent[2].ends_with("event\n"));
+}

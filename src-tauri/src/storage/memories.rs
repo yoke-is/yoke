@@ -186,8 +186,13 @@ pub(super) fn list_stack(
         let page: Value = success(req.call(), STACK)?
             .into_json()
             .map_err(|_| refused(STACK))?;
+        if page["success"] != true {
+            return Err(refused(STACK));
+        }
         for row in page["results"].as_array().ok_or_else(|| refused(STACK))? {
-            if row["metadata"]["yoke_project"] != id {
+            if row["metadata"]["yoke_project"] != id
+                || row["end_user_id"].as_str().is_some_and(|u| u != id)
+            {
                 continue;
             }
             let key = row["metadata"]["yoke_key"]

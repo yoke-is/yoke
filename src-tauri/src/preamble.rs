@@ -743,12 +743,39 @@ pub fn render_with_risks(
         rest = tail;
     }
     template.push_str(rest);
-    let task_storage=project.storage.tasks.as_ref().map(|rules|format!(
-        "Work there. {}\n- Use your own authorized provider access. Never request credentials in chat. If unavailable, report it and leave the tracker unchanged. Search first, file work once, and link msg-{id} in the description or a comment. Use task- and epic- display ids in replies. For a human blocker, add needs-you and an Unblock comment. Remove needs-you when resolved. Never auto-claim work for someone else.\n",
-        inline(rules))).unwrap_or_default();
-    let memory_storage=match &project.storage.memories {
-        Some(rules)=>format!("- When asked to remember something, use your own authorized access. {} Use a lowercase key. End the text with this attribution exactly: {said}\n  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.\n",inline(rules)),
-        None=>format!("- If they ask you to remember something for the project, save it with\n  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"\n  Keep that ending as written: it names who asked and links back to this message.\n  Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).\n")
+    let task_storage = project
+        .storage
+        .tasks
+        .as_ref()
+        .map(|rules| {
+            format!(
+                "Work there. {}
+- Use your own authorized provider access. Never request credentials in chat.
+  If unavailable, report it and leave the tracker unchanged. Search first,
+  file work once, and link msg-{id} in the description or a comment.
+  Use task- and epic- display ids in replies. For a human blocker, add
+  needs-you and an Unblock comment. Remove needs-you when resolved.
+  Never auto-claim work for someone else.
+",
+                inline(rules)
+            )
+        })
+        .unwrap_or_default();
+    let memory_storage = match &project.storage.memories {
+        Some(rules) => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key. End the text with this attribution exactly: {said}
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
+        None => format!(
+            "- If they ask you to remember something for the project, save it with
+  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
+  Keep that ending as written: it names who asked and links back to this message.
+  Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).
+"
+        ),
     };
     let (head, tail) = template
         .split_once("{{text}}")

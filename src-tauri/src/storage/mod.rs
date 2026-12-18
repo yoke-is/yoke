@@ -246,20 +246,45 @@ pub(crate) struct Brief {
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
     let plan = store.storage(id)?;
-    let tasks=match plan.tasks {
-        Tasks::Beads=>None,
-        Tasks::Postgres=>Some(format!("Use Postgres yoke.tasks only for project_id '{id}'. Store title, description, status (open, in_progress, blocked or closed), issue_type (task or epic), labels, priority (0 to 4) and assignee in the task JSON object. Insert with project_id and task, returning id. Append objects with author, text and created_at to the comments JSON array. Scope updates by project_id and id. Claim with a conditional update only if unassigned.")),
-        Tasks::Linear=>{
-            let team=credentials(store.dir(),id)?.team;
-            Some(format!("Use only Linear team {team}. Use its native issue identifiers, workflow states and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium, P3 to Low and P4 to No priority."))
+    let tasks = match plan.tasks {
+        Tasks::Beads => None,
+        Tasks::Postgres => Some(format!(
+            "Use Postgres yoke.tasks only for project_id '{id}'. Store title, description,
+             status (open, in_progress, blocked or closed), issue_type (task or epic), labels,
+             priority (0 to 4) and assignee in the task JSON object. Insert with project_id and
+             task, returning id. Append objects with author, text and created_at to the comments
+             JSON array. Scope updates by project_id and id. Claim with a conditional update
+             only if unassigned."
+        )),
+        Tasks::Linear => {
+            let team = credentials(store.dir(), id)?.team;
+            Some(format!(
+                "Use only Linear team {team}. Use its native issue identifiers, workflow states
+                 and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
+                 P3 to Low and P4 to No priority."
+            ))
         }
     };
-    let memories=match plan.memories{
-        Memories::Beads=>None,
-        Memories::Markdown if project.is_local()=>Some(format!("Save KEY.md in {} on the host Mac. The file holds just the memory text.",store.dir().join("saved-memories").join(id).display())),
-        Memories::Markdown=>Some("The Markdown folder is on the host Mac. Ask the host to save the text in Yoke if you cannot reach it.".into()),
-        Memories::Postgres=>Some(format!("Use Postgres yoke.memories with project_id '{id}', key and body. Scope every read and write to that project_id.")),
-        Memories::MemoryStack=>Some(format!("Use the configured MemoryStack deployment with user_id '{id}'. Import the exact content with metadata yoke_project '{id}' and yoke_key KEY, updating an existing record by its id.")),
+    let memories = match plan.memories {
+        Memories::Beads => None,
+        Memories::Markdown if project.is_local() => Some(format!(
+            "Save KEY.md in {} on the host Mac. The file holds just the memory text.",
+            store.dir().join("saved-memories").join(id).display()
+        )),
+        Memories::Markdown => Some(
+            "The Markdown folder is on the host Mac. Ask the host to save the text in Yoke
+             if you cannot reach it."
+                .into(),
+        ),
+        Memories::Postgres => Some(format!(
+            "Use Postgres yoke.memories with project_id '{id}', key and body.
+             Scope every read and write to that project_id."
+        )),
+        Memories::MemoryStack => Some(format!(
+            "Use the configured MemoryStack deployment with user_id '{id}'.
+             Import the exact content with metadata yoke_project '{id}' and yoke_key KEY,
+             updating an existing record by its id."
+        )),
     };
     Ok(Brief { tasks, memories })
 }

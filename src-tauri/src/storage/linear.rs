@@ -94,7 +94,16 @@ pub(super) fn list(dir: &Path, c: &Credentials) -> Result<Vec<Bead>> {
     let mut out = Vec::new();
     let mut after = None::<String>;
     loop {
-        let data=query(dir,c,"query($team:String!,$after:String){team(id:$team){issues(first:50,after:$after){nodes{ISSUE_FIELDS} pageInfo{hasNextPage endCursor}}}}",json!({"team":c.team_id,"after":after}))?;
+        let data = query(
+            dir,
+            c,
+            "query($team:String!,$after:String){
+                team(id:$team){issues(first:50,after:$after){
+                    nodes{ISSUE_FIELDS} pageInfo{hasNextPage endCursor}
+                }}
+            }",
+            json!({"team":c.team_id,"after":after}),
+        )?;
         let page = &data["team"]["issues"];
         for row in nodes(page)? {
             out.push(bead(row, &c.team_id)?)
@@ -128,7 +137,16 @@ pub(super) fn show(dir: &Path, c: &Credentials, key: &str) -> Result<BeadDetail>
     };
     let mut after = None::<String>;
     loop {
-        let data=query(dir,c,"query($id:String!,$after:String){issue(id:$id){team{id} comments(first:50,after:$after){nodes{body createdAt user{displayName}} pageInfo{hasNextPage endCursor}}}}",json!({"id":row["id"],"after":after}))?;
+        let data = query(
+            dir,
+            c,
+            "query($id:String!,$after:String){
+                issue(id:$id){team{id} comments(first:50,after:$after){
+                    nodes{body createdAt user{displayName}} pageInfo{hasNextPage endCursor}
+                }}
+            }",
+            json!({"id":row["id"],"after":after}),
+        )?;
         if data["issue"]["team"]["id"] != c.team_id {
             return Err(refused(ERROR));
         }
@@ -168,7 +186,13 @@ fn lookup(
             "states" => "id type name",
             _ => "id name",
         };
-        let q="query($id:String!,$after:String){team(id:$id){FIELD(first:100,after:$after){nodes{PROPERTIES} pageInfo{hasNextPage endCursor}}}}".replace("FIELD",field).replace("PROPERTIES",selection);
+        let q = "query($id:String!,$after:String){
+            team(id:$id){FIELD(first:100,after:$after){
+                nodes{PROPERTIES} pageInfo{hasNextPage endCursor}
+            }}
+        }"
+        .replace("FIELD", field)
+        .replace("PROPERTIES", selection);
         let data = query(dir, c, &q, json!({"id":c.team_id,"after":after}))?;
         let page = &data["team"][field];
         for item in nodes(page)?.iter().filter(|v| predicate(v)) {

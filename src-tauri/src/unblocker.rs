@@ -476,7 +476,11 @@ impl Port for LivePort<'_> {
     fn handoff_allowed(&self, p: &Project) -> bool {
         let bridge = &self.live.bridge;
         let store = bridge.store();
-        if store.allocation().shares.get(&p.id) == Some(&0)
+        // The handoff prompt uses bd's atomic claim and release protocol.
+        if !store
+            .storage(&p.id)
+            .is_ok_and(|s| s.tasks == crate::storage::Tasks::Beads)
+            || store.allocation().shares.get(&p.id) == Some(&0)
             || !risk::for_ticket(store.dir()).is_ok_and(|r| r.action_threshold() > risk::Level::Low)
         {
             return false;

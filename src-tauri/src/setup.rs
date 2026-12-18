@@ -282,7 +282,9 @@ pub(crate) fn open_with_storage(
         .into_iter()
         .find(|p| p.kitchen.host == host && same_project_folder(host, &p.folder, folder))
     {
-        if storage.plan != Default::default() && storage.plan != b.store().storage(&p.id)? {
+        // Matching provider names don't mean the same database, team or folder.
+        let existing = b.store().storage(&p.id)?;
+        if existing.remote() || existing != storage.plan {
             return Err(crate::bridge::BridgeError::Refused(
                 "This folder already has a project. Its storage is unchanged.".into(),
             ));
@@ -1128,6 +1130,38 @@ mod tests {
             .calls()
             .iter()
             .any(|call| call.first().is_some_and(|c| c == "open" || c == "close")));
+    }
+
+    #[test]
+    fn adding_an_existing_folder_cannot_silently_reuse_a_remote_destination() {
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let plan = crate::storage::Plan {
+            tasks: crate::storage::Tasks::Linear,
+            ..Default::default()
+        };
+        let p = store
+            .add_with_storage(
+                store::new_id(),
+                "Existing",
+                "/work/chef",
+                KitchenRef {
+                    host: LOCAL.into(),
+                    name: "chef".into(),
+                },
+                plan,
+            )
+            .unwrap();
+        let changed: crate::storage::Setup = serde_json::from_str(
+            r#"{"tasks":"linear","memories":"beads","chat":"jsonl","credentials":{"linear":"different","team":"OTHER"}}"#
+        ).unwrap();
+        for choice in [Default::default(), changed] {
+            let err =
+                open_with_storage(&rig.bridge, LOCAL, "/work/chef", "New", choice).unwrap_err();
+            assert!(err.to_string().contains("storage is unchanged"));
+        }
+        assert_eq!(store.storage(&p.id).unwrap(), plan);
+        assert_eq!(store.load_projects().unwrap().unwrap().len(), 1);
     }
 
     #[test]

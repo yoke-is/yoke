@@ -1316,7 +1316,7 @@ impl Host for AppHost {
         self.tell(
             &p,
             &format!(
-                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}; they answer with `bd comment {bead}`, which shows on the card.",
+                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}. Ask them to reply in a comment on that task in the project’s tracker.",
                 self.title(&p, bead)
             ),
         )

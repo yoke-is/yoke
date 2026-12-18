@@ -916,7 +916,16 @@ impl Live<'_> {
         })
     }
     fn work_ready(&self, p: &Project, fresh: bool) -> Result<bool> {
-        if self.paused() {
+        // A Linear workflow state alone cannot establish an unblocked, claimable task.
+        if self.paused()
+            || self
+                .b
+                .store()
+                .storage(&p.id)
+                .map_err(|e| e.to_string())?
+                .tasks
+                == crate::storage::Tasks::Linear
+        {
             return Ok(false);
         }
         let check = || {
@@ -937,7 +946,25 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
         })
     }
     fn ticket(&self, p: &Project, name: &str) -> crate::bridge::Result<()> {
-        self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|())
+        let intro = match self.b.store().storage(&p.id)?.tasks {
+            crate::storage::Tasks::Beads => "Run bd prime.",
+            crate::storage::Tasks::Postgres => {
+                "Use the project’s Postgres tracker. Check dependencies before claiming work."
+            }
+            crate::storage::Tasks::Linear => {
+                return Err(crate::bridge::BridgeError::Refused(
+                    "Automatic task claims aren’t available for Linear.".into(),
+                ))
+            }
+        };
+        let body = format!(
+            "{intro} Claim ready, unassigned tasks that do not need a person and are not retros. \
+             Read each task, implement and verify it, then continue to the next ready task. \
+             If no task is ready, report idle without changing any other agent."
+        );
+        self.b
+            .send_ticket_with(p, name, &body, None, &self.b.host_author())
+            .map(|_| ())
     }
 }
 impl Live<'_> {

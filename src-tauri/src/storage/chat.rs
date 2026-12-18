@@ -17,7 +17,20 @@ fn dav(dir: &Path, c: &Credentials, method: &str, file: &str) -> Result<ureq::Re
 }
 
 pub(super) fn check_folder(dir: &Path, c: &Credentials) -> Result<()> {
-    success(dav(dir, c, "PROPFIND", "")?.set("Depth", "0").call(), DAV)?;
+    let reply = success(dav(dir, c, "PROPFIND", "")?.set("Depth", "0").call(), DAV)?;
+    if reply.status() != 207 {
+        return Err(refused(DAV));
+    }
+    let mut xml = String::new();
+    reply
+        .into_reader()
+        .take(256 * 1024)
+        .read_to_string(&mut xml)
+        .map_err(|_| refused(DAV))?;
+    let collection = regex::Regex::new(r"<(?:[A-Za-z0-9_.-]+:)?collection[\s/>]").unwrap();
+    if !collection.is_match(&xml) {
+        return Err(refused(DAV));
+    }
     Ok(())
 }
 
@@ -43,9 +56,22 @@ fn put(
             let mut db = pg::connect(dir, c)?;
             let pos = i64::try_from(offset).map_err(|_| refused(CONFLICT))?;
             running(dir)?;
-            if db.execute("INSERT INTO yoke.chat(project_id,byte_offset,events) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",&[&id,&pos,&batch]).map_err(pg::failure)?==0 {
-                let saved:Vec<u8>=db.query_one("SELECT events FROM yoke.chat WHERE project_id=$1 AND byte_offset=$2",&[&id,&pos]).map_err(pg::failure)?.try_get(0).map_err(pg::failure)?;
-                return acknowledged(batch,&saved)
+            let inserted = db
+                .execute(
+                    "INSERT INTO yoke.chat(project_id,byte_offset,events)
+                 VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+                    &[&id, &pos, &batch],
+                )
+                .map_err(pg::failure)?;
+            if inserted == 0 {
+                let row = db
+                    .query_one(
+                        "SELECT events FROM yoke.chat WHERE project_id=$1 AND byte_offset=$2",
+                        &[&id, &pos],
+                    )
+                    .map_err(pg::failure)?;
+                let saved: Vec<u8> = row.try_get(0).map_err(pg::failure)?;
+                return acknowledged(batch, &saved);
             }
         }
         Chat::WebDav => {
@@ -55,18 +81,22 @@ fn put(
                 .set("Content-Type", "application/x-ndjson")
                 .send_bytes(batch);
             match response {
-                Err(ureq::Error::Status(412, _)) => {
-                    let mut saved = Vec::new();
-                    success(dav(dir, c, "GET", &file)?.call(), DAV)?
-                        .into_reader()
-                        .take(batch.len() as u64 + 1)
-                        .read_to_end(&mut saved)?;
-                    return acknowledged(batch, &saved);
-                }
-                other => {
-                    success(other, DAV)?;
-                }
+                Ok(reply) if matches!(reply.status(), 201 | 204) => return Ok(batch.len() as u64),
+                Ok(reply) if reply.status() == 200 => {}
+                Err(ureq::Error::Status(412, _)) => {}
+                _ => return Err(refused(DAV)),
             }
+            // A generic 200 could be a sign-in page. Check the stored bytes.
+            let reply = success(dav(dir, c, "GET", &file)?.call(), DAV)?;
+            if reply.status() != 200 {
+                return Err(refused(DAV));
+            }
+            let mut saved = Vec::new();
+            reply
+                .into_reader()
+                .take(batch.len() as u64 + 1)
+                .read_to_end(&mut saved)?;
+            return acknowledged(batch, &saved);
         }
     }
     Ok(batch.len() as u64)
