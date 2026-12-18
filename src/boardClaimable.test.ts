@@ -40,6 +40,18 @@ it("leaves out the same labels as the claim command", () => {
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
 });
 
+it("keeps a task deferred to a later date in Backlog, but not claimable until then", () => {
+  const now = Date.parse("2026-12-18T05:00:00Z");
+  const later = bead("later", { defer_until: "2026-12-19T00:00:00Z" });
+  const due = bead("due", { defer_until: "2026-12-18T04:00:00Z" });
+  const all = new Map([later, due].map((b) => [b.id, b]));
+  expect(buildBoard([later, due], null).columns.backlog.map((b) => b.id)).toEqual(expect.arrayContaining(["later", "due"]));
+  expect(claimableNow(later, all, now)).toBe(false);
+  expect(claimableNow(due, all, now)).toBe(true);
+  // A date the Board can't read doesn't hide the task: bd decides, and the count says what it can.
+  expect(claimableNow(bead("odd", { defer_until: "soon" }), all, now)).toBe(true);
+});
+
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
   const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
   const all = new Map(marked.map((b) => [b.id, b]));

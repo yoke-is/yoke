@@ -56,6 +56,11 @@ pub struct Bead {
     /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<String>,
+    /// When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`): until then the
+    /// claim command can't take it, though it stays open. Stays on this Mac: room frames leave
+    /// it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer_until: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -1933,6 +1938,13 @@ mod tests {
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
         assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        let deferred =
+            parse_list(r#"[{"id":"d-1","status":"open","defer_until":"2026-12-19T00:00:00Z"}]"#)
+                .unwrap();
+        assert_eq!(
+            deferred[0].defer_until.as_deref(),
+            Some("2026-12-19T00:00:00Z")
+        );
         assert_eq!(beads[0].close_reason, None);
     }
 

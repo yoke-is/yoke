@@ -26,6 +26,9 @@ export interface Bead {
   created_by?: string | null;
   /** What the closer wrote when closing it: for shipped work, the pull request or release. */
   close_reason?: string | null;
+  /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`). Only the host's tasks
+   *  carry it. */
+  defer_until?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }
@@ -81,13 +84,13 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
- *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
- *  later date, which the Board's tasks don't carry, so such a task still counts here. */
-export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
+ *  open task, carrying none of the labels above and not deferred past `now` (bd's ready list
+ *  hides such a task until then). A task in progress with nobody on it isn't: the claim command
+ *  reads only open ones. A deferral date the Board can't read doesn't hide the task. */
+export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
-    && !ancestorWaits(b, byId);
+    && !ancestorWaits(b, byId) && !(Date.parse(b.defer_until ?? "") > now);
 }
 
 /** Whether an epic above `b` waits on something open (in bd, only another epic can block an
