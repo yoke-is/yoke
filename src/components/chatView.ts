@@ -1,4 +1,6 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { readingCard, type BeadFacts } from "../readingLogic";
+import { readingCard as readingCardView } from "./readingCard";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
@@ -451,7 +453,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
@@ -837,9 +839,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // The Concierge's word that two people's asks need one reading: both asks show above its proposal.
+    const project = t.posted ? p.id : t.to;
+    const reading = r.isFinal && !t.bot ? readingCard(r.text, t.id, chat.threads.get(p.id) ?? [], readingFacts(project)) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
@@ -851,6 +856,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
           share: messageSecretLink(p, replyKey, who, () => display),
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
+      reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
@@ -912,6 +918,20 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
   }
   return f;
+}
+
+/** What the chat knows of a project's beads, for a one-reading card. */
+function readingFacts(project: string): BeadFacts {
+  const marks = chat.beadMarks.get(project);
+  const columns = chat.beadColumns.get(project);
+  const owners = chat.beadOwners.get(project);
+  return {
+    ids: chat.beadIds.get(project) ?? new Set(),
+    epic: (id) => marks?.get(id)?.epic,
+    held: chat.beadHeld.get(project) ?? new Set(),
+    column: (id) => columns?.get(id),
+    owner: (id) => owners?.get(id),
+  };
 }
 
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */

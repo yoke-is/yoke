@@ -604,7 +604,7 @@ export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
-const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
 const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
