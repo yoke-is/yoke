@@ -1080,7 +1080,7 @@ export const SCENES = {
     query: 'asks',
     steps: [
       { text: 'Click an Inbox item: a card says what it needs from you, why, and what’s recommended.', at: '.inbox-card .inbox-card-part strong' },
-      { text: 'Approve sends the answer. Discuss opens the conversation instead.', at: '.inbox-card .inbox-card-actions button' },
+      { text: 'Approve sends the answer. Discuss talks it over with the project lead, inside the card.', at: '.inbox-card .inbox-card-actions button' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
@@ -1178,6 +1178,99 @@ export const SCENES = {
       const section = await settings(page, 'Push to talk');
       await section.getByLabel('Key to hold').waitFor();
       return { selector: 'section[aria-label="Push to talk"]', pad: 24 };
+    },
+  },
+  'move-live': {
+    alt: 'Share, for a project on Yoke’s test server, with Move to the live server',
+    query: 'signedin=1&relay=up&testserver',
+    steps: [
+      { text: 'A project shared on the test server says so in Share.', at: '.room-note:has(button:text-is("Move to the live server"))' },
+      { text: 'Move it to the live server. Everyone you let in keeps their access, with no new link.', at: '.room-note button:text-is("Move to the live server")' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
+      await note.waitFor();
+      await note.scrollIntoViewIfNeeded();
+      return { selector: '.room-note:has(button:text-is("Move to the live server"))', pad: 90 };
+    },
+  },
+  'inbox-needs-you': {
+    alt: 'The Inbox, with what only you can do and the tasks that need you',
+    query: 'hands&needs=2',
+    steps: [
+      { text: 'Only you can do: the steps no agent can take for you. Mark each one handled.', at: 'section[aria-label="Only you can do"] button:text-is("Mark handled")' },
+      { text: 'Tasks that need you, in all your projects. Click one to open it on its Board.', at: 'section[aria-label="Tasks that need you"] .inbox-item' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
+      await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'epic-discussion': {
+    alt: 'An epic’s panel, with its Discussion and the box to post in it',
+    steps: [
+      { text: 'Every chat message about the epic, with its replies and the tasks filed from it.', at: '.drawer .epic-discussion h3' },
+      { text: 'Write here to post in the project chat about this epic.', at: '.drawer .epic-discussion .discussion-box textarea' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane .card.epic-card').first().click();
+      const section = page.locator('.drawer .epic-discussion');
+      await section.locator('.discussion-box textarea').waitFor();
+      await section.scrollIntoViewIfNeeded();
+      return { selector: '.drawer .epic-discussion', pad: 24 };
+    },
+  },
+  'board-kinds': {
+    alt: 'The Board’s Show row, with epics on dark cards among the tasks',
+    steps: [
+      { text: 'Show epics, tasks or both.', at: 'main.board .board-kinds' },
+      { text: 'Epics are dark cards, so they stand apart from their tasks.', at: 'main.board .lane .card.epic-card' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane .card.epic-card').first().waitFor();
+      await page.locator('main.board .board-kinds').waitFor();
+      return { selector: 'main.board', pad: 0 };
+    },
+  },
+  'audit-fields': {
+    alt: 'A task’s audit log, with a priority change and who made it',
+    steps: [
+      { text: 'A task’s audit log lists each change to its status, priority or assignee.', at: '.drawer details.task-audit .audit-list li .text' },
+      { text: 'Each one says who made it and when.', at: '.drawer details.task-audit .audit-list li .who' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .lane .card:not(.epic-card)').first().click();
+      const drawer = page.locator('.drawer');
+      await drawer.getByRole('button', { name: /^Priority .*change$/ }).click();
+      const menu = page.locator('.prio-menu');
+      await menu.locator('button[aria-checked="false"]').first().click();
+      await menu.waitFor({ state: 'hidden' });
+      const audit = drawer.locator('details.task-audit');
+      await audit.locator('summary').click();
+      await audit.getByText(/^Priority set to P\d/).waitFor();
+      await audit.scrollIntoViewIfNeeded();
+      return { selector: '.drawer details.task-audit', pad: 24 };
+    },
+  },
+  'agent-requests': {
+    alt: 'The Inbox’s Requests to your agents, with Approve and Deny',
+    query: 'members=3&held=1&relay=up',
+    steps: [
+      { text: 'A message from someone you invited waits here, saying who sent it and which agent it’s for.', at: '.inbox-request' },
+      { text: 'Approve sends it to that agent. Deny tells them you declined it.', at: '.inbox-request button:text-is("Approve")' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      const section = page.getByRole('region', { name: 'Requests to your agents' });
+      await section.locator('.inbox-request button:text-is("Approve")').first().waitFor();
+      return { selector: '.window', pad: 0 };
     },
   },
 };
