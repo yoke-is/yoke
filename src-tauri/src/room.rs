@@ -2909,6 +2909,17 @@ impl HostRoom {
     /// (so someone back through an invite is no longer among them), and never while everything
     /// is stopped. Each try is a line in `room-removals.jsonl` beside `rooms/`.
     fn resend_removals(&mut self, members: &dyn Members) {
+        // Someone the host lists as admitted was let back in after that removal (an earlier
+        // version could leave their id here when it did): the Admit came later, so it stands.
+        let before = self.room.revoked.len();
+        let admitted: Vec<String> = (self.room.members.iter())
+            .filter(|m| m.admitted)
+            .map(|m| m.id.clone())
+            .collect();
+        self.room.revoked.retain(|r| !admitted.contains(r));
+        if self.room.revoked.len() != before {
+            self.persist();
+        }
         let unrecorded: Vec<String> = (self.room.revoked.iter())
             .filter(|r| !self.room.recorded.contains(r))
             .cloned()
@@ -3406,8 +3417,10 @@ impl HostRoom {
             return (Vec::new(), Err(e));
         }
         // The host's own Admit ends a removal, here as on the relay; a list read before it can't
-        // make them a returnee again.
+        // make them a returnee again, and it is never sent again.
         self.room.returned.retain(|r| r != member);
+        self.room.revoked.retain(|r| r != member);
+        self.room.recorded.retain(|r| r != member);
         self.removals += 1;
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -7978,6 +7991,52 @@ pub(crate) mod tests {
         fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
             Err("not asked".into())
         }
+    }
+
+    #[test]
+    fn a_removal_never_goes_again_for_someone_the_host_lists_as_an_admitted_member() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        // An earlier version left an admitted Owner's id among the removed after letting them
+        // back in. Sending that removal again would shut them out of a project they're in.
+        h.room.members.push(Member {
+            id: "owner".into(),
+            name: "Mary".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        h.room.revoked = vec!["gone".into(), "owner".into()];
+        let relay = Recording::new(true, Vec::new());
+        h.refresh(&relay).unwrap();
+        assert_eq!(*relay.asked.borrow(), ["gone"]);
+        assert_eq!(
+            h.room.revoked,
+            ["gone"],
+            "the host's later Admit is what stands"
+        );
+        assert!(h.member("owner").is_some_and(|m| m.admitted));
+        // Saved that way, so a later launch doesn't send it either.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.refresh(&relay).unwrap();
+        assert_eq!(*relay.asked.borrow(), ["gone"]);
+    }
+
+    #[test]
+    fn the_hosts_admit_ends_a_removal_here_too() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room.members.push(Member {
+            id: "back".into(),
+            name: "Mary".into(),
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        h.room.revoked = vec!["back".into()];
+        h.room.recorded = vec!["back".into()];
+        let relay = Recording::new(true, Vec::new());
+        h.admit("back", &FakeSous::default(), &relay).1.unwrap();
+        assert!(h.room.revoked.is_empty() && h.room.recorded.is_empty());
     }
 
     #[test]
