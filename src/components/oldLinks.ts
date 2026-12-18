@@ -28,8 +28,11 @@ async function read(id: string) {
   try {
     lists.set(id, (await call<OldLink[]>("room_old_links", { id })) ?? []);
   } catch (e) {
-    lists.set(id, null);
-    notes.set(id, said(e, "Couldn't read the old links."));
+    // A list already on screen stays, with what a revoke said; only a first read fails visibly.
+    if (!lists.get(id)) {
+      lists.set(id, null);
+      notes.set(id, said(e, "Couldn't read the old links."));
+    }
   } finally {
     reading.delete(id);
   }
@@ -49,8 +52,7 @@ async function revoke(p: Project, link: OldLink) {
     notes.set(p.id, said(e, "Couldn't revoke that link."));
   } finally {
     revoking.delete(key);
-    // What the old room holds now, whether or not this one went.
-    lists.delete(p.id);
+    // What the old room holds now, whether or not this one went; the list stays meanwhile.
     void read(p.id);
   }
 }

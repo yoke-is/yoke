@@ -1138,20 +1138,21 @@ impl Rooms {
     /// The secret links of the room `project` moved from that still let people in there (and
     /// so, for 30 days, on into this one). Never the links themselves.
     pub fn old_links(&self, project: &str) -> Result<Vec<OldLink>, String> {
-        use room::Links as _;
-        Ok(old_links_in(self.old_room(project)?.invites()?))
+        old_links_from(&self.old_room(project)?)
     }
 
     /// Revoke the old room's secret link `id`: nobody joins through it there any more. Logged
     /// in `room-links.jsonl` like a revoke of the project's own links.
     pub fn revoke_old_link(&self, project: &str, id: &str) -> Result<(), String> {
-        use room::Links as _;
-        let api = self.old_room(project)?;
-        let link = old_links_in(api.invites()?)
-            .into_iter()
+        self.revoke_old_in(project, id, &self.old_room(project)?)
+    }
+
+    /// `revoke_old_link` on `old`, the old room's relay routes.
+    fn revoke_old_in(&self, project: &str, id: &str, old: &dyn OldRoom) -> Result<(), String> {
+        let link = (old_links_from(old)?.into_iter())
             .find(|l| l.id == id)
-            .ok_or("That link no longer lets anyone in.")?;
-        api.drop_invite(id)?;
+            .ok_or(OLD_LINK_GONE)?;
+        old.drop_invite(id)?;
         self.log_link(
             project,
             "revoke-old",
@@ -1363,6 +1364,34 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     Ok(frames.len())
 }
 
+/// The old room's routes Share uses: what it still lets people in through, and revoking one.
+trait OldRoom {
+    fn invites(&self) -> Result<room::InviteList, String>;
+    fn drop_invite(&self, id: &str) -> Result<bool, String>;
+}
+
+impl OldRoom for Api {
+    fn invites(&self) -> Result<room::InviteList, String> {
+        room::Links::invites(self)
+    }
+    fn drop_invite(&self, id: &str) -> Result<bool, String> {
+        room::Members::drop_invite(self, id)
+    }
+}
+
+/// The old room's live secret links; none once the relay no longer has that room (Stop sharing
+/// deleted it, or the server was cleared), since then nothing lets anyone in through it.
+fn old_links_from(old: &dyn OldRoom) -> Result<Vec<OldLink>, String> {
+    match old.invites() {
+        Ok(list) => Ok(old_links_in(list)),
+        Err(e) if e == room::ROOM_GONE => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Asked to revoke an old link the old room no longer holds.
+const OLD_LINK_GONE: &str = "That link no longer lets anyone in.";
+
 /// Asked for the old links of a project whose room never moved.
 const NOT_MOVED: &str = "This project's sharing didn't move from another server.";
 
@@ -1545,6 +1574,63 @@ mod tests {
                 ("l2".to_string(), room::RoomRole::Collaborator)
             ]
         );
+    }
+
+    /// An old room on a relay: the invites it holds, and what was dropped.
+    struct FakeOld {
+        invites: Result<serde_json::Value, String>,
+        dropped: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl OldRoom for FakeOld {
+        fn invites(&self) -> Result<room::InviteList, String> {
+            self.invites
+                .clone()
+                .map(|v| serde_json::from_value(serde_json::json!({ "invites": v })).unwrap())
+        }
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
+            self.dropped.borrow_mut().push(id.into());
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn revoking_an_old_link_drops_it_there_and_logs_it_and_refuses_one_it_no_longer_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let old = FakeOld {
+            invites: Ok(serde_json::json!([{"id": "l1", "role": "viewer", "reusable": true}])),
+            dropped: Default::default(),
+        };
+        assert_eq!(r.revoke_old_in("p", "l9", &old).unwrap_err(), OLD_LINK_GONE);
+        assert!(old.dropped.borrow().is_empty());
+        r.revoke_old_in("p", "l1", &old).unwrap();
+        assert_eq!(*old.dropped.borrow(), ["l1"]);
+        let log = std::fs::read_to_string(d.path().join(LINK_LOG)).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(
+            (
+                line["action"].as_str(),
+                line["link"].as_str(),
+                line["role"].as_str()
+            ),
+            (Some("revoke-old"), Some("l1"), Some("viewer"))
+        );
+        assert!(line["undo"].as_str().is_some_and(|u| !u.is_empty()));
+    }
+
+    #[test]
+    fn an_old_room_the_relay_no_longer_has_has_no_links_left() {
+        let gone = FakeOld {
+            invites: Err(room::ROOM_GONE.into()),
+            dropped: Default::default(),
+        };
+        assert_eq!(old_links_from(&gone).unwrap(), Vec::<OldLink>::new());
+        let down = FakeOld {
+            invites: Err("timed out".into()),
+            dropped: Default::default(),
+        };
+        assert_eq!(old_links_from(&down).unwrap_err(), "timed out");
     }
 
     #[test]

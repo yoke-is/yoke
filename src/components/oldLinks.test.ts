@@ -56,3 +56,18 @@ it("shows nothing once no old link is left", async () => {
   await settle();
   expect(oldLinks(p)).toBeNull();
 });
+
+it("keeps the list and the revoke's error when reading it again also fails", async () => {
+  oldLinks(p);
+  await settle();
+  refuse = "The relay couldn't be reached.";
+  call.mockImplementationOnce(async () => { throw { kind: "failed", message: refuse }; });
+  call.mockImplementationOnce(async () => { throw { kind: "failed", message: "read failed" }; });
+  press();
+  expect(rows()).toHaveLength(2);
+  await settle();
+  await settle();
+  expect(rows()).toHaveLength(2);
+  expect(oldLinks(p)!.textContent).toContain("The relay couldn't be reached.");
+  expect(oldLinks(p)!.textContent).not.toContain("read failed");
+});
