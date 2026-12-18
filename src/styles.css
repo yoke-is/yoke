@@ -1319,8 +1319,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
 .msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }
 
-/* iOS Safari zooms in on a focused field whose text is under 16px. Only a phone is this narrow:
-   the Mac app's window is at least 760px wide. The floor has to beat each field's own size. */
-@media (max-width: 600px) {
+/* iOS Safari zooms in on a focused field whose text is under 16px. A Mac reports a fine pointer,
+   so its app keeps its sizes even when zoom makes the window this narrow. The floor has to beat
+   each field's own size. */
+@media (max-width: 600px) and (pointer: coarse) {
   :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=button], [type=submit], [type=reset], [type=image]), textarea, select, [contenteditable]:not([contenteditable=false])) { font-size: 16px !important; }
 }
