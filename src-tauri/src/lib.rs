@@ -125,6 +125,7 @@ pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
+pub mod yoked;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -235,6 +236,7 @@ const HOST_ONLY: &[&str] = &[
     "account_add",
     "account_keep_duplicate",
     "account_meter_on",
+    "account_pending_done",
     "account_remove",
     "account_rename",
     "account_sign_in_again",
@@ -2583,17 +2585,17 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
-        // Until it is placed, the room shares none of the thread: a private channel's message
-        // mustn't go out sealed for everyone first.
-        // Any channel but General: one can be made private while the message is on its way.
-        let _sending = channel.as_deref().map(|_| channels::begin_sending(&id));
-        let sent = (|| -> bridge::Result<Event> {
+        // Recorded in its channel before it goes out (`channels::send_placed`).
+        let sent = channels::send_placed(b.store().dir(), &id, channel.as_deref(), |message| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
-                return t.steer_cook(b, &id, &to, cook, &text);
+                return match message {
+                    Some(m) => t.steer_cook_with_id(b, &id, &to, cook, &text, m),
+                    None => t.steer_cook(b, &id, &to, cook, &text),
+                };
             }
             // Yoke's own setup message for a switch the host turned, to the lead.
             if unwatched {
-                return t.send_setup_from_host(b, &id, &to, &text);
+                return t.send_setup_from_host(b, &id, &to, &text, message);
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
@@ -2608,23 +2610,9 @@ async fn chat_send(
                 group_id,
                 &sketches.unwrap_or_default(),
                 intake,
+                message,
             )
-        })()?;
-        let sent_id = match &sent {
-            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id.as_str()),
-            _ => None,
-        };
-        if let (Some(c), Some(message)) = (channel.as_deref(), sent_id) {
-            // Sent already: a failed record leaves the message in General, never unsent.
-            if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
-                eprintln!("yoke: a message was sent but not placed in its channel: {err}");
-                // Never shared as General's: a private channel's stays on this Mac instead, and so
-                // does one whose channel can't be read now either.
-                if channels::is_private(b.store().dir(), &id, c).unwrap_or(true) {
-                    channels::withhold(&id, message);
-                }
-            }
-        }
+        })?;
         Ok(Some(sent))
     })
     .await
@@ -5256,7 +5244,12 @@ async fn accounts_list(
 ) -> R<Vec<spend::Listed>> {
     let stopped = s.is_stopped();
     blocking(&b, move |b| {
-        let views = accounts::list(b.store(), &b.cook_usage())?;
+        let usage = b.cook_usage();
+        // Before the list, so a new sign-in's card already says its projects are trusted.
+        if !stopped {
+            accounts::trust_folders(b.store(), &local_folders(b).unwrap_or_default());
+        }
+        let views = accounts::list(b.store(), &usage)?;
         let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
     })
@@ -5352,19 +5345,31 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
-/// Answer "Let agents on this account work in your projects?" for its Claude login: yes trusts
-/// every project folder on this Mac in that login's config, no takes Yoke's trust back.
+/// Every project folder on this Mac.
+fn local_folders(b: &KitchenBridge) -> std::io::Result<Vec<String>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    Ok(projects
+        .into_iter()
+        .filter(|p| p.is_local())
+        .map(|p| p.folder)
+        .collect())
+}
+
+/// Whether the sign-in running in Terminal has finished; asked each second while Settings waits.
+#[tauri::command]
+async fn account_pending_done(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<bool> {
+    // While everything is stopped no `claude` is started to ask.
+    if s.is_stopped() {
+        return Ok(false);
+    }
+    blocking(&b, |b| Ok(accounts::pending_done(b.store())?)).await
+}
+
+/// Trust every project folder on this Mac in a Claude login's config, or take Yoke's trust back.
 #[tauri::command]
 async fn account_trust(b: State<'_, Bridge>, id: String, allow: bool) -> R<()> {
     blocking(&b, move |b| {
-        let folders: Vec<String> = b
-            .store()
-            .load_projects()?
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.is_local())
-            .map(|p| p.folder)
-            .collect();
+        let folders = local_folders(b)?;
         Ok(accounts::set_trust(b.store(), &id, allow, &folders)?)
     })
     .await
@@ -7314,6 +7319,14 @@ pub fn run() {
                 // one-shot: tells each Concierge a split it hasn't heard yet
                 std::thread::spawn(move || split.announce_split());
             }
+            let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
+            if !stop.is_stopped() {
+                // one-shot: saved accounts trust the projects added since Yoke last looked
+                std::thread::spawn(move || {
+                    let folders = local_folders(&accounts_bridge).unwrap_or_default();
+                    accounts::trust_folders(accounts_bridge.store(), &folders);
+                });
+            }
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
@@ -7601,6 +7614,7 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_trust,
+            account_pending_done,
             account_accept,
             account_rename,
             account_keep_duplicate,

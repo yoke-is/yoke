@@ -40,8 +40,9 @@ pub struct Account {
     /// The person said this is not a duplicate of an account with the same login.
     #[serde(default)]
     pub keep_duplicate: bool,
-    /// The person's answer to "Let agents on this account work in your projects?": unset until
-    /// asked. Only a Claude login in its own folder keeps its own folder trust ([`trust_asked`]).
+    /// Whether this account trusts the host's projects. It does unless the person pressed Stop
+    /// trusting projects (`false`); unset until Yoke has first trusted them. Only a Claude login
+    /// in its own folder keeps its own folder trust ([`has_own_trust`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_projects: Option<bool>,
     /// The folders Yoke marked trusted in this account's Claude config, so taking the answer
@@ -468,6 +469,14 @@ fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
     v
 }
 
+/// Keep `answer` as the last one for `id`, in place of any from before its login finished.
+fn keep_sign_in(id: &str, answer: Option<SignIn>) {
+    seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.into(), (now_secs(), answer));
+}
+
 /// Drop the last answer for `id`, so the next read asks again.
 fn forget_sign_in(id: &str) {
     seen().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -525,6 +534,53 @@ fn check_sign_ins_with(
         }
     }
     Ok(views)
+}
+
+/// Whether the login running in Terminal has finished, or none is running; a finished one is no
+/// longer pending. The Accounts page asks this each second while it waits, so it reads only that
+/// account's folder.
+pub fn pending_done(store: &Store) -> io::Result<bool> {
+    pending_done_with(store, ask_auth_status)
+}
+
+fn pending_done_with(
+    store: &Store,
+    check: impl Fn(&Account) -> Option<SignIn>,
+) -> io::Result<bool> {
+    let mut a = {
+        let _g = store.lock();
+        load(store)?
+    };
+    a.expire_pending();
+    let Some(acc) = a
+        .accounts
+        .iter()
+        .find(|x| a.pending.as_ref() == Some(&x.id))
+    else {
+        return Ok(true);
+    };
+    let (id, relogin) = (acc.id.clone(), a.relogin);
+    let done = if acc.provider != "claude" {
+        cli_dir(acc).join("auth.json").exists()
+    } else if claude_email(acc).is_none() {
+        false
+    } else {
+        // With no `claude` to ask, the email is the only sign of a first login.
+        let answer = check(acc);
+        if answer == Some(SignIn::In) {
+            keep_sign_in(&id, answer);
+        }
+        answer == Some(SignIn::In) || (answer.is_none() && !relogin)
+    };
+    if done {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        if a.pending.as_deref() == Some(id.as_str()) {
+            a.clear_pending();
+            write_json(&store.dir().join(FILE), &a)?;
+        }
+    }
+    Ok(done)
 }
 
 /// What `claude auth status` said about a folder login.
@@ -961,13 +1017,13 @@ pub fn rename(store: &Store, id: &str, label: &str) -> io::Result<()> {
 /// Whether Claude Code keeps a separate folder trust for `acc`: a Claude login in its own folder.
 /// This Mac's login and a Keychain account (whose agents run on this Mac's config) share
 /// `~/.claude.json`, which Yoke trusts for a project's folder when it starts the project's swarm.
-pub fn trust_asked(acc: &Account) -> bool {
+pub fn has_own_trust(acc: &Account) -> bool {
     acc.provider == "claude" && !acc.dir.is_empty() && !acc.keychain
 }
 
-/// Answer "Let agents on this account work in your projects?" for account `id`. Yes marks each of
+/// Turn trust in the host's projects on or off for account `id`. On marks each of
 /// `folders` trusted in the account's Claude config, so its agents don't stop at Claude's
-/// "Do you trust this folder?" prompt; no unmarks every folder Yoke marked there before.
+/// "Do you trust this folder?" prompt; off unmarks every folder Yoke marked there before.
 pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io::Result<()> {
     let _g = store.lock();
     let mut a = load(store)?;
@@ -976,7 +1032,7 @@ pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io
         .iter_mut()
         .find(|x| x.id == id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?;
-    if !trust_asked(acc) {
+    if !has_own_trust(acc) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} uses this Mac's own folder trust", acc.label),
@@ -1003,31 +1059,41 @@ pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io
     Ok(())
 }
 
-/// Mark `folder` trusted for every account whose person said yes; for a project's swarm about
-/// to start there. A config that can't be written is skipped: its agents still get Claude's prompt.
-pub fn trust_folder(store: &Store, folder: &str) {
+/// Mark `folders` trusted for every signed-in account, except where the person stopped it. A
+/// config that can't be written is skipped: its agents still get Claude's prompt.
+pub fn trust_folders(store: &Store, folders: &[String]) {
     let _g = store.lock();
     let Ok(mut a) = load(store) else { return };
     let mut added = Vec::new();
+    let mut changed = false;
+    // A first sign-in still running is saving its login to the same file.
+    let signing_in = a.pending.clone().filter(|_| !a.relogin);
     for acc in a.accounts.iter_mut() {
-        // Signed out since the yes: no trust goes into a config Claude's sign-in hasn't made.
-        if acc.trust_projects != Some(true) || !trust_asked(acc) || claude_email(acc).is_none() {
+        if signing_in.as_ref() == Some(&acc.id) {
             continue;
         }
-        match trust_in(acc, &[folder.to_string()]) {
-            Ok(keys) if !keys.is_empty() => added.push((acc.id.clone(), acc.label.clone(), keys)),
-            Ok(_) => {}
-            Err(e) => eprintln!("accounts: trusting {folder} for {}: {e}", acc.id),
+        // No trust goes into a config Claude's own sign-in hasn't made.
+        if acc.trust_projects == Some(false) || !has_own_trust(acc) || claude_email(acc).is_none() {
+            continue;
+        }
+        match trust_in(acc, folders) {
+            Ok(keys) => {
+                changed |= acc.trust_projects.replace(true).is_none() || !keys.is_empty();
+                if !keys.is_empty() {
+                    added.push((acc.id.clone(), acc.label.clone(), keys));
+                }
+            }
+            Err(e) => eprintln!("accounts: trusting projects for {}: {e}", acc.id),
         }
     }
-    if added.is_empty() {
+    if !changed {
         return;
     }
     if let Err(e) = write_json(&store.dir().join(FILE), &a) {
         eprintln!("accounts: saving trusted folders: {e}");
     }
     for (id, label, keys) in added {
-        log_trust(store, &id, &label, "trust new project", &keys);
+        log_trust(store, &id, &label, "trust projects", &keys);
     }
 }
 
@@ -1328,6 +1394,44 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_login_is_done_once_claude_says_signed_in() {
+        let (_d, s) = store();
+        let never = |_: &Account| -> Option<SignIn> { panic!("nothing to ask yet") };
+        assert!(pending_done_with(&s, never).unwrap(), "nothing is pending");
+        let (acc, _) = add(&s, "claude", "Work").unwrap();
+        assert!(!pending_done_with(&s, never).unwrap());
+        std::fs::write(
+            Path::new(&acc.dir).join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"w@x.com"}}"#,
+        )
+        .unwrap();
+        // A signed-out answer read while the login was still saving isn't kept past it.
+        seen()
+            .lock()
+            .unwrap()
+            .insert(acc.id.clone(), (now_secs(), Some(SignIn::Out)));
+        assert!(!pending_done_with(&s, |_| Some(SignIn::Out)).unwrap());
+        let project = s.dir().join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        let projects = [project.display().to_string()];
+        trust_folders(&s, &projects);
+        assert!(
+            !trusts(Path::new(&acc.dir), &project),
+            "the login is still saving"
+        );
+        assert!(pending_done_with(&s, |_| Some(SignIn::In)).unwrap());
+        trust_folders(&s, &projects);
+        assert!(trusts(Path::new(&acc.dir), &project));
+        assert_eq!(claude_signed_in_with(&acc, false), Some(SignIn::In));
+        remove(&s, &acc.id).unwrap();
+
+        let (acc, _) = add(&s, "codex", "Codex").unwrap();
+        assert!(!pending_done_with(&s, never).unwrap());
+        std::fs::write(Path::new(&acc.dir).join("auth.json"), "{}").unwrap();
+        assert!(pending_done_with(&s, never).unwrap());
+    }
+
+    #[test]
     fn sign_in_again_waits_for_another_login_and_a_failed_terminal_leaves_nothing_pending() {
         let (_d, s) = store();
         let work = folder_login(&s, "Work", "w@x.com");
@@ -1447,25 +1551,40 @@ mod tests {
     }
 
     #[test]
-    fn a_new_projects_folder_is_trusted_only_for_accounts_that_said_yes() {
+    fn projects_are_trusted_by_default_except_where_the_person_stopped_it() {
         let (d, s) = store();
         logins(
             &s,
             &[
                 ("yes", "y@x.com", None),
                 ("no", "n@x.com", None),
-                ("unasked", "u@x.com", None),
+                ("new", "n2@x.com", None),
             ],
         );
         set_trust(&s, "yes", true, &[]).unwrap();
         set_trust(&s, "no", false, &[]).unwrap();
         let app = d.path().join("app");
         std::fs::create_dir_all(&app).unwrap();
-        trust_folder(&s, app.to_str().unwrap());
+        trust_folders(&s, &[app.display().to_string()]);
         assert!(trusts(&s.dir().join("yes"), &app));
         assert!(!trusts(&s.dir().join("no"), &app));
-        assert!(!trusts(&s.dir().join("unasked"), &app));
+        assert!(trusts(&s.dir().join("new"), &app));
         assert_eq!(find(&s, "yes").unwrap().trusted.len(), 1);
+        assert_eq!(find(&s, "new").unwrap().trust_projects, Some(true));
+        assert_eq!(find(&s, "no").unwrap().trust_projects, Some(false));
+        // Settings reads this every 30 s: with nothing to add, no file is rewritten.
+        let files = [s.dir().join(FILE), s.dir().join("new/.claude.json")];
+        let inodes = || {
+            files
+                .clone()
+                .map(|f| std::os::unix::fs::MetadataExt::ino(&f.metadata().unwrap()))
+        };
+        let before = inodes();
+        trust_folders(&s, &[app.display().to_string()]);
+        assert_eq!(inodes(), before);
+        set_trust(&s, "new", false, &[]).unwrap();
+        trust_folders(&s, &[app.display().to_string()]);
+        assert!(!trusts(&s.dir().join("new"), &app), "stopping it holds");
     }
 
     /// The trust log's lines, as (action, folder count).
@@ -1490,15 +1609,15 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         std::fs::create_dir_all(&later).unwrap();
         set_trust(&s, "work", true, &[app.display().to_string()]).unwrap();
-        trust_folder(&s, later.to_str().unwrap());
+        trust_folders(&s, &[later.display().to_string()]);
         // Already trusted: nothing changes, so nothing is logged.
-        trust_folder(&s, later.to_str().unwrap());
+        trust_folders(&s, &[later.display().to_string()]);
         set_trust(&s, "work", false, &[]).unwrap();
         assert_eq!(
             trust_log(&s),
             [
                 ("allow".to_string(), 1),
-                ("trust new project".to_string(), 1),
+                ("trust projects".to_string(), 1),
                 ("take back".to_string(), 2)
             ]
         );
@@ -1516,7 +1635,7 @@ mod tests {
         // One account's config can't be written; the other's change still saves the accounts.
         let ro = s.dir().join("ro");
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
-        trust_folder(&s, app.to_str().unwrap());
+        trust_folders(&s, &[app.display().to_string()]);
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(trusts(&s.dir().join("ok"), &app));
         assert!(!trusts(&ro, &app));
@@ -1547,12 +1666,13 @@ mod tests {
     }
 
     #[test]
-    fn an_account_not_signed_in_yet_is_not_asked_to_trust() {
+    fn an_account_not_signed_in_yet_trusts_nothing() {
         let (_d, s) = store();
         logins(&s, &[("work", "w@x.com", None)]);
         let path = s.dir().join("work/.claude.json");
         std::fs::remove_file(&path).unwrap();
         assert!(set_trust(&s, "work", true, &[]).is_err());
+        trust_folders(&s, &["/somewhere".into()]);
         assert!(
             !path.exists(),
             "no config is started before Claude's own sign-in"
@@ -1562,7 +1682,7 @@ mod tests {
         let mut a = load(&s).unwrap();
         a.accounts[0].trust_projects = Some(true);
         write_json(&s.dir().join(FILE), &a).unwrap();
-        trust_folder(&s, s.dir().to_str().unwrap());
+        trust_folders(&s, &[s.dir().display().to_string()]);
         assert!(!path.exists());
         // A no needs no sign-in: it only takes back what Yoke marked.
         set_trust(&s, "work", false, &[]).unwrap();
@@ -1581,7 +1701,7 @@ mod tests {
             .keychain = true;
         write_json(&s.dir().join(FILE), &a).unwrap();
         for id in ["kc", "claude-default", "codex-default"] {
-            assert!(!trust_asked(&find(&s, id).unwrap()), "{id}");
+            assert!(!has_own_trust(&find(&s, id).unwrap()), "{id}");
             assert!(set_trust(&s, id, true, &[]).is_err(), "{id}");
         }
     }

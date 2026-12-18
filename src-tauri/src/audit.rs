@@ -53,6 +53,8 @@ pub enum Approval {
     ApprovedBy { name: String },
     /// A person pressed Deny.
     DeniedBy { name: String },
+    /// The request was dropped unanswered: `name` removed its sender, or the sender stopped waiting.
+    WithdrawnBy { name: String },
     /// Waiting for the owner's Approve or Deny.
     Pending,
 }
@@ -233,7 +235,7 @@ fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
 }
 
 /// The host's name, from `config.json`: Accountable for every project they host.
-fn host_name(app_dir: &Path) -> Option<String> {
+pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     let c: Config = read_json(&app_dir.join("config.json")).ok().flatten()?;
     let name = c.user_name.trim();
     (!name.is_empty()).then(|| name.to_string())
