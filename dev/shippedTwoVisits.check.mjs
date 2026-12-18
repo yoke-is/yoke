@@ -1,5 +1,6 @@
-// Headless check: the Deploy tab's Shipped by person chart draws on a second visit in the same
-// browser, which reopens the view it was last on.
+// Headless check: the Deploy tab draws on a second visit in the same browser, which reopens the view
+// it was last on while the project's swarm is still being prepared: the Shipped by person chart, and
+// no section (Preview, CI, the deployment inspection) says it couldn't read the project.
 //   python3 scripts/check-ui.py -- node dev/shippedTwoVisits.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -23,6 +24,12 @@ try {
     await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-visit-${visit}.png` });
     assert.equal(await failed.count(), 0, `visit ${visit}: the chart said it couldn't read the tasks`);
     assert.ok(await chart.isVisible(), `visit ${visit}: no chart`);
+    await page.getByText('Inspecting deployment evidence', { exact: false }).waitFor({ state: 'detached', timeout: 10000 });
+    await page.locator('.deploy-methods, .deploy-warning, .deploy-view [role="alert"]').first().waitFor({ timeout: 10000 });
+    await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-visit-${visit}-settled.png`, fullPage: true });
+    for (const said of ["Couldn't read this project's site", "Couldn't read this project for CI", "Couldn't inspect this project's deployment process"]) {
+      assert.equal(await page.getByText(said, { exact: false }).count(), 0, `visit ${visit}: ${said}`);
+    }
   }
   console.log('shippedTwoVisits: ok');
 } finally {

@@ -1,6 +1,6 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
-import type { Project } from "../logic";
+import type { Project, UiError } from "../logic";
 import { copyButton } from "./copyButton";
 
 export interface CiPlan { repo: string; path: string; kind: string; runner: string; content: string; digest: string }
@@ -15,8 +15,16 @@ async function load(p: Project, s: Ci, keep?: string) {
   s.loading = true;
   render();
   try { s.value = await call<CiState>("starter_ci_state", { id: p.id }); s.error = keep; }
-  catch { s.error = "Couldn't read this project for CI. Refresh to try again."; s.command = undefined; }
-  finally { s.loading = false; render(); }
+  catch (e) {
+    // Refused before the swarm is ready: the app redraws once it is, and that draw reads again.
+    if ((e as UiError | null)?.kind === "preparing" && !s.value) {
+      if (states.get(p.id) === s) states.delete(p.id);
+      return;
+    }
+    s.error = "Couldn't read this project for CI. Refresh to try again."; s.command = undefined;
+  }
+  s.loading = false;
+  render();
 }
 
 async function act(p: Project, s: Ci, busy: "opening" | "closing") {

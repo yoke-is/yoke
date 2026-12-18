@@ -1,7 +1,7 @@
 import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
-import type { Project } from "../logic";
+import type { Project, UiError } from "../logic";
 import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
@@ -63,8 +63,15 @@ async function load(id: string, s: Preview) {
   try {
     const value = await readSite(id);
     if (s.request === request) { s.value = value; s.skipped = value.skipped; s.error = undefined; }
-  } catch {
-    if (s.request === request) { s.error = "Couldn't read this project's site. Try again."; unread(s); }
+  } catch (e) {
+    if (s.request !== request) return;
+    // Refused before the swarm is ready: the app redraws once it is, and that draw reads again.
+    if ((e as UiError | null)?.kind === "preparing" && !s.value) {
+      if (previews.get(id) === s) previews.delete(id);
+      s.request = undefined;
+      return;
+    }
+    s.error = "Couldn't read this project's site. Try again."; unread(s);
   } finally {
     if (s.request === request) { s.loading = false; render(); }
   }

@@ -353,3 +353,22 @@ it("says why Undo of a clear didn't go through", async () => {
  deployView(p).querySelector<HTMLButtonElement>(".deploy-note-undo")!.click();
  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
 });
+
+it("waits out a swarm still being prepared, and inspects again on the next draw", async () => {
+ const p = {...project,id:"preparing"};
+ let ready = false;
+ vi.mocked(call).mockImplementation(async () => {
+  if (!ready) throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
+  return {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:false};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(call).toHaveBeenCalledTimes(1));
+ await new Promise(r => setTimeout(r, 0));
+ // Only the draw that showed it inspecting: a redraw on the refusal would inspect again at once.
+ expect(render).toHaveBeenCalledTimes(1);
+ ready = true;
+ deployView(p);
+ await vi.waitFor(()=>expect(call).toHaveBeenCalledTimes(2));
+ await vi.waitFor(()=>expect(deployView(p).textContent).toContain("No shipping method was identified"));
+ expect(deployView(p).textContent).not.toContain("Couldn't inspect");
+});
