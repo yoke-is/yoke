@@ -2,6 +2,7 @@
 import { Check, Reply } from "lucide";
 import { icon } from "../components/icons";
 import { h } from "../dom";
+import { holdWhileSelecting } from "../pressHold";
 import { isDrag, isResizeHandle, mayStartDrag, pressOnText, type Point, type Rect } from "./selection";
 
 const sources = new WeakMap<Element, () => string>();
@@ -167,6 +168,8 @@ export function installTextSelection(
     const read = source ? sources.get(source) : undefined;
     if (!read && (target.closest(fields) || !pressOnText(target, e.clientX, e.clientY))) return;
     press = { at: { x: e.clientX, y: e.clientY }, origin: source ?? target, read };
+    // A redraw would take the text out from under the selection being dragged.
+    if (!read) holdWhileSelecting();
   }
   function up(e: MouseEvent) {
     const started = press;

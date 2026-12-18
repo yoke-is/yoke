@@ -126,7 +126,8 @@ it("waits while a pick is saved, and puts back what bd held if it fails", async 
   fail({ kind: "failed", message: "bd is busy" });
   await vi.waitFor(() => expect(pick()!.readOnly).toBe(false));
   expect(selectedPerson(pick())).toBe("cl-106");
-  expect(el.textContent).toContain("Couldn't change task-1: bd is busy");
+  expect(el.textContent).toContain("Couldn't change task-1: the task list is busy with another change. Try again in a moment.");
+  expect(el.textContent).not.toContain("bd is busy");
 });
 
 it("the host can pick an assignee for a task already in progress", async () => {
