@@ -36,7 +36,10 @@ command per block; flag such a step where an in-app button would do.
 ## Rules a change must keep
 
 1. **Nothing on screen that isn't true.** Every status, count and light states something
-   measured. When the app can't tell, it says so; it never guesses "fine".
+   measured. When the app can't tell, it says so; it never guesses "fine". A status line
+   built from several inputs (an agent's state, what a message shows, whose message is ahead)
+   comes with a grid in the PR: every combination, its one true line, and a test per row.
+   Ask for the grid when it's missing.
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls.
