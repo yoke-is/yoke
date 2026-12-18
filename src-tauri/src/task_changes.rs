@@ -80,8 +80,9 @@ pub struct Picks {
 /// What the host's app has of a project at one look.
 pub struct Look<'a> {
     pub beads: &'a [Bead],
-    /// For the tasks `Changes::due` named whose comments were read, the chat messages they cite.
-    pub asks: &'a BTreeMap<String, Vec<String>>,
+    /// For the tasks `Changes::due` named whose comments were tried, the chat messages they
+    /// cite, or None when they couldn't be read. A due task not in it wasn't tried this look.
+    pub asks: &'a BTreeMap<String, Option<Vec<String>>>,
     pub picks: &'a Picks,
     /// The project's thread.
     pub events: &'a [Event],
@@ -133,11 +134,8 @@ impl Changes {
     /// Adds what became blocked or done since the last look, and brings the rest up to date.
     pub fn note(&mut self, look: &Look, now: u64) {
         let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
-        self.asks.extend(
-            look.asks
-                .iter()
-                .map(|(id, asks)| (id.clone(), asks.clone())),
-        );
+        let read = (look.asks.iter()).filter_map(|(id, asks)| Some((id.clone(), asks.clone()?)));
+        self.asks.extend(read);
         let states: HashMap<&str, Option<State>> = (look.beads)
             .iter()
             .filter(|b| b.issue_type != "epic")
@@ -154,7 +152,7 @@ impl Changes {
             c.tell = look.concerned(b, &by_id, self.asks.get(&c.id));
             !c.tell.is_empty()
         });
-        let mut unread = Vec::new();
+        let mut unread = std::collections::HashSet::new();
         for b in look.beads {
             let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
                 continue;
@@ -162,13 +160,16 @@ impl Changes {
             if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
                 continue;
             }
-            // Its comments weren't read: it stays due, to be read and noted at a later look, until
-            // it has been tried too often.
-            if !look.asks.contains_key(&b.id) {
-                let tried = self.tries.entry(b.id.clone()).or_default();
-                *tried += 1;
-                if *tried < TRIES {
-                    unread.push(b.id.as_str());
+            // Its comments weren't read: it stays due, to be read and noted at a later look. One
+            // tried too often and still unreadable is noted without them.
+            match look.asks.get(&b.id) {
+                Some(Some(_)) => {}
+                Some(None) if *self.tries.entry(b.id.clone()).or_default() + 1 >= TRIES => {}
+                tried => {
+                    if tried.is_some() {
+                        *self.tries.entry(b.id.clone()).or_default() += 1;
+                    }
+                    unread.insert(b.id.as_str());
                     continue;
                 }
             }
@@ -198,7 +199,7 @@ impl Changes {
             }
         }
         self.was = was;
-        self.tries.retain(|id, _| unread.contains(&id.as_str()));
+        self.tries.retain(|id, _| unread.contains(id.as_str()));
     }
 }
 
@@ -328,6 +329,8 @@ mod tests {
         comments: BTreeMap<String, Vec<String>>,
         /// Tasks whose comments can't be read now.
         unreadable: Vec<String>,
+        /// The most tasks whose comments one look tries.
+        per_look: usize,
         changes: Changes,
         now: u64,
     }
@@ -349,6 +352,7 @@ mod tests {
                 events: Vec::new(),
                 comments: BTreeMap::new(),
                 unreadable: Vec::new(),
+                per_look: usize::MAX,
                 changes: Changes::default(),
                 now: 1_000,
             }
@@ -358,11 +362,12 @@ mod tests {
             self.now += 1_000;
             let beads: Vec<Bead> = Vec::deserialize(tasks).unwrap();
             let asks = (self.changes.due(&beads).into_iter())
-                .filter(|id| !self.unreadable.contains(id))
+                .take(self.per_look)
                 .map(|id| {
                     let said = self.comments.get(&id).into_iter().flatten();
                     let asks = asked_in(said.map(String::as_str));
-                    (id, asks)
+                    let read = !self.unreadable.contains(&id);
+                    (id, read.then_some(asks))
                 })
                 .collect();
             let look = Look {
@@ -603,6 +608,42 @@ mod tests {
         let noted = host.look(&tasks("closed", "open"));
         assert_eq!(noted, [("u", State::Done), ("t", State::Done)]);
         assert!(due(&host, "closed", "open").is_empty());
+    }
+
+    #[test]
+    fn tasks_a_look_had_no_time_to_read_wait_for_a_later_one_however_many() {
+        let mut host = Host::informing_ana(&[]);
+        host.per_look = 1;
+        host.events = vec![Event::Sent {
+            id: "01ANA".into(),
+            at: 1,
+            text: "Make it blue.".into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("m1", "Ana"),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        }];
+        let ids = ["a", "b", "c", "d"];
+        for id in ids {
+            host.comments
+                .insert(id.into(), vec!["Ana asked for this too: msg-01ANA".into()]);
+        }
+        let tasks = |status: &str| json!(ids.map(|id| json!({"id": id, "status": status})));
+        host.look(&tasks("open"));
+        for _ in ids {
+            host.look(&tasks("closed"));
+        }
+        let told: Vec<_> = host
+            .changes
+            .latest
+            .iter()
+            .map(|c| (c.id.as_str(), json!(c.tell)))
+            .collect();
+        assert_eq!(told, ids.map(|id| (id, json!({"m1": "asked"}))));
     }
 
     #[test]

@@ -601,10 +601,12 @@ pub trait Sous {
     fn picks(&self) -> Option<Picks> {
         None
     }
-    /// For each of `tasks`, the chat messages its plain comments cite (`task_changes::asked_in`).
-    /// A task whose comments can't be read is left out, so it is read again at the next look.
-    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Vec<String>> {
-        (tasks.iter()).map(|id| (id.clone(), Vec::new())).collect()
+    /// For each of `tasks`, the chat messages its plain comments cite (`task_changes::asked_in`),
+    /// or None when they can't be read, so it is read again at a later look.
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        (tasks.iter())
+            .map(|id| (id.clone(), Some(Vec::new())))
+            .collect()
     }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
@@ -3566,8 +3568,8 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
-    /// What the comments of the tasks `due` named cite.
-    asks: BTreeMap<String, Vec<String>>,
+    /// What the comments of the tasks `due` named cite, for those tried (`Look::asks`).
+    asks: BTreeMap<String, Option<Vec<String>>>,
 }
 
 impl Gathered {
@@ -3829,20 +3831,23 @@ impl Sous for AppSous<'_> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
-    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Vec<String>> {
-        let Ok(project) = self.project() else {
-            return BTreeMap::new();
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        let project = self.project();
+        let read = |id: &String| {
+            let project = project.as_ref().map_err(|e| e.clone())?;
+            let said =
+                crate::beads::comments(self.bridge, project, id).map_err(|e| e.to_string())?;
+            Ok::<_, String>(asked_in(said.iter().map(|c| c.text.as_str())))
         };
         (tasks.iter())
-            .filter_map(
-                |id| match crate::beads::comments(self.bridge, &project, id) {
-                    Ok(said) => Some((id.clone(), asked_in(said.iter().map(|c| c.text.as_str())))),
-                    Err(e) => {
-                        eprintln!("yoke: reading the comments of {id} for whom it concerns: {e}");
-                        None
-                    }
-                },
-            )
+            .map(|id| {
+                let asks = read(id)
+                    .map_err(|e| {
+                        eprintln!("yoke: reading the comments of {id} for whom it concerns: {e}")
+                    })
+                    .ok();
+                (id.clone(), asks)
+            })
             .collect()
     }
     fn picks(&self) -> Option<Picks> {
@@ -4327,13 +4332,13 @@ pub(crate) mod tests {
     }
 
     impl Sous for FakeSous {
-        fn asks(&self, tasks: &[String]) -> BTreeMap<String, Vec<String>> {
+        fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
             self.asked.borrow_mut().push(tasks.to_vec());
             let comments = self.comments.borrow();
             (tasks.iter())
                 .map(|id| {
                     let said = comments.get(id).into_iter().flatten();
-                    (id.clone(), asked_in(said.map(String::as_str)))
+                    (id.clone(), Some(asked_in(said.map(String::as_str))))
                 })
                 .collect()
         }
