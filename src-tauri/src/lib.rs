@@ -2325,7 +2325,7 @@ fn machine_in_background(
     Ok(())
 }
 
-/// Unpair `host`: its token is revoked first, which alone cuts its server off.
+/// Unpair `host`: forget its node's key here, then remove its node over SSH.
 #[tauri::command]
 async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machine> {
     let bridge = Arc::clone(b.inner());

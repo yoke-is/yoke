@@ -186,17 +186,6 @@ impl Remote for Ssh {
         self.sh(host, "restarting Yoke's node", &script).map(drop)
     }
 
-    fn why_waiting(&self, host: &str, file: &str) -> Result<Option<String>, String> {
-        let script = format!(
-            "{}cat \"$d\"/{} 2>/dev/null || :\n",
-            self.prelude,
-            sh_quote(file)
-        );
-        let out = self.sh(host, "reading why the node waits", &script)?;
-        let reason: String = out.trim().chars().take(200).collect();
-        Ok((!reason.is_empty()).then_some(reason))
-    }
-
     fn call(&self, host: &str, input: &str) -> Result<Call, String> {
         // `yoked call`'s own exit code is the answer, so it is caught here and printed on the
         // last line, and the script itself goes on to its end.
@@ -215,7 +204,6 @@ impl Remote for Ssh {
             // 127: no binary there, so no node either.
             c if c == contract::CALL_NOT_RUNNING.to_string() || c == "127" => Ok(Call::NotRunning),
             "126" => Ok(Call::CantRun),
-            c if c == contract::CALL_REFUSED.to_string() => Ok(Call::Refused),
             c => Err(format!("Yoke's node on {host} didn't answer (exit {c})")),
         }
     }
@@ -316,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_private_and_the_nodes_reason_for_waiting_is_read() {
+    fn the_settings_are_private() {
         let home = tempfile::tempdir().unwrap();
         let (ssh, _) = local(home.path());
         let body = r#"{"owner":"a2V5"}"#;
@@ -325,16 +313,6 @@ mod tests {
         assert_eq!(
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
-        );
-        assert_eq!(ssh.why_waiting("imac", "start.err").unwrap(), None);
-        fs::write(
-            home.path().join(".yoke/yoked/start.err"),
-            "Log in on imac\n",
-        )
-        .unwrap();
-        assert_eq!(
-            ssh.why_waiting("imac", "start.err").unwrap().as_deref(),
-            Some("Log in on imac")
         );
     }
 
@@ -419,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_gives_the_nodes_answer_or_says_it_isnt_running_or_refused() {
+    fn a_call_gives_the_nodes_answer_or_says_it_isnt_running_or_cant_run() {
         let home = tempfile::tempdir().unwrap();
         let (ssh, _) = local(home.path());
         // No binary there yet: no node runs.
@@ -443,8 +421,6 @@ mod tests {
         );
         stand_in(contract::CALL_NOT_RUNNING);
         assert_eq!(ssh.call("imac", "hello").unwrap(), Call::NotRunning);
-        stand_in(contract::CALL_REFUSED);
-        assert_eq!(ssh.call("imac", "hello").unwrap(), Call::Refused);
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(ssh.call("imac", "hello").unwrap(), Call::CantRun);
         stand_in(9);
