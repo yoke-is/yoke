@@ -17,9 +17,13 @@ verbs=' ci clean-install ic install-clean isntall install i in add it install-te
 # Commands that leave node_modules alone; anything after them is their own arguments.
 others=' run run-script rum urn test t tst start stop restart exec x view v info show ls list ll la outdated pack publish version config c get set help why explain audit doctor root bin prefix whoami search s cache '
 unquote() { local p=${1#[\"\']}; p=${p%[\"\']}; case $p in "~") p=$HOME ;; "~/"*) p=$HOME/${p#\~/} ;; esac; printf '%s' "$p"; }
-resolve() { case $1 in *'$'* | *'`'*) printf '?' ;; /*) printf '%s' "$1" ;; *) printf '%s/%s' "$dir" "$1" ;; esac; }
+# '?' is a folder the text doesn't tell (a $VAR, a backtick, cd -), and anything relative to it.
+resolve() { case $1 in *'$'* | *'`'* | -) printf '?' ;; /*) printf '%s' "$1" ;; *) [ "$dir" = '?' ] && printf '?' || printf '%s/%s' "$dir" "$1" ;; esac; }
 # npm works in the nearest folder up that has package.json or node_modules.
-project() { local d=$1; while [ "$d" != / ] && [ ! -e "$d/package.json" ] && [ ! -e "$d/node_modules" ]; do d=$(dirname "$d"); done; printf '%s' "$d"; }
+project() { local d=$1; while [[ $d == /?* ]] && [ ! -e "$d/package.json" ] && [ ! -e "$d/node_modules" ]; do d=$(dirname "$d"); done; printf '%s' "$d"; }
+# npm flags whose value is the next word, so it isn't read as the command.
+valued=' -w --workspace --loglevel --cache --userconfig --globalconfig --registry --tag --omit --include --before --location '
+q="[\"']"
 refuse() { printf '%s\n' "Refused: $1" "npm $verb would rewrite a node_modules that other checkouts share. Relink it with this Mac's" \
   "shared-copy setup, or, to install packages of your own, remove the link first (rm node_modules, not rm -r)." >&2; exit 2; }
 
@@ -34,9 +38,9 @@ while IFS= read -r seg; do
   done
   [ $i -lt ${#w[@]} ] || continue
   case ${w[$i]#[({]} in
-    cd) j=$((i + 1)); p=${w[$j]:-}
+    cd) j=$((i + 1)); while [[ ${w[$j]:-} == -?* ]]; do j=$((j + 1)); done; p=${w[$j]:-}
         # A quoted folder with spaces was split into words: join them up to the closing quote.
-        while [[ $p =~ ^[\"\'] && ${#p} -gt 0 && ! $p =~ .[\"\']$ && $((j + 1)) -lt ${#w[@]} ]]; do j=$((j + 1)); p="$p ${w[$j]}"; done
+        while [[ $p =~ ^$q && ! $p =~ .$q$ && $((j + 1)) -lt ${#w[@]} ]]; do j=$((j + 1)); p="$p ${w[$j]}"; done
         [ -n "$p" ] && dir=$(resolve "$(unquote "$p")"); continue ;;
     npm | */npm) ;;
     *) continue ;;
@@ -46,15 +50,15 @@ while IFS= read -r seg; do
     a=${w[$j]%[)\}]}
     case $a in
       --prefix=*) target=$(resolve "$(unquote "${a#--prefix=}")") ;;
-      --prefix) j=$((j + 1)); target=$(resolve "$(unquote "${w[$j]:-.}")") ;;
-      -g | --global | --location=global | --dry-run | --package-lock-only) local_tree= ;;
-      -*) ;;
+      --prefix | -C) j=$((j + 1)); target=$(resolve "$(unquote "${w[$j]:-.}")") ;;
+      --global | --global=true | --location=global | --dry-run | --package-lock-only | -g* | -[!-]*g*) local_tree= ;;
+      -*) [[ $valued == *" $a "* ]] && j=$((j + 1)) ;;
       *) [ -n "$verb" ] && continue
          if [[ $verbs == *" $a "* ]]; then verb=$a; elif [[ $others == *" $a "* ]]; then break; fi ;;
     esac
   done
   [ -n "$verb" ] && [ -n "$local_tree" ] || continue
-  [ "$target" != '?' ] || refuse "this command changes folder through a variable, so its node_modules can't be checked; cd to a literal path."
+  [ "$target" != '?' ] || refuse "the folder this runs in comes from a variable or cd -, so its node_modules can't be checked; cd to the literal path first."
   root=$(project "$target")
   [ ! -L "$root/node_modules" ] || refuse "$root/node_modules is a link."
 done < <(printf '%s\n' "$cmd" | tr ';&|' '\n\n\n')

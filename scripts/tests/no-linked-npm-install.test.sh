@@ -3,7 +3,9 @@
 # into a node_modules that is a link. Run: bash scripts/tests/no-linked-npm-install.test.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/no-linked-npm.XXXXXX"); trap 'rm -rf "${tmp:?}"' EXIT
+top=$(mktemp -d "${TMPDIR:-/tmp}/no-linked-npm.XXXXXX"); trap 'rm -rf "${top:?}"' EXIT
+# A package.json above the sandbox, so walking up from a folder never leaves it.
+touch "$top/package.json"; tmp=$top/t
 mkdir -p "$tmp/shared" "$tmp/linked/relay" "$tmp/linked/src" "$tmp/real/node_modules" "$tmp/none" "$tmp/with space"
 touch "$tmp/linked/package.json"
 ln -s "$tmp/shared" "$tmp/linked/node_modules"
@@ -42,7 +44,15 @@ expect block "$R" "(cd $L && npm ci)"
 expect block "$R" "cd \$WT && npm ci"
 expect block "$L" "sudo -E npm ci"
 expect block "$L" "cd src && npm ci"
+expect block "$L" "npm --loglevel info ci"
+expect block "$L" "npm -w test install"
+expect block "$R" "cd \$WT && cd sub && npm ci"
+expect block "$R" "cd \"\$(git rev-parse --show-toplevel)\" && npm ci"
+expect block "$R" "cd -P $L && npm ci"
+expect block "$R" "cd - && npm ci"
 expect allow "$L" "npm install -g some-cli"
+expect allow "$L" "npm i -gD some-cli"
+expect allow "$L" "npm install --global=true some-cli"
 expect allow "$L" "npm ci --dry-run"
 expect allow "$L" "npm run install-hooks"
 expect allow "$L" "npm exec -- install"
