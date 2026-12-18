@@ -1,0 +1,33 @@
+import { expect, it } from "vitest";
+import { busy, machineLine, type Machine } from "./machinesLogic";
+
+const at = (m: Partial<Machine> & { state: Machine["state"] }) => ({ host: "imac", ...m }) as Machine;
+
+it("offers to keep agents connected on an unpaired Mac, and nothing in a build that can't pair", () => {
+  expect(machineLine("imac", undefined, true)).toEqual({ text: null, tone: "muted", action: { kind: "pair", label: "Keep agents connected" } });
+  expect(machineLine("imac", at({ state: "unpaired" }), false).action).toBeNull();
+});
+
+it("says what pairing is doing, and what holds it up in words", () => {
+  expect(machineLine("imac", at({ state: "pairing", step: "copy", reason: null }), true)).toEqual({ text: "Copying Yoke's server…", tone: "muted", action: null });
+  expect(machineLine("imac", at({ state: "pairing", step: "welcome", reason: "Log in on imac to finish pairing" }), true)).toEqual({
+    text: "Pairing waits: Log in on imac to finish pairing", tone: "warn", action: null,
+  });
+});
+
+it("names the step that failed and offers to pair again", () => {
+  const line = machineLine("imac", at({ state: "failed", step: "agent", reason: "imac didn't answer over SSH" }), true);
+  expect(line).toEqual({ text: "Couldn't start Yoke's server: imac didn't answer over SSH", tone: "error", action: { kind: "pair", label: "Keep agents connected" } });
+});
+
+it("offers Unpair when paired and Update when the server speaks another protocol", () => {
+  expect(machineLine("imac", at({ state: "paired", version: "0.1.28" }), true)).toEqual({ text: "Agents stay connected", tone: "ok", action: { kind: "unpair", label: "Unpair" } });
+  expect(machineLine("imac", at({ state: "needs_update", version: "0.2.0" }), true)).toEqual({
+    text: "imac needs Yoke's server updated", tone: "warn", action: { kind: "update", label: "Update" },
+  });
+});
+
+it("is busy only while a Mac is pairing", () => {
+  expect(busy({ available: true, machines: [at({ state: "paired", version: "1" })] })).toBe(false);
+  expect(busy({ available: true, machines: [at({ state: "pairing", step: "room", reason: null })] })).toBe(true);
+});

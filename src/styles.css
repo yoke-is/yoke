@@ -711,6 +711,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .macs .error { margin: 2px 0 0; overflow-wrap: anywhere; }
 .macs .muted { color: var(--muted); }
+.macs .mac-pairing { margin: 2px 0 6px; overflow-wrap: anywhere; }
+.macs .mac-pairing.ok { color: var(--ok-text); }
+.macs .mac-pairing.warn { color: #8a5a00; }
+.macs .mac-pairing.error { color: var(--danger); }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }
