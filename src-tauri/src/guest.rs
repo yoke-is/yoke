@@ -1059,6 +1059,7 @@ impl GuestRoom {
         self.connected = false;
         if now_ms().abs_diff(self.j.reads_said) < READS_SURE_MS {
             self.j.reads_said = 0;
+            self.persist();
         }
         self.dm_relay = false;
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.

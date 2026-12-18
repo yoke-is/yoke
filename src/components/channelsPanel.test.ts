@@ -154,7 +154,7 @@ describe("the Channels panel", () => {
     everyone.dispatchEvent(new Event("change"));
     drawWith(true);
     expect(marked()).toEqual(["Cyneeds newest Yoke"]);
-    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in it");
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in the newest Yoke for Mac");
     drawWith(false);
     expect(document.querySelector(".channel-old")).toBeNull();
     // The form is the module's, so it is closed for the next test.
