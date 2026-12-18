@@ -6,8 +6,8 @@ const answer = (error: string, status: number) =>
   new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 /** Delete the signed-in person's account: their Memory first, then their live previews and what
- * the relay kept for their deploys, then their Clerk user. A failed step leaves the Clerk identity
- * in place, so the same person can retry. */
+ * the relay kept for their deploys, then the item links shared from their rooms, then their Clerk
+ * user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -48,6 +48,17 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch (e) {
     console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
     return answer("previews_takedown_failed", 502);
+  }
+  try {
+    // Their shared item links go too: once the account is gone, no one could revoke them. The
+    // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+    await directory.markDeleted();
+    for (const { room } of await directory.rooms()) {
+      await env.ROOMS.get(env.ROOMS.idFromName(room)).closeItemShares(person.user);
+    }
+  } catch {
+    return answer("item_shares_revoke_failed", 502);
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
