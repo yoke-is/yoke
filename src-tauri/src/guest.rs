@@ -5515,9 +5515,31 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         done("sees the other project's registry next to its own");
 
         // Each writes in the other's project, whose agents answer there and nowhere else.
-        let talk = |guest: &Guest, threads: &Threads, times: usize| {
+        // New rooms hold a guest's work for approval. Act as each host in
+        // this fixture and release just the expected message from the peer.
+        let approve = |rooms: &Rooms, text: &str| {
+            wait_for("the guest message awaiting approval", 45, || {
+                let view = rooms.view(&own.id).unwrap();
+                let Some(held) = view
+                    .held
+                    .iter()
+                    .find(|m| m.member == other_member && m.text == text)
+                else {
+                    return false;
+                };
+                rooms
+                    .with(&own.id, |h, sous, _| {
+                        let (frames, done) = h.approve(&held.member, &held.id, sous);
+                        (done, frames)
+                    })
+                    .unwrap();
+                true
+            });
+        };
+        let talk = |guest: &Guest, rooms: &Rooms, threads: &Threads, times: usize| {
             let (say, heard) = (format!("{me} {times}"), format!("{other} {times}"));
             guest.send(&room, &say, None, None).unwrap();
+            approve(rooms, &heard);
             let joined = || guest.with(&room, |r| r.thread()).unwrap();
             wait_for("an answer in the joined project", 90, || {
                 answered(&joined(), theirs) == times
@@ -5529,7 +5551,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             assert_eq!(answered(&joined(), project), 0);
             assert_eq!(answered(&threads.load(&own.id).unwrap(), theirs), 0);
         };
-        talk(&guest, &threads, 1);
+        talk(&guest, &rooms, &threads, 1);
         done("was answered in the shared project, and its own answered its guest");
         tell("talked", "");
         hear("talked");
@@ -5544,7 +5566,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(is(&guest), (Mode::Host, Mode::Host, Mode::Guest));
         online(&rooms);
         assert_eq!(guest.view().unwrap().registry, Some(expected));
-        talk(&guest, &threads, 2);
+        talk(&guest, &rooms, &threads, 2);
         done("has both after starting again");
         tell("again", "");
         hear("again");
@@ -5553,6 +5575,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             guest.leave().unwrap();
             assert_eq!((guest.mode(), guest.projects().len()), (Mode::Host, 0));
             tell("left", "");
+            approve(&rooms, "Hana 3");
             wait_for("a guest's message after leaving", 90, || {
                 wrote(&threads.load(&own.id).unwrap(), "Hana 3")
             });
