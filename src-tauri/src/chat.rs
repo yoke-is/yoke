@@ -584,8 +584,8 @@ pub fn with_saved_images(
             .strip_prefix("data:image/")
             .and_then(|rest| rest.split_once(";base64,"))
             .and_then(|(kind, body)| {
-                let ext = match kind.to_ascii_lowercase().as_str() {
-                    "jpeg" | "jpg" => "jpg",
+                let ext = match kind {
+                    "jpeg" => "jpg",
                     "png" => "png",
                     "gif" => "gif",
                     "webp" => "webp",
@@ -1321,12 +1321,8 @@ impl Threads {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
             front_desk::record_route(bridge, thread, to, desk, &id)?;
-            bridge.send_desk_prompt(
-                to,
-                desk,
-                &id,
-                &front_desk::desk_prompt(bridge, thread, to, &e),
-            )
+            front_desk::desk_prompt(bridge, thread, to, &e)
+                .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
                 to,

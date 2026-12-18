@@ -1515,6 +1515,19 @@ impl KitchenBridge {
         })
     }
 
+    /// [`Self::with_guest_images`] for a message to `project`'s agents.
+    pub(crate) fn guest_images_for(
+        &self,
+        project: &Project,
+        author: &Author,
+        text: &str,
+    ) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        self.with_guest_images(&self.kitchen_of(project)?.host, author, text)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
