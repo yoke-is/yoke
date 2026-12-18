@@ -1096,7 +1096,7 @@ fn session(
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
-            let mut found = crate::room::gather(sous, snap);
+            let mut found = crate::room::gather(sous, snap, &|beads| lock().due(beads));
             let deadline = Instant::now() + SHRINK_FOR;
             // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
             let from = lock().shown();

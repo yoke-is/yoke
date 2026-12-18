@@ -16,6 +16,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+/// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
+#[cfg(test)]
+pub(crate) mod agent_limits {
+    pub(crate) use super::agent::{
+        MAX_AGENT_POSTS_IN_A_ROW, MAX_OPEN_THREAD_COPIES, MAX_THREAD_MENTIONS,
+    };
+}
 mod agent_control;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};

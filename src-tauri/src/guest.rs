@@ -7009,6 +7009,89 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn an_owners_new_agent_is_answered_once_started_and_the_room_goes_on_meanwhile() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        *sous.later.borrow_mut() = Some(Vec::new());
+        let mut seq = 0;
+        let hire = |name: &str| OwnerAsk::Hire {
+            name: name.into(),
+            backend: "codex".into(),
+        };
+        let (id, back) = ask_with(&mut h, &mut g, &relay, hire("eng2"), &mut seq, &sous);
+        // Still starting: no answer yet, and the room answers other asks meanwhile.
+        assert!(back.is_empty(), "{back:?}");
+        assert_eq!(g.answer(&id), None);
+        // The same ask again (after a reconnect, say) starts nothing more and waits as the first
+        // does; another one meanwhile is turned down, as the room starts one at a time.
+        let again = relayed(
+            g.outgoing(&HashSet::new())
+                .into_iter()
+                .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                .map(|(_, f)| f)
+                .collect(),
+            "m1",
+            &mut seq,
+        );
+        assert_eq!(again.len(), 1);
+        assert!(h.on_frame(again[0].clone(), &sous, &relay).is_empty());
+        let (busy, _) = ask_with(&mut h, &mut g, &relay, hire("eng9"), &mut seq, &sous);
+        let busy_text = format!("{}.", crate::room::HIRE_BUSY);
+        assert_eq!(g.answer(&busy), Some(Err(busy_text)));
+        assert_eq!(sous.hired.borrow().len(), 1);
+        let (members, _) = ask_with(&mut h, &mut g, &relay, OwnerAsk::Members, &mut seq, &sous);
+        assert!(matches!(g.answer(&members), Some(Ok(Answer::Members(_)))));
+        let round = |h: &mut HostRoom, g: &mut GuestRoom, seq: &mut u64| {
+            for f in relayed(h.tick(&sous, false), HOST, seq) {
+                g.on_frame(f, Instant::now());
+            }
+        };
+        round(&mut h, &mut g, &mut seq);
+        assert_eq!(g.answer(&id), None, "not before the start has finished");
+        // It finishes on a thread of its own; the room's next round answers it.
+        let started = sous.later.borrow_mut().as_mut().unwrap().remove(0);
+        std::thread::spawn(move || started(Ok(()))).join().unwrap();
+        // Logged with its undo as the start finished, before the room's round answers it.
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(log.contains(r#""undo":"retire eng2""#), "{log}");
+        round(&mut h, &mut g, &mut seq);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng2".into()))));
+        // A Mac with no room for another agent: the refusal reaches the asker.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, hire("eng3"), &mut seq, &sous);
+        let refused = sous.later.borrow_mut().as_mut().unwrap().remove(0);
+        refused(Err(crate::autoscale::NO_ROOM.into()));
+        round(&mut h, &mut g, &mut seq);
+        let no_room = crate::autoscale::NO_ROOM.trim_end_matches('.');
+        assert_eq!(g.answer(&id), Some(Err(format!("{no_room}."))));
+        // A start that ends without saying how it went (its thread panicked) is answered too,
+        // and the room takes the next one.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, hire("eng4"), &mut seq, &sous);
+        drop(sous.later.borrow_mut().as_mut().unwrap().remove(0));
+        round(&mut h, &mut g, &mut seq);
+        let lost = format!("{}.", crate::room::HIRE_LOST);
+        assert_eq!(g.answer(&id), Some(Err(lost)));
+        // Each turned down or lost ask is logged with why, and with no undo.
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        for (cook, why) in [
+            ("eng9", crate::room::HIRE_BUSY),
+            ("eng4", crate::room::HIRE_LOST),
+        ] {
+            let line = log
+                .lines()
+                .find(|l| l.contains(&format!(r#""name":"{cook}""#)));
+            let line = line.unwrap_or_else(|| panic!("{cook} not logged: {log}"));
+            assert!(line.contains(why) && !line.contains("undo"), "{line}");
+        }
+        assert_eq!(sous.hired.borrow().len(), 3, "each ask started once");
+    }
+
+    #[test]
     fn an_owner_adds_an_agent_through_the_hosts_app_and_no_one_else_can() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();

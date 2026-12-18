@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -499,20 +499,68 @@ describe("mayNameBeads", () => {
 
 describe("queuedBehind", () => {
   const sam: Author = { id: "m1", name: "Sam", role: "guest" };
-  const sent = (id: string, at: number, author?: Author): ChatEvent => ({ type: "sent", id, at, text: id, to: "P", label: "AD", author });
+  const sent = (id: string, at: number, author?: Author, cook?: string): ChatEvent => ({ type: "sent", id, at, text: id, to: "P", label: "AD", author, ...(cook ? { cook } : {}) });
   const done = (id: string): ChatEvent => ({ type: "reply", id, at: 0, file: `${id}.md`, seq: null, is_final: true, text: "ok" });
+  const mine = (id: string, at: number, cook?: string) => ({ id, at, to: "P", ...(cook ? { cook } : {}) });
+  const MIN = 60 * 1000;
 
-  it("names the earliest unanswered message someone else sent first", () => {
+  it("names the earliest unanswered message someone else sent the same agent first", () => {
     const all = turns([sent("a", 1), done("a"), sent("b", 2), sent("c", 3, sam), sent("d", 4)]);
-    expect(queuedBehind(all, { id: "c", at: 3 }, sam, 10)?.id).toBe("b");
-    // A message still in the outbox waits behind the same one.
-    expect(queuedBehind(all, { at: 9 }, sam, 10)?.id).toBe("b");
+    expect(queuedBehind(all, mine("c", 3), sam, 10)?.id).toBe("b");
   });
 
   it("is nothing when the way is clear, or what waits is the viewer's own or a day old", () => {
-    expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
-    expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
-    expect(queuedBehind(turns([sent("b", 2)]), { at: 3 }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+    expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2)]), { at: 3, to: "P" }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+  });
+
+  it("doesn't blame a message to another agent", () => {
+    // DROdio's message waits on the Build agent; Sam's goes to the project's lead.
+    const all = turns([sent("b", 2, undefined, "build"), sent("c", 3, sam)]);
+    expect(queuedBehind(all, mine("c", 3), sam, 10)).toBeNull();
+    // Nor, the other way round, a lead's message for one to an agent.
+    expect(queuedBehind(turns([sent("b", 2), sent("c", 3, sam, "build")]), mine("c", 3, "build"), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a request the lead already handed off", () => {
+    const receipt: ChatEvent = { type: "reply", id: "b", at: 2, file: "b.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->\nHanded to Build" };
+    expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
+    const now = 30 * MIN;
+    expect(queuedBehind(turns([sent("b", 5 * MIN), sent("c", 29 * MIN, sam)]), mine("c", 29 * MIN), sam, now)).toBeNull();
+    // The agent answered a later message, so the earlier unanswered one isn't ahead of Sam's.
+    expect(queuedBehind(turns([sent("b", 2), sent("x", 3), done("x"), sent("c", 4, sam)]), mine("c", 4), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a message that needs no answer, as a reaction", () => {
+    const all = turns([sent("b", 2), sent("c", 3, sam)]);
+    expect(queuedBehind(all, mine("c", 3), sam, 10, (t) => t.id === "b")).toBeNull();
+  });
+
+  it("is nothing for a message whose agent isn't known yet, as one still in the outbox", () => {
+    expect(queuedBehind(turns([sent("b", 2)]), { at: 9 }, sam, 10)).toBeNull();
+  });
+});
+
+describe("pickupConfirmed", () => {
+  const yoke = (id: string, text = "note"): ChatEvent => ({ type: "agent_chat", id, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text } as never);
+  const reply = (text: string): ChatEvent => ({ type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: false, text });
+  const mine = (file: string): ChatEvent => ({ ...(yoke("a1") as object), from: { name: "AD", project: "p" }, file } as never);
+
+  it("is a progress reply, the agent's own line, or Yoke's pickup note, whichever came last", () => {
+    expect(pickupConfirmed([reply("Looking now")], "m1")).toBe(true);
+    expect(pickupConfirmed([mine("a1.md")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+    expect(pickupConfirmed([reply("Looking now"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+  });
+
+  it("isn't the front desk's handoff receipt, or nothing at all", () => {
+    expect(pickupConfirmed([reply("<!-- yoke:front-desk-receipt -->\nHanded to Build")], "m1")).toBe(false);
+    expect(pickupConfirmed([], "m1")).toBe(false);
   });
 });
 

@@ -5,7 +5,8 @@
 import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
+import { andList } from "../addAgent";
+import { chat, draftRecipients, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { codeRanges } from "../markdown";
@@ -108,6 +109,8 @@ interface Built {
   wrap: HTMLElement;
   /** Says whose words are in the box while a project switch settles. */
   note: HTMLElement;
+  /** Names who the draft will reach when that isn't the Concierge. */
+  to: HTMLElement;
   vc: VoiceComposer;
   text: TextBox;
   terminal: HTMLButtonElement;
@@ -211,6 +214,8 @@ function showPastes(b: Built) {
       },
     })))] : []),
   );
+  // A paste goes after the words, so it can give a bare @name something to say.
+  showTo(b);
 }
 
 /** Put `words` where the caret was last in the box (it keeps it while unfocused), caret after them. */
@@ -253,6 +258,38 @@ function showRef(b: Built) {
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
+  // A chosen Reply can change who the message reaches.
+  showTo(b);
+}
+
+/** How often a waiting draft's "Goes to" line is worked out again. */
+const TO_REFRESH_MS = 15_000;
+
+/** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
+function assemble(p: Project, text: string) {
+  const about = refs.get(p.id);
+  const mentions = taskMentions.get(p.id);
+  const pasted = pastes.get(p.id) ?? [];
+  // References are context, never leading @names that could route to an agent.
+  const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+  // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
+  // A leading agent's name still says who it's for, so the references go after it.
+  const lead = references.length ? leadingMention(text) : null;
+  const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+  const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  return { about, mentions, pasted, references, outgoing };
+}
+
+/** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+function showTo(b: Built) {
+  const p = current;
+  const reply = p ? replyFor(p.id) : null;
+  const text = b.text.value;
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
+  const said = names.length ? `Goes to ${andList(names)}` : "";
+  if (b.to.textContent !== said) b.to.textContent = said;
+  b.to.hidden = !said;
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -475,18 +512,8 @@ function build(): Built {
       let ok = false;
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
-      const about = refs.get(p.id);
+      const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
-      const mentions = taskMentions.get(p.id);
-      const pasted = pastes.get(p.id) ?? [];
-      // References are context, never leading @names that could route to an agent.
-      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      // A leading agent's name still says who it's for, so the references go after it.
-      const lead = references.length ? leadingMention(text) : null;
-      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
-      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
@@ -596,6 +623,13 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  text.addEventListener("input", () => showTo(b));
+  // An agent's question stops catching the next message after a while, and the voice composer
+  // replaces the draft (emptied after a send, or dictated words) without an input event.
+  const refresh = setInterval(() => {
+    if (built !== b) clearInterval(refresh);
+    else showTo(b);
+  }, TO_REFRESH_MS);
   function attachImages(transfer: DataTransfer | null): boolean {
     const p = current;
     if (!p || p.id !== shown?.id || switching || text.disabled) return false;
@@ -664,8 +698,9 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
+  const to = h("p", { class: "composer-to", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

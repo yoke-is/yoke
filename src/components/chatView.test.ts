@@ -180,17 +180,54 @@ describe("a message Yoke says wasn't picked up", () => {
     const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
     const note = { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge isn't working on your message." } as const;
     const wait = () => chatView(p as never).querySelector(".working")!.textContent;
+    // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
     chat.threads.set("p", [sent]);
-    expect(wait()).toMatch(/^Concierge is working on it, /);
+    expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
     chat.threads.set("p", [sent, note]);
-    expect(wait()).toMatch(/^Waiting for Concierge, /);
+    expect(wait()).toMatch(/^Waiting for Concierge, \d/);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
     const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
-    for (const since of [pickedUp, progress]) {
+    const ownLine = { ...yoke, id: "a1", from: { name: "Concierge", project: "p" }, file: "a1.md", text: "On it: checking the login page" } as const;
+    for (const since of [pickedUp, progress, ownLine]) {
       chat.threads.set("p", [sent, note, since]);
       expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
     }
+    // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
+    for (const state of ["idle", "blocked"]) {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
+      chat.threads.set("p", [sent, progress]);
+      expect(wait(), state).toMatch(/^Waiting for Concierge, \d/);
+    }
+    // Nothing on the message yet: idle, it still has to pick it up.
+    chat.threads.set("p", [sent]);
+    expect(wait()).toMatch(/^Waiting for Concierge to pick it up, /);
     app.state.status = new Map();
+  });
+});
+
+describe("an invited person's message the lead has picked up", () => {
+  it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const sam = { id: "g1", name: "Sam", role: "guest" } as const;
+    // This Mac joined Sam's way into the project, as the room's guest.
+    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const now = Date.now();
+    const theirs = { type: "sent", id: "b", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } } as const;
+    const mine = { type: "sent", id: "c", at: now - 30_000, text: "Can I help?", to: "p", label: "Concierge", author: sam } as const;
+    const progress = { type: "reply", id: "c", at: now, file: "c.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const line = () => [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent).at(-1);
+    try {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+      chat.threads.set("p", [theirs, mine]);
+      expect(line()).toMatch(/^Queued behind DROdio's message, /);
+      chat.threads.set("p", [theirs, mine, progress]);
+      expect(line()).toMatch(/^Waiting for Concierge, \d/);
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+      app.state.status = new Map();
+    }
   });
 });
 
