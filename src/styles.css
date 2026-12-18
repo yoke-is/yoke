@@ -402,13 +402,9 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
-/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel: it runs on
-   down past the message box, so the panel reads as part of the chat, not a column of its own. An
-   invited person's narrow window shows the panel over the chat, so there is no line to draw. */
-.window:not(.compact-guest):has(> aside.panel) > main.chat {
-  background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat;
-  background-position: right var(--rail-gap, 4px) bottom 0; background-size: 2px calc(100% - var(--sub-bar-h));
-}
+/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it fades
+   out as it reaches the message box. An invited person's narrow window shows the panel over the
+   chat, so there the line stays where it is. */
 .window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
@@ -444,7 +440,7 @@ input, select { font: inherit; color: inherit; }
 /* A faint track at rest; each prompt's tick (its length set inline) ends at the track and
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: var(--rail-gap, 4px); touch-action: none; user-select: none; }
-.rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
+.rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: linear-gradient(var(--rule) calc(100% - 72px), rgba(229, 227, 221, 0)); }
 .rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--mention) 40%, var(--white)); transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 /* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
