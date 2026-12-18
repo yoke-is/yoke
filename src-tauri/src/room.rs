@@ -3079,7 +3079,13 @@ impl HostRoom {
 
     /// Take in a read of the requests to join started when `answers` said `before`; true when it
     /// changed what the host sees. One that an answer since may have overtaken is dropped.
-    pub fn set_requests(&mut self, list: Vec<JoinRequest>, before: u64) -> bool {
+    /// Someone the host removed and hasn't let back in is marked so whichever room their request
+    /// came to: the room kept for the project's links has no members, so its relay can't say.
+    pub fn set_requests(&mut self, mut list: Vec<JoinRequest>, before: u64) -> bool {
+        for r in &mut list {
+            r.returning |=
+                self.room.revoked.contains(&r.member) || self.room.returned.contains(&r.member);
+        }
         if before != self.answers || self.requests == list {
             return false;
         }
@@ -8271,6 +8277,28 @@ pub(crate) mod tests {
         assert_eq!(h.requests()[0].status, JoinStatus::Dismissed);
         h.answer_request("m1", JoinStatus::Open, &relay).unwrap();
         assert_eq!(h.requests()[0].status, JoinStatus::Open);
+    }
+
+    #[test]
+    fn a_request_from_someone_the_host_removed_says_so_even_when_its_relay_doesnt() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room.revoked.push("m1".into());
+        h.room.returned.push("m2".into());
+        // As the room kept for the project's links lists them: it has no members to remove.
+        let read = vec![request("m1"), request("m2"), request("m3")];
+        assert!(read.iter().all(|r| !r.returning));
+        assert!(h.set_requests(read.clone(), h.answers()));
+        let returning: Vec<(&str, bool)> = h
+            .requests()
+            .iter()
+            .map(|r| (r.member.as_str(), r.returning))
+            .collect();
+        assert_eq!(returning, [("m1", true), ("m2", true), ("m3", false)]);
+        assert!(
+            !h.set_requests(read, h.answers()),
+            "the same read again changes nothing"
+        );
     }
 
     #[test]

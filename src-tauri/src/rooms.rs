@@ -838,17 +838,7 @@ impl Rooms {
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             held: h.room.held.clone(),
-            requests: h
-                .requests()
-                .iter()
-                .filter(|r| r.status != room::JoinStatus::Dismissed)
-                // The links room keeps a request its invite answered: they're in now.
-                .filter(|r| {
-                    !h.room
-                        .members
-                        .iter()
-                        .any(|m| m.id == r.member && m.admitted)
-                })
+            requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
                     request: r.clone(),
@@ -1437,6 +1427,19 @@ impl room::Members for JoinRooms {
             Err(e) => Err(e),
         }
     }
+}
+
+/// The requests to join Share shows: open or invited ones, from someone not let in yet. The links
+/// room keeps a request its invite answered after the person joined the project's own room.
+fn shown_requests(h: &HostRoom) -> impl Iterator<Item = &room::JoinRequest> {
+    h.requests().iter().filter(|r| {
+        r.status != room::JoinStatus::Dismissed
+            && !h
+                .room
+                .members
+                .iter()
+                .any(|m| m.id == r.member && m.admitted)
+    })
 }
 
 fn same_relay(a: &str, b: &str) -> bool {
@@ -2195,6 +2198,28 @@ mod tests {
             ],
             "a links room that can't be read keeps its last requests, as the host answered them"
         );
+    }
+
+    #[test]
+    fn share_hides_a_request_once_that_person_is_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h =
+            HostRoom::new(d.path(), room::new_room("p", NOWHERE, ROOM, "org_1", 0)).unwrap();
+        let read: Vec<room::JoinRequest> = ["user_in", "user_waiting", "user_new"]
+            .iter()
+            .map(|m| serde_json::from_str(&join_request(m, "s_links", 1)).unwrap())
+            .collect();
+        let before = h.answers();
+        assert!(h.set_requests(read, before));
+        for (id, admitted) in [("user_in", true), ("user_waiting", false)] {
+            h.room.members.push(Member {
+                id: id.into(),
+                admitted,
+                ..Member::default()
+            });
+        }
+        let shown: Vec<&str> = shown_requests(&h).map(|r| r.member.as_str()).collect();
+        assert_eq!(shown, ["user_waiting", "user_new"]);
     }
 
     #[test]
