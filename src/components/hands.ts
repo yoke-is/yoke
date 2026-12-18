@@ -13,9 +13,9 @@ import { tellAboutTask } from "../attention";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
-interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
+interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
-let snapshot: Snapshot = { items: [], last_shown: null };
+let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);

@@ -154,7 +154,6 @@ const HOST_ONLY: &[&str] = &[
     "deploy_note_save",
     "hands_list",
     "hands_refresh",
-    "hands_seen",
     "hands_set_done",
     "install_knightwatch",
     "knightwatch_pulls",
@@ -7030,7 +7029,6 @@ pub fn run() {
             hands_list,
             hands_refresh,
             hands_set_done,
-            hands_seen,
             presence_state,
             presence_set,
             presence_configure,
@@ -8525,8 +8523,4 @@ async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snap
 #[tauri::command]
 async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<hands::Snapshot> {
     blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
-}
-#[tauri::command]
-async fn hands_seen(b: State<'_, Bridge>, day: String) -> R<hands::Snapshot> {
-    blocking(&b, move |b| Ok(hands::seen(b, &day)?)).await
 }
