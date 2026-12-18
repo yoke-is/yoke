@@ -60,6 +60,9 @@ describe("the sidebar's Leave", () => {
     expect(b.getAttribute("aria-label")).toBe("Leave Rocket");
     b.click();
     expect(document.querySelector("dialog")?.textContent).toContain("Leave Rocket?");
+    // The relay lets someone who left back in through a secret link, so leaving isn't for good.
+    expect(document.querySelector("dialog")?.textContent).toContain("To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect(document.querySelector("dialog")?.textContent).not.toContain("You'd need a new invite to come back");
     expect(app.call).not.toHaveBeenCalledWith("guest_leave", expect.anything());
   });
   it("leaves at once when the host already removed the guest", async () => {
@@ -383,7 +386,7 @@ describe("an invite link Yoke was opened with", () => {
     offer.querySelector<HTMLButtonElement>("button")!.click();
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
-    expect(confirm.textContent).toContain("Leave for good? You'd need a new invite to come back.");
+    expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
