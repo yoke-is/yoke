@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
   depends_on_id: string;
@@ -171,6 +172,9 @@ export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string |
 export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
   if (!needsYou(b)) return heldWhy(b, byId);
   const blockers = openBlockers(b, byId);
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU)) {
+    return blockers.length ? `${ONE_READING_WHY}; waiting on ${blockers.join(", ")}` : ONE_READING_WHY;
+  }
   return blockers.length ? `Needs you; waiting on ${blockers.join(", ")}` : "Needs you";
 }
 
@@ -208,11 +212,23 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
+  // A task that also needs its person for something else keeps that ask's own note and Approve.
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    return {
+      blocked, why, blockers, approve: false,
+      blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
+      // Without the thread it says neither that the card is there nor that it isn't.
+      proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
+        : reading.card ? "The Concierge's card in the chat shows both asks and its proposed reading." : "The agent's question couldn't be read.",
+      how: reading === undefined ? "Answer it in the project's chat."
+        : reading.card ? "Answer the card in the chat." : "Ask the Concierge to post both asks and its proposed reading again.",
+    };
+  }
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -273,9 +289,10 @@ export interface BeadMark {
   words: string;
 }
 
-/** It's open and labelled needs-you: waiting on its person. */
+/** It's open and waits on a person: labelled needs-you, or one-reading (two people's asks that
+ *  wait for one agreed reading). */
 export function needsYou(b: Bead): boolean {
-  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+  return b.status !== "closed" && (b.labels.includes(NEEDS_YOU) || b.labels.includes(ONE_READING));
 }
 
 /**
@@ -478,14 +495,15 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
 
 /** The label for a bead only its project's person can move: a login, a token, a decision. */
 export const NEEDS_YOU = "needs-you";
+/** Why a task held for one reading is in Blocked. */
+export const ONE_READING_WHY = "Two people's asks need one reading";
 
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
   const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
-  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

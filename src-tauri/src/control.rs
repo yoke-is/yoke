@@ -919,9 +919,7 @@ impl Control {
                 found.extend(
                     beads
                         .iter()
-                        .filter(|b| {
-                            b.status != "closed" && b.labels.iter().any(|l| l == asks::NEEDS_YOU)
-                        })
+                        .filter(|b| b.status != "closed" && asks::waits_on_person(&b.labels))
                         .map(|b| asks::task_ask(&p.id, &b.id, &b.title)),
                 );
                 let v = serde_json::to_value(beads).unwrap_or_default();
@@ -3447,6 +3445,24 @@ mod tests {
             "zoe dorde lodz soren οδυσ"
         );
         assert_eq!(mention_key("प्रिया"), "प्रिया");
+    }
+
+    #[test]
+    fn a_task_held_for_one_reading_waits_on_the_person_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-6", "title": "Export format", "status": "in_progress", "labels": ["one-reading"]},
+            {"id": "yoke-5", "title": "Settled", "status": "closed", "labels": ["one-reading"]}
+        ]);
+        let out = c.tick(&h);
+        let asks: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["ask"]["bead"], "yoke-6");
     }
 
     #[test]

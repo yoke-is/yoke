@@ -42,6 +42,7 @@ import {
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  NEEDS_YOU,
   laneSummary,
   summarizeEpic,
   blockedWhy,
@@ -105,6 +106,8 @@ import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, splitBeadIds, type BeadMention } from "./thread";
+import { ONE_READING, readingsIn } from "./readingLogic";
+import { chat } from "./chat";
 import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
@@ -2438,10 +2441,15 @@ class Board {
 
   /** Its instructions may contain code blocks, so the text sits in divs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
-    const plan = unblockPlan(b, byId, comments, !this.room);
+    const held = b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU);
+    // A task held for one reading: whether the chat has the Concierge's card for it to answer.
+    // Before the thread has loaded, it says neither.
+    const thread = chat.threads.get(this.project.id);
+    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
+    const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
-    if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
+    if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       // A long label is cut short on one line; the tooltip carries all of it.
