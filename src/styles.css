@@ -403,13 +403,14 @@ input, select { font: inherit; color: inherit; }
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
 /* Beside the Agents panel, the prompt rail's line is the one line between chat and panel: it runs on
-   down past the message box, so the panel reads as part of the chat, not a column of its own. */
-.window:has(> aside.panel) > main.chat {
+   down past the message box, so the panel reads as part of the chat, not a column of its own. An
+   invited person's narrow window shows the panel over the chat, so there is no line to draw. */
+.window:not(.compact-guest):has(> aside.panel) > main.chat {
   background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat;
   background-position: right var(--rail-gap, 4px) bottom 0; background-size: 2px calc(100% - var(--sub-bar-h));
 }
-.window:has(> aside.panel) .rail-line { right: 0; }
-.window:has(> aside.panel) .rail-back { right: 1px; }
+.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; }
+.window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
