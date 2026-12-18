@@ -2609,18 +2609,23 @@ mod tests {
                 let mut ws = greet();
                 tasks.send("old").unwrap();
                 // Time for that read to end before the relay says hello.
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_secs(2));
                 ws.send(hello()).unwrap();
                 tasks.send("new").unwrap();
-                let first = loop {
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                let until = Instant::now() + Duration::from_secs(30);
+                let mut first = None;
+                while first.is_none() && Instant::now() < until {
                     let Ok(Message::Text(t)) = ws.read() else {
                         continue;
                     };
                     let f: Frame = serde_json::from_str(&t).unwrap();
                     if f.kind == "beads" {
-                        break f.body.unwrap();
+                        first = f.body;
                     }
-                };
+                }
                 stop.store(true, Ordering::Relaxed);
                 first
             });
@@ -2636,7 +2641,7 @@ mod tests {
                 &online,
                 &|| {},
             );
-            relay.join().unwrap()
+            relay.join().unwrap().expect("a task list")
         });
         let (_, plain) = key
             .open(crate::seal::Sender::Host, "beads", &room_id, &first)
