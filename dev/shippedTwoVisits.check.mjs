@@ -13,11 +13,14 @@ try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const url = new URL(process.env.YOKE_MOCK_URL);
-  for (const [k, v] of [['signedin', '1'], ['silent', '1'], ['update', 'none'], ['kwmode', 'off']]) url.searchParams.set(k, v);
+  for (const [k, v] of [['signedin', '1'], ['silent', '1'], ['update', 'none'], ['kwmode', 'off'], ['slowswarm', '1']]) url.searchParams.set(k, v);
   for (const visit of [1, 2]) {
     await page.goto(url.href);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.evaluate(async () => (await import('/src/app.ts')).setView('deploy'));
+    // Nothing is read until the swarm is ready, and the page keeps answering meanwhile.
+    await page.getByText("Getting this project's swarm ready", { exact: false }).waitFor({ timeout: 10000 });
+    await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-visit-${visit}-preparing.png` });
     const chart = page.locator('.ship-graph').first();
     const failed = page.getByText("Couldn't read this project's tasks", { exact: false });
     await Promise.race([chart.waitFor(), failed.waitFor()]);

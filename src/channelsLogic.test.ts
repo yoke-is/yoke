@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -58,5 +58,40 @@ describe("channels", () => {
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
     expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
+  });
+
+  it("keeps a channel's chosen agents and names them as the agents panel does", () => {
+    const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "marks", at: 1, agents: ["app", 3, "gone"] }], placed: {} })!;
+    expect(v.channels[1].agents).toEqual(["app", "gone"]);
+    expect(v.channels[0].agents).toBeUndefined();
+    expect(channelAgentsLine(v.channels[1], [{ name: "app", label: "App" }])).toBe("App, gone");
+    expect(channelAgentsLine(v.channels[0], [])).toBe("");
+  });
+
+  it("says who a channel is for: nothing for everyone, else you and the people chosen", () => {
+    const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "plans", at: 1, people: ["m1", 4, "gone"] }, { id: "c2", name: "me", at: 2, people: [] }], placed: {} })!;
+    expect(v.channels[1].people).toEqual(["m1", "gone"]);
+    const people = [{ id: "m1", label: "Bo" }];
+    expect(channelPeopleLine(v.channels[0], people)).toBeNull();
+    expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
+    expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+  });
+
+  it("reads a channel's written name back as that channel, the longest name first", () => {
+    const named = [...ONLY_GENERAL.channels, design, { id: "c-dr", name: "Design review", at: 4 }, { id: "c-cpp", name: "c++ (old)", at: 5 }];
+    for (const c of named) expect(splitChannelTags(`see ${channelTag(c.name)}, ok`, named)).toEqual([{ text: "see " }, { text: channelTag(c.name), channel: c.id }, { text: ", ok" }]);
+    const twin = { id: "c-dr2", name: "design-review", at: 6 };
+    expect(splitChannelTags("see #Design-review", [...named, twin])).toEqual([{ text: "see #Design-review" }]);
+    expect(splitChannelTags("#design-review.", named).map((r) => r.channel)).toEqual(["c-dr", undefined]);
+    for (const plain of ["#designer", "#design-system", "a#design", "pull/#design", "design", "#1627"]) expect(splitChannelTags(plain, named)).toEqual([{ text: plain }]);
+  });
+
+  it("names a private channel's people whose Yoke can't read it", () => {
+    const people = [{ id: "m1", label: "Bo", old: true }, { id: "m2", label: "Cy", old: true }, { id: "m3", label: "Di" }];
+    const of = (...ids: string[]) => channelOldLine({ id: "c", name: "plans", at: 1, people: ids }, people);
+    expect(of("m1", "m3")).toBe("Bo can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m1", "m2")).toBe("Bo and Cy can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m3")).toBeNull();
+    expect(channelOldLine({ id: "c", name: "all", at: 1 }, people)).toBeNull();
   });
 });

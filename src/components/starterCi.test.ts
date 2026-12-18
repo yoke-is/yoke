@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 import { asDiff, ciSection, starterCi, type CiPlan } from "./starterCi";
-import { call, render } from "../app";
+import { call } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
 
@@ -74,23 +74,4 @@ it("opens with the digest of the file it showed, then shows the pull request; a 
   await vi.waitFor(() => expect(starterCi(p)?.querySelector(".ci-close")).toBeTruthy());
   starterCi(p)!.querySelector<HTMLButtonElement>(".ci-close")!.click();
   await vi.waitFor(() => expect(starterCi(p)!.querySelector("[role=alert]")?.textContent).toBe("Pull request #7 is already merged."));
-});
-
-it("waits out a swarm still being prepared, and reads again on the next draw", async () => {
-  const p = { id: "ci-preparing" } as Project;
-  let ready = false;
-  vi.mocked(call).mockImplementation(async () => {
-    if (!ready) throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
-    return { plan, reason: null, pending: null };
-  });
-  starterCi(p);
-  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
-  await new Promise(r => setTimeout(r, 0));
-  // Only the draw that showed it reading: a redraw on the refusal would read again at once.
-  expect(render).toHaveBeenCalledTimes(1);
-  ready = true;
-  starterCi(p);
-  await vi.waitFor(() => expect(starterCi(p)?.querySelector(".ci-add")).toBeTruthy());
-  expect(call).toHaveBeenCalledTimes(2);
-  expect(starterCi(p)!.textContent).not.toContain("Couldn't read");
 });

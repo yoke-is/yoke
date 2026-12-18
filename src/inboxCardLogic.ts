@@ -2,6 +2,7 @@
  *  sentence, the recommended action, and whether one Approve answers it. Built from an agent's
  *  question in the chat, or from a blocked task's Unblock note on the Board. */
 import { APPROVED, type UnblockPlan } from "./boardLogic";
+import { prReferences } from "./prReferenceLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 export interface InboxCard {
@@ -109,4 +110,26 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
   const quoted = card.recommend.replace(/(?<![\p{L}\p{N}_])@|@(?![\p{L}\p{N}_])/gu, "").replace(/\*\*|`/g, "").replace(/"/g, "'").replace(/\s+/g, " ").replace(/[\s.!?]+$/, "");
   const text = card.recommended ? `Approved your recommendation: "${quoted}". Go ahead.` : APPROVED;
   return asker ? `@${asker} ${text}` : text;
+}
+
+/** "merge", "merges" or "merging" as a verb: not "merged" (that one is done), nor the merge queue,
+ *  a merge commit, a merge request and the like. */
+const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base|requests?|train|window|strategy|settings|rules)\b)/i;
+
+/** Every pull request a merge approval names, in what it needs from the person, the recommendation
+ *  and why it waits, each once, when the card asks about merging; null when it doesn't, or names
+ *  none. `repo` is null for a bare number, which is the project's own repository's. Which of them is
+ *  the one to merge isn't guessed from the words: the card shows them all. */
+export function mergePrs(card: InboxCard): { repo: string | null; number: number }[] | null {
+  const fields = [card.needs, card.recommend, card.why];
+  if (!fields.some((t) => MERGE_VERB.test(t))) return null;
+  const named = new Map<string, { repo: string | null; number: number }>();
+  for (const text of fields)
+    for (const ref of prReferences(text, true)) {
+      if (ref.kind !== "pr") continue;
+      // A repository is the same whatever its case.
+      const key = `${ref.repo?.toLowerCase() ?? ""}#${ref.number}`;
+      if (!named.has(key)) named.set(key, { repo: ref.repo, number: ref.number });
+    }
+  return named.size ? [...named.values()] : null;
 }

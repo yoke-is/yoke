@@ -28,6 +28,7 @@ import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
+import { anyFacet, hiddenByFacetsText, keptByFacets, NO_FACETS, PRIORITY_VALUES, readBoardFacets, SIZE_CODES, type BoardFacets } from "./boardFacetsLogic";
 import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
 import { taskShipping } from "./shipStage";
 import { shippedIn, type Shipping } from "./shipStageLogic";
@@ -42,6 +43,7 @@ import {
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  NEEDS_YOU,
   laneSummary,
   summarizeEpic,
   blockedWhy,
@@ -51,6 +53,9 @@ import {
   columnTitle,
   commentTicket,
   newestComments,
+  posted,
+  type Posted,
+  unlisted,
   splitComments,
   auditLog,
   createdEntry,
@@ -88,6 +93,7 @@ import {
   unblockPlan,
   APPROVED,
   citedMessages,
+  refusalWords,
 } from "./boardLogic";
 import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
@@ -101,6 +107,8 @@ import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, splitBeadIds, type BeadMention } from "./thread";
+import { ONE_READING, readingsIn } from "./readingLogic";
+import { chat } from "./chat";
 import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
@@ -149,6 +157,7 @@ export const POLL_MS = 4000;
 export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
 const KINDS_KEY = "yoke.board.kinds.";
+const FACETS_KEY = "yoke.board.facets.";
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -217,6 +226,8 @@ class Board {
   private staleFilter: StaleFilter = { key: "any" };
   /** Which kinds of card the lanes show: epics, tasks or both. */
   private kinds: BoardKinds = { epics: true, tasks: true };
+  /** The Filter row: one size, priority or risk the lanes are narrowed to. */
+  private facets: BoardFacets = { ...NO_FACETS };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
@@ -225,6 +236,15 @@ class Board {
   /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
   private commentsFailed = false;
   private commentsOwed = false;
+  /** Blocked task id → its comments, read again only when bd counts a new one (host only), so a
+   *  panel still waiting on bd's read of the whole task can draw its Unblock note. */
+  private blockedComments = new Map<string, BeadDetail["comments"]>();
+  /** The list version whose blocked tasks' comments were read, and whether a read runs or is owed. */
+  private blockedVersion: string | null | undefined = undefined;
+  private readingBlocked = false;
+  private blockedOwed = false;
+  /** Task id → its comments from a read of them alone, started when its panel opened with no copy. */
+  private panelComments = new Map<string, BeadDetail["comments"]>();
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
   /** On a guest's board, each claimable task's place in the agents' line. */
@@ -237,6 +257,8 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Open cards a list poll is reading again; the next poll waits for that read. */
+  private readonly reloading = new Map<string, object>();
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
@@ -308,6 +330,8 @@ class Board {
   /** A title or comment write is in flight; each control waits only for its own. */
   private renaming = false;
   private posting = false;
+  /** Comments bd took from this window that its reads of the task don't list yet, by task. */
+  private postedHere = new Map<string, Posted[]>();
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
   /** bd's last list as it came, and its version: a poll that finds it unchanged reads it again. */
@@ -366,15 +390,17 @@ class Board {
     if (!room) this.beads = lastList(project);
     this.staleFilter = savedStaleFilter(project.id);
     this.kinds = savedKinds(project.id);
+    this.facets = savedFacets(project.id);
     this.stale = !!this.beads;
     this.render();
   }
 
   start() {
     this.refresh();
+    // The Linear API shares a request and complexity budget across the user’s apps.
     this.timer = window.setInterval(() => {
       if (!document.hidden) this.refresh();
-    }, POLL_MS);
+    }, this.project.task_tracker === "linear" ? 30_000 : POLL_MS);
     this.ageTimer = window.setInterval(() => {
       if (!document.hidden) this.tickAges();
     }, AGE_TICK_MS);
@@ -420,6 +446,7 @@ class Board {
       this.error = null;
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
+      if (!this.room && this.blockedStale()) void this.readBlockedComments();
       this.land(beads);
       this.landShared(beads);
       this.onBeads(beads, read);
@@ -429,7 +456,7 @@ class Board {
       else if (this.detail) void this.reloadAccountable();
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
-      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
+      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id) && !this.reloading.has(this.detail.id)) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -482,6 +509,9 @@ class Board {
     }
     void this.loadPeople();
     const read = this.readDetail(id);
+    // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
+    this.panelComments.delete(id);
+    if (this.detail.data === null && !this.room) void this.readPanelComments(id);
     this.render();
     await read;
   }
@@ -497,6 +527,7 @@ class Board {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      this.panelComments.delete(id);
       if (this.detail?.id === id) {
         this.detail.data = d;
         this.detailError = null;
@@ -771,11 +802,16 @@ class Board {
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
     const latest = this.startRead(this.detailReads, id);
+    // Marked, so the next list poll doesn't start another read that would outdate this one.
+    const mark = {};
+    this.reloading.set(id, mark);
     try {
       void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      // The panel's own comments-only read is older than this one.
+      this.panelComments.delete(id);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
       this.detailError = null;
@@ -794,6 +830,8 @@ class Board {
         this.detail.data = err;
         this.render();
       }
+    } finally {
+      if (this.reloading.get(id) === mark) this.reloading.delete(id);
     }
   }
 
@@ -802,7 +840,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${refusalWords(asUiError(e))}`);
       return null;
     }
   }
@@ -882,10 +920,26 @@ class Board {
     this.posting = false;
     if (actor !== null) {
       if (!keepDraft) this.draft = "";
-      if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
+      // bd holds it now: it shows on the task at once, whatever the read back or the ticket take.
+      const listed = this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data) ? this.detail.data.comments : [];
+      const mine = posted({ author: actor, text: text.trim(), created_at: new Date().toISOString() }, listed);
+      this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
+      this.render();
+      void this.tell(commentTicket(b, actor, text)).then(
+        (told) => told || this.toast("Posted, but couldn't tell the Concierge."),
+        () => this.toast("Posted, but couldn't tell the Concierge."),
+      );
       await this.reload(b.id);
     }
     this.render();
+  }
+
+  /** A task's comments as bd last listed them, with any posted here that it doesn't list yet. */
+  private withPosted(id: string, listed: BeadDetail["comments"]): BeadDetail["comments"] {
+    const mine = unlisted(this.postedHere.get(id) ?? [], listed);
+    if (mine.length) this.postedHere.set(id, mine);
+    else this.postedHere.delete(id);
+    return [...listed, ...mine.map((p) => p.comment)];
   }
 
   /** A card from the host's snapshot: loading until it arrives. */
@@ -1289,7 +1343,7 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
-    if (!this.presentation) nodes.push(this.kindsBar());
+    if (!this.presentation) nodes.push(this.kindsBar(), this.facetsBar());
     if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
@@ -1307,7 +1361,9 @@ class Board {
           "div",
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
-            const all = model.columns[key].filter((b) => keptByKind(b, this.kinds));
+            const ofKind = model.columns[key].filter((b) => keptByKind(b, this.kinds));
+            const all = ofKind.filter((b) => keptByFacets(b, this.facets, known));
+            const facetHidden = hiddenByFacetsText(ofKind.length - all.length);
             // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
             const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
@@ -1324,7 +1380,8 @@ class Board {
                 hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
                 key === "in_progress" && this.staleHidden && this.kinds.tasks ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
                 kindHidden ? h("p", { class: "more" }, kindHidden) : null,
-                all.length === 0 && !kindHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+                facetHidden ? h("p", { class: "more" }, facetHidden) : null,
+                all.length === 0 && !kindHidden && !facetHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
           }),
@@ -1406,6 +1463,67 @@ class Board {
   private commentsStale(): boolean {
     const version = this.listed?.version ?? null;
     return version === null || version !== this.lastCommentsVersion;
+  }
+
+  /** The list changed since its blocked tasks' comments were read; one without a version always has. */
+  private blockedStale(): boolean {
+    const version = this.listed?.version ?? null;
+    return version === null || version !== this.blockedVersion;
+  }
+
+  /** The blocked tasks' comments, once per list version and one read at a time; bd reads a task's
+   *  again only when its comment count moved. A failed read waits for the next poll. */
+  private async readBlockedComments() {
+    if (this.readingBlocked) {
+      this.blockedOwed = true;
+      return;
+    }
+    const version = this.listed?.version ?? null;
+    const byId = new Map((this.beads ?? []).map((b) => [b.id, b]));
+    const ids = (this.beads ?? []).filter((b) => b.issue_type !== "epic" && columnOf(b, byId) === "blocked").map((b) => b.id);
+    this.readingBlocked = true;
+    const gen = this.generation;
+    const got = ids.length
+      ? await this.call<Record<string, BeadDetail["comments"] | null> | null>("bead_blocked_comments", { id: this.project.id, beads: ids }).catch(() => null)
+      : {};
+    this.readingBlocked = false;
+    const owed = this.blockedOwed;
+    this.blockedOwed = false;
+    if (this.stopped || gen !== this.generation) return;
+    if (got) {
+      // A task whose read failed answers null; the next poll asks again.
+      if (!Object.values(got).includes(null)) this.blockedVersion = version;
+      const open = this.detail?.id;
+      const before = open ? this.blockedComments.get(open) : undefined;
+      // A task whose read failed answers null and is skipped: what was read of it before stands
+      // until it leaves the blocked tasks.
+      const asked = new Set(ids);
+      for (const id of [...this.blockedComments.keys()]) if (!asked.has(id)) this.blockedComments.delete(id);
+      for (const [id, comments] of Object.entries(got)) if (Array.isArray(comments)) this.blockedComments.set(id, comments);
+      if (open && JSON.stringify(before) !== JSON.stringify(this.blockedComments.get(open))) this.render();
+    }
+    if (owed && got && this.blockedStale()) void this.readBlockedComments();
+  }
+
+  /** A panel opened with no copy of the task: its comments alone, so its Unblock note shows before
+   *  bd's read of the whole task answers. A failure leaves that read to tell. */
+  private async readPanelComments(id: string) {
+    const gen = this.generation;
+    const comments = await this.call<BeadDetail["comments"]>("bead_comments", { id: this.project.id, bead: id }).catch(() => null);
+    if (this.stopped || gen !== this.generation || !Array.isArray(comments) || this.detail?.id !== id) return;
+    // The whole read answered first: it is newer.
+    if (this.detail.data && !("kind" in this.detail.data)) return;
+    this.panelComments.set(id, comments);
+    this.render();
+  }
+
+  /** Comments known for a task whose whole read hasn't answered: the longer of the two early reads. */
+  private earlyComments(id: string): BeadDetail["comments"] | undefined {
+    const panel = this.panelComments.get(id);
+    const blocked = this.blockedComments.get(id);
+    if (!panel) return blocked;
+    if (!blocked) return panel;
+    return panel.length > blocked.length ? panel : blocked;
   }
 
   /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
@@ -1494,6 +1612,52 @@ class Board {
       return h("label", {}, input, label);
     };
     return h("div", { class: "board-kinds", role: "group", "aria-label": "Show" }, "Show", box("epics", "Epics"), box("tasks", "Tasks"));
+  }
+
+  /** Filter: Size, Priority and Risk menus. Each one chosen shows as a pill whose × takes it off. */
+  private facetsBar(): HTMLElement {
+    const set = (next: BoardFacets, focus: string) => {
+      this.facets = next;
+      try {
+        localStorage.setItem(FACETS_KEY + this.project.id, JSON.stringify(next));
+      } catch {
+        // Not saved: it still holds for this board.
+      }
+      this.render();
+      this.el.querySelector<HTMLElement>(`.board-facets ${focus}`)?.focus({ preventScroll: true });
+    };
+    const menu = (name: keyof BoardFacets, label: string, options: [string, string][]) => {
+      const pick = h("select", { name: `facet-${name}`, "aria-label": label }, h("option", { value: "" }, `${label}: any`), ...options.map(([value, text]) => h("option", { value }, `${label}: ${text}`))) as HTMLSelectElement;
+      pick.value = this.facets[name] === null ? "" : String(this.facets[name]);
+      pick.addEventListener("change", () => {
+        const v = pick.value;
+        set({ ...this.facets, [name]: v === "" ? null : name === "priority" ? Number(v) : v }, `[name="facet-${name}"]`);
+      });
+      return pick;
+    };
+    const chip = (name: keyof BoardFacets, content: HTMLElement | string, what: string) => {
+      const x = h("button", { type: "button", class: "facet-clear", "aria-label": `Remove the ${what} filter`, title: `Remove the ${what} filter` }, icon(X, 12));
+      x.addEventListener("click", () => set({ ...this.facets, [name]: null }, `[name="facet-${name}"]`));
+      return h("span", { class: "facet-chip", "data-facet": name }, content, x);
+    };
+    const f = this.facets;
+    const risk = f.risk ? RISK_LEVELS.find((l) => l.code === f.risk) : null;
+    const chips = [
+      f.size ? chip("size", h("span", { class: "label-chip" }, `size:${f.size}`), "size") : null,
+      f.priority !== null ? chip("priority", h("span", { class: "label-chip" }, `P${f.priority}`), "priority") : null,
+      risk ? chip("risk", this.riskChip(risk), "risk") : null,
+    ];
+    return h("div", { class: "board-facets", role: "group", "aria-label": "Filter" }, "Filter",
+      menu("size", "Size", SIZE_CODES.map((c) => [c, c])),
+      menu("priority", "Priority", PRIORITY_VALUES.map((p) => [String(p), priorityLabel(p) ?? `P${p}`])),
+      menu("risk", "Risk", RISK_LEVELS.map((l) => [l.code, l.name])),
+      ...chips,
+      anyFacet(f) ? (() => {
+        const clear = h("button", { type: "button", class: "clear", title: "Show every size, priority and risk" }, icon(X, 13), "Clear");
+        clear.addEventListener("click", () => set({ ...NO_FACETS }, `[name="facet-size"]`));
+        return clear;
+      })() : null,
+    );
   }
 
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
@@ -1985,23 +2149,24 @@ class Board {
     return h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId)));
   }
 
-  private riskPill(b: Bead, inDetails = false): HTMLElement | null {
+  private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    if (!risk) return null;
+    return risk ? this.riskChip(risk, isEpic(b)) : null;
+  }
+
+  /** A risk level as the same pill on a card, in the task panel and in the Filter row: its name. */
+  private riskChip(risk: RiskLevel, epic = false): HTMLElement {
     this.askRiskMeanings();
-    const pill = h("span", {
-      class: inDetails ? "risk-pill task-risk" : "risk-pill",
-      "data-risk": risk.code,
-      ...(isEpic(b) ? { "data-risk-epic": "" } : {}),
-    }, inDetails ? risk.name : `${risk.name} risk`);
+    // The name alone on screen; a screen reader hears that it's a risk. A plain span's
+    // aria-label is dropped, so the pill takes the role an aria-label is read on.
+    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, role: "img", "aria-label": `${risk.name} risk`, ...(epic ? { "data-risk-epic": "" } : {}) }, risk.name);
     pill.title = this.riskTitle(pill);
     return pill;
   }
 
   private riskTitle(pill: HTMLElement): string {
     const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
-    const label = pill.classList.contains("task-risk") ? `${pill.textContent} risk` : pill.textContent;
-    return `${label}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+    return `${pill.textContent} risk${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
   }
 
   /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
@@ -2119,7 +2284,7 @@ class Board {
     this.pending.delete(id);
     if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${asUiError(failed).message}`;
+      this.flash = `Couldn't change ${id}'s priority: ${refusalWords(asUiError(failed))}`;
       this.render();
     }
     this.reread();
@@ -2214,8 +2379,12 @@ class Board {
       const otherWorkers = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill({ ...known, labels: b.labels }, true);
-      const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
+      const risk = this.riskPill({ ...known, labels: b.labels });
+      // The box uses comments read on their own when they hold more than the copy drawn: none
+      // when drawn from the list, or a saved copy older than the Board's latest comment read.
+      const early = this.earlyComments(b.id);
+      const newer = early && (fromList || early.length > data.comments.length) ? early : undefined;
+      const unblock = this.unblockSection(known, byId, newer ?? data.comments, !!fromList && !newer);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
@@ -2253,7 +2422,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, this.withPosted(b.id, data.comments))),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);
@@ -2339,10 +2508,15 @@ class Board {
 
   /** Its instructions may contain code blocks, so the text sits in divs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
-    const plan = unblockPlan(b, byId, comments, !this.room);
+    const held = b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU);
+    // A task held for one reading: whether the chat has the Concierge's card for it to answer.
+    // Before the thread has loaded, it says neither.
+    const thread = chat.threads.get(this.project.id);
+    const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
+    const plan = unblockPlan(b, byId, comments, !this.room, reading);
     if (!plan) return null;
     // Blockers come from the list; instructions and approval come from comments not read yet.
-    if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
+    if (unread && !held) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       // A long label is cut short on one line; the tooltip carries all of it.
@@ -2535,7 +2709,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, this.project.id, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -2575,7 +2749,7 @@ class Board {
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
             const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
-            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
+            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt, this.project.id))) : null;
             return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
@@ -2689,6 +2863,10 @@ class Board {
       const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
       const jump = messagePill(l.key, (key) => this.links.show(key));
       jump.dataset.msg = l.key;
+      if (l.agent) {
+        jump.title = "Show in the agent-to-agent chat log";
+        jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
+      }
       return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
         h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
         h("div", { class: "text" }, ...this.mediaProse(l.text)),
@@ -2932,6 +3110,15 @@ function savedKinds(project: string): BoardKinds {
     return readBoardKinds(JSON.parse(localStorage.getItem(KINDS_KEY + project) ?? "null"));
   } catch {
     return readBoardKinds(null);
+  }
+}
+
+/** The project's Filter row (size, priority, risk) as last saved on this Mac. */
+function savedFacets(project: string): BoardFacets {
+  try {
+    return readBoardFacets(JSON.parse(localStorage.getItem(FACETS_KEY + project) ?? "null"));
+  } catch {
+    return readBoardFacets(null);
   }
 }
 

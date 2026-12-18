@@ -26,9 +26,10 @@ import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { openInstructions, openSessionSetup } from "./dialogs";
+import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { leadsList } from "./leadsView";
 import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 
@@ -77,26 +78,37 @@ export function agentsPanel(p: Project): HTMLElement {
         void loadBeadIds(p.id);
       }
     }
-    const ul = h("ul", { class: "agents" });
-    // With more than one person's agents here, or the person's other Macs, each person gets a header
-    // with their agents under it. The person's own come first: each of their Macs, this one first,
-    // with its lead and that lead's agents nested under it.
-    const groups = ownerGroups(orderAgents(st.agents), signedInPerson()?.user_id ?? null, isGuestIn(p.id));
-    const macs = otherMacs(p);
-    if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
-    for (const g of groups) {
-      if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
-      const onMacs = g.you && macs.length > 0;
-      if (onMacs && g.agents.length) ul.append(thisMacHead(p));
-      const hasLead = g.agents[0]?.role === "sous";
-      for (const a of g.agents) {
-        const agent = row(p, a);
-        if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
-        if (onMacs) agent.classList.add("on-mac");
-        ul.append(withContext(agent, agentContext(p, a)));
+    const ordered = orderAgents(st.agents);
+    const everyone = () => {
+      const ul = h("ul", { class: "agents" });
+      // With more than one person's agents here, or the person's other Macs, each person gets a header
+      // with their agents under it. The person's own come first: each of their Macs, this one first,
+      // with its lead and that lead's agents nested under it.
+      const groups = ownerGroups(ordered, signedInPerson()?.user_id ?? null, isGuestIn(p.id));
+      const macs = otherMacs(p);
+      if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+      for (const g of groups) {
+        if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
+        const onMacs = g.you && macs.length > 0;
+        if (onMacs && g.agents.length) ul.append(thisMacHead(p));
+        const hasLead = g.agents[0]?.role === "sous";
+        for (const a of g.agents) {
+          const agent = row(p, a);
+          if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+          if (onMacs) agent.classList.add("on-mac");
+          ul.append(withContext(agent, agentContext(p, a)));
+        }
+        if (g.you) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
       }
-      if (g.you) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
-    }
+      return ul;
+    };
+    const led = ordered[0]?.role === "sous";
+    const leadsRow = (a: AgentState) => {
+      const agent = row(p, a);
+      if (led && a.role !== "sous") agent.classList.add("agent-child");
+      return withContext(agent, agentContext(p, a));
+    };
+    const ul = leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
@@ -231,6 +243,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
           menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
+          withContext(menuItem("Autonomy", () => { selectMac(); openAutonomy(p.id, a.name, shown); }), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
           retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,

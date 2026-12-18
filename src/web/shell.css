@@ -10,8 +10,9 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   flex-wrap: wrap;
   gap: .35rem 1rem;
   padding: .5rem 1rem;
-  background: var(--side);
-  border-bottom: 1px solid var(--line);
+  background: var(--amber);
+  color: var(--ink);
+  border-bottom: 1px solid var(--amber-strong);
   font-size: .85rem;
   text-align: center;
 }

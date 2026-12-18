@@ -196,6 +196,9 @@ pub struct RoomView {
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
+    /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
+    /// hasn't opened the project since it was updated. None while the relay can't carry it.
+    pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
@@ -350,6 +353,7 @@ impl Rooms {
                 threads: &threads,
                 project: project.clone(),
                 tickets: Default::default(),
+                read: Default::default(),
                 shared: Some(Arc::clone(&bridge)),
             };
             let changed = || {
@@ -825,6 +829,24 @@ impl Rooms {
             .map(|p| p.id)
     }
 
+    pub(crate) fn registry_status(&self, project: &str) -> (Option<String>, bool, bool) {
+        if let Some((room, _, online)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            if !h.is_closed() {
+                return (
+                    Some(h.room.room.clone()),
+                    online.load(Ordering::Relaxed),
+                    h.registry_supported,
+                );
+            }
+        }
+        (
+            crate::registry::saved_room(&self.dir, project),
+            false,
+            false,
+        )
+    }
+
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
@@ -838,6 +860,7 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
+            channel_readers: h.channel_readers(),
             held: h.room.held.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
@@ -889,6 +912,7 @@ impl Rooms {
             threads: &self.threads,
             project: project.into(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: Some(Arc::clone(&self.bridge)),
         };
         let api = Api::with_token(&h.room, self.token.clone());
@@ -1364,7 +1388,7 @@ impl room::Members for JoinRooms {
     fn admit(&self, member: &str) -> Result<(), String> {
         room::Members::admit(&self.own, member)
     }
-    fn revoke(&self, member: &str) -> Result<(), String> {
+    fn revoke(&self, member: &str) -> Result<bool, String> {
         room::Members::revoke(&self.own, member)
     }
     fn drop_invite(&self, invite: &str) -> Result<bool, String> {

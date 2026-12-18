@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -91,6 +91,18 @@ describe("limitBanner", () => {
     const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
     const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
     expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.action).toBe("Add another Claude account.");
+  });
+
+  it("names each signed-out account, and not one whose sign-in couldn't be checked", () => {
+    const main = acct("claude-default", "This Mac’s Claude login", null);
+    const out = acct("a", "DROdio AmForge", [["7d", 3]], { logged_in: false, sign_in: "out" });
+    const lab = acct("b", "Lab", null, { logged_in: false, sign_in: "out" });
+    const odd = acct("c", "Odd", null, { logged_in: false, sign_in: "unchecked" });
+    expect(signedOutBanner([main, odd])).toBeNull();
+    expect(signedOutBanner([main, out, odd])).toEqual({ level: "danger", text: "Claude account “DROdio AmForge” is signed out and needs to sign in again.", key: JSON.stringify(["a"]) });
+    expect(signedOutBanner([lab, out])!.text).toBe("Claude account “Lab” and Claude account “DROdio AmForge” are signed out and need to sign in again.");
+    expect(signedOutBanner([{ ...out, pending: true }, odd])).toBeNull();
+    expect(signedOutBanner([lab, out])!.key).toBe(JSON.stringify(["a", "b"]));
   });
 
   it("honors a custom or disabled switch threshold and the global stop", () => {
@@ -379,6 +391,19 @@ describe("pauseBanner with agents Yoke holds", () => {
     expect(b.moveTo).toBe("Work");
     // The same name in another project isn't held.
     expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
+  });
+
+  it("says when Yoke tries again after a move that couldn't start, and that a Move back waits for the person", () => {
+    const both = [cook("eng"), cook("qa")];
+    const retry = [{ project: "p1", cook: "eng", retry_at: NOW + 1800 }, { project: "p1", cook: "qa", retry_at: NOW + 3000 }];
+    expect(pauseBanner(accounts, both, NOW, retry)!.text).toContain("A move didn't start: Yoke tries again on its own in 30 minutes. Press Move paused agents to move them to “Work” now.");
+    expect(pauseBanner(accounts, both, NOW, retry.map((h) => ({ ...h, retry_at: NOW + 20 })))!.text).toContain("tries again on its own in a minute.");
+    const dotted = [acct("claude-default", "Main", 100), acct("w", "w@example.com", 5)];
+    expect(pauseBanner(dotted, both, NOW, retry)!.text).toContain("to move them to “w@example.com” now.");
+    const mixed = [retry[0], { project: "p1", cook: "qa" }];
+    const text = pauseBanner(accounts, both, NOW, mixed)!.text;
+    expect(text).not.toContain("tries again");
+    expect(text).toContain("Yoke won't move them on its own after a Move back or a move that needs checking, and waits an hour after a move that couldn't start: press Move paused agents to move them to “Work”.");
   });
 });
 

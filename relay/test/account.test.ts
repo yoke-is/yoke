@@ -155,6 +155,118 @@ describe("DELETE /api/account", () => {
     ]);
   });
 
+  describe("shared item links", () => {
+    const directory = () => env.DIRECTORY.get(env.DIRECTORY.idFromName("user_me"));
+    // A room of the person's: listed in their directory (`claim`) and set up (`init`), or not.
+    const owned = async ({ claim = true, init = true } = {}) => {
+      const room = crypto.randomUUID().replaceAll("-", "");
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+      const setUp = () => stub.init("org_me", "user_me", { role: "org:admin", name: "Me", email: "me@example.com", issuer: env.CLERK_ISSUER }, "project", room, true);
+      if (claim) expect(await directory().claimRoom(room, "org_me", "project", 1_000)).toBe(true);
+      if (init) await setUp();
+      const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
+      const publish = (id: string) => stub.fetch(at(id), {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+      });
+      const read = (id: string) => stub.fetch(at(id)).then((r) => r.status);
+      return { room, stub, setUp, at, publish, read };
+    };
+    // The deletion marker outlives a test here, like the rest of Durable Object storage.
+    beforeEach(() => runInDurableObject(directory(), (_, state) => state.storage.delete("account_deleted")));
+
+    it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {
+      const r = await owned();
+      expect((await r.publish("a")).status).toBe(201);
+      expect(await r.read("a")).toBe(200);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a"), "an Anyone link stops working").toBe(404);
+      // The deleted person's access token can still be within its lifetime.
+      expect((await r.publish("b")).status).toBe(404);
+      expect(await r.read("b")).toBe(404);
+      // A revoke from the app still gets its answer.
+      expect((await r.stub.fetch(r.at("a"), { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } })).status).toBe(204);
+    });
+
+    it("stop working in a room made before quotas, which the person's directory doesn't list", async () => {
+      const r = await owned({ claim: false });
+      expect((await r.publish("a")).status).toBe(201);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a")).toBe(404);
+    });
+
+    it("stop working in a room whose deletion freed its slot but stopped before erasing it", async () => {
+      const r = await owned();
+      expect((await r.publish("a")).status).toBe(201);
+      await directory().releaseRoom(r.room);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a")).toBe(404);
+    });
+
+    it("are turned off in every room of the person's, the one kept only for links too, and in no one else's", async () => {
+      const own = await owned(), links = await owned();
+      const theirs = crypto.randomUUID().replaceAll("-", "");
+      const other = env.ROOMS.get(env.ROOMS.idFromName(theirs));
+      await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
+      await runInDurableObject(other, (_, state) => void state.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed) VALUES (?, 'anyone', ?)", "a".repeat(32), "A".repeat(40)));
+      for (const r of [own, links]) expect((await r.publish("a")).status).toBe(201);
+      expect((await call()).status).toBe(204);
+      expect([await own.read("a"), await links.read("a")]).toEqual([404, 404]);
+      expect((await other.fetch(`https://relay.test/shares/${"a".repeat(32)}`)).status, "another person's link still works").toBe(200);
+      for (const r of [own, links]) {
+        const left = await runInDurableObject(r.stub, (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM item_shares WHERE sealed IS NOT NULL").one().n);
+        expect(left, "no snapshot stays stored").toBe(0);
+      }
+    });
+
+    it("take no reply and no request to join, in a room the person's directory doesn't list", async () => {
+      for (const route of ["reply", "join"]) {
+        const r = await owned({ claim: false });
+        expect((await r.publish("a")).status).toBe(201);
+        await directory().markDeleted();
+        const res = await r.stub.fetch(`${r.at("a")}/${route}`, {
+          method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: "r".repeat(20), sealed: "A".repeat(40) }),
+        });
+        expect([route, res.status]).toEqual([route, 404]);
+        await runInDurableObject(directory(), (_, state) => state.storage.delete("account_deleted"));
+      }
+    });
+
+    it.each(["reply", "join"])("take no %s when the account is deleted while Clerk is asked who it is from", async (route) => {
+      const r = await owned({ claim: false });
+      expect((await r.publish("a")).status).toBe(201);
+      await runInDurableObject(r.stub, (_, state) => {
+        state.storage.sql.exec("INSERT INTO meta (k, v) VALUES ('host_app', '1')");
+        if (route === "join") return;
+        // Let in already, and known from a Clerk answer too old to trust.
+        state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES ('user_guest', 1, 1, 'collaborator')");
+        state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES ('user_guest', 'project:member', 'Guest', 'guest@example.com', 0, ?)", env.CLERK_ISSUER);
+      });
+      const guest = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject("user_guest").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      let asked = 0;
+      vi.mocked(globalThis.fetch).mockImplementation(async () => {
+        asked++;
+        await directory().markDeleted();
+        return Response.json({ id: "user_guest", first_name: "Guest" });
+      });
+      const res = await r.stub.fetch(`${r.at("a")}/${route}`, {
+        method: "POST", headers: { authorization: `Bearer ${guest}` }, body: JSON.stringify({ id: "r".repeat(20), sealed: "A".repeat(40) }),
+      });
+      expect([asked, res.status]).toEqual([1, 404]);
+      const kept = await runInDurableObject(r.stub, (_, state) => state.storage.sql.exec("SELECT (SELECT count(*) FROM join_requests) + (SELECT count(*) FROM frames WHERE frame LIKE '%share-reply%') AS n").one().n);
+      expect(kept, "nothing is kept for the host").toBe(0);
+    });
+
+    it("can't be made in a room claimed before the deletion and set up after it", async () => {
+      const r = await owned({ init: false });
+      expect((await call()).status).toBe(204);
+      await r.setUp();
+      expect((await r.publish("a")).status).toBe(404);
+    });
+  });
+
   it("retries a failed purge before touching Clerk", async () => {
     sparkleStatus = 503;
     expect((await call()).status).toBe(502);

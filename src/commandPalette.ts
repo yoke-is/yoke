@@ -17,7 +17,7 @@ import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
 import { focusSettingsSection } from "./settings";
-import { roleIn } from "./role";
+import { featuresIn, roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -49,7 +49,7 @@ function destinations(): PaletteEntry[] {
   if (p) {
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
     action("library", "Open Library", p.name, "files links recordings");
-    if (roleIn(p.id) === "host") action("memory", "Open Memory", p.name);
+    if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
       action("add-agent", "Add agents…", p.name);

@@ -13,9 +13,9 @@ import { tellAboutTask } from "../attention";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
-interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
+interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
-let snapshot: Snapshot = { items: [], last_shown: null };
+let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + (prompts.open.get(p.id)?.length ?? 0), 0);
@@ -25,12 +25,19 @@ export function handsCount(): number {
   return state.role === "host" ? pending().length + screenCount() : 0;
 }
 
-/** The tasks in `project` that an unhandled checklist item already stands for, so the Inbox lists
- *  and counts each of them once, with its steps. */
+/** The tasks in `project` that a checklist item already stands for, so the Inbox lists and counts
+ *  each of them once, with its steps. One marked handled stays out of the Needs you rows too: the
+ *  person already dealt with what it asks. */
 export function handsTaskIds(project: string): Set<string> {
   // The backend names a task's item `task/<project id>/<task id>` (src-tauri/src/hands.rs).
   const prefix = `task/${project}/`;
-  return new Set(pending().filter(i => i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+  return new Set(snapshot.items.filter(i => i.active && i.source.startsWith(prefix)).map(i => i.source.slice(prefix.length)));
+}
+
+/** Marks handled the unhandled checklist item that stands for this task; null when there is none. */
+export function markTaskHandled(project: string, task: string): (() => void) | null {
+  const item = pending().find(i => i.source === `task/${project}/${task}`);
+  return item ? () => void setDone(item) : null;
 }
 
 export async function refreshHands(force = false) {
@@ -93,11 +100,15 @@ const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.sour
  *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
  *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
  *  its task's priority, P0 first and handled ones last. An agent's live choice waits on an
- *  answer and has no priority, so only `keepLive` (the project filter) can hide it. */
-export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true): HTMLElement | null {
+ *  answer and has no priority, so only `keepLive` (the project filter) can hide it. A task the Inbox
+ *  lists `elsewhere` comes here only once handled, with its Undo. */
+export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true, elsewhere: (project: string, task: string) => boolean = () => false): HTMLElement | null {
   if (state.role !== "host") return null;
   void refreshHands();
-  const active = snapshot.items.filter(i => i.active && keep(i.project, taskOf(i)));
+  const active = snapshot.items.filter(i => {
+    const task = taskOf(i);
+    return i.active && keep(i.project, task) && (i.done || !task || !elsewhere(i.project, task));
+  });
   const rows = byPriority(active, i => priority(i.project, taskOf(i))).sort((a, b) => Number(a.done) - Number(b.done)).map(item => {
     const project = state.projects.find(p => p.id === item.project)?.name ?? "Project";
     const beforeOpen = () => goTo(item.project);

@@ -61,6 +61,8 @@
 .settings .meter .bar { height: 6px; border-radius: 3px; background: var(--side); overflow: hidden; margin-bottom: 2px; }
 .settings .meter .bar span { display: block; height: 100%; background: var(--ink); }
 .settings .meter .bar.empty span { width: 3px; background: var(--line); }
+.settings .meter.signed-out { color: var(--danger); font-weight: 600; }
+.settings .meters.stale .bar span { opacity: 0.4; }
 .settings .account .muted { color: var(--ink-2); }
 .settings table.replacements { border-collapse: collapse; width: 100%; margin: 0 0 8px; }
 .settings table.replacements th { text-align: left; font-weight: 500; color: var(--ink-2); padding: 0 8px 4px 0; }
@@ -86,6 +88,7 @@
 .settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates .muted { color: var(--ink-2); }
 .settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+.settings .autonomy p.help button.link { border: 0; padding: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; }
 .settings .moment-noise { overflow-x: auto; }
 .settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }

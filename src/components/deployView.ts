@@ -1,11 +1,11 @@
 import "../deploy.css";
-import { call, render, setView } from "../app";
+import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
 import { button, h } from "../dom";
 import { isRoomConversation, stripMarkers, type Turn } from "../thread";
 import { markdown } from "./markdownView";
-import type { Project, UiError } from "../logic";
+import type { Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
@@ -241,19 +241,14 @@ async function refresh(p: Project, state: Loaded) {
     reloadPullCount(p.id, state.value.repository);
     state.sent = false;
   }
-  catch (e) {
-    // Refused before the swarm is ready: the app redraws once it is, and that draw reads again.
-    if ((e as UiError | null)?.kind === "preparing" && !state.value) {
-      if (loaded.get(p.id) === state) loaded.delete(p.id);
-      return;
-    }
-    state.error = "Couldn't inspect this project's deployment process. Check the project's connection and GitHub sign-in, then try again.";
-  }
-  state.loading = false;
-  render();
+  catch { state.error = "Couldn't inspect this project's deployment process. Check the project's connection and GitHub sign-in, then try again."; }
+  finally { state.loading = false; render(); }
 }
 
 export function deployView(p: Project): HTMLElement {
+  // Each section draws as it starts to read, and a read is refused until the swarm is ready: started
+  // now, they would restart each other without end. The app draws again once it is ready.
+  if (swarmPreparing(p.id)) return h("main", { class: "deploy-view", "aria-label": "Deploy" }, h("p", { role: "status" }, "Getting this project's swarm ready…"));
   let state = loaded.get(p.id);
   if (!state) {
     state = { loading: true, sending: false, sent: false };

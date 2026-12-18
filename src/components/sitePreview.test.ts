@@ -145,7 +145,7 @@ it("shows what a preview deployed earlier left out, on a fresh read", async () =
 });
 it("shows a failed read, and reads again when Refresh asks", async () => {
   const p = { id: "site-retry" } as Project;
-  vi.mocked(call).mockRejectedValueOnce({ kind: "network", message: "offline" }).mockResolvedValue({ local: true, site: "dist", live: null });
+  vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent).toContain("Couldn't read this project's site"));
   vi.mocked(render).mockClear();
@@ -427,24 +427,4 @@ it("tells the owner how to keep their project's own preview when it went missing
   expect(button({ busy: true }).disabled).toBe(true);
   expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
   expect(button().disabled).toBe(false);
-});
-
-it("waits out a swarm still being prepared, and reads again on the next draw", async () => {
-  const p = { id: "site-preparing" } as Project;
-  let ready = false;
-  vi.mocked(call).mockImplementation(async (cmd: string) => {
-    if (cmd !== "site_deploy_state") return null;
-    if (!ready) throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
-    return { local: true, site: "dist", live: null };
-  });
-  sitePreview(p);
-  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
-  await new Promise(r => setTimeout(r, 0));
-  // Only the draw that showed it reading: a redraw on the refusal would read again at once.
-  expect(render).toHaveBeenCalledTimes(1);
-  ready = true;
-  sitePreview(p);
-  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
-  expect(call).toHaveBeenCalledTimes(2);
-  expect(sitePreview(p)!.querySelector('[role="alert"]')).toBeNull();
 });

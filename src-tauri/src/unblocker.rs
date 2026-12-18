@@ -140,6 +140,11 @@ fn sweep_ready(task: &Bead) -> bool {
         })
 }
 
+/// `sweep_ready`, and not under a bead held for one reading among `all`.
+fn sweep_ready_in(task: &Bead, all: &[Bead]) -> bool {
+    sweep_ready(task) && !beads::held_for_one_reading(task, all)
+}
+
 fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
@@ -166,8 +171,8 @@ After checking blockers, read the authoritative ready list and live swarm status
 preamble's work order, allocation and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, assigned
-work, retros, explicit blockers, needs-you, one-reading and risk:very-high. Skip an item with
-an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+work, retros, explicit blockers, needs-you, one-reading (on the task or any bead above it) and
+risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
 queueing is conclusively rejected, release only your still-unmodified claim. If delivery is
@@ -345,7 +350,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         let ready: Vec<&str> = if assignable {
             tasks
                 .iter()
-                .filter(|t| sweep_ready(t))
+                .filter(|t| sweep_ready_in(t, &tasks))
                 .map(|t| t.id.as_str())
                 .collect()
         } else {
@@ -477,7 +482,11 @@ impl Port for LivePort<'_> {
     fn handoff_allowed(&self, p: &Project) -> bool {
         let bridge = &self.live.bridge;
         let store = bridge.store();
-        if store.allocation().shares.get(&p.id) == Some(&0)
+        // The handoff prompt uses bd's atomic claim and release protocol.
+        if !store
+            .storage(&p.id)
+            .is_ok_and(|s| s.tasks == crate::storage::Tasks::Beads)
+            || store.allocation().shares.get(&p.id) == Some(&0)
             || !risk::for_ticket(store.dir()).is_ok_and(|r| r.action_threshold() > risk::Level::Low)
         {
             return false;
@@ -518,7 +527,8 @@ impl Port for LivePort<'_> {
         {
             return Ok(false);
         }
-        Ok(beads::ready_work(bridge, p)?.iter().any(sweep_ready))
+        let ready = beads::ready_work(bridge, p)?;
+        Ok(ready.iter().any(|t| sweep_ready_in(t, &ready)))
     }
     fn dispatch(&self, p: &Project, id: &str, text: &str) -> Result<()> {
         self.live
@@ -1586,8 +1596,9 @@ mod selection_tests {
         assert!(one_line.contains(
             "Never remove one-reading or pick a reading for a task labelled one-reading: it waits for people to agree one reading."
         ));
-        assert!(one_line
-            .contains("retros, explicit blockers, needs-you, one-reading and risk:very-high"));
+        assert!(one_line.contains(
+            "needs-you, one-reading (on the task or any bead above it) and risk:very-high"
+        ));
     }
     #[test]
     fn an_idle_handoff_needs_open_ready_work_without_an_owner_or_hold() {
@@ -1606,6 +1617,11 @@ mod selection_tests {
             assert!(!sweep_ready(&task("held", "open", &[label])));
         }
         assert!(!sweep_ready(&task("closed", "closed", &[])));
+        let mut epic = task("epic", "open", &["one-reading"]);
+        epic.issue_type = "epic".into();
+        let mut under = task("under", "open", &[]);
+        under.parent = Some("epic".into());
+        assert!(!sweep_ready_in(&under, &[epic, under.clone()]));
     }
 }
 

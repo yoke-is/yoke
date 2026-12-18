@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn() }));
+vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn(), swarmPreparing: vi.fn(() => false) }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => []) }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
 import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
-import { call, render, setView } from "../app";
+import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
@@ -354,21 +354,14 @@ it("says why Undo of a clear didn't go through", async () => {
  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
 });
 
-it("waits out a swarm still being prepared, and inspects again on the next draw", async () => {
+it("reads nothing while the project's swarm is being prepared, then inspects on the next draw", async () => {
  const p = {...project,id:"preparing"};
- let ready = false;
- vi.mocked(call).mockImplementation(async () => {
-  if (!ready) throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
-  return {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:false};
- });
- deployView(p);
- await vi.waitFor(()=>expect(call).toHaveBeenCalledTimes(1));
+ vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:false});
+ vi.mocked(swarmPreparing).mockReturnValueOnce(true);
+ expect(deployView(p).textContent).toBe("Getting this project's swarm ready…");
  await new Promise(r => setTimeout(r, 0));
- // Only the draw that showed it inspecting: a redraw on the refusal would inspect again at once.
- expect(render).toHaveBeenCalledTimes(1);
- ready = true;
+ expect(call).not.toHaveBeenCalled();
+ expect(sitePreview).not.toHaveBeenCalled();
  deployView(p);
- await vi.waitFor(()=>expect(call).toHaveBeenCalledTimes(2));
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("No shipping method was identified"));
- expect(deployView(p).textContent).not.toContain("Couldn't inspect");
 });

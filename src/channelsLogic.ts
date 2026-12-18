@@ -7,6 +7,10 @@ export interface Channel {
   id: string;
   name: string;
   at: number;
+  /** The agents it holds, by kitchen name; absent for every agent. */
+  agents?: string[];
+  /** The room members it is for, by member id; absent for everyone in the project. */
+  people?: string[];
 }
 
 /** What `channels_list` answers: General first, then the added channels, and where each placed message is. */
@@ -23,7 +27,13 @@ export function readChannels(x: unknown): ChannelsView | null {
   const v = x as Partial<ChannelsView> | null;
   if (!v || !Array.isArray(v.channels) || typeof v.placed !== "object" || v.placed === null || Array.isArray(v.placed)) return null;
   const seen = new Set<string>();
-  const channels = v.channels.filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id));
+  const channels = v.channels
+    .filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id))
+    .map(({ agents, people, ...c }) => ({
+      ...c,
+      ...(Array.isArray(agents) ? { agents: agents.filter((a): a is string => typeof a === "string") } : {}),
+      ...(Array.isArray(people) ? { people: people.filter((a): a is string => typeof a === "string") } : {}),
+    }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
   return { channels, placed };
@@ -47,6 +57,34 @@ export function shownChannel(view: ChannelsView, chosen: string | undefined): st
   return chosen && view.channels.some((c) => c.id === chosen) ? chosen : GENERAL;
 }
 
+/** How a message names a channel: `#` and its name as one word, "#Design-review". */
+export function channelTag(name: string): string {
+  return `#${name.trim().replace(/\s+/g, "-")}`;
+}
+
+/** `text` cut into plain runs and names of `channels`, in order; `channel` is the named one's id.
+ *  A longer name wins, so "#design-review" isn't read as "#design"; a name two channels share
+ *  stays text, since it can't say which. */
+export function splitChannelTags(text: string, channels: readonly Channel[]): { text: string; channel?: string }[] {
+  const ids = new Map<string, string | null>();
+  for (const c of channels) {
+    const key = channelTag(c.name).toLowerCase();
+    ids.set(key, ids.has(key) ? null : c.id);
+  }
+  const names = [...ids.keys()].sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const out: { text: string; channel?: string }[] = [];
+  let last = 0;
+  if (names.length) for (const m of text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_#&/-])(?:${names.join("|")})(?![\\p{L}\\p{N}_]|-[\\p{L}\\p{N}_])`, "giu"))) {
+    const channel = ids.get(m[0].toLowerCase());
+    if (!channel) continue;
+    if (m.index > last) out.push({ text: text.slice(last, m.index) });
+    out.push({ text: m[0], channel });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
+}
+
 /** How many of `keys` (messages waiting on the person) each channel holds, so a channel not on
  *  screen still says it has one. */
 export function waitingByChannel(turns: readonly { id: string; posted?: boolean }[], view: ChannelsView, keys: ReadonlySet<string>): Map<string, number> {
@@ -57,6 +95,32 @@ export function waitingByChannel(turns: readonly { id: string; posted?: boolean 
     counts.set(c, (counts.get(c) ?? 0) + 1);
   }
   return counts;
+}
+
+/** What a channel row says of who it holds: nothing for every agent, else the agents by the names
+ *  Yoke shows (`label`), their kitchen names for ones no longer listed. */
+export function channelAgentsLine(c: Channel, cooks: readonly { name: string; label: string }[]): string {
+  if (!c.agents) return "";
+  return c.agents.map((a) => cooks.find((k) => k.name === a)?.label ?? a).join(", ");
+}
+
+/** Who a channel row says it is for: nothing for everyone in the project, else the host and the
+ *  people chosen, short ("for you + 2", or "for you" alone) and in full by name ("you, Bo and Cy"). Someone no longer in
+ *  the room is counted, as "someone who left". */
+export function channelPeopleLine(c: Channel, people: readonly { id: string; label: string }[]): { short: string; full: string } | null {
+  if (!c.people) return null;
+  const names = c.people.map((id) => people.find((p) => p.id === id)?.label ?? "someone who left");
+  const all = ["you", ...names];
+  const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
+  return { short: names.length ? `for you + ${names.length}` : "for you", full };
+}
+
+/** Who of a private channel's people can't read it, as a sentence; null when all can. */
+export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {
+  const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
+  if (!names.length) return null;
+  const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${who} can't read this until they open this project in the newest Yoke for Mac.`;
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */

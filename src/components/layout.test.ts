@@ -609,7 +609,7 @@ describe("toolbar", () => {
     expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
   });
 
-  it("opens the Inbox, which lists the tasks that need you, from the Board tab's red count", async () => {
+  it("opens the Inbox on this project's items from the Board tab's red count", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
@@ -618,6 +618,8 @@ describe("toolbar", () => {
     expect([count.textContent, count.getAttribute("aria-label")]).toEqual(["2", "Open your Inbox: 2 tasks need you"]);
     count.click();
     expect(app.setMode.mock.lastCall?.[0]).toEqual({ kind: "inbox" });
+    const { inboxView } = await import("./inboxView");
+    expect(inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("p");
   });
 
   it("leaves an amber count to the tab: clicking it opens the board and no task", async () => {

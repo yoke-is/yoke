@@ -8,9 +8,19 @@ const app = {
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
     if (cmd === "channels_list") return saved;
     if (cmd === "channel_add") {
-      const channel = { id: "c-new", name: String(a!.name), at: 3 };
+      const channel = { id: `c-${String(a!.name)}`, name: String(a!.name), at: 3, ...(a!.agents ? { agents: a!.agents as string[] } : {}), ...(a!.people ? { people: a!.people as string[] } : {}) };
       saved = { ...saved, channels: [...saved.channels, channel] };
       return { channel, view: saved };
+    }
+    if (cmd === "channel_people") {
+      let before: string[] | null = null;
+      saved = { ...saved, channels: saved.channels.map((c) => {
+        if (c.id !== a!.channel) return c;
+        before = (c as { people?: string[] }).people ?? null;
+        const { people: _gone, ...rest } = c as typeof c & { people?: string[] };
+        return a!.people ? { ...rest, people: a!.people as string[] } : rest;
+      }) };
+      return { view: saved, before };
     }
     return null;
   }),
@@ -86,10 +96,136 @@ describe("the Channels panel", () => {
     input.form!.requestSubmit();
     await flush();
     draw();
-    expect(panel.currentChannel("p")).toBe("c-new");
+    expect(panel.currentChannel("p")).toBe("c-design");
     expect(document.querySelector(".channel-undo")).not.toBeNull();
-    panel.sendingIn("p", "c-new");
+    panel.sendingIn("p", "c-design");
     draw();
     expect(document.querySelector(".channel-undo")).toBeNull();
+  });
+
+  it("adds a channel holding only the agents ticked, and says so on its row", async () => {
+    const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), cooks));
+    drawWith();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith();
+    expect(document.querySelectorAll(".channel-agent")).toHaveLength(0);
+    const every = document.querySelector<HTMLInputElement>(".channel-every")!;
+    expect(every.checked).toBe(true);
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    drawWith();
+    const app_ = document.querySelector<HTMLInputElement>('.channel-agent[value="app"]')!;
+    app_.checked = true;
+    app_.dispatchEvent(new Event("change"));
+    // Letting every agent in and then choosing again keeps the ticks.
+    every.checked = true;
+    every.dispatchEvent(new Event("change"));
+    drawWith();
+    expect(document.querySelectorAll(".channel-agent")).toHaveLength(0);
+    const again = document.querySelector<HTMLInputElement>(".channel-every")!;
+    again.checked = false;
+    again.dispatchEvent(new Event("change"));
+    drawWith();
+    expect(document.querySelector<HTMLInputElement>('.channel-agent[value="app"]')!.checked).toBe(true);
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "marks";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_add", { id: "p", name: "marks", agents: ["app"] });
+    drawWith();
+    const row = document.querySelector<HTMLElement>('.channel-row[data-channel="c-marks"]')!;
+    expect(row.querySelector(".channel-agents")?.textContent).toBe("App");
+    expect(row.title).toBe("Only App can be asked here.");
+    // A channel for every agent says nothing of them.
+    expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
+  });
+
+  it("says who needs to update before a private channel is made, and on one that has them", () => {
+    const drawWith = (old: boolean) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy", old }]));
+    const marked = () => [...document.querySelectorAll(".channel-pick")].filter((l) => l.querySelector(".channel-old")).map((l) => l.textContent);
+    drawWith(true);
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(true);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith(true);
+    expect(marked()).toEqual(["Cyneeds newest Yoke"]);
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in the newest Yoke for Mac");
+    drawWith(false);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    // The form is the module's, so it is closed for the next test.
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(false);
+    expect(document.querySelector(".channel-form")).toBeNull();
+  });
+
+  it("makes a channel for chosen people, changes them, and Undo sets the earlier list back", async () => {
+    const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], people));
+    drawWith();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-note")?.textContent).toBe("From now on, only you and the people chosen can read what's said here.");
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    expect(everyone.checked).toBe(true);
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith();
+    for (const id of ["m1", "m2"]) {
+      const box = document.querySelector<HTMLInputElement>(`.channel-person[value="${id}"]`)!;
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+    }
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "plans";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_add", { id: "p", name: "plans", people: ["m1", "m2"] });
+    drawWith();
+    const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-plans"]')!;
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
+    expect(row().title).toBe("Meant for you, Bo and Cy. From now on, only you and the people chosen can read what's said here.");
+
+    // People: untick Cy and save.
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawWith();
+    const cy = document.querySelector<HTMLInputElement>('.channel-people-form .channel-person[value="m2"]')!;
+    expect(cy.checked).toBe(true);
+    cy.checked = false;
+    cy.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1"] });
+    drawWith();
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 1");
+    expect(document.querySelector(".channel-people-form")).toBeNull();
+
+    // Saving the same list again changes nothing, and the Undo stays.
+    const calls = app.call.mock.calls.length;
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-people-form legend")?.textContent).toBe("People in plans");
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call.mock.calls.length).toBe(calls);
+    drawWith();
+    expect(document.querySelector(".channel-people-undo")).not.toBeNull();
+
+    // Undo sets Bo and Cy back, and has no Undo of its own.
+    document.querySelector<HTMLButtonElement>(".channel-people-undo")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2"] });
+    drawWith();
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
+    expect(document.querySelector(".channel-people-undo")).toBeNull();
+    // General is everyone's: no People there.
+    document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!.click();
+    drawWith();
+    expect(document.querySelector(".channel-people-edit")).toBeNull();
   });
 });

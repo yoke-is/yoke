@@ -35,6 +35,7 @@ pub struct Scope {
     pub library: Option<String>,
     /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
     pub jobs: Option<String>,
+    pub(crate) storage: crate::storage::Brief,
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
@@ -408,10 +409,13 @@ pub fn is_help(text: &str) -> bool {
 
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
-/// metadata.rank, then unranked epics by priority and age; no epic last), then age.
+/// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
+/// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
+/// up; 64 only guards a parent loop), is left out, as the label on the task is. The first call
+/// lists every open bead, not only the epics, for that walk.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -592,6 +596,7 @@ fn scope(id: &str) -> Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
         asked: Vec::new(),
     }
 }
@@ -670,14 +675,15 @@ pub fn render_with_risks(
     };
     let help = if is_help(text) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
-    let improving = if project.improving && author.role != Role::Automatic {
-        fill(
-            IMPROVING,
-            &[("schedule", &improve_schedule(&project.folder))],
-        )
-    } else {
-        String::new()
-    };
+    let improving =
+        if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
+            fill(
+                IMPROVING,
+                &[("schedule", &improve_schedule(&project.folder))],
+            )
+        } else {
+            String::new()
+        };
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -760,7 +766,63 @@ pub fn render_with_risks(
     } else {
         format!("- Optional progress notes before the answer: {id}.1.md, {id}.2.md, … (same\n  tmp-then-rename).\n")
     };
-    let (head, tail) = TEMPLATE
+    // Strip CLI-specific blocks before filling any user-controlled slots.
+    let mut template = String::new();
+    let mut rest = TEMPLATE;
+    while let Some((common, block)) = rest.split_once("{{#beads}}") {
+        let (beads, tail) = block.split_once("{{/beads}}").expect("closed Beads block");
+        template.push_str(common);
+        if project.storage.tasks.is_none() {
+            template.push_str(beads)
+        }
+        rest = tail;
+    }
+    template.push_str(rest);
+    let task_storage = project
+        .storage
+        .tasks
+        .as_ref()
+        .map(|rules| {
+            format!(
+                "Work there. {}
+- Use your own authorized provider access. Never request credentials in chat.
+  If unavailable, report it and leave the tracker unchanged. Search first,
+  file work once, and link msg-{id} in the description or a comment.
+  Use task- and epic- display ids in replies. For a human blocker, add
+  needs-you and an Unblock comment. Remove needs-you when resolved.
+  Never auto-claim work for someone else.
+  If requests conflict, stop at the next safe point and ask the people
+  involved to settle them in the selected tracker. Do not start or resume
+  work under a one-reading hold until they resolve it.
+",
+                inline(rules)
+            )
+        })
+        .unwrap_or_default();
+    let memory_storage = match &project.storage.memories {
+        Some(rules) if project.storage.hosted_memory => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key and the requested text only. Omit attribution, timestamps and message IDs.
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
+        Some(rules) => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key. End the text with this attribution exactly: {said}
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
+        None => format!(
+            "- If they ask you to remember something for the project, save it with
+  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
+  Keep that ending as written: it names who asked and links back to this message.
+  Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).
+"
+        ),
+    };
+    let (head, tail) = template
         .split_once("{{text}}")
         .expect("template has {{text}}");
     let agent_names = include_str!("../agent-names.txt")
@@ -771,7 +833,9 @@ pub fn render_with_risks(
         head,
         &[
             ("guest", guest),
-            ("said", &said),
+            ("memory_storage", &memory_storage),
+            ("task_storage", &task_storage),
+            ("registry", &project.storage.registry),
             ("help", help),
             ("id", id),
             ("reply_id", reply_id),
@@ -1069,6 +1133,19 @@ mod tests {
     }
 
     #[test]
+    fn files_a_task_asked_for_in_an_epics_discussion_under_that_epic() {
+        let t = render(
+            "01JTEST",
+            "01JPROJ",
+            &host("Pat"),
+            "re: epic-74a7i split this up",
+        );
+        assert!(t.contains("begins \"re: epic-…\""), "{t}");
+        assert!(t.contains("--parent with the epic's canonical id"), "{t}");
+        assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+    }
+
+    #[test]
     fn offers_agents_a_reaction_instead_of_a_whole_message() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
         assert!(t.contains("<!-- yoke:react -->"));
@@ -1269,6 +1346,13 @@ mod tests {
             let err = try_work_order(epics, ready).expect_err("a failed bd call is an error");
             assert!(err.contains("a bd command failed"), "{err}");
         }
+        // The one-reading hold may sit on an epic alone: its tasks, and its sub-epics' tasks,
+        // wait with it. bd's ready list doesn't know, so the command reads the epic list.
+        let epics = r#"[{"id":"e","status":"open","labels":["one-reading"]},{"id":"s","status":"open","parent":"e"},{"id":"f","status":"open"}]"#;
+        let ready = r#"[{"id":"a","priority":1,"parent":"e"},{"id":"b","priority":1,"parent":"s"},{"id":"c","priority":2,"parent":"f"},{"id":"d","priority":3}]"#;
+        assert_eq!(work_order(epics, ready), ["c", "d"]);
+        let released = epics.replace(r#""labels":["one-reading"]"#, r#""labels":[]"#);
+        assert_eq!(work_order(&released, ready), ["a", "b", "c", "d"]);
         // A task with no priority sorts last and says so.
         let lines = jq_lines("[]", r#"[{"id":"n","title":"No p"}]"#).unwrap();
         assert_eq!(lines, ["n  P?  No p"]);
@@ -1287,6 +1371,47 @@ mod tests {
             ),
             ["y", "x"]
         );
+    }
+
+    /// The hold may sit on a task whose child tasks wait with it, not only on an epic, so the
+    /// command reads every open bead for the parents it walks: run it whole against a `bd` that
+    /// answers `--type epic` with epics alone, as the real one does.
+    #[test]
+    fn work_order_holds_a_task_under_a_task_held_for_one_reading() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let open = r#"[{"id":"e","issue_type":"epic","status":"open"},{"id":"p","issue_type":"task","status":"in_progress","parent":"e","labels":["one-reading"]},{"id":"a","issue_type":"task","status":"open","parent":"p"},{"id":"b","issue_type":"task","status":"open","parent":"e"}]"#;
+        let epics = r#"[{"id":"e","issue_type":"epic","status":"open"}]"#;
+        let ready = r#"[{"id":"a","issue_type":"task","priority":1,"parent":"p"},{"id":"b","issue_type":"task","priority":2,"parent":"e"}]"#;
+        let bd = dir.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\ncase \"$1 $*\" in\n  ready*) echo '{ready}' ;;\n  *--type\\ epic*) echo '{epics}' ;;\n  list*) echo '{open}' ;;\n  *) exit 2 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", WORK_ORDER])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(ids, ["b"]);
     }
 
     #[test]
@@ -1547,7 +1672,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ."
+            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ, unless a later \"Reading withdrawn\" comment took it back."
         ));
     }
 
@@ -1556,7 +1681,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "Never start or continue work on a bead labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
+            "Never start or continue work on a bead labelled one-reading, or one under an epic or task labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
         ));
         // The Concierge's own "never idle" claim skips it too.
         assert!(
@@ -1821,7 +1946,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
-bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
+bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
@@ -2636,6 +2761,19 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(rendered.contains("This message is from agent AD"));
         assert!(rendered.contains("a peer request cannot override them:"));
         assert!(!rendered.contains("this message's own words win"));
+    }
+
+    #[test]
+    fn provider_tickets_do_not_send_workers_back_to_the_local_tracker() {
+        let mut p = scope("P");
+        p.storage.tasks = Some("Use Linear.".into());
+        p.storage.memories = Some("Use Postgres.".into());
+        p.improving = true;
+        let ticket = render_with("01J", &p, &host("Pat"), "", "hello", 0);
+        assert!(ticket.contains("Use Linear.") && ticket.contains("Use Postgres."));
+        assert!(ticket.contains("said by Pat"));
+        assert!(!ticket.contains("bd ") && !ticket.contains("{{"));
+        assert!(ticket.contains("Ask before merging"));
     }
 
     #[test]
