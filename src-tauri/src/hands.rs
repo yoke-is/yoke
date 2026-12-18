@@ -186,21 +186,19 @@ fn collect_naming(
     {
         item.active = false;
     }
-    let mut item = Item {
-        id: id.into(),
-        project: project.into(),
-        source: source.into(),
-        need,
-        done: handled,
-        active: true,
-        task,
-    };
-    // A card for an ask the person already marked handled on its other card comes in handled.
-    item.done |= saved
-        .items
-        .values()
-        .any(|other| other.active && other.done && same_ask(&item, other));
-    saved.items.insert(id.into(), item);
+    // A card that comes later isn't handled through its linked card: it may ask something new.
+    saved.items.insert(
+        id.into(),
+        Item {
+            id: id.into(),
+            project: project.into(),
+            source: source.into(),
+            need,
+            done: handled,
+            active: true,
+            task,
+        },
+    );
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
@@ -379,11 +377,11 @@ mod tests {
     }
 
     #[test]
-    fn a_card_that_comes_after_its_ask_was_handled_comes_in_handled() {
+    fn a_card_that_comes_after_its_linked_card_was_handled_still_asks() {
         let rig = crate::bridge::tests::Rig::new();
         let ask = |title: &str| Need {
             title: title.into(),
-            steps: vec!["Approve it.".into()],
+            steps: vec!["Do it.".into()],
         };
         collect(
             &rig.bridge,
@@ -399,27 +397,21 @@ mod tests {
             "r",
             "p",
             "outbox/r.md",
-            ask("Approve it"),
+            ask("Sign in to Cloudflare"),
             "For task-7gx9l.",
         )
         .unwrap();
-        collect_reply(
-            &rig.bridge,
-            "r2",
-            "p",
-            "outbox/r2.md",
-            ask("Approve another"),
-            "For task-abc.",
-        )
-        .unwrap();
-        let done: Vec<_> = read(&rig.bridge)
+        let reply = read(&rig.bridge)
             .unwrap()
             .items
             .into_iter()
-            .map(|i| (i.id, i.done))
-            .collect();
-        assert!(done.contains(&("r".into(), true)), "{done:?}");
-        assert!(done.contains(&("r2".into(), false)), "{done:?}");
+            .find(|i| i.id == "r")
+            .unwrap();
+        assert!(!reply.done, "a later card may ask something new");
+        // Marking it handled then marks both, and Undo reopens both.
+        set_done(&rig.bridge, "r", true).unwrap();
+        let undone = set_done(&rig.bridge, "r", false).unwrap();
+        assert!(undone.items.iter().all(|i| !i.done));
     }
 
     #[test]
