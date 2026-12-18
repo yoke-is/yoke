@@ -686,9 +686,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+    // The host's own post into the agents' thread is the host writing, to the agent it went to.
+    if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
       wrote = true;
-      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      answeredAgents.add(e.to.name);
+      continue;
+    }
+    if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      wrote = true;
+      if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
       continue;
     }
