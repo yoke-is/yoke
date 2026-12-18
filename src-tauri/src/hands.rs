@@ -108,7 +108,8 @@ pub(crate) fn collect_reply(
     collect_naming(bridge, id, project, source, need, task)
 }
 
-/// The one task `text` names as `task-<id>`, without the prefix; none when it names several.
+/// The one task `text` names as `task-<id>`, without the prefix; none when it names several. A
+/// reply that names one task in passing is linked too: both items stay in the change log.
 fn named_task(text: &str) -> Option<String> {
     let mut named = BTreeSet::new();
     let mut rest = text;
@@ -133,7 +134,7 @@ fn named_task(text: &str) -> Option<String> {
 /// The task a task's item stands for, without its prefix: `task/p/yoke-7gx9l` → `7gx9l`.
 fn task_of(item: &Item) -> Option<&str> {
     let id = item.source.strip_prefix("task/")?.rsplit('/').next()?;
-    Some(id.split_once('-').map_or(id, |(_, rest)| rest))
+    Some(id.rsplit_once('-').map_or(id, |(_, rest)| rest))
 }
 
 /// Whether `a` and `b` ask for the same thing: a reply's item and the item of the one task it names.
@@ -185,18 +186,21 @@ fn collect_naming(
     {
         item.active = false;
     }
-    saved.items.insert(
-        id.into(),
-        Item {
-            id: id.into(),
-            project: project.into(),
-            source: source.into(),
-            need,
-            done: handled,
-            active: true,
-            task,
-        },
-    );
+    let mut item = Item {
+        id: id.into(),
+        project: project.into(),
+        source: source.into(),
+        need,
+        done: handled,
+        active: true,
+        task,
+    };
+    // A card for an ask the person already marked handled on its other card comes in handled.
+    item.done |= saved
+        .items
+        .values()
+        .any(|other| other.active && other.done && same_ask(&item, other));
+    saved.items.insert(id.into(), item);
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
@@ -372,6 +376,77 @@ mod tests {
         assert_eq!(done(&set_done(&rig.bridge, "t", true).unwrap()), ["r", "t"]);
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 6, "each item's change is logged");
+    }
+
+    #[test]
+    fn a_card_that_comes_after_its_ask_was_handled_comes_in_handled() {
+        let rig = crate::bridge::tests::Rig::new();
+        let ask = |title: &str| Need {
+            title: title.into(),
+            steps: vec!["Approve it.".into()],
+        };
+        collect(
+            &rig.bridge,
+            "t",
+            "p",
+            "task/p/yoke-7gx9l",
+            ask("Approve the deploy"),
+        )
+        .unwrap();
+        set_done(&rig.bridge, "t", true).unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r",
+            "p",
+            "outbox/r.md",
+            ask("Approve it"),
+            "For task-7gx9l.",
+        )
+        .unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r2",
+            "p",
+            "outbox/r2.md",
+            ask("Approve another"),
+            "For task-abc.",
+        )
+        .unwrap();
+        let done: Vec<_> = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| (i.id, i.done))
+            .collect();
+        assert!(done.contains(&("r".into(), true)), "{done:?}");
+        assert!(done.contains(&("r2".into(), false)), "{done:?}");
+    }
+
+    #[test]
+    fn a_reply_names_one_task_by_its_alias() {
+        assert_eq!(named_task("Done: task-7gx9l."), Some("7gx9l".into()));
+        assert_eq!(
+            named_task("task-760w.1 and again task-760w.1"),
+            Some("760w.1".into())
+        );
+        assert_eq!(named_task("task-a and task-b"), None);
+        assert_eq!(named_task("a subtask-1 and epic-task-x"), None);
+        assert_eq!(named_task("nothing"), None);
+        let item = |source: &str| Item {
+            id: "i".into(),
+            project: "p".into(),
+            source: source.into(),
+            need: Need {
+                title: "t".into(),
+                steps: vec!["s".into()],
+            },
+            done: false,
+            active: true,
+            task: None,
+        };
+        assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
+        assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
+        assert_eq!(task_of(&item("outbox/r.md")), None);
     }
 
     #[test]
