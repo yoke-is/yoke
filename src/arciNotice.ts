@@ -88,9 +88,10 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
 
 /** Under Informed, who is really told when the task is blocked or done: the host here, `guests`,
  *  those let into the project, in their own Yoke, and `agents`, the project's agents other than
- *  its Concierge (each by its handle and its display name), by a line from Yoke. Anyone else
- *  (someone who has left, or an agent no longer in the project) is named as not told; while the
- *  agents aren't known yet (`agents` null), no one but a person is named either way. */
+ *  its Concierge (each by its handle and its display name), by a line from Yoke, under the name the
+ *  list has. Anyone else (someone who has left, the Concierge, or an agent no longer in the
+ *  project) is named as not told; while the agents aren't known yet (`agents` null), no one but a
+ *  person is named either way. */
 export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames, agents: readonly string[] | null = []): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const audience = [host, ...guests];
@@ -111,7 +112,7 @@ export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], acco
   const parts = [
     hostTold ? "You're told here when it's blocked or done." : null,
     told.length ? `Yoke tells ${named(told)} in chat when it's blocked or done.` : null,
-    others.length ? `${named(others)} ${others.length === 1 ? "isn't" : "aren't"} told: not in this project.` : null,
+    others.length ? `${named(others)} ${others.length === 1 ? "isn't" : "aren't"} told.` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

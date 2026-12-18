@@ -89,7 +89,7 @@ it("shows Consulted and Informed, offering people and agents not already listed"
 
 it("names someone on the Informed list whom the host hasn't let in, as they aren't told", async () => {
   const { list } = await setup(false, false, ["Cy", "Wren"]);
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told: not in this project.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told.");
 });
 
 it("doesn't say anyone is told of an epic, as no one is", async () => {

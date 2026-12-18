@@ -234,6 +234,7 @@ impl Look<'_> {
         let members = (self.rooms.view(&project.id))
             .map(|r| r.members)
             .unwrap_or_default();
+        let mut told = std::collections::HashSet::new();
         deliver(
             self.path,
             ledger,
@@ -250,12 +251,17 @@ impl Look<'_> {
                 let (true, Some(cook)) = (listed, cook) else {
                     return Ok(Sent::Done);
                 };
+                // An agent listed by both its handle and its display name hears a change once.
+                if !told.insert((notice.bead.clone(), notice.to as u8, cook.to_string())) {
+                    return Ok(Sent::Done);
+                }
                 if !(self.running)() {
                     return Ok(Sent::Stopped);
                 }
                 let text = notice.text();
                 let ticket = self.bridge.send_notice(project, cook, &text)?;
-                // It went: a chat that can't keep it once is tried again, but never sends it again.
+                // It went, so it is never sent again: a chat that can't keep it is tried once more,
+                // then the app log has it.
                 let record = || {
                     self.threads
                         .record_notice(project, Some(cook), ticket.clone(), &text)
