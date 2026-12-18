@@ -6996,6 +6996,35 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::STEER_HELD)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+        // An agent its owner put at YOLO takes the steer as it takes their message: at once.
+        crate::agent_autonomy::set(
+            &d.path().join("host"),
+            &crate::risk::Definitions::default(),
+            &h.room.project,
+            "eng1",
+            crate::agent_autonomy::Setting {
+                level: Some(crate::risk::Autonomy::Yolo),
+                approves: vec![],
+            },
+            "host",
+            true,
+            0,
+        )
+        .unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Steered(_)))));
+        assert_eq!(sous.steered.borrow().len(), 2);
+        // Another agent, below YOLO, still waits for the host's approval.
+        let other = OwnerAsk::Steer {
+            cook: "eng2".into(),
+            text: "use the v2 API".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::STEER_HELD)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 2);
         // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
         h.room.auto_approve = true;
         let relay = people(Collaborator, Collaborator);
@@ -7005,7 +7034,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.answer(&id),
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
-        assert_eq!(sous.steered.borrow().len(), 1);
+        assert_eq!(sous.steered.borrow().len(), 2);
     }
 
     #[test]

@@ -1874,8 +1874,9 @@ impl HostRoom {
                     (Vec::new(), self.links(links).map(Answer::Links))
                 }
                 // A steer is a message to an agent: while those wait for the host's approval, it
-                // is refused rather than let skip the line.
-                OwnerAsk::Steer { .. } if !self.room.auto_approve => {
+                // is refused rather than let skip the line, unless the agent it names would take
+                // that person's message at once (its owner put it at YOLO or lets them through).
+                OwnerAsk::Steer { cook, .. } if !self.goes_ahead(member, Some(cook)) => {
                     (Vec::new(), Err(STEER_HELD.into()))
                 }
                 OwnerAsk::Steer { cook, text } => {
