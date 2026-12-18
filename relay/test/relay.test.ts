@@ -1262,6 +1262,30 @@ describe("sockets", () => {
     }
   });
 
+  it("stores a host's private-channel frame and delivers it to every admitted member, as an event", async () => {
+    const r = await createRoom();
+    const member = await guest(r, { name: "Member" });
+    const other = await guest(r, { name: "Other" });
+    const waiting = await guest(r, { name: "Waiting", admit: false });
+    const host = await authed(r.room, r.hostToken, 3);
+    expect(host.hello.channels).toBe(true);
+    const mc = await authed(r.room, member.token);
+    const oc = await authed(r.room, other.token);
+    const wc = await authed(r.room, waiting.token);
+    const body = "e7.v2.sealed-with-the-channel-key";
+    host.send({ type: "channel", body });
+    // The relay can't tell members from others: whoever lacks the channel's key can't open it.
+    for (const client of [mc, oc]) expect(await client.next()).toMatchObject({ from: r.host, type: "channel", body });
+    await wc.quiet();
+    // Stored, so a member who was away gets it on their next connection.
+    const later = await authed(r.room, other.token);
+    expect(await later.next()).toMatchObject({ type: "channel", body });
+    await later.quiet();
+    // Only the host's app speaks for a channel.
+    mc.send({ type: "channel", body });
+    expect(await mc.next()).toMatchObject({ type: "error", error: "host_only" });
+  });
+
   it("carries the host's epoch announcement to the named member alone, unstored", async () => {
     const r = await createRoom();
     const behind = await guest(r, { name: "Behind" });

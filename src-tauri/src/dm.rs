@@ -50,6 +50,13 @@ pub enum Sealed {
         room: String,
         secret: String,
     },
+    /// From the host's app: the keys of each private channel this person is in, by channel id,
+    /// one per epoch, oldest first. The whole set each time, so it replaces the last one.
+    Channels {
+        from: String,
+        to: String,
+        keys: std::collections::BTreeMap<String, Vec<String>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,7 +84,9 @@ impl Sealed {
     fn ends(&self) -> (&str, &str) {
         match self {
             Sealed::Message(m) => (&m.from, &m.to),
-            Sealed::Receipt { from, to, .. } | Sealed::Moved { from, to, .. } => (from, to),
+            Sealed::Receipt { from, to, .. }
+            | Sealed::Moved { from, to, .. }
+            | Sealed::Channels { from, to, .. } => (from, to),
         }
     }
 }
@@ -117,6 +126,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Message(m) => m.id.clone(),
         Sealed::Receipt { .. } => new_id("dr-"),
         Sealed::Moved { .. } => new_id("dv-"),
+        Sealed::Channels { .. } => new_id("dk-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {
@@ -160,6 +170,15 @@ pub fn open(
             if !crate::seal::valid_id(room) || !crate::seal::valid_id(secret) =>
         {
             Err("a move notice that doesn't name a room".into())
+        }
+        Sealed::Channels { keys, .. }
+            if keys.iter().any(|(channel, keys)| {
+                !crate::seal::valid_id(channel)
+                    || keys.is_empty()
+                    || keys.iter().any(|k| RoomKey::decode(k).is_none())
+            }) =>
+        {
+            Err("channel keys that aren't keys".into())
         }
         _ => Ok(s),
     }

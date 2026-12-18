@@ -4,16 +4,17 @@
 //! A project keeps one thread (`chat.rs`). A channel is a view of it: `channels/<project>.json`
 //! lists the channels the host added and the channel each message was sent in. A message the
 //! file doesn't place, and everything Yoke or an agent posts unasked, is in General; a reply is
-//! in the channel of the message it answers. The file is the host's, on the host's Mac: nothing
-//! of it goes to the room, so invited people see the whole thread as before.
+//! in the channel of the message it answers. The file is the host's, on the host's Mac: the file
+//! itself never goes to the room.
 //!
 //! A channel the host adds can hold only some of the project's agents: a message the host sends
 //! there goes only to one of them, never to the Concierge or another agent (`refusal`).
 //!
 //! A channel can also be for chosen people of the project's room, by member id, instead of
-//! everyone in it (`set_people`, whose Undo sets the earlier list back). That list is the host's:
-//! until the room seals a channel's messages for its people alone, everyone invited can still
-//! read every channel.
+//! everyone in it (`set_people`, whose Undo sets the earlier list back). The room seals such a
+//! private channel's messages with that channel's own key, which only its people are handed
+//! (`HostRoom::broadcast` in `room.rs`): everyone else invited still receives them, and can't
+//! open them.
 //!
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
 //! people are lines in `channels/<project>.jsonl`, deleted with the project.
@@ -41,6 +42,46 @@ const MAX_PEOPLE: usize = 200;
 
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Per project, how many messages are being sent in a channel other than General and aren't
+/// placed yet (`Sending`).
+static SENDING: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Held from before a message is sent in a channel until it is placed. While any is held the
+/// room shares none of the project's thread (`sending`), so a private channel's message can't go
+/// out sealed for everyone in the moment between being written and being placed.
+pub struct Sending {
+    project: String,
+}
+
+/// Hold the room's sharing of `project`'s thread until the returned guard is dropped.
+pub fn begin_sending(project: &str) -> Sending {
+    let mut held = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+    *held.entry(project.to_string()).or_default() += 1;
+    Sending {
+        project: project.to_string(),
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let mut held = SENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = held.get_mut(&self.project) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.project);
+            }
+        }
+    }
+}
+
+/// Whether a message is being sent in one of `project`'s channels and isn't placed yet.
+pub fn sending(project: &str) -> bool {
+    SENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(project)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
@@ -421,6 +462,26 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     save(dir, project, &saved)
 }
 
+/// The private channel (one for chosen people) thread event `e` is in, if any: by the message
+/// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it. What was posted unasked is
+/// in General.
+pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
+    use crate::chat::Event;
+    let id = match e {
+        Event::Sent { id, .. }
+        | Event::Reply { id, .. }
+        | Event::Bot { id, .. }
+        | Event::Steered { id, .. }
+        | Event::Interrupted { id, .. }
+        | Event::Cancelled { id, .. }
+        | Event::Reaction { id, .. }
+        | Event::AgentChat { id, .. } => id,
+        Event::Posted { .. } => return None,
+    };
+    let placed = view.placed.get(id)?;
+    (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
+}
+
 /// Forget the project's channels, and their log, with the project.
 pub fn forget(dir: &Path, project: &str) -> Result<()> {
     let saved = file(dir, project)?;
@@ -626,6 +687,53 @@ mod tests {
         assert!(set_people(d.path(), "p1", "nope", Some(vec![]), "Ana").is_err());
         assert!(set_people(d.path(), "p1", &c.id, Some(vec!["../x".into()]), "Ana").is_err());
         assert_eq!(view(d.path(), "p1").unwrap().channels[1].people, None);
+    }
+
+    #[test]
+    fn a_message_its_replies_and_its_cancel_are_in_its_private_channel_and_a_post_is_not() {
+        use crate::chat::Event;
+        let d = tempfile::tempdir().unwrap();
+        let (private, _) = add(
+            d.path(),
+            "p1",
+            "Plans",
+            None,
+            Some(vec!["m1".into()]),
+            "Ana",
+        )
+        .unwrap();
+        let (open, _) = add(d.path(), "p1", "Launch", None, None, "Ana").unwrap();
+        place(d.path(), "p1", "m1", &private.id).unwrap();
+        place(d.path(), "p1", "m2", &open.id).unwrap();
+        let v = view(d.path(), "p1").unwrap();
+        let reply = |id: &str| Event::Reply {
+            id: id.into(),
+            at: 0,
+            file: "f".into(),
+            seq: None,
+            from: None,
+            is_final: true,
+            text: "done".into(),
+        };
+        let cancel = Event::Cancelled {
+            id: "m1".into(),
+            at: 0,
+            deleted: false,
+        };
+        let post = Event::Posted {
+            id: "m1".into(),
+            at: 0,
+            file: "f".into(),
+            text: "unasked".into(),
+        };
+        assert_eq!(
+            private_of(&v, &reply("m1")).map(|c| &c.id),
+            Some(&private.id)
+        );
+        assert_eq!(private_of(&v, &cancel).map(|c| &c.id), Some(&private.id));
+        assert_eq!(private_of(&v, &post), None, "posted unasked: General");
+        assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
+        assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
     }
 
     #[test]

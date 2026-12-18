@@ -24,6 +24,9 @@ const LIBRARY_REPLY = "library-reply";
 const DM = "dm";
 /** The host's signed announcement of the room's current key epoch, to one member still sealing under an older one. */
 const EPOCH = "epoch";
+/** A thread event in a private channel, sealed with that channel's own key, which only its members hold.
+ *  Stored and broadcast like `event`: everyone admitted receives it, and the relay can't tell which channel. */
+const CHANNEL = "channel";
 /** A reply someone posted on a shared item's page, sealed with that link's key, for the host's app to
  *  open and post in the project's chat as theirs. Only the relay writes one, after checking who sent it. */
 const SHARE_REPLY = "share-reply";
@@ -32,7 +35,7 @@ const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, SHARE_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
@@ -1096,7 +1099,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
   }
 
   /** The host, or an invited person the host has admitted: who may be sent a direct message. */
