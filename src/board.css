@@ -82,7 +82,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip:not(:where(.task-id-pill, .msg-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill)) {
+.board-view .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;

@@ -1000,12 +1000,15 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .markdown-table th { font-weight: 600; background: var(--side); }
 /* Shared identity pills keep the badges inside the same padded outline on every surface. */
 .chip.bead-pill.task-id-pill { display: inline-flex; flex-wrap: wrap; max-width: 100%; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; cursor: pointer; }
-/* A message pill is the same box as a task or epic pill beside it. Both are as tall as a pill holding a
-   priority badge (10.5px type, 2px padding, 1px border, inside the pill's 4px padding), with or without one.
-   Element-qualified so it outranks each surface's generic .chip rule. */
-.chip.bead-pill.task-id-pill, :is(button, span).chip.msg-pill { min-height: 24.5px; }
-:is(button, span).chip.msg-pill { display: inline-flex; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; }
+/* Message and memory pills are the same box as a task or epic pill beside it. All are as tall as a pill holding a
+   priority badge (10.5px type, 2px padding, 1px border, inside the pill's 4px padding), with or without one, and
+   leave the task pill's 5px between icon and label. Element-qualified so it outranks each surface's generic .chip rule. */
+.chip.bead-pill.task-id-pill, :is(button, span).chip:is(.msg-pill, .mem-pill) { min-height: 24.5px; }
+:is(button, span).chip:is(.msg-pill, .mem-pill) { display: inline-flex; box-sizing: border-box; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; }
 .chip.bead-pill.task-id-pill::before { content: none; }
+/* The speech bubble's tail fills the bottom of its box, so its body reads high when the box is centred. */
+:is(button, span).chip.msg-pill > .icon { flex: none; transform: translateY(0.5px); }
+:is(button, span).chip.mem-pill > .icon { flex: none; }
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .chip.task-id-pill .prio { border-radius: 4px; }
