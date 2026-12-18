@@ -3363,12 +3363,14 @@ impl HostRoom {
     /// Whether an admitted member's message to `cook` (the Concierge when None) goes to it
     /// without the host's Approve: every message does while the room lets them all through, and
     /// otherwise one to an agent its owner put at YOLO or let this member's requests through.
-    /// The Concierge has no level of its own, so a message to it waits.
+    /// The Concierge (`sous`, or no agent named) has no level of its own, so a message to it waits.
     fn goes_ahead(&self, member: &str, cook: Option<&str>) -> bool {
         if self.room.auto_approve {
             return true;
         }
-        let Some(cook) = cook else { return false };
+        let Some(cook) = cook.filter(|c| *c != "sous") else {
+            return false;
+        };
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
@@ -4970,6 +4972,53 @@ pub(crate) mod tests {
         assert!(sous.sent.borrow().is_empty());
         let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(held, ["c2", "c3", "c4"]);
+    }
+
+    #[test]
+    fn a_request_from_someone_an_agent_lets_through_goes_ahead_and_others_wait() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let lets = |id: &str| crate::agent_autonomy::Setting {
+            level: None,
+            approves: vec![crate::agent_autonomy::Person {
+                id: id.into(),
+                name: "Sam".into(),
+            }],
+        };
+        let defs = crate::risk::Definitions::default();
+        let set = |cook: &str, s| {
+            crate::agent_autonomy::set(d.path(), &defs, "P", cook, s, "host", false, 0).unwrap()
+        };
+        set("app", lets("m1"));
+        set("rev", lets("someone-else"));
+        // A saved level under the Concierge's name doesn't let a message to it through.
+        autonomy(d.path(), "sous", crate::risk::Autonomy::Yolo);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@rev hi", "rev")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let out = h.on_frame(send(&h, 3, "m1", "c3", ask("hi", "sous")), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // A setting that can't be read lets nothing through.
+        std::fs::write(d.path().join("agent-autonomy.json"), "not json").unwrap();
+        let out = h.on_frame(
+            send(&h, 4, "m1", "c4", ask("@app again", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        assert_eq!(sous.to_cook.borrow().len(), 1);
     }
 
     #[test]
