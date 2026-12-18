@@ -36,8 +36,13 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
 
 it("leaves out the same labels as the claim command", () => {
   const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
-  const skips = /const PULL_SKIPS: &str = "([^"]+)";/.exec(rust)?.[1];
+  const skips = /const PULL_SKIPS: &str =\s*"([^"]+)";/.exec(rust)?.[1];
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
+});
+
+it("never counts a task held until people agree one reading as claimable", () => {
+  const held = bead("held-reading", { labels: ["risk:low", "one-reading"] });
+  expect(claimableNow(held, new Map([[held.id, held]]))).toBe(false);
 });
 
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {

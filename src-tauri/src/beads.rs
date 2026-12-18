@@ -311,9 +311,9 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 }
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
-/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
-/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
-/// tasks only a person can move.
+/// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
+/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
         .iter()
@@ -324,7 +324,10 @@ fn has_ready_work(beads: &[Bead]) -> bool {
         b.status == "open"
             && b.issue_type != "epic"
             && b.assignee.as_deref().is_none_or(str::is_empty)
-            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .labels
+                .iter()
+                .any(|l| matches!(l.as_str(), "retro" | "needs-you" | "one-reading"))
             && !b
                 .dependencies
                 .iter()
@@ -1608,6 +1611,10 @@ mod tests {
             },
             Bead {
                 labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["one-reading".into()],
                 ..task("a", "open")
             },
         ] {
