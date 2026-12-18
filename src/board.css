@@ -405,6 +405,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 /* An in-progress card's last line: how long since its task last moved. */
 .board-view .card .card-age { margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+/* A done task's shipping stage: PR open, Merged or In production. */
+.board-view .card .card-ship { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .card-ship[hidden] { display: none; }
 /* "In progress, not updated in": always over the lanes on the host's board. */
 .board-view .board-stale select,
 .board-view .board-stale input {

@@ -36,6 +36,7 @@
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
 //                       With mode=guest, the host wrote Sam one instead
+//   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
@@ -443,6 +444,15 @@ if (params.has("epics")) {
     { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
     { id: "yoke-u2p.1", title: "The updater crashes on launch", status: "open", issue_type: "bug", parent: "yoke-u2p", priority: 0 } as never,
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
+  );
+}
+// `?donestages`: done tasks closed with a pull request each: one still open, one merged after the
+// latest release and one in it (`pull_request_stage` below), beside the plain Done one.
+if (params.has("donestages")) {
+  SAMPLE_BEADS.push(
+    { id: "yoke-7k2.2", title: "Show the transcript as it arrives", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Fixed by #301; it merges with the next review" },
+    { id: "yoke-7k2.3", title: "Send on a long pause", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Closed on merge: yoke-is/yoke#330 merged as 4ba38eac0a" },
+    { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
   );
 }
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar. Hooli's fixture is
@@ -1426,6 +1436,14 @@ mockIPC(async (cmd, args) => {
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
       const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
+    }
+    // The pull requests the sample's done tasks name: one open, one merged after the latest
+    // release and one in it. `?prs=unavailable` reads none.
+    case "pull_request_stage": {
+      const number = Number(a.number);
+      const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
+      const state = params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
