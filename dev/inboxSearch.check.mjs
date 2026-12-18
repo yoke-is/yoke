@@ -59,6 +59,13 @@ try {
   await note.waitFor({ state: 'detached' });
   assert.equal(await field.inputValue(), '');
   assert.equal(await page.locator('main.inbox').count(), 1, 'Escape with a search typed keeps the Inbox open');
+  // A search that finds nothing says so, never that nothing needs you.
+  await field.pressSequentially('zebra');
+  await note.waitFor();
+  assert.equal(await note.textContent(), 'Nothing in the Inbox matches “zebra”. Show all');
+  assert.deepEqual(await visible(), []);
+  assert.equal(await page.locator('main.inbox .inbox-empty').count(), 0);
+  await page.screenshot({ path: `${out}/5-no-match.png`, fullPage: true });
   assert.deepEqual(errors, []);
   console.log('ok inbox search');
 } finally { await browser.close(); }
