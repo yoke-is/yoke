@@ -1,128 +1,106 @@
 {
-  "version": "0.1.24",
-  "source": "7cc529c2e0665716c42e447fc3c6d3bf389fc534",
+  "version": "0.1.26",
+  "source": "c224b15389a580ba8568c853bd7398ea98765ea9",
   "images": [
     {
-      "id": "direct-messages",
-      "file": "direct-messages.png",
-      "alt": "A direct message conversation with one person, beside the project chat",
+      "id": "move-live",
+      "file": "move-live.png",
+      "alt": "Share, for a project on Yoke’s test server, with Move to the live server",
       "steps": [
         {
-          "text": "Only the two of you see this conversation, and no agent does.",
-          "x": 50.8,
-          "y": 38.4
+          "text": "A project shared on the test server says so in Share.",
+          "x": 49.4,
+          "y": 50.1
         },
         {
-          "text": "Write here. Each message says Delivered once it reaches the other Mac.",
-          "x": 51.4,
-          "y": 63.6
+          "text": "Move it to the live server. Everyone you let in keeps their access, with no new link.",
+          "x": 79.1,
+          "y": 52
         }
       ]
     },
     {
-      "id": "reactions",
-      "file": "reactions.png",
-      "alt": "Reactions under a reply, with the reaction picker open",
+      "id": "inbox-needs-you",
+      "file": "inbox-needs-you.png",
+      "alt": "The Inbox, with what only you can do and the tasks that need you",
       "steps": [
         {
-          "text": "A chip shows a reaction and who gave it. Press it to add or take back yours.",
-          "x": 9.1,
-          "y": 57.1
+          "text": "Only you can do: the steps no agent can take for you. Mark each one handled.",
+          "x": 29.3,
+          "y": 60.6
         },
         {
-          "text": "Choose Add reaction to pick one.",
-          "x": 23.7,
-          "y": 42.7
+          "text": "Tasks that need you, in all your projects. Click one to open it on its Board.",
+          "x": 58.8,
+          "y": 98.7
         }
       ]
     },
     {
-      "id": "mention-people",
-      "file": "mention-people.png",
-      "alt": "The chat box’s @ list, offering the project’s people and groups",
+      "id": "epic-discussion",
+      "file": "epic-discussion.png",
+      "alt": "An epic’s panel, with its Discussion and the box to post in it",
       "steps": [
         {
-          "text": "Type @ to mention a person in the project, not just an agent.",
-          "x": 45.3,
-          "y": 46.3
+          "text": "Every chat message about the epic, with its replies and the tasks filed from it.",
+          "x": 11.9,
+          "y": 27.6
         },
         {
-          "text": "@all reaches everyone. @all-people and @all-agents reach just the people or just the agents.",
-          "x": 45.8,
-          "y": 74.9
+          "text": "Write here to post in the project chat about this epic.",
+          "x": 50.7,
+          "y": 54.5
         }
       ]
     },
     {
-      "id": "front-desk",
-      "file": "front-desk.png",
-      "alt": "The Agents panel, with an agent chosen as the Front desk",
+      "id": "board-kinds",
+      "file": "board-kinds.png",
+      "alt": "The Board’s Show row, with epics on dark cards among the tasks",
       "steps": [
         {
-          "text": "Choose the agent that gets your messages first. Project lead keeps today’s route.",
-          "x": 68,
-          "y": 50
+          "text": "Show epics, tasks or both.",
+          "x": 28.3,
+          "y": 8.7
         },
         {
-          "text": "The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.",
-          "x": 67.9,
-          "y": 64.6
+          "text": "Epics are dark cards, so they stand apart from their tasks.",
+          "x": 52.4,
+          "y": 30.7
         }
       ]
     },
     {
-      "id": "jobs",
-      "file": "jobs.png",
-      "alt": "The Jobs dialog, with Marketing turned on, a lead, and a rule",
+      "id": "audit-fields",
+      "file": "audit-fields.png",
+      "alt": "A task’s audit log, with a priority change and who made it",
       "steps": [
         {
-          "text": "Turn on a job and choose its lead and the agents who work in it.",
-          "x": 50,
-          "y": 24.2
+          "text": "A task’s audit log lists each change to its status, priority or assignee.",
+          "x": 12.7,
+          "y": 56.5
         },
         {
-          "text": "Write the rules they follow. A rule with a check can stop work that breaks it.",
-          "x": 50,
-          "y": 65
+          "text": "Each one says who made it and when.",
+          "x": 14.6,
+          "y": 51.2
         }
       ]
     },
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Share the project, with an email invite and someone waiting to be admitted",
+      "id": "agent-requests",
+      "file": "agent-requests.png",
+      "alt": "The Inbox’s Requests to your agents, with Approve and Deny",
       "steps": [
         {
-          "text": "Choose a role and enter the person’s email address.",
-          "x": 41.4,
-          "y": 62.8
+          "text": "A message from someone you invited waits here, saying who sent it and which agent it’s for.",
+          "x": 59.7,
+          "y": 55.6
         },
         {
-          "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 59,
-          "y": 62.7
-        },
-        {
-          "text": "When the person joins, admitting them sends the project key.",
-          "x": 74.4,
-          "y": 82
-        }
-      ]
-    },
-    {
-      "id": "settings-search",
-      "file": "settings-search.png",
-      "alt": "Settings search, with results for “voice”",
-      "steps": [
-        {
-          "text": "Type a setting’s name or what it does. ⌘F jumps here while Settings is open.",
-          "x": 50,
-          "y": 15.1
-        },
-        {
-          "text": "Choose a result to jump to that setting.",
-          "x": 50,
-          "y": 36.5
+          "text": "Approve sends it to that agent. Deny tells them you declined it.",
+          "x": 85.9,
+          "y": 55.5
         }
       ]
     }

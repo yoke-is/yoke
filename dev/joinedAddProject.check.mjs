@@ -5,6 +5,7 @@
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
@@ -19,12 +20,14 @@ try {
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.getByRole('navigation', { name: 'Projects' });
-  const names = () => side.locator('.projects .name').allTextContents();
+  const openProjects = () => openProjectMenu(page);
+  const names = async () => (await openProjects(), side.locator('.projects .name').allTextContents());
   const shot = (name) => page.screenshot({ path: `${out}/${kind}-${process.env.SHOT_TAG ? `${process.env.SHOT_TAG}-` : ''}${name}.png` });
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
   assert.deepEqual(await names(), ['Launch'], 'this Mac only joined Launch');
 
-  const add = side.getByRole('button', { name: 'Add project' });
+  await openProjects();
+  const add = side.getByRole('button', { name: 'New project' });
   await add.waitFor();
   await shot('1-joined-only');
   await add.click();
@@ -41,7 +44,8 @@ try {
   await shot('4-folder-project');
 
   // From now on Add project is a host's own form.
-  await side.getByRole('button', { name: 'Add project' }).click();
+  await openProjects();
+  await side.getByRole('button', { name: 'New project' }).click();
   const folder = page.locator('main input[name=folder]');
   await folder.waitFor();
   await page.locator('main input[name=name]').fill('Mary notes');
@@ -51,6 +55,7 @@ try {
   await page.locator('.app-bar h1', { hasText: 'Mary notes' }).waitFor();
   assert.deepEqual((await names()).sort(), ['Launch', 'Mary notes', 'new-thing']);
   await shot('6-added');
+  await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
   assert.ok((await page.locator('.app-bar .meta').textContent()).includes("you're Sam"), 'still a guest in Launch');

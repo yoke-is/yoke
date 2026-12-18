@@ -40,7 +40,8 @@ async function setImproving(p: Project, box: HTMLInputElement) {
     }
     await loadProjects();
     // The Concierge sets up, or takes down, the improver; its reply shows in the thread.
-    const told = await tellConcierge(p, improvingMessage(p, on)).catch(() => false);
+    // Yoke's own setup: a paused Concierge takes it on resuming, without a note to the person.
+    const told = await tellConcierge(p, improvingMessage(p, on), true).catch(() => false);
     if (!told) showNotice(`Keep improving is ${on ? "on" : "off"} for ${p.name}, but the Concierge didn't get the message to ${on ? "set up" : "remove"} the improver.`);
   } finally {
     box.disabled = false;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks } from "./accountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks } from "./accountableLogic";
 
 const people = accountablePeople("DROdio", [
   { name: "Ana", admitted: true, role: "owner" },
@@ -94,8 +94,28 @@ describe("accountableFor", () => {
     expect(accountableFor(a, new Map([["a", a], ["b", b]]), {}, people, "DROdio").name).toBe("DROdio");
   });
 
+  it("a task with no other default falls back to the project's Accountable person, while they may be", () => {
+    const t = { id: "t", created_by: "cl-106" };
+    const e = { id: "e", created_by: "cl-106" };
+    const inE = { id: "in-e", parent: "e", created_by: "Ben" };
+    const byId = new Map([["t", t], ["e", e], ["in-e", inE]]);
+    const members = [{ id: "a1", name: "Ana", admitted: true, role: "owner" }, { id: "b1", name: "Ben", admitted: true }];
+    const identity = { members, hostId: "h1" };
+    const picked = { [PROJECT]: { id: "a1", name: "Ana" } };
+    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ana", id: "a1", from: "project" });
+    // A guest's board, without the members, matches the pick by name.
+    expect(accountableFor(t, byId, { [PROJECT]: "Ana" }, people, "DROdio")).toEqual({ name: "Ana", from: "project" });
+    // An epic that only has the project's default leaves its task to its own creator.
+    expect(accountableFor(inE, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ben", id: "b1", from: "creator" });
+    // The host picked, or a pick who is a Viewer now: the host, as before.
+    expect(accountableFor(t, byId, { [PROJECT]: "DROdio" }, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    const viewer = { members: [{ ...members[0], role: "viewer" }, members[1]], hostId: "h1" };
+    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, viewer)).toEqual({ name: "DROdio", id: "h1", from: "host" });
+  });
+
   it("the default's label says where it comes from", () => {
     expect(defaultLabel({ name: "Ana", from: "epic" })).toBe("Ana (from the epic)");
+    expect(defaultLabel({ name: "Ana", from: "project" })).toBe("Ana (Accountable for the project)");
     expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project owner)");
   });
 });

@@ -36,8 +36,9 @@ export type ChatEvent =
   | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
-  /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number }
+  /** The human cancelled message `id` before it was answered; `deleted` when they deleted it before
+   *  any agent replied, so it isn't shown to anyone. */
+  | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
 
@@ -88,6 +89,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  deleted?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -114,16 +117,25 @@ export function authorPlace(a: Author): string {
 }
 
 /**
- * The message `mine` waits behind: the earliest unanswered one someone else
- * sent before it (the sous takes tickets in order). Older than a day doesn't count.
+ * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
+ * line (an agent takes its tickets in order): the earliest one someone else sent that agent
+ * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * slow, one that needs no answer (`answerless`, such as a reaction), or one the agent moved past
+ * by answering a later message. A message whose agent isn't known yet (`to` unset, as one still
+ * in the outbox) waits behind nobody Yoke can name.
  */
-export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
-  for (const t of all) {
-    if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
-  }
-  return null;
+export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
+  if (mine.to === undefined) return null;
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
+  return before.find((t, i) =>
+    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
+  ) ?? null;
 }
+
+/** How the front desk's handoff receipt starts: the desk is no longer working the message. */
+const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
 /** After this long with no answer the thread says so and offers "Ask again". */
 export const SLOW_MS = 10 * 60 * 1000;
@@ -158,6 +170,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
+  // Messages their sender deleted before any agent replied: shown to no one.
+  const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -166,6 +180,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
+      if (c && e.deleted) c.deleted = true;
+      if (e.deleted) deleted.add(e.id);
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
@@ -173,10 +189,9 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    const receipt = "<!-- yoke:front-desk-receipt -->";
-    if (!e.is_final && e.text.startsWith(receipt)) {
+    if (!e.is_final && e.text.startsWith(RECEIPT)) {
       t.handedOff = true;
-      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(receipt.length), isFinal: false, note: true });
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true });
     } else {
       t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) });
       t.answered ||= e.is_final;
@@ -199,7 +214,11 @@ export function turns(events: ChatEvent[]): Turn[] {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  return out;
+  if (!deleted.size) return out;
+  // A message to several agents goes only once every send of it is deleted: one whose delete
+  // stopped partway still shows, with its other sends open.
+  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
+  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -420,8 +439,9 @@ export function authoredMentions(text: string, knows?: (key: string) => boolean)
 
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
  *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
- *  one a person answers to is theirs. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS): Target[] {
+ *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
+ *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
   const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
@@ -444,7 +464,61 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
       targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
     }
   }
-  return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+  if (targets.length) return targets;
+  const local = cooksFor?.(here) ?? [];
+  const named = addressedCook(text, local) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
+  return named
+    ? [{ kind: "cook", project: here.id, cook: named.name, label: named.label, body: text }]
+    : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+}
+
+const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
+// Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
+const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
+
+/**
+ * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
+ * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
+ * A name in passing ("ask otter about it", "otter's PR") addresses no one. Code and quoted lines
+ * don't count, as with @-mentions.
+ */
+export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
+  const prose = mentionSource(text).replace(/\0+/g, " ");
+  for (const cook of cooks) {
+    for (const said of new Set([cook.name, cook.label])) {
+      if (!said || /\s/.test(said)) continue;
+      const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
+      const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
+      if (opens.test(prose) || closes.test(prose)) return cook;
+    }
+  }
+  return undefined;
+}
+
+/** How long an agent's question keeps catching the next message: past it, the person has likely moved on. */
+export const ANSWER_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
+ * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
+ * newest thing in the thread and answers a message `viewer` sent it.
+ */
+export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
+  if (reply) {
+    const quoted = thread.find((t) => t.id === reply.id);
+    if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
+  }
+  let last: Turn | undefined;
+  let lastSeen = -Infinity;
+  for (const t of thread) {
+    const seen = t.replies.reduce((at, r) => Math.max(at, r.at), t.at);
+    if (seen >= lastSeen) [last, lastSeen] = [t, seen];
+  }
+  if (!last?.cook || last.to !== here || !isMine(last, viewer)) return undefined;
+  const final = [...last.replies].reverse().find((r) => r.isFinal && !r.note);
+  if (!final || now - final.at > ANSWER_WINDOW_MS) return undefined;
+  return /\?[\s*_)"'”’]*$/.test(stripMarkers(final.text)) ? last.cook : undefined;
 }
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
@@ -601,6 +675,15 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
+/** Whether its agent is known to be on message `id`: the latest word on it (read as
+ *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
+ *  that the agent picked it up. */
+export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  if (last?.type === "reply") return !last.text.startsWith(RECEIPT);
+  return last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+}
+
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
@@ -631,9 +714,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+    // The host's own post into the agents' thread is the host writing, to the agent it went to.
+    if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
       wrote = true;
-      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      answeredAgents.add(e.to.name);
+      continue;
+    }
+    if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      wrote = true;
+      if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
       continue;
     }
@@ -896,8 +985,18 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   const first = runs.findIndex((r) => r.bead);
   if (first < 0) return null;
   const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, start + SNIPPET);
+  const after = at + runs[first].text.length;
+  // Cut between words, so a word at either end (another id, say) is whole or left out.
+  let start = Math.max(0, at - 40);
+  if (start > 0 && flat[start - 1] !== " ") {
+    const space = flat.indexOf(" ", start);
+    start = space >= 0 && space < at ? space + 1 : start;
+  }
+  let end = Math.min(flat.length, start + SNIPPET);
+  if (end < flat.length && flat[end] !== " ") {
+    const space = flat.lastIndexOf(" ", end);
+    end = space >= after ? space : end;
+  }
   const parts: Inline[] = [
     ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
     ...sliceInline(line, start, end),
@@ -922,4 +1021,15 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
     });
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/** Whether `viewer` may delete the message drawn for `group` (one turn, or one per agent it went
+ *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
+ *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
+export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
+  // Sends an earlier delete already took are done: the rest may still be deleted.
+  return group.some((t) => !t.deleted) && group.every((t) =>
+    viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
+    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
+    && !t.replies.some((r) => !r.note));
 }

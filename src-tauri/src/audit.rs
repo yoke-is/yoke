@@ -553,7 +553,7 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
-        Event::Cancelled { id, at } => {
+        Event::Cancelled { id, at, .. } => {
             // The thread doesn't say who cancelled; only a person can.
             let who = Actor {
                 name: String::new(),
@@ -662,6 +662,7 @@ mod tests {
             },
             ticket: None,
             group_id: None,
+            unwatched: false,
         };
         record_as(d.path(), "p", &[from_event(&message)], &dro_signed_in).unwrap();
         let dro = Actor::person(&Author {
@@ -875,6 +876,7 @@ mod tests {
             author: megan(),
             ticket: None,
             group_id: None,
+            unwatched: false,
         };
         let f = from_event(&e);
         assert_eq!((f.agent.as_deref(), f.approval), (Some("Concierge"), None));
@@ -977,6 +979,7 @@ mod tests {
                 },
                 ticket: None,
                 group_id: None,
+                unwatched: false,
             })
         };
         let facts: Vec<_> = ["dragon", "otter", "namesake", "local"].map(sent).to_vec();
@@ -1012,6 +1015,7 @@ mod tests {
                 author: megan(),
                 ticket: None,
                 group_id: None,
+                unwatched: false,
             })
             .input
         };

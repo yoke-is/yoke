@@ -18,7 +18,7 @@ vi.mock("./inboxView", () => ({
 }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
 vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
-vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
+vi.mock("../commandPalette", () => ({ commandPaletteButton: () => Object.assign(document.createElement("button"), { className: "command-launch" }) }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
 
 const { sidebar } = await import("./sidebar");
@@ -99,4 +99,18 @@ it("marks a folded project that has something new or mentions you, with the coun
   const rows = [...sidebar().querySelectorAll<HTMLElement>("ul.projects .proj")];
   expect(rows.map((r) => r.querySelector(".rail-dot")?.className)).toEqual(["rail-dot", "rail-dot mentioned"]);
   expect(rows.map((r) => r.title)).toEqual(["Yoke. 3 new", "Site. 2 mentioning you"]);
+});
+
+it("keeps Search at the top beside the logo, open or folded, and not at the bottom", () => {
+  for (const folded of [false, true]) {
+    localStorage.clear(); panes.loadPanes();
+    if (folded) toggle(sidebar()).click();
+    const el = sidebar();
+    expect(el.classList.contains("collapsed")).toBe(folded);
+    const search = el.querySelectorAll(".command-launch");
+    expect(search).toHaveLength(1);
+    expect(search[0].closest(".side-top")).not.toBeNull();
+    // It comes before the folding toggle, so the toggle stays at the far right.
+    expect(search[0].nextElementSibling).toBe(toggle(el));
+  }
 });

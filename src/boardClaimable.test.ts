@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
-import { NOT_CLAIMABLE, buildBoard, claimableNow, type Bead } from "./boardLogic";
+import { NOT_CLAIMABLE, buildBoard, claimableNow, deferredKey, type Bead } from "./boardLogic";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [],
@@ -27,15 +27,44 @@ it("counts only what the claim command may take: open, unheld, unblocked tasks w
   const backlog = buildBoard(tasks, null).columns.backlog.map((b) => b.id);
   // Backlog still holds the claimed, held, very-high, retro and needs-access tasks...
   expect(backlog).toEqual(expect.arrayContaining(["free", "also-free", "claimed", "held", "very-high", "retro", "access"]));
-  // ...while needs-you, blocked and waiting tasks sit in Blocked, and the epic in neither.
+  // ...while needs-you, blocked and waiting tasks sit in Blocked. The epic, with no tasks, is
+  // in Backlog too, but it is never claimable.
   expect(backlog).not.toEqual(expect.arrayContaining(["needs-you"]));
+  expect(backlog).toContain("epic");
   expect(tasks.filter((b) => claimableNow(b, byId)).map((b) => b.id)).toEqual(["free", "also-free"]);
 });
 
 it("leaves out the same labels as the claim command", () => {
   const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
-  const skips = /const PULL_SKIPS: &str = "([^"]+)";/.exec(rust)?.[1];
+  const skips = /const PULL_SKIPS: &str =\s*"([^"]+)";/.exec(rust)?.[1];
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
+});
+
+it("keeps a task deferred to a later date in Backlog, but not claimable until then", () => {
+  const now = Date.parse("2026-12-18T05:00:00Z");
+  const later = bead("later", { defer_until: "2026-12-19T00:00:00Z" });
+  const due = bead("due", { defer_until: "2026-12-18T04:00:00Z" });
+  const all = new Map([later, due].map((b) => [b.id, b]));
+  expect(buildBoard([later, due], null).columns.backlog.map((b) => b.id)).toEqual(expect.arrayContaining(["later", "due"]));
+  expect(claimableNow(later, all, now)).toBe(false);
+  expect(claimableNow(due, all, now)).toBe(true);
+  // Once a deferral passes, the key that redraws the Board changes.
+  expect(deferredKey([later, due], now)).toBe("later");
+  expect(deferredKey([later, due], Date.parse("2026-12-19T00:00:01Z"))).toBe("");
+  // A date the Board can't read doesn't hide the task: bd decides, and the count says what it can.
+  expect(claimableNow(bead("odd", { defer_until: "soon" }), all, now)).toBe(true);
+});
+
+it("never counts a task held until people agree one reading as claimable", () => {
+  const held = bead("held-reading", { labels: ["risk:low", "one-reading"] });
+  expect(claimableNow(held, new Map([[held.id, held]]))).toBe(false);
+});
+
+it("never counts a task the Board shows in Blocked for its label as claimable", () => {
+  const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
+  const all = new Map(marked.map((b) => [b.id, b]));
+  expect(buildBoard(marked, null).columns.blocked.map((b) => b.id)).toEqual(["marked", "stalled"]);
+  expect(marked.filter((b) => claimableNow(b, all))).toEqual([]);
 });
 
 it("counts a blank assignee as nobody, and a task whose blocker closed as free", () => {
@@ -56,7 +85,8 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
-  expect(lane.querySelector("h3 span")?.textContent).toBe("7");
+  // Seven tasks, and the epic with no tasks yet, which the claimable count leaves out.
+  expect(lane.querySelector("h3 span")?.textContent).toBe("7 tasks · 1 epic");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");
@@ -72,4 +102,18 @@ it("says so when no Backlog task can be claimed", async () => {
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   expect(el.querySelector('[data-column="backlog"] h3 span')?.textContent).toBe("2");
   expect(el.querySelector('[data-column="backlog"] .lane-claimable')?.textContent).toBe("0 claimable now");
+});
+
+// bd refuses an epic that depends on a task ("epics can only block other epics"); an epic that
+// depends on an open epic drops its tasks from bd ready until that epic closes (checked on bd 1.2.2).
+it("doesn't count a task whose epic waits on an open epic: bd's ready list leaves it out", () => {
+  const gate = bead("gate", { issue_type: "epic" });
+  const epic = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
+  const child = bead("epic-w.1", { parent: "epic-w" });
+  const all = new Map([gate, epic, child].map((b) => [b.id, b]));
+  expect(claimableNow(child, all)).toBe(false);
+  expect(claimableNow({ ...epic, issue_type: "epic" }, all)).toBe(false);
+  // Once what the epic waits on closes, its task is free again.
+  all.set("gate", { ...gate, status: "closed" });
+  expect(claimableNow(child, all)).toBe(true);
 });

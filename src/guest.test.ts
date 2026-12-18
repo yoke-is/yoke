@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), loadProjects: vi.fn(async () => {}), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 const platform = vi.hoisted(() => ({ browser: false }));
@@ -50,23 +50,81 @@ afterEach(() => {
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
+describe("the sidebar's Leave", () => {
+  const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "k" }, chief: "" };
+  it("asks before a guest still in the project leaves", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ admitted: true, host_online: true });
+    const b = guestLeaveButton(rocket as never)!;
+    document.body.append(b);
+    expect(b.getAttribute("aria-label")).toBe("Leave Rocket");
+    b.click();
+    expect(document.querySelector("dialog")?.textContent).toContain("Leave Rocket?");
+    // The relay lets someone who left back in through a secret link, so leaving isn't for good.
+    expect(document.querySelector("dialog")?.textContent).toContain("To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
+    expect(document.querySelector("dialog")?.textContent).not.toContain("You'd need a new invite to come back");
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", expect.anything());
+  });
+  it("leaves at once when the host already removed the guest", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ removed: true });
+    app.state.selected = "r";
+    app.call.mockResolvedValue(null);
+    guestLeaveButton(rocket as never)!.click();
+    expect(document.querySelector("dialog")).toBeNull();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", {}));
+  });
+  it("isn't there for a project the guest didn't join", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.joined = view({ admitted: true });
+    expect(guestLeaveButton({ ...rocket, id: "other" } as never)).toBeNull();
+  });
+});
+
 describe("guest banner", () => {
   it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
+    const said = () => guestBanner()?.querySelector("span")?.textContent;
     app.state.joined = view({ removed: true, deleted: true });
-    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(said()).toBe("The host stopped sharing this project. Leave it to join another.");
     app.state.joined = view({ removed: true });
-    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    expect(said()).toBe("The host removed you from this project. Leave it to join another.");
     app.state.joined = view({ removed: true, left_org: true });
-    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
+    expect(said()).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
+  });
+  it("offers Leave inside the notice once the guest is shut out, and only then", () => {
+    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].map((b) => b.textContent).filter((t) => t === "Leave project");
+    for (const out of [{ removed: true }, { removed: true, deleted: true }, { removed: true, left_org: true }]) {
+      app.state.joined = view(out);
+      expect([out, leave()]).toEqual([out, ["Leave project"]]);
+    }
+    app.state.joined = view({ admitted: true, host_online: false });
+    expect(leave()).toEqual([]);
+  });
+  it("can't be closed while it is the guest's way out", () => {
+    app.state.joined = view({ removed: true });
+    expect(guestBanner()!.querySelector('[aria-label="Close this notice"]')).toBeNull();
+  });
+  it("shows with its Leave even when an older build saved it closed", async () => {
+    stored.set("yoke.dismissed-banners", JSON.stringify({ "guest:r": "The host removed you from this project. Leave it to join another." }));
+    vi.resetModules();
+    ({ guestBanner } = await import("./guest"));
+    app.state.joined = view({ removed: true });
+    expect([...guestBanner()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Leave project");
+    stored.delete("yoke.dismissed-banners");
   });
   it("tells a guest signed in as another account so, not that the host removed them or that the project is out of reach", () => {
     app.state.joined = view({ other_account: true, connected: false });
     expect(guestBanner()?.textContent).toBe("You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another.");
     // Removed, or the room gone, is what holds whatever else is set.
+    // Shut out, the banner also offers Leave project: compare the message on its own.
+    const message = () => guestBanner()?.querySelector("span")?.textContent;
+    const leave = () => [...(guestBanner()?.querySelectorAll("button") ?? [])].some((b) => b.textContent === "Leave project");
     app.state.joined = view({ other_account: true, removed: true });
-    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    expect(message()).toBe("The host removed you from this project. Leave it to join another.");
+    expect(leave()).toBe(true);
     app.state.joined = view({ other_account: true, removed: true, deleted: true });
-    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(message()).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(leave()).toBe(true);
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
@@ -328,7 +386,7 @@ describe("an invite link Yoke was opened with", () => {
     offer.querySelector<HTMLButtonElement>("button")!.click();
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(false);
     const confirm = addOrJoin(own)[0];
-    expect(confirm.textContent).toContain("Leave for good? You'd need a new invite to come back.");
+    expect(confirm.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     [...confirm.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Leave project")!.click();
     await vi.waitFor(() => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" }));
     expect(app.call.mock.calls.some((c) => c[0] === "guest_leave")).toBe(true);
@@ -566,6 +624,19 @@ describe("pending turns", () => {
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
   });
+
+  // Held for the host's approval, a message waits on the host, not on whoever wrote last.
+  it("says a message held for approval waits on the host, without blaming another person's message", async () => {
+    app.state.role = "guest";
+    const { chat } = await import("./chat");
+    chat.viewer = { id: "m1", name: "Sam", role: "guest" };
+    const now = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "d1", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } }]);
+    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held" } }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    expect(line).toBe("Waiting for the host's approval");
+  });
 });
 
 describe("an invited person's facts", () => {
@@ -576,4 +647,164 @@ describe("an invited person's facts", () => {
     app.state.joined = view({});
     expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
   });
+});
+
+describe("a guest the host shut out leaves on their own", () => {
+  type GuestMod = typeof import("./guest");
+  let watchGuest: GuestMod["watchGuest"], tellShutOut: GuestMod["tellShutOut"];
+  const hooli = { id: "r", name: "Hooli", path: "", remote: null };
+  const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
+  const reload = vi.fn();
+
+  let changed!: () => void;
+  beforeEach(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") changed = handler as never;
+      return () => {};
+    });
+    reload.mockReset();
+    vi.stubGlobal("location", { ...window.location, reload });
+    ({ watchGuest, tellShutOut } = await import("./guest"));
+    app.state.projects = [hooli, { id: "own", name: "Mine" }];
+    app.state.selected = "r";
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_leave" ? null : null));
+  });
+  // Only location: the file's localStorage stand-in stays.
+  const realLocation = window.location;
+  afterEach(() => void vi.stubGlobal("location", realLocation));
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("leaves a project the host removed them from, and says who removed them from what", async () => {
+    // A Mac that also hosts stays open, so the project leaves its sidebar in place.
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).toBeNull();
+    expect((app.state.projects as { id: string }[]).map((p) => p.id)).toEqual(["own"]);
+    expect(app.state.selected).toBe("own");
+    expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
+    // Told once: the note isn't kept for the next start.
+    tellShutOut();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("leaves when the host stops sharing or deletes the project, and says so", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, deleted: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual(["DROdio stopped sharing Hooli."]);
+  });
+
+  it("leaves when the removal arrives while Yoke is open", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ admitted: true, host_online: true });
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
+    watchGuest();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    changed();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual(["The host removed you from Hooli."]);
+  });
+
+  it("in a guest's own window, leaves, starts over, and then tells them once", async () => {
+    // Removed while Yoke was closed: the saved room still says so when it opens again.
+    app.state.joined = view({ removed: true, revoked: true, host: { name: "DROdio" } });
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(app.call).toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    // The window that comes back is in no project, and says why the one it was in is gone, once.
+    app.state.joined = null;
+    tellShutOut();
+    expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
+    document.querySelector(".toast")!.remove();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, left_org: true });
+    watchGuest();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).not.toBeNull();
+  });
+
+  it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, revoked: true });
+    let stopped = true;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return cmd === "guest_view" ? view({ removed: true, revoked: true }) : null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()).toEqual(["Everything is stopped. Resume to leave the project."]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+    // Resumed: the window back in front looks again, and this time it leaves.
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(toasts()).toEqual(["The host removed you from Hooli."]));
+    expect(app.state.joined).toBeNull();
+  });
+
+  it("leaves again when a room it rejoined removes it again", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true, revoked: true });
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    // Invited back to the same room, then removed again.
+    app.state.projects = [hooli, { id: "own", name: "Mine" }];
+    app.state.joined = view({ removed: true, revoked: true });
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ removed: true, revoked: true }) : null));
+    changed();
+    await vi.waitFor(() => expect(app.state.joined).toBeNull());
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_leave")).toHaveLength(2);
+  });
+
+  it("lets a project left some other way while its name loads go, with no second leave", async () => {
+    app.state.role = "host";
+    app.state.projects = [{ id: "own", name: "Mine" }];
+    let loaded!: () => void;
+    app.loadProjects.mockImplementationOnce(() => new Promise<void>((r) => (loaded = r)));
+    app.state.joined = view({ removed: true, revoked: true });
+    watchGuest();
+    await vi.waitFor(() => expect(loaded).toBeDefined());
+    // Left meanwhile (the person's own Leave, which this window saw through).
+    app.state.joined = null;
+    loaded();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(toasts()).toEqual([]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("stays when the relay only stopped letting this account in (which a sign-in to another account also gets)", async () => {
+    app.state.role = "host";
+    app.state.joined = view({ removed: true });
+    watchGuest();
+    changed();
+    await flush();
+    expect(app.call).not.toHaveBeenCalledWith("guest_leave", {});
+    expect(app.state.joined).not.toBeNull();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("at the next start, doesn't tell of a leave that never went through", () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    app.state.joined = view({ removed: true, revoked: true });
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
 });

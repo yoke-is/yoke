@@ -13,7 +13,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&photos&signedin=1&ownphoto&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  const card = page.locator('.board-view .card').first();
+  const card = page.locator('.board-view .card:not(.epic-card)').first();
   await card.waitFor();
   await card.click();
   const drawer = page.locator('.drawer');
@@ -55,7 +55,7 @@ try {
   await phone.locator('html[data-mock-ready]').waitFor();
   assert.equal(await phone.evaluate(() => matchMedia('(hover: none)').matches), true, 'the touch page has no hover');
   await phone.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  await phone.locator('.board-view .card').first().click();
+  await phone.locator('.board-view .card:not(.epic-card)').first().click();
   const phoneInput = phone.locator('.drawer').getByRole('combobox', { name: 'Consulted', exact: true });
   await phoneInput.click();
   await phone.locator('.drawer').getByRole('listbox', { name: 'Consulted suggestions' }).getByRole('option', { name: 'Bo Chen', exact: true }).click();

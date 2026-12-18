@@ -42,6 +42,8 @@ pub const SIGNED_OUT: &str = "signed out; sign in again";
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
+pub const REMOVE_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Remove this Mac again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -279,7 +281,11 @@ impl Auth {
         match self.token_call(&form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
-                self.forget()?;
+                // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
+                // keeps is refused the same way at the next launch.
+                let _ = self.forget();
+                self.access = None;
+                self.person = None;
                 Err(AuthError::SignedOut)
             }
             Err(e) => Err(e),
@@ -368,12 +374,16 @@ impl Auth {
     ) -> Result<(), AuthError> {
         let person = self.confirm(expected)?;
         clear(&person.user_id).map_err(AuthError::Account)?;
-        // Signed out here either way: a refresh token Clerk didn't hear revoked is still
-        // deleted from this Mac's Keychain.
-        if let Ok(Some(rt)) = self.vault.get() {
+        // As in `sign_out`: while the Keychain keeps the saved sign-in, the session stays whole
+        // and isn't revoked. Once it is gone, Clerk being unreachable keeps nobody signed in.
+        let saved = self.vault.get().ok().flatten();
+        if self.forget().is_err() {
+            return Err(AuthError::Account(REMOVE_KEPT.into()));
+        }
+        if let Some(rt) = saved {
             let _ = self.revoke(&rt);
         }
-        self.forget()
+        Ok(())
     }
 
     /// Delete the account: `delete` asks the relay with a current token, and only once it
@@ -392,6 +402,8 @@ impl Auth {
         // The account is gone, so its session is too, whatever happened to the local files.
         // Whatever fails from here on, the person hears first that the account is gone.
         let forgot = self.forget();
+        self.access = None;
+        self.person = None;
         let mut left = Vec::new();
         if let Err(e) = cleared {
             left.push(e);
@@ -467,10 +479,14 @@ impl Auth {
             .map_err(why)
     }
 
+    /// Clear the saved sign-in, then drop the session from memory. A Keychain that keeps it
+    /// leaves the session in memory too, so the window doesn't show signed out while the next
+    /// launch would sign back in.
     fn forget(&mut self) -> Result<(), AuthError> {
+        self.vault.clear().map_err(AuthError::Failed)?;
         self.access = None;
         self.person = None;
-        self.vault.clear().map_err(AuthError::Failed)
+        Ok(())
     }
 
     fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
@@ -1270,7 +1286,7 @@ pub(crate) mod tests {
             challenge(&dec(exchange.split("code_verifier=").nth(1).unwrap())),
             chal
         );
-        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+        assert!(vault.get().unwrap().is_some());
     }
 
     #[test]
@@ -1518,6 +1534,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_remove_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.remove_mac("user_1", |_| Ok(())),
+            Err(AuthError::Account(REMOVE_KEPT.into()))
+        );
+        // The next launch would sign back in with the saved sign-in, so this window keeps
+        // showing who it is, and Clerk wasn't told to end a session this Mac still holds.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
     fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
         #[derive(Clone, Default)]
         struct Unreadable(Mem);
@@ -1636,6 +1687,33 @@ pub(crate) mod tests {
             _ => (200, "{}".into()),
         });
         (cfg, seen, deleted)
+    }
+
+    #[test]
+    fn a_refused_refresh_signs_out_here_even_when_the_keychain_keeps_it() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        // Clerk ended the session, so no token can come from it: the window says signed out.
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.person(), Ok(None));
     }
 
     #[test]
