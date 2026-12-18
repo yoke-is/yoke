@@ -33,8 +33,6 @@ static MOVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const REFUSED: &str = "refused";
 /// The `detail` of a refused line whose account's sign-in couldn't be checked.
 const UNCHECKED: &str = "unchecked";
-/// The `detail` of a failed line whose lead account change never started.
-const LEAD_NOT_STARTED: &str = "The lead account change couldn't start. Check the lead's live screen and the destination account.";
 /// How long the watcher leaves an agent whose move couldn't start before trying it again.
 const RETRY_AFTER: i64 = 60 * 60;
 
@@ -363,6 +361,18 @@ fn log_move_detail(
     at: i64,
     detail: Option<&str>,
 ) -> Result<()> {
+    log_move_line(store, m, how, at, detail, false)
+}
+
+/// [`log_move_detail`]; `retry` marks a failed move the watcher tries again ([`held_agents`]).
+fn log_move_line(
+    store: &Store,
+    m: &Move,
+    how: &str,
+    at: i64,
+    detail: Option<&str>,
+    retry: bool,
+) -> Result<()> {
     let _g = store.lock();
     let mut line = serde_json::json!({
         "at": at, "how": how, "project": m.project, "cook": m.cook,
@@ -394,6 +404,9 @@ fn log_move_detail(
         line["outcome"] = format!("{}'s move from {} didn't finish", m.cook, m.from_label).into();
         if let Some(detail) = detail {
             line["detail"] = detail.into();
+        }
+        if retry {
+            line["retry"] = true.into();
         }
     } else {
         line["undo"] = format!("move {} back to {}", m.name_after(), m.from_label).into();
@@ -617,8 +630,8 @@ fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
 /// Agents the watcher leaves alone at `now`: their latest logged move was a person's move back,
 /// or a failed attempt. A person's own press of Move paused agents still moves them. An attempt
 /// that failed before anything was handed over (the replacement couldn't start, say) holds the
-/// agent for [`RETRY_AFTER`] only, so one passing fault doesn't leave it paused until someone
-/// looks. The log knows an agent only by name, so a name whose agent was replaced and retired
+/// agent for [`RETRY_AFTER`] only ([`log_failed`] marks it), so one passing fault doesn't leave
+/// it paused until someone looks. The log knows an agent only by name, so a name whose agent was replaced and retired
 /// isn't held: whoever has it now is another agent.
 pub fn held_agents(store: &Store, now: i64) -> Result<BTreeSet<(String, String)>> {
     Ok(held_until(store, now)?.into_keys().collect())
@@ -647,10 +660,10 @@ fn held_until(store: &Store, now: i64) -> Result<BTreeMap<(String, String), Opti
             && v["detail"]
                 .as_str()
                 .is_some_and(|d| d.starts_with(OLD_RETIRED));
-        // A handover problem is logged with its detail; a move that never started has none.
-        let retry_at = (v["how"] == "failed"
-            && v["detail"].as_str().is_none_or(|d| d == LEAD_NOT_STARTED))
-        .then(|| v["at"].as_i64().unwrap_or(0).saturating_add(RETRY_AFTER));
+        let retry_at = v["at"]
+            .as_i64()
+            .filter(|_| v["how"] == "failed" && v["retry"] == true)
+            .map(|at| at.saturating_add(RETRY_AFTER));
         if let (Some(p), Some(c)) = (v["project"].as_str(), name) {
             if let Some(old) = v["cook"].as_str().filter(|old| *old != c) {
                 latest.remove(&(p.to_string(), old.to_string()));
@@ -975,11 +988,23 @@ fn rehire(
     match h.hire(&name) {
         Ok(None) => {}
         Ok(Some(problem)) => return Err(stays(problem)),
-        Err(e) => return Err(stays(e.to_string())),
+        // A hire that timed out may still have started the new agent.
+        Err(e) if h.names().is_ok_and(|names| !names.contains(&name)) => {
+            return Err(stays(e.to_string()))
+        }
+        Err(_) => {
+            return Err(BridgeError::Failed(format!(
+                "{HANDOFF_PROBLEM}Yoke couldn't confirm whether the new agent started. Check the swarm before moving the agent again."
+            )))
+        }
     }
     // Keep enough context to recover if the app exits during the handoff, without copying
     // ticket bodies to another log. The swarm keeps the originals after retirement.
-    h.prepare_handoff(m, &name, pending)?;
+    h.prepare_handoff(m, &name, pending).map_err(|_| {
+        BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't record the handover. Check both agents before sending their tickets again."
+        ))
+    })?;
     h.retire(&m.cook).map_err(|_| {
         BridgeError::Failed(format!(
             "{HANDOFF_PROBLEM}The new agent is ready but Yoke couldn't confirm that the old one stopped. Check both agents before sending their tickets again."
@@ -1551,21 +1576,24 @@ impl Mover for Live<'_> {
     }
 
     fn log_failure(&self, m: &Move, error: &BridgeError) -> Result<()> {
-        if m.cook == "sous" {
-            return log_move_detail(
-                self.b.store(),
-                m,
-                "failed",
-                now_secs(),
-                Some(LEAD_NOT_STARTED),
-            );
-        }
-        let detail = match error {
+        log_failed(self.b.store(), m, error, now_secs())
+    }
+}
+
+/// Log a move that `error` ended. Only a failure before anything was started, a handover problem
+/// aside, is marked to be tried again ([`held_agents`]): every lead error comes before Kitchen
+/// accepted the change, or is its refusal, and a moved agent no longer sits on the full account.
+fn log_failed(store: &Store, m: &Move, error: &BridgeError, at: i64) -> Result<()> {
+    let detail = if m.cook == "sous" {
+        Some("The lead account change couldn't start. Check the lead's live screen and the destination account.")
+    } else {
+        match error {
             BridgeError::Failed(message) => message.strip_prefix(HANDOFF_PROBLEM),
             _ => None,
-        };
-        log_move_detail(self.b.store(), m, "failed", now_secs(), detail)
-    }
+        }
+    };
+    let retry = m.cook == "sous" || detail.is_none();
+    log_move_line(store, m, "failed", at, detail, retry)
 }
 
 fn lead_cutover_refused(error: &BridgeError) -> bool {
@@ -2978,6 +3006,9 @@ mod tests {
     struct FakeHands {
         names: Vec<String>,
         hire_says: std::result::Result<Option<String>, String>,
+        /// The new agent starts even though `hire` reports an error (a reply lost to a timeout).
+        hire_lands: bool,
+        prepare_fails: bool,
         retire_fails: bool,
         handoff_fails: bool,
         after: &'static str,
@@ -2988,7 +3019,13 @@ mod tests {
 
     impl Hands for FakeHands {
         fn names(&self) -> Result<Vec<String>> {
-            Ok(self.names.clone())
+            let hired = self.steps.borrow();
+            let hired = hired
+                .iter()
+                .filter(|_| self.hire_lands)
+                .filter_map(|s| s.strip_prefix("hire "))
+                .map(str::to_string);
+            Ok(self.names.iter().cloned().chain(hired).collect())
         }
         fn hire(&self, name: &str) -> Result<Option<String>> {
             self.steps.borrow_mut().push(format!("hire {name}"));
@@ -3002,6 +3039,9 @@ mod tests {
             self.steps
                 .borrow_mut()
                 .push(format!("prepare {replacement}"));
+            if self.prepare_fails {
+                return Err(BridgeError::Store("disk full".into()));
+            }
             Ok(())
         }
         fn retire(&self, name: &str) -> Result<()> {
@@ -3040,6 +3080,8 @@ mod tests {
         FakeHands {
             names: vec!["eng".into(), "qa".into()],
             hire_says,
+            hire_lands: false,
+            prepare_fails: false,
             retire_fails: false,
             handoff_fails: false,
             after: r#"{"tickets":[],"reports":[]}"#,
@@ -3569,11 +3611,7 @@ mod tests {
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
             serde_json::to_value(move_state(&store, 85, NOW).unwrap()).unwrap(),
-            serde_json::json!({
-                "last": null,
-                "held": [{"project": "p", "cook": "eng", "retry_at": NOW + RETRY_AFTER}],
-                "switch_at": 85
-            })
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
         );
         let f = Failing {
             logged: RefCell::default(),
@@ -3595,53 +3633,51 @@ mod tests {
             cook: cook.into(),
             ..eng.clone()
         };
-        // The replacement couldn't start: nothing was handed over and the old agent stayed.
-        let error = rehire(&hands(Ok(Some("the Mac is busy".into()))), &eng, &[], &[]).unwrap_err();
-        let live_failure = |m: &Move, error: &BridgeError, at| {
-            let detail = match error {
-                BridgeError::Failed(message) => message.strip_prefix(HANDOFF_PROBLEM),
-                _ => None,
-            };
-            log_move_detail(&store, m, "failed", at, detail).unwrap();
+        let fail = |cook: &str, h: FakeHands, at| {
+            let error = rehire(&h, &eng, &[], &[]).unwrap_err();
+            log_failed(&store, &move_of(cook), &error, at).unwrap();
         };
-        live_failure(&eng, &error, NOW);
-        // The lead's account change that never started is the same.
-        log_move_detail(
-            &store,
-            &move_of("sous"),
-            "failed",
-            NOW,
-            Some(LEAD_NOT_STARTED),
-        )
-        .unwrap();
-        // A Move back, and a handover that needs checking, hold for good.
-        let back = move_of("back");
-        log_move(&store, &back, "undo", NOW).unwrap();
-        let check = "The new agent is ready but Yoke couldn't confirm that the old one stopped.";
-        log_move_detail(&store, &move_of("qa"), "failed", NOW, Some(check)).unwrap();
+        // Nothing started: kitchen said why, or its reply was lost and no new agent is listed.
+        fail("eng", hands(Ok(Some("the Mac is busy".into()))), NOW);
+        fail("api", hands(Err("timed out".into())), NOW);
+        // The lead's account change fails before Kitchen takes it, or is refused.
+        log_failed(&store, &move_of("sous"), &failed("refused"), NOW).unwrap();
+        // A new agent may be running: a lost reply with the agent listed, or a later step failed.
+        let lands = FakeHands {
+            hire_lands: true,
+            ..hands(Err("timed out".into()))
+        };
+        fail("web", lands, NOW);
+        let prepare = FakeHands {
+            prepare_fails: true,
+            ..hands(Ok(None))
+        };
+        fail("ops", prepare, NOW);
+        let retire = FakeHands {
+            retire_fails: true,
+            ..hands(Ok(None))
+        };
+        fail("qa", retire, NOW);
+        // A Move back holds, and so does an older line that doesn't say to try again.
+        log_move(&store, &move_of("back"), "undo", NOW).unwrap();
+        log_move(&store, &move_of("old"), "failed", NOW).unwrap();
 
-        assert_eq!(
-            held(NOW + RETRY_AFTER - 1),
-            names(&["back", "eng", "qa", "sous"])
-        );
-        assert_eq!(held(NOW + RETRY_AFTER), names(&["back", "qa"]));
-        assert_eq!(held(NOW + 24 * RETRY_AFTER), names(&["back", "qa"]));
+        let all = ["api", "back", "eng", "old", "ops", "qa", "sous", "web"];
+        let for_good = ["back", "old", "ops", "qa", "web"];
+        assert_eq!(held(NOW + RETRY_AFTER - 1), names(&all));
+        assert_eq!(held(NOW + RETRY_AFTER), names(&for_good));
+        assert_eq!(held(NOW + 24 * RETRY_AFTER), names(&for_good));
         let state = move_state(&store, 90, NOW + 60).unwrap();
-        let retry: BTreeMap<_, _> = state
+        let retry: Vec<_> = state
             .held
             .iter()
-            .map(|h| (h.cook.as_str(), h.retry_at))
+            .filter_map(|h| h.retry_at.map(|at| (h.cook.as_str(), at)))
             .collect();
-        assert_eq!(
-            retry,
-            [
-                ("back", None),
-                ("eng", Some(NOW + RETRY_AFTER)),
-                ("qa", None),
-                ("sous", Some(NOW + RETRY_AFTER)),
-            ]
-            .into()
-        );
+        let at = NOW + RETRY_AFTER;
+        assert_eq!(retry, [("api", at), ("eng", at), ("sous", at)]);
+        // Where a new agent may be running, the person is told to check, as for the lead.
+        let check: BTreeSet<_> = state.failures.iter().map(|f| f.cook.as_str()).collect();
+        assert_eq!(check, ["ops", "qa", "sous", "web"].into());
 
         // The watcher tries eng again; failing again holds it another hour.
         let mut f = fake(false, false);
@@ -3650,9 +3686,19 @@ mod tests {
             move_next(&f, NOW + RETRY_AFTER, "auto").unwrap(),
             Outcome::Moved { moved } if moved.cook == "eng"
         ));
-        live_failure(&eng, &error, NOW + RETRY_AFTER);
+        fail(
+            "eng",
+            hands(Ok(Some("the Mac is busy".into()))),
+            NOW + RETRY_AFTER,
+        );
         assert!(held(NOW + 2 * RETRY_AFTER - 1).contains(&("p".into(), "eng".into())));
         assert!(!held(NOW + 2 * RETRY_AFTER).contains(&("p".into(), "eng".into())));
+
+        // A line Yoke can't date isn't tried again.
+        let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        let undated = r#"{"how":"failed","retry":true,"project":"p","cook":"x"}"#;
+        std::fs::write(dir.path().join(LOG), format!("{text}{undated}\n")).unwrap();
+        assert!(held(NOW + 24 * RETRY_AFTER).contains(&("p".into(), "x".into())));
     }
 
     struct Failing {
