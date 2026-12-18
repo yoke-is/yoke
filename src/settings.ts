@@ -14,6 +14,7 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
+import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
@@ -53,6 +54,8 @@ interface SettingsData {
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
   backlog_sweep: boolean;
+  /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions. */
+  agent_sessions?: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -195,6 +198,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let data: SettingsData | null = null;
   let status = "";
   let pendingSweep: boolean | null = null;
+  let pendingSessions: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -525,6 +529,22 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
 
+    const sessionsBox = h("input", { type: "checkbox", name: "agent_sessions" });
+    sessionsBox.checked = pendingSessions ?? d?.agent_sessions ?? true;
+    sessionsBox.disabled = d === null || pendingSessions !== null;
+    sessionsBox.addEventListener("change", () => {
+      if (!d || pendingSessions !== null) return;
+      const on = sessionsBox.checked;
+      pendingSessions = on;
+      sessionsBox.disabled = true;
+      void save(async () => {
+        await call("set_agent_sessions", { on });
+        reloadAgentSessions();
+      },
+        on ? "Your Shipped chart counts your agent sessions." : "Your Shipped chart no longer counts your agent sessions, and Yoke deleted what it kept of them.",
+        () => { pendingSessions = null; });
+    });
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -650,6 +670,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Updates"),
         h("label", { class: "check" }, autoBox, "Check for updates automatically"),
         settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, use Check for updates in the account menu."),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Shipped chart"),
+        h("label", { class: "check" }, sessionsBox, "Count my Claude Code and Codex sessions"),
+        settingsHelp("Yoke reads each session's start time, folder and message count from this Mac's agent history, never what was said. It keeps them on this Mac and shows them only on your own row of a project's Shipped chart. Turning this off deletes what it kept."),
       ),
       h(
         "section",

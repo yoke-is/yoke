@@ -4,7 +4,7 @@ vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("../chat", () => ({ messageAuthor: () => null }));
 vi.mock("../role", () => ({ isGuestIn: (id: string) => id === "guest" }));
 import { call, render } from "../app";
-import { shippingSection, shippingView, WEEKS } from "./shippingStats";
+import { reloadAgentSessions, shippingSection, shippingView, WEEKS } from "./shippingStats";
 import type { Bead } from "../boardLogic";
 import type { Project } from "../logic";
 
@@ -121,4 +121,38 @@ it("draws one person's year for their page, listed even when they shipped nothin
   expect([...vi.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Vi"]);
   expect(vi.textContent).toContain("Nothing shipped in the last year yet.");
   expect(vi.querySelectorAll(".ship-days > .ship-day")).toHaveLength(WEEKS * 7);
+});
+
+it("rings the host's own row on each day their agent sessions started, and only theirs", () => {
+  const beads = [bead({ id: "a", close_reason: "Merged in #1" })];
+  const value = { beads, host: "Me", members: [{ name: "Sam", admitted: true }], chosen: {} };
+  const at = (d: number, h: number) => new Date(2026, 11, d, h).toISOString();
+  const view = shippingView("p", value, false, now, undefined, [[at(14, 9), 12], [at(14, 15), 3], [at(15, 9), 1]]);
+  const row = (name: string) => view.querySelector(`li[data-person="${name}"]`)!;
+  expect(row("Me").querySelector(".ship-person span")?.textContent).toBe("1 shipped in the last year; 3 agent sessions");
+  const monday = row("Me").querySelector('[data-day="2026-12-14"]')!;
+  expect(monday.classList.contains("ship-sessions")).toBe(true);
+  expect(monday.getAttribute("data-sessions")).toBe("2");
+  expect(monday.getAttribute("title")).toBe("1 shipped; 2 agent sessions on Mon, Dec 14, 2026");
+  expect(row("Sam").querySelectorAll(".ship-sessions")).toHaveLength(0);
+  expect(view.querySelector(".ship-legend")?.textContent).toContain("Your Claude Code and Codex sessions");
+  // Turned off in Settings (null), or none yet: no rings and no legend entry.
+  for (const off of [null, undefined, []]) {
+    const plain = shippingView("p", value, false, now, undefined, off);
+    expect(plain.querySelectorAll(".ship-sessions")).toHaveLength(0);
+    expect(plain.querySelector(".ship-legend")?.textContent).not.toContain("sessions");
+  }
+});
+
+it("reads the agent sessions apart from the tasks, and again when Settings changes them", async () => {
+  const answers: Record<string, unknown> = { beads_list: [], host_name: "Me", room_view: null, accountable_list: null, agent_sessions: [[new Date(2026, 11, 14, 9).toISOString(), 2]] };
+  vi.mocked(call).mockImplementation(async (cmd: string) => answers[cmd]);
+  const p = { id: "sess", name: "S" } as Project;
+  shippingSection(p);
+  await vi.waitFor(() => expect(shippingSection(p)?.querySelectorAll("li .ship-sessions")).toHaveLength(1));
+  answers.agent_sessions = null;
+  reloadAgentSessions();
+  shippingSection(p);
+  await vi.waitFor(() => expect(vi.mocked(call).mock.calls.filter(([c]) => c === "agent_sessions")).toHaveLength(2));
+  await vi.waitFor(() => expect(shippingSection(p)?.querySelectorAll("li .ship-sessions")).toHaveLength(0));
 });
