@@ -21,7 +21,12 @@
 #                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
 #                        runner has the machine to itself.
-#   YOKE_CARGO, YOKE_CARGO_LOAD  the cargo to run and a load to report, for tests
+#   YOKE_CARGO_MIN_FREE_GIB  a build, check, clippy, test, run, bench or doc refuses (exit 28)
+#                        while the disk holding the current folder has less free space than
+#                        this (default 20; 0 turns it off). A Rust build needs several GiB, and
+#                        one that runs out fails late with 'No space left on device'.
+#   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_KIB  the cargo to run, a load and the free
+#                        KiB to report, for tests
 # Works with macOS's bash 3.2.
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -57,6 +62,20 @@ if [ "${1:-}" = --holding-slot ]; then
 fi
 
 if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
+
+case "${1:-}" in
+  build|check|clippy|test|run|bench|doc)
+    floor="${YOKE_CARGO_MIN_FREE_GIB:-20}"
+    free_kib="${YOKE_CARGO_FREE_KIB:-$(df -Pk . 2>/dev/null | awk 'NR==2{print $4}')}"
+    case "$floor$free_kib" in
+      *[!0-9]*|"") ;; # an unreadable reading never blocks a build
+      *)
+        if [ "$floor" -gt 0 ] && [ "$free_kib" -lt $((floor * 1048576)) ]; then
+          echo "cargo-slot: only $((free_kib / 1048576)) GiB free on the disk holding $PWD, under the ${floor} GiB a build needs; not starting cargo $1. Free space first (YOKE_CARGO_MIN_FREE_GIB=0 skips this check)." >&2
+          exit 28
+        fi ;;
+    esac ;;
+esac
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"

@@ -36,6 +36,8 @@ exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
 export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
+# Plenty of free disk, so the floor tests below are the only ones a full runner disk can change.
+export YOKE_CARGO_FREE_KIB=$((1000 * 1048576))
 most() { sort -n "$1/seen" | tail -1; }
 
 fresh
@@ -104,6 +106,23 @@ fresh
 out=$(env -u YOKE_CARGO HOME="$tmp/bare" PATH=/usr/bin:/bin bash "$script" metadata 2>&1); st=$?
 expect "no cargo anywhere fails at once, with the hint" "127|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: cargo is not on PATH or in ~/.cargo/bin' && echo yes)"
 expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+
+# A build refuses before taking a slot while the disk is under the free-space floor.
+fresh
+out=$(YOKE_CARGO_FREE_KIB=$((5 * 1048576)) bash "$script" test 2>&1); st=$?
+expect "a build under the 20 GiB floor refuses with exit 28" "28|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: only 5 GiB free' && echo yes)"
+expect "and never runs cargo" "" "$(echo "$out" | grep '^args:')"
+expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+out=$(YOKE_CARGO_FREE_KIB=$((25 * 1048576)) bash "$script" test 2>/dev/null); st=$?
+expect "a build above the floor runs" "args: test|0" "$(echo "$out" | head -1)|$st"
+out=$(YOKE_CARGO_MIN_FREE_GIB=0 YOKE_CARGO_FREE_KIB=1 bash "$script" build 2>/dev/null)
+expect "YOKE_CARGO_MIN_FREE_GIB=0 turns the check off" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" metadata 2>/dev/null)
+expect "a command that builds nothing isn't checked" "args: metadata" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_FREE_KIB=unreadable bash "$script" build 2>/dev/null)
+expect "an unreadable reading doesn't block" "args: build" "$(echo "$out" | head -1)"
+out=$(env -u YOKE_CARGO_FREE_KIB YOKE_CARGO_MIN_FREE_GIB=999999999 bash "$script" check 2>&1); st=$?
+expect "the real disk reading is used when none is given" "28|yes" "$st|$(echo "$out" | grep -Eq 'cargo-slot: only [0-9]+ GiB free on the disk holding' && echo yes)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
