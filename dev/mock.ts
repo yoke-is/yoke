@@ -536,7 +536,7 @@ const jobs = new Map<string, MockJob>();
 const jobChanges = new Map<string, MockJob[]>();
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
-type MockChannel = { id: string; name: string; at: number };
+type MockChannel = { id: string; name: string; at: number; agents?: string[] };
 const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
@@ -1620,6 +1620,9 @@ mockIPC(async (cmd, args) => {
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
       if (!guestIn(a.id) && a.channel && a.channel !== "general" && !mockChannels(a.id).channels.some((c) => c.id === a.channel)) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
+      // As channels.rs's refusal: a channel holding only some agents takes a message only to one of them.
+      const only = !guestIn(a.id) && a.channel ? mockChannels(a.id).channels.find((c) => c.id === a.channel && c.agents) : undefined;
+      if (only?.agents && !(a.cook && a.cook !== "sous" && only.agents.includes(a.cook as string))) throw { kind: "invalid", message: `Only ${only.agents.map((x) => `@${x}`).join(", ")} can be asked in ${only.name}. Write to one of them, or send this in General.` };
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
@@ -1664,7 +1667,9 @@ mockIPC(async (cmd, args) => {
       if (name.length > 40) throw { kind: "invalid", message: "A channel's name can be at most 40 characters." };
       const saved = mockChannels(a.id);
       if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
-      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now() };
+      const agents = (args as { agents?: string[] }).agents;
+      if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now(), ...(agents ? { agents: [...new Set(agents)] } : {}) };
       saved.channels.push(channel);
       return { channel, view: channelsView(a.id) };
     }

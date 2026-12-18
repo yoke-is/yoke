@@ -7,6 +7,9 @@
 //! in the channel of the message it answers. The file is the host's, on the host's Mac: nothing
 //! of it goes to the room, so invited people see the whole thread as before.
 //!
+//! A channel the host adds can hold only some of the project's agents: a message the host sends
+//! there goes only to one of them, never to the Concierge or another agent (`refusal`).
+//!
 //! Adding a channel, and its undo (removing it while nothing was sent in it), are lines in
 //! `channels/<project>.jsonl`, deleted with the project.
 
@@ -26,6 +29,8 @@ const DIR: &str = "channels";
 /// A channel's name, in characters.
 const MAX_NAME: usize = 40;
 const MAX_CHANNELS: usize = 50;
+/// How many agents a channel can hold by name.
+const MAX_AGENTS: usize = 50;
 
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -37,6 +42,9 @@ pub struct Channel {
     /// When it was added; 0 for General.
     #[serde(default)]
     pub at: u64,
+    /// The agents it holds, by kitchen name; none for every agent (General's way).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -64,6 +72,8 @@ struct Logged<'a> {
     channel: &'a str,
     name: &'a str,
     by: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<&'a [String]>,
     undo: &'a str,
 }
 
@@ -96,6 +106,7 @@ fn general() -> Channel {
         id: GENERAL.into(),
         name: GENERAL_NAME.into(),
         at: 0,
+        agents: None,
     }
 }
 
@@ -139,8 +150,50 @@ fn logged(dir: &Path, line: &Logged) {
     }
 }
 
-/// Add a channel named `name` to `project`, as `by`. The channels after it.
-pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, View)> {
+/// The agents a channel holds, as kept: each name once, in the order given. `None` is every agent.
+fn chosen_agents(agents: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
+    let Some(agents) = agents else {
+        return Ok(None);
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for a in agents.iter().map(|a| a.trim()) {
+        let named = !a.is_empty()
+            && a.len() <= 64
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        // The Concierge isn't one of a channel's chosen agents: choosing it would be every message.
+        if !named || a == "sous" {
+            return Err(BridgeError::Invalid(format!(
+                "{a:?} isn't an agent's name."
+            )));
+        }
+        if !kept.iter().any(|k| k == a) {
+            kept.push(a.to_string());
+        }
+    }
+    if kept.is_empty() {
+        return Err(BridgeError::Invalid(
+            "Choose at least one agent, or let every agent in.".into(),
+        ));
+    }
+    if kept.len() > MAX_AGENTS {
+        return Err(BridgeError::Invalid(format!(
+            "A channel can hold at most {MAX_AGENTS} agents by name."
+        )));
+    }
+    Ok(Some(kept))
+}
+
+/// Add a channel named `name` to `project`, as `by`, holding `agents` (every agent when `None`).
+/// The channels after it.
+pub fn add(
+    dir: &Path,
+    project: &str,
+    name: &str,
+    agents: Option<Vec<String>>,
+    by: &str,
+) -> Result<(Channel, View)> {
+    let agents = chosen_agents(agents)?;
     let name = clean(name);
     if name.is_empty() {
         return Err(BridgeError::Invalid("Give the channel a name.".into()));
@@ -167,6 +220,7 @@ pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, 
         id: crate::store::new_id(),
         name,
         at: crate::chat::now_ms(),
+        agents,
     };
     saved.channels.push(channel.clone());
     save(dir, project, &saved)?;
@@ -179,6 +233,7 @@ pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, 
             channel: &channel.id,
             name: &channel.name,
             by,
+            agents: channel.agents.as_deref(),
             undo: "remove the channel while nothing was sent in it",
         },
     );
@@ -209,6 +264,7 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
             channel: &channel.id,
             name: &channel.name,
             by,
+            agents: channel.agents.as_deref(),
             undo: "add a channel of the same name again",
         },
     );
@@ -218,6 +274,39 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
+}
+
+/// Why a message to `cook` (the Concierge when `None` or `sous`) can't be sent in `channel`: the
+/// channel holds only some agents and `cook` isn't one of them. `None` when it can go.
+pub fn refusal(
+    dir: &Path,
+    project: &str,
+    channel: &str,
+    cook: Option<&str>,
+) -> Result<Option<String>> {
+    if channel == GENERAL {
+        return Ok(None);
+    }
+    let saved = load(dir, project)?;
+    let Some(c) = saved.channels.iter().find(|c| c.id == channel) else {
+        return Ok(None);
+    };
+    let Some(agents) = c.agents.as_deref() else {
+        return Ok(None);
+    };
+    let cook = cook.filter(|c| *c != "sous");
+    if cook.is_some_and(|cook| agents.iter().any(|a| a == cook)) {
+        return Ok(None);
+    }
+    let names = agents
+        .iter()
+        .map(|a| format!("@{a}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Some(format!(
+        "Only {names} can be asked in {}. Write to one of them, or send this in General.",
+        c.name
+    )))
 }
 
 /// Record that message `message` was sent in `channel`. General needs no record.
@@ -263,7 +352,7 @@ mod tests {
     #[test]
     fn add_keeps_the_name_after_general_and_logs_it() {
         let d = tempfile::tempdir().unwrap();
-        let (c, v) = add(d.path(), "p1", "  #design   reviews ", "Ana").unwrap();
+        let (c, v) = add(d.path(), "p1", "  #design   reviews ", None, "Ana").unwrap();
         assert_eq!(c.name, "design reviews");
         assert_eq!(
             v.channels
@@ -285,18 +374,18 @@ mod tests {
     #[test]
     fn add_refuses_an_empty_long_or_taken_name() {
         let d = tempfile::tempdir().unwrap();
-        assert!(add(d.path(), "p1", "  # ", "Ana").is_err());
-        assert!(add(d.path(), "p1", &"x".repeat(MAX_NAME + 1), "Ana").is_err());
-        assert!(add(d.path(), "p1", "general", "Ana").is_err());
-        add(d.path(), "p1", "Launch", "Ana").unwrap();
-        assert!(add(d.path(), "p1", "LAUNCH", "Ana").is_err());
-        assert!(add(d.path(), "../x", "ok", "Ana").is_err());
+        assert!(add(d.path(), "p1", "  # ", None, "Ana").is_err());
+        assert!(add(d.path(), "p1", &"x".repeat(MAX_NAME + 1), None, "Ana").is_err());
+        assert!(add(d.path(), "p1", "general", None, "Ana").is_err());
+        add(d.path(), "p1", "Launch", None, "Ana").unwrap();
+        assert!(add(d.path(), "p1", "LAUNCH", None, "Ana").is_err());
+        assert!(add(d.path(), "../x", "ok", None, "Ana").is_err());
     }
 
     #[test]
     fn a_placed_message_stays_in_its_channel() {
         let d = tempfile::tempdir().unwrap();
-        let (c, _) = add(d.path(), "p1", "Launch", "Ana").unwrap();
+        let (c, _) = add(d.path(), "p1", "Launch", None, "Ana").unwrap();
         place(d.path(), "p1", "m1", &c.id).unwrap();
         place(d.path(), "p1", "m2", GENERAL).unwrap();
         let v = view(d.path(), "p1").unwrap();
@@ -309,8 +398,8 @@ mod tests {
     #[test]
     fn undo_removes_only_an_unused_channel() {
         let d = tempfile::tempdir().unwrap();
-        let (empty, _) = add(d.path(), "p1", "Empty", "Ana").unwrap();
-        let (used, _) = add(d.path(), "p1", "Used", "Ana").unwrap();
+        let (empty, _) = add(d.path(), "p1", "Empty", None, "Ana").unwrap();
+        let (used, _) = add(d.path(), "p1", "Used", None, "Ana").unwrap();
         place(d.path(), "p1", "m1", &used.id).unwrap();
         let v = remove(d.path(), "p1", &empty.id, "Ana").unwrap();
         assert_eq!(
@@ -330,9 +419,54 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_with_chosen_agents_takes_messages_only_to_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mark = Some(vec!["app".to_string(), " rev ".into(), "app".into()]);
+        let (c, v) = add(d.path(), "p1", "Mark's room", mark, "Ana").unwrap();
+        assert_eq!(
+            c.agents.as_deref(),
+            Some(&["app".to_string(), "rev".into()][..])
+        );
+        assert_eq!(v.channels[1], c);
+        assert_eq!(view(d.path(), "p1").unwrap().channels[1], c, "kept");
+        let no = |cook| refusal(d.path(), "p1", &c.id, cook).unwrap();
+        assert_eq!(no(Some("app")), None);
+        assert_eq!(no(Some("rev")), None);
+        let why = no(Some("ops")).expect("an agent not in it");
+        assert!(
+            why.contains("@app, @rev") && why.contains("Mark's room"),
+            "{why}"
+        );
+        assert!(no(None).is_some(), "the Concierge isn't in it");
+        assert!(no(Some("sous")).is_some(), "nor by name");
+        // A channel for every agent, and General, take a message to anyone.
+        let (all, _) = add(d.path(), "p1", "Launch", None, "Ana").unwrap();
+        assert_eq!(refusal(d.path(), "p1", &all.id, None).unwrap(), None);
+        assert_eq!(refusal(d.path(), "p1", GENERAL, Some("ops")).unwrap(), None);
+        let log = std::fs::read_to_string(d.path().join("channels/p1.jsonl")).unwrap();
+        assert!(log.contains("\"agents\":[\"app\",\"rev\"]"), "{log}");
+        // Saved without the field, an older file reads as every agent.
+        assert!(!serde_json::to_string(&all).unwrap().contains("agents"));
+    }
+
+    #[test]
+    fn add_refuses_no_agents_the_concierge_or_a_bad_name() {
+        let d = tempfile::tempdir().unwrap();
+        for agents in [
+            vec![],
+            vec!["sous".to_string()],
+            vec!["a b".into()],
+            vec!["  ".into()],
+        ] {
+            assert!(add(d.path(), "p1", "Room", Some(agents), "Ana").is_err());
+        }
+        assert_eq!(view(d.path(), "p1").unwrap().channels.len(), 1);
+    }
+
+    #[test]
     fn forget_drops_the_file() {
         let d = tempfile::tempdir().unwrap();
-        add(d.path(), "p1", "Launch", "Ana").unwrap();
+        add(d.path(), "p1", "Launch", None, "Ana").unwrap();
         forget(d.path(), "p1").unwrap();
         forget(d.path(), "p1").unwrap();
         assert!(!d.path().join("channels/p1.jsonl").exists());

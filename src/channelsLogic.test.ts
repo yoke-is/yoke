@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -58,5 +58,13 @@ describe("channels", () => {
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
     expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
+  });
+
+  it("keeps a channel's chosen agents and names them as the agents panel does", () => {
+    const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "marks", at: 1, agents: ["app", 3, "gone"] }], placed: {} })!;
+    expect(v.channels[1].agents).toEqual(["app", "gone"]);
+    expect(v.channels[0].agents).toBeUndefined();
+    expect(channelAgentsLine(v.channels[1], [{ name: "app", label: "App" }])).toBe("App, gone");
+    expect(channelAgentsLine(v.channels[0], [])).toBe("");
   });
 });

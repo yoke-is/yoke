@@ -2377,6 +2377,12 @@ async fn chat_send(
                 )
                 .into());
             }
+            // A channel that holds only some agents takes a message only to one of them: an
+            // agent of this project, not one of another project's of the same name.
+            let named = cook.as_deref().filter(|_| to.id == id);
+            if let Some(why) = channels::refusal(b.store().dir(), &id, c, named)? {
+                return Err(BridgeError::Invalid(why).into());
+            }
         }
         let sent = (|| -> bridge::Result<Event> {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
@@ -2427,12 +2433,19 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
-/// Add a channel named `name` to project `id`. Logged; `channel_remove` is its undo.
+/// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
+/// absent). Logged; `channel_remove` is its undo.
 #[tauri::command]
-async fn channel_add(b: State<'_, Bridge>, id: String, name: String) -> R<serde_json::Value> {
+async fn channel_add(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, &b.host_author().name)?;
+        let author = b.host_author().name;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
