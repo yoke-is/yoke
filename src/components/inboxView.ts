@@ -220,12 +220,16 @@ function tasksNeedingYou(): { project: string; id: string }[] {
 /** The tasks waiting on the host: blocked ones they answer for, then those labelled needs-you.
  *  Left out when there are none. */
 function needsYouSection(allTasks: { project: string; id: string }[], allNews: TaskNews[], now: number, f: InboxFilter): HTMLElement | null {
-  const news = ordered(allNews, f, (n) => n.project, (n) => taskPriority(n.project, n.id), (n) => n.at);
-  const tasks = ordered(allTasks, f, (t) => t.project, (t) => taskPriority(t.project, t.id));
-  if (!tasks.length && !news.length) return null;
+  // One order for both kinds, P0 first; at one priority, blocked news (newest first) leads.
+  const both = ordered<{ news: TaskNews } | { task: { project: string; id: string } }>(
+    [...allNews.map((news) => ({ news })), ...allTasks.map((task) => ({ task }))], f,
+    (x) => ("news" in x ? x.news.project : x.task.project),
+    (x) => ("news" in x ? taskPriority(x.news.project, x.news.id) : taskPriority(x.task.project, x.task.id)),
+    (x) => ("news" in x ? x.news.at : 0));
+  if (!both.length) return null;
   const title = "Tasks that need you";
   const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
-  const blocked = news.map(({ item: n, p }) => {
+  const blocked = (n: TaskNews, p: Priority) => {
     const project = projectName(n.project);
     const row = button([
       inboxKindIcon(beadKind(n.project, n.id)),
@@ -237,8 +241,8 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openNews(n), "inbox-item");
     row.setAttribute("title", "Open what it needs from you");
     return h("li", {}, row);
-  });
-  const labelled = tasks.map(({ item: t, p }) => {
+  };
+  const labelled = (t: { project: string; id: string }, p: Priority) => {
     const project = projectName(t.project);
     const row = button([
       inboxKindIcon(beadKind(t.project, t.id)),
@@ -249,12 +253,12 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     ], () => openTaskCard(t.project, t.id), "inbox-item");
     row.setAttribute("title", `Open in ${project}'s Board`);
     return h("li", {}, row);
-  });
+  };
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
-    h("h2", {}, title, h("span", { class: "inbox-count" }, String(tasks.length + news.length))),
-    h("ul", { class: "inbox-items" }, ...blocked, ...labelled),
+    h("h2", {}, title, h("span", { class: "inbox-count" }, String(both.length))),
+    h("ul", { class: "inbox-items" }, ...both.map(({ item, p }) => ("news" in item ? blocked(item.news, p) : labelled(item.task, p)))),
   );
 }
 
@@ -606,7 +610,7 @@ export function inboxView(): HTMLElement {
   // One list: a section shows only while something is in it.
   const sections = [
     section("Needs you", inbox.answer, now, f, true),
-    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null)),
+    handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null)),
     needsYouSection(tasksNeedingYou(), news, now, f),
     requestsSection(held, f),
     dmSection(dms, now, f),
@@ -617,7 +621,9 @@ export function inboxView(): HTMLElement {
   const note = applySearch(sections);
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
-  const empty = searching ? null : isFiltered(f) ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
+  // The filter hid something only when the Inbox holds something at all.
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + tasksNeedingYou().length + held.length + dms.length + handsCount() > 0;
+  const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",
     { class: "form-view inbox" },

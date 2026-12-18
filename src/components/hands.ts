@@ -92,8 +92,9 @@ const taskOf = (item: HandsItem) => (item.source.startsWith("task/") ? item.sour
 /** The Inbox's section of what only the person can do: each checklist item with its steps and
  *  Mark handled (Undo puts it back), and each agent's open on-screen choice, answerable here.
  *  Only the items `keep` keeps (by project, and the task an item stands for) are listed, each with
- *  its task's priority, P0 first and handled ones last. */
-export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null): HTMLElement | null {
+ *  its task's priority, P0 first and handled ones last. An agent's live choice waits on an
+ *  answer and has no priority, so only `keepLive` (the project filter) can hide it. */
+export function handsSection(keep: (project: string, task: string | null) => boolean = () => true, priority: (project: string, task: string | null) => Priority = () => null, keepLive: (project: string) => boolean = () => true): HTMLElement | null {
   if (state.role !== "host") return null;
   void refreshHands();
   const active = snapshot.items.filter(i => i.active && keep(i.project, taskOf(i)));
@@ -106,11 +107,11 @@ export function handsSection(keep: (project: string, task: string | null) => boo
     const kind = task ? beadKind(item.project, task) : "chat";
     return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(priority(item.project, task)), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
   });
-  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keep(p.id, null) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
+  const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) && keepLive(p.id) ? [h("div", { class: "hands-live" }, h("h3", {}, inboxKindIcon("chat"), p.name), ...promptCards(p, () => { goTo(p.id); setView("chat"); }))] : []);
   // Left out of the Inbox while there is nothing in it to show, the filter's hidden items included.
   if (!rows.length && !live.length && !error) return null;
   // The count is what the filter shows.
-  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keep(p.id, null) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
+  const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
   const title = "Only you can do";
   return h("section", { class: "inbox-section hands", "aria-label": title },
     h("h2", {}, title, n ? h("span", { class: "inbox-count" }, String(n)) : null),

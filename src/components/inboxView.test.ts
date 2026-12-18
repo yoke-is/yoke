@@ -571,6 +571,28 @@ it("each row has a priority icon, P0 first down to P4, and the Inbox filters by 
   expect(rows(el, "Tasks that need you")).toHaveLength(5);
 });
 
+it("a filter on an Inbox with nothing in it says nothing needs you, not that the filter hid it", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true;
+  const { inboxView } = await import("./inboxView");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+  [...inboxView().querySelectorAll<HTMLButtonElement>(".inbox-filter-chip")].find((b) => b.textContent === "P0")!.click();
+  const el = inboxView();
+  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+});
+
+it("orders Tasks that need you P0 first across blocked and labelled tasks", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t-4", title: "Low", to: "blocked" }, why: "accountable" }], Date.now());
+  needs.ids = ["t-0"];
+  chat.priorities.set("p/t-4", 4);
+  chat.priorities.set("p/t-0", 0);
+  const { inboxView } = await import("./inboxView");
+  expect([...inboxView().querySelectorAll("section[aria-label='Tasks that need you'] .inbox-prio")].map((p) => p.textContent)).toEqual(["P0", "P4"]);
+});
+
 it("says once that the filter hid everything, not that nothing needs you", async () => {
   needs.ids = ["t-3"];
   chat.priorities.set("p/t-3", 3);

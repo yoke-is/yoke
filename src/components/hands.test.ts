@@ -75,6 +75,14 @@ it("lists agents' live on-screen choices in the same section and counts them", a
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
 });
+it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
+  live.open.set("p", [{ id: "prompt" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect(hands.handsSection(() => false, () => null, () => true)?.textContent).toContain("Approve once");
+  expect(hands.handsSection(() => false, () => null, (p) => p !== "p")).toBeNull();
+});
 it("leaves its section out of the Inbox when nothing needs the person", async () => {
   const hands = await import("./hands");
   app.call.mockResolvedValue(snap([]));
