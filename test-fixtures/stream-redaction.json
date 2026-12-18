@@ -688,6 +688,30 @@
       ]
     },
     {
+      "name": "member mention handle",
+      "input": "ping @dana-example about it",
+      "hidden": [
+        [
+          "n",
+          "dana-example"
+        ]
+      ]
+    },
+    {
+      "name": "accented member's mention handles",
+      "input": "cc @zoe-smith and @zoe",
+      "hidden": [
+        [
+          "n",
+          "zoe-smith"
+        ],
+        [
+          "n",
+          "zoe"
+        ]
+      ]
+    },
+    {
       "name": "member who shares an agent's first name",
       "input": "Maple Testperson owns this; maple runs it",
       "hidden": [

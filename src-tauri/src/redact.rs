@@ -603,6 +603,8 @@ fn name_forms(people: &People) -> Vec<String> {
         if let Some(first) = name.split_whitespace().next() {
             forms.push(first.to_string());
         }
+        // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
+        forms.extend(crate::control::handles(name));
     }
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
@@ -678,6 +680,7 @@ mod tests {
                 "Dana Example".into(),
                 "Rowan Fakename".into(),
                 "Maple Testperson".into(),
+                "Zoë Smith".into(),
             ],
             agents: vec!["maple".into(), "otter".into()],
         }
