@@ -10,7 +10,8 @@ import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedL
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
-import { askCard, approvalMessage, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
+import { kitchenLabel, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
@@ -24,6 +25,18 @@ export type CardSource =
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
 let task: { detail: BeadDetail; card: InboxCard | null } | string | null = null;
+/** Each pull request a blocked task's merge approval names, as GitHub confirmed it in the task's own
+ *  project: `checking` until read, `unchecked` when it can't be read from this Mac (an invited
+ *  person's), `stopped` while everything is, `missing` when GitHub didn't confirm it there. */
+type MergeCheck =
+  | { status: "checking"; number: number; repo: string | null }
+  | { status: "confirmed"; number: number; repo: string; state: string }
+  | { status: "unchecked"; number: number; repo: string | null }
+  | { status: "stopped"; number: number; repo: string | null }
+  | { status: "missing"; number: number; repo: string | null };
+/** `many` when it names more than this many: too many to read from GitHub for one card. */
+let merge: MergeCheck[] | "many" | null = null;
+const MAX_CHECKED = 5;
 /** The open card whose approval is being sent; one at a time, whichever card is open meanwhile. */
 let posting: number | null = null;
 let done = "";
@@ -67,6 +80,7 @@ export function openInboxCard(source: CardSource) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open = source;
   task = null;
+  merge = null;
   talk = null;
   done = problem = "";
   shown = null;
@@ -81,6 +95,8 @@ export function openInboxCard(source: CardSource) {
         (read) => {
           if (at !== opening) return;
           task = read;
+          const prs = read.card ? mergePrs(read.card) : null;
+          if (prs) checkMerge(source.news.project, prs, at);
           render();
         },
         () => {
@@ -93,10 +109,66 @@ export function openInboxCard(source: CardSource) {
   render();
 }
 
+/** Ask GitHub, through the task's own project, about each pull request its approval names. */
+function checkMerge(projectId: string, prs: { repo: string | null; number: number }[], at: number) {
+  if (prs.length > MAX_CHECKED) {
+    merge = "many";
+    return;
+  }
+  merge = prs.map((pr) => ({ status: "checking", number: pr.number, repo: pr.repo }));
+  prs.forEach((pr, i) => {
+    const settle = (check: MergeCheck) => {
+      if (at !== opening || !Array.isArray(merge)) return;
+      merge = merge.map((c, j) => (j === i ? check : c));
+      render();
+    };
+    void call<{ repo: string; state: string | null }>("pull_request", { id: projectId, repo: pr.repo, number: pr.number }).then(
+      (info) => settle(info?.state ? { status: "confirmed", number: pr.number, repo: info.repo, state: info.state } : { status: "missing", number: pr.number, repo: info?.repo ?? pr.repo }),
+      (e) => {
+        const kind = (e as UiError | null)?.kind;
+        settle({ status: kind === "host_only" ? "unchecked" : kind === "stopped" ? "stopped" : "missing", number: pr.number, repo: pr.repo });
+      },
+    );
+  });
+}
+
+/** What the card says of each pull request its approval names, and whether Approve may be offered:
+ *  only once each is confirmed in this project, and, when it names just one, while that one is open. */
+function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
+  if (!checks) return { lines: [], approvable: true, only: null };
+  if (checks === "many") return { lines: [part("Pull requests it names", `More than ${MAX_CHECKED}, too many to check here. Discuss it before approving.`)], approvable: false, only: null };
+  const one = checks.length === 1;
+  const said = checks.map((c) => {
+    const named = c.repo ? `${c.repo} #${c.number}` : `#${c.number}`;
+    switch (c.status) {
+      case "checking":
+        return { text: `${named} · checking on GitHub…`, ok: false };
+      case "confirmed":
+        // A merged or closed one has nothing left to approve. Of several, the words don't say which
+        // is the one to merge, so each one's state is shown for the person to weigh.
+        return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
+      // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
+      case "unchecked":
+        return { text: `${named} · only the host's Mac reads GitHub, so it isn't checked here`, ok: true };
+      case "stopped":
+        return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
+      case "missing":
+        return { text: `${named} · GitHub didn't confirm it for this project just now. Check it, or Discuss it, before approving; opening the card again checks again.`, ok: false };
+    }
+  });
+  const approvable = said.every((x) => x.ok);
+  const only = one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
+  const lines = one
+    ? [part("Pull request", said[0].text)]
+    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, x.text)))];
+  return { lines, approvable, only };
+}
+
 /** Forget the card without drawing: it is closed, or the Inbox it sat over is gone. */
 function forget() {
   open = null;
   task = null;
+  merge = null;
   talk = null;
   shown = null;
   drawn = "";
@@ -273,7 +345,9 @@ function part(title: string, text: string): HTMLElement {
 
 function cardOf(source: CardSource): { title: string; where: string; card: InboxCard | null; note: string } {
   if (source.kind === "ask") return { title: `${source.item.who} asks`, where: source.item.projectName, card: askCard(source.item.text), note: "" };
-  const where = project(source.news.project)?.name ?? "";
+  const p = project(source.news.project);
+  // Where its swarm runs too, so two projects of one name can't be confused.
+  const where = p ? `${p.name} · ${kitchenLabel(p)}` : "This project isn't in Yoke any more.";
   if (task === null) return { title: source.news.title, where, card: null, note: "Reading the task…" };
   if (typeof task === "string") return { title: source.news.title, where, card: null, note: task };
   return { title: source.news.title, where, card: task.card, note: task.card ? "" : "This task isn't blocked any more." };
@@ -303,12 +377,17 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (talk && talk.el.parentElement !== talkSlot) talkSlot.replaceChildren(talk.el);
   if (!talk && talkSlot.firstChild) talkSlot.replaceChildren();
   drawTalk(source);
-  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk]);
+  // A blocked task's merge approval offers Approve only once each pull request it names is confirmed
+  // in this project (or named as the note gives it, for an invited person, whose Yoke can't read
+  // GitHub), and only while the project is still in Yoke.
+  const checked = source.kind === "task" ? mergeLines(merge) : { lines: [], approvable: true, only: null };
+  const known = source.kind !== "task" || !!project(source.news.project);
+  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known]);
   if (key !== drawn) {
     drawn = key;
     // A question asked inside a card's conversation is answered there, not with Approve.
-    const approveButton = card?.approve && !done && !inOtherCard(source)
-      ? Object.assign(button(posting === opening ? "Approving…" : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
+    const approveButton = card?.approve && !done && !inOtherCard(source) && checked.approvable && known
+      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
     // Discuss opens the conversation in the card; once it is open, the item's place in the chat
     // or on the Board is a press away.
@@ -325,7 +404,7 @@ export function inboxCardOverlay(): HTMLElement | null {
     shown.querySelector(".inbox-card-body")!.replaceChildren(
       h("h2", {}, title),
       h("p", { class: "muted" }, where),
-      ...(card ? [part("What it needs from you", card.needs), part("Why it's waiting", card.why), part("Recommended", card.recommend)] : []),
+      ...(card ? [part("What it needs from you", card.needs), ...checked.lines, part("Why it's waiting", card.why), part("Recommended", card.recommend)] : []),
       ...(note ? [h("p", { class: "muted" }, note)] : []),
       ...[done, problem].filter(Boolean).map((text) => h("p", { class: "notice", role: "status" }, text)),
       h("div", { class: "inbox-card-actions" }, ...[approveButton, discuss].filter((b): b is HTMLButtonElement => !!b)),
