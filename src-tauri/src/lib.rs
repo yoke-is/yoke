@@ -58,6 +58,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
@@ -156,6 +157,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_agents",
     "channel_people",
     "channel_remove",
     "channels_list",
@@ -311,6 +313,10 @@ const HOST_ONLY: &[&str] = &[
     "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
+    "machine_pair",
+    "machine_state",
+    "machine_unpair",
+    "machine_update",
     "open_local_web",
     "phone_devices",
     "phone_pair",
@@ -2403,6 +2409,98 @@ async fn worker_setup(
     })?
 }
 
+/// Each other Mac's pairing with Yoke's node, and whether this build can pair one.
+#[derive(serde::Serialize)]
+struct MachineRows {
+    available: bool,
+    machines: Vec<machines::Machine>,
+}
+
+#[tauri::command]
+async fn machine_state(b: State<'_, Bridge>) -> R<MachineRows> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let ends = machines::app_ends(bridge);
+        if let Ok(ends) = &ends {
+            machines::settle_interrupted(ends, dir);
+        }
+        Ok(MachineRows {
+            available: ends.is_ok(),
+            machines: machines::Machines::new(dir).all().into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// Start pairing `host` with Yoke's node; `machine_state` follows it.
+#[tauri::command]
+async fn machine_pair(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, host: String) -> R<()> {
+    machine_in_background(&b, &s, host, "machine-pair", |ends, dir, host, stopped| {
+        machines::pair(ends, dir, host, stopped);
+    })
+}
+
+/// Install this app's `yoked` on a paired `host` again; `machine_state` follows it.
+#[tauri::command]
+async fn machine_update(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<()> {
+    machine_in_background(
+        &b,
+        &s,
+        host,
+        "machine-update",
+        |ends, dir, host, stopped| {
+            machines::update(ends, dir, host, stopped);
+        },
+    )
+}
+
+fn machine_in_background(
+    b: &State<'_, Bridge>,
+    s: &State<'_, Arc<stop::Stop>>,
+    host: String,
+    name: &str,
+    work: fn(&machines::Ends, &std::path::Path, &str, &dyn Fn() -> bool),
+) -> R<()> {
+    let bridge = Arc::clone(b.inner());
+    let known = bridge
+        .store()
+        .load_projects()?
+        .unwrap_or_default()
+        .iter()
+        .any(|p| p.kitchen.host == host && host != store::LOCAL);
+    if !known {
+        return Err(failed(format!("No project of yours runs on {host}.")));
+    }
+    let ends = machines::app_ends(Arc::clone(&bridge)).map_err(failed)?;
+    let busy = machines::Busy::take(&host)
+        .ok_or_else(|| failed(format!("{host} is already being paired or updated.")))?;
+    let s = Arc::clone(s.inner());
+    let dir = bridge.store().dir().to_path_buf();
+    stop::spawn(name, move || {
+        let _busy = busy;
+        work(&ends, &dir, &host, &|| s.is_stopped());
+    });
+    Ok(())
+}
+
+/// Unpair `host`: forget its node's key here, then remove its node over SSH.
+#[tauri::command]
+async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machine> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let ends = machines::app_ends(bridge).map_err(failed)?;
+        let _busy = machines::Busy::take(&host)
+            .ok_or_else(|| failed(format!("{host} is being paired or updated.")))?;
+        machines::unpair(&ends, b.store().dir(), &host).map_err(failed)
+    })
+    .await
+}
+
 /// One card per kitchen, for the Kitchens view.
 #[tauri::command]
 async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
@@ -2672,6 +2770,24 @@ async fn channel_people(
         b.store().get_project(&id)?;
         let author = b.host_author().name;
         let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` hold `agents` by name (every agent when absent). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_agents(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_agents(b.store().dir(), &id, &channel, agents, &author)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -7521,6 +7637,10 @@ pub fn run() {
             has_beads,
             bd_init,
             kitchens_overview,
+            machine_pair,
+            machine_state,
+            machine_unpair,
+            machine_update,
             worker_setup,
             nearby_macs,
             worker_folders,
@@ -7570,6 +7690,7 @@ pub fn run() {
             reading_retry,
             channels_list,
             channel_add,
+            channel_agents,
             channel_people,
             channel_remove,
             jobs_start_over,
