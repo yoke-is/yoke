@@ -2454,6 +2454,8 @@ pub struct Guest {
     halted: AtomicBool,
     /// The connection thread, so Resume waits for a halted one to end first.
     loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Held for a whole join, so two at once can't both replace the room and save over each other.
+    joining: Mutex<()>,
 }
 
 impl Guest {
@@ -2468,6 +2470,7 @@ impl Guest {
             canvas_notify: Mutex::new(None),
             halted: AtomicBool::new(false),
             loops: Mutex::new(Vec::new()),
+            joining: Mutex::new(()),
         }
     }
 
@@ -2606,6 +2609,7 @@ impl Guest {
         redeem: &dyn Redeem,
         token: &crate::relay::Token,
     ) -> Result<GuestView, String> {
+        let _one = self.joining.lock().unwrap_or_else(|e| e.into_inner());
         let base = crate::relay::base();
         let joined = self.live.lock().unwrap().is_some();
         let back = joined
@@ -6448,6 +6452,50 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
             assert!(!saved.j.removed && saved.j.key == key);
         }
+    }
+
+    #[test]
+    fn a_second_rejoin_during_a_redeem_waits_and_then_needs_a_leave() {
+        use std::sync::mpsc;
+        /// Says it was asked, then answers only when let go.
+        struct Held(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Redeem for Held {
+            fn redeem(&self, _: &Invite, name: &str, _: &str) -> Result<(String, String), String> {
+                self.0.send(()).unwrap();
+                self.1.lock().unwrap().recv().unwrap();
+                Ok(("m1".into(), name.into()))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let g = shut_out(d.path(), GuestRoom::revoked);
+        let room = g.view().unwrap().room;
+        let link = |key: &str| format!("yoke://join/{room}#k={key}&i=s");
+        let (first, second) = (RoomKey::random().encode(), RoomKey::random().encode());
+        let (asked_tx, asked) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        let second_done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| {
+                let held = Held(asked_tx, Mutex::new(go_rx));
+                g.join_with(&link(&first), "Sam", &held, &tokens())
+            });
+            asked.recv().unwrap();
+            let b = s.spawn(|| {
+                let r = g.join_with(&link(&second), "Sam", &Invites(true), &tokens());
+                second_done.store(true, Ordering::SeqCst);
+                r
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let early = second_done.load(Ordering::SeqCst);
+            go.send(()).unwrap();
+            assert!(!early, "a second join ran while the first was redeeming");
+            assert!(a.join().unwrap().is_ok());
+            let e = b.join().unwrap().unwrap_err();
+            assert_eq!(e, "Leave this project before joining another.");
+        });
+        let saved = GuestRoom::load(&g.dir).unwrap().unwrap();
+        assert_eq!(saved.j.key, first);
+        assert_eq!(g.with("", |r| r.j.key.clone()).unwrap(), first);
     }
 
     #[test]
