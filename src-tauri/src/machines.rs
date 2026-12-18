@@ -596,14 +596,22 @@ pub fn on_welcome(
     if !matches!(m.state, State::Paired { .. } | State::NeedsUpdate { .. }) {
         return m;
     }
+    if m.key.as_deref() != Some(w.key.as_str()) {
+        return refused(&rows, m, "refused: another key");
+    }
     // The owner is the node's own word for whose settings it runs with: it catches a node left
     // set up for another Mac, not one that lies; the pinned key is what keeps another Mac out.
-    let ours = paired_owner(ends).is_ok_and(|owner| owner == w.owner);
-    if m.key.as_deref() != Some(w.key.as_str()) || !ours {
-        m.state = State::KeyChanged;
-        let _ = rows.put(&m);
-        rows.log("welcome", &m, "refused: another key", None);
-        return m;
+    // When this Mac can't read its own key, that is a problem here, not a sign the node changed.
+    match paired_owner(ends) {
+        Err(e) => {
+            m.problem = Some(e);
+            let _ = rows.put(&m);
+            return m;
+        }
+        Ok(owner) if owner != w.owner => {
+            return refused(&rows, m, "refused: runs for another Mac");
+        }
+        Ok(_) => {}
     }
     m.state = if w.compatible {
         State::Paired {
@@ -619,6 +627,13 @@ pub fn on_welcome(
     if w.compatible && older(&w.version, &ends.yoked.version()) && due && !stopped() {
         return update(ends, dir, host, stopped);
     }
+    m
+}
+
+fn refused(rows: &Machines, mut m: Machine, why: &str) -> Machine {
+    m.state = State::KeyChanged;
+    let _ = rows.put(&m);
+    rows.log("welcome", &m, why, None);
     m
 }
 

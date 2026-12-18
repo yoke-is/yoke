@@ -139,13 +139,13 @@ impl Remote for Ssh {
     }
 
     fn load_agent(&self, host: &str, plist: &str) -> Result<(), String> {
+        // The home goes into XML, so its & < > become entities first; the second sed then escapes
+        // what a sed replacement treats as special (# & \\), the entities' & included.
         // The agent runs in the logged-in person's session, which exists only while someone is
         // logged in there. A `bootout` finishes after it returns, so `bootstrap` tries twice.
         let script = format!(
             "{p}launchctl print \"gui/$(id -u)\" >/dev/null 2>&1 || {{ echo '{SAYS}no one is logged in on this Mac' >&2; exit 1; }}\n\
              mkdir -p \"$HOME/Library/LaunchAgents\"\ntmp=\"$plist.tmp\"\nrm -f \"$tmp\"\n{put}\
-             # The home goes into XML, so & < > become entities first; the second sed then\n\
-             # escapes what sed's replacement treats as special (# & \\), entities' & included.\n\
              home=$(printf '%s' \"$HOME\" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g' | sed 's/[#&\\\\]/\\\\&/g')\n\
              sed \"s#@HOME@#$home#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
              launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\n\

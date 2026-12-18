@@ -367,7 +367,7 @@ fn a_paired_mac_answering_with_another_key_is_refused() {
     );
     assert_eq!(m.state, State::KeyChanged);
     assert_eq!(m.key.as_deref(), Some(IMAC), "the pin stays");
-    assert_eq!(calls(&w), ["own_key"], "nothing sent to the Mac");
+    assert!(calls(&w).is_empty(), "nothing sent to the Mac");
     // Only unpairing and pairing again pins a new key.
     unpair(&e, dir.path(), "imac").unwrap();
     w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, OTHER)];
@@ -747,6 +747,35 @@ fn unpair_tried_again_after_a_leftover_logs_what_it_did_this_time() {
     assert_eq!(last["outcome"], "removed its node");
     assert!(last["key"].is_null());
     assert_eq!(last["undo"], "pair");
+}
+
+#[test]
+fn a_welcome_this_mac_cant_check_keeps_the_row_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    for (no_key, fail, why) in [
+        (
+            true,
+            None,
+            "This Mac's node key is gone from the Keychain. Unpair, then pair again",
+        ),
+        (false, Some("own_key"), "own_key refused"),
+    ] {
+        w.lock().unwrap().no_key = no_key;
+        w.lock().unwrap().fail = fail;
+        let m = on_welcome(
+            &e,
+            dir.path(),
+            "imac",
+            &welcome("1.2.0", true).unwrap(),
+            NEVER,
+        );
+        assert!(matches!(m.state, State::Paired { .. }), "{why}: {m:?}");
+        assert_eq!(m.problem.as_deref(), Some(why));
+        assert_eq!(m.key.as_deref(), Some(IMAC));
+    }
 }
 
 #[test]
