@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -75,5 +75,14 @@ describe("channels", () => {
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
     expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
     expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+  });
+
+  it("names a private channel's people whose Yoke can't read it", () => {
+    const people = [{ id: "m1", label: "Bo", old: true }, { id: "m2", label: "Cy", old: true }, { id: "m3", label: "Di" }];
+    const of = (...ids: string[]) => channelOldLine({ id: "c", name: "plans", at: 1, people: ids }, people);
+    expect(of("m1", "m3")).toBe("Bo can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m1", "m2")).toBe("Bo and Cy can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m3")).toBeNull();
+    expect(channelOldLine({ id: "c", name: "all", at: 1 }, people)).toBeNull();
   });
 });

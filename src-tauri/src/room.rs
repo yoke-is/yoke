@@ -389,6 +389,9 @@ pub struct Room {
     /// What each member was last handed of those keys, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
+    /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    channel_readers: BTreeSet<String>,
 }
 
 /// A private channel's keys. No Debug: it holds them.
@@ -2796,6 +2799,14 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// The people let in whose Yoke has said it can read private channels; `None` until the relay
+    /// is known to carry both that and those channels, as silence says nothing before.
+    pub fn channel_readers(&self) -> Option<Vec<String>> {
+        let all = self.room.channel_readers.iter();
+        (self.dm_relay && self.channel_relay)
+            .then(|| all.filter(|m| self.let_in(m)).cloned().collect())
+    }
+
     /// This Mac's copy of the project's direct messages.
     pub fn dms(&self) -> crate::dm::Store {
         crate::dm::Store::new(&self.store_dir, &self.room.project)
@@ -2889,6 +2900,12 @@ impl HostRoom {
             Ok(dm::Sealed::Receipt { of, .. }) => {
                 if let Err(e) = store.delivered(&me, from, &of) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
+                }
+                Vec::new()
+            }
+            Ok(dm::Sealed::Reads { .. }) => {
+                if self.room.channel_readers.insert(from.into()) {
+                    self.persist();
                 }
                 Vec::new()
             }
@@ -4157,6 +4174,9 @@ impl HostRoom {
         for m in gone {
             self.room.channel_told.remove(&m);
         }
+        let mut readers = std::mem::take(&mut self.room.channel_readers);
+        readers.retain(|m| self.let_in(m));
+        self.room.channel_readers = readers;
         out
     }
 
@@ -4992,6 +5012,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
+        channel_readers: BTreeSet::new(),
     }
 }
 

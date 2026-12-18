@@ -66,6 +66,8 @@ export interface RoomView {
   /** It was moved here from Yoke's test server, whose secret links may still let people in. */
   moved?: boolean;
   members: Member[];
+  /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
+  channel_readers?: string[] | null;
   held: Held[];
   requests?: JoinRequest[];
 }
@@ -951,6 +953,13 @@ export function admittedMembers(p: Project): Member[] {
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
   return r?.members.filter((m) => m.admitted) ?? [];
+}
+
+/** Whether member `id` can't read a private channel: their Yoke hasn't said it can. An older one,
+ *  and one not opened since it was updated, says nothing. */
+export function needsYokeUpdate(p: Project, id: string): boolean {
+  const readers = rooms.get(p.id)?.channel_readers;
+  return !!readers && !readers.includes(id);
 }
 
 /** Whether project `id` has a room this Mac has read: it is shared with someone. */
