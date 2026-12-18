@@ -3,9 +3,11 @@
 //! Over SSH, pairing makes this Mac's node key if it has none, copies `yoked` and checks its
 //! hash, writes its `machine.json`, loads its launchd agent, and sends `connect` through
 //! `yoked call` until the node answers. Where the node lives, its agent, its settings and its
-//! messages are `yoked::contract`'s. A node's key is pinned with the Mac's row the first time
-//! the node shows one, so another Mac can't take its place; through `yoked call` none is shown
-//! yet, and SSH has already checked which Mac it reached. Each step on the other Mac is saved
+//! messages are `yoked::contract`'s. Which Mac answers is what SSH says: the bridge runs ssh
+//! with `StrictHostKeyChecking=yes`, so a Mac whose host key changed isn't reached at all. Nodes
+//! show no key of their own yet (that comes with their own key exchange), so the pin below waits:
+//! a node's key is pinned with the Mac's row the first time a node shows one, and from then on
+//! another key is refused. Each step on the other Mac is saved
 //! with the row before it runs, so a pairing that fails, or hasn't finished in ten minutes, is
 //! undone in reverse even after Yoke restarts. Unpair forgets the pinned key here and, when SSH
 //! answers, removes the agent and its folder there.
@@ -189,6 +191,11 @@ pub trait Yoked: Send + Sync {
     fn machine(&self, host: &str) -> Result<contract::Machine, String>;
 }
 
+/// `machine.json` for the node on `host`.
+fn settings(ends: &Ends, host: &str) -> Result<String, String> {
+    serde_json::to_string(&ends.yoked.machine(host)?).map_err(|e| e.to_string())
+}
+
 /// The id of pairing's `connect` request; each `yoked call` is a connection of its own.
 const CONNECT_ID: &str = "pair-connect";
 
@@ -225,10 +232,10 @@ fn read_connected(out: &str) -> Result<Welcome, String> {
                 key: None,
             });
         }
-        // No version in common: the node says which it speaks.
-        if body.get("versions").is_some() {
+        // No version in common: the node says which it speaks, `[oldest, newest]`.
+        if serde_json::from_value::<[u64; 2]>(body["versions"].clone()).is_ok() {
             return Ok(Welcome {
-                version: String::new(),
+                version: "unknown".into(),
                 compatible: false,
                 key: None,
             });
@@ -531,17 +538,14 @@ fn pair_steps(
 ) -> Result<Welcome, (Step, String)> {
     let host = m.host.clone();
     let binary = ends.yoked.binary().map_err(|e| (Step::Copy, e))?;
-    let settings = ends
-        .yoked
-        .machine(&host)
-        .and_then(|s| serde_json::to_string(&s).map_err(|e| e.to_string()))
-        .map_err(|e| (Step::Settings, e))?;
+    // This Mac's node key is made now, while a person is pairing, so it is there before
+    // anything needs it; nodes meet it once they exchange keys.
     step(rows, m, Step::Key, |_| ends.keys.own().map(drop))?;
     step(rows, m, Step::Copy, |_| {
         ends.remote.install(&host, &binary, &sha256_hex(&binary))
     })?;
     step(rows, m, Step::Settings, |_| {
-        ends.remote.write_settings(&host, &settings)
+        ends.remote.write_settings(&host, &settings(ends, &host)?)
     })?;
     step(rows, m, Step::Agent, |_| {
         ends.remote
@@ -570,7 +574,7 @@ fn pair_steps(
         .map_err(|e| (Step::Copy, e))?;
     loop {
         let next = wait_welcome(ends, &host, started, stopped)?;
-        if next.key != w.key {
+        if !same_node(w.key.as_deref(), &next) {
             return Err((Step::Welcome, "The node answered with another key".into()));
         }
         if current(ends, &next) {

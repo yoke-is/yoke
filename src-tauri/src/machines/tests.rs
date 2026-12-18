@@ -715,6 +715,8 @@ fn connect_is_read_from_the_nodes_lines_as_the_contract_writes_them() {
     let other = contract::Message::ok("someone-else", serde_json::json!({})).to_line();
     assert!(read_connected(&other).is_err());
     assert!(read_connected("").is_err());
+    let thin = contract::Message::ok(CONNECT_ID, serde_json::json!({"node": "1.3.0"})).to_line();
+    assert!(read_connected(&thin).is_err(), "ok, but not a Connected");
     let line = connect_line("1.2.0");
     assert!(
         line.ends_with('\n') && !line.trim_end().contains('\n'),
