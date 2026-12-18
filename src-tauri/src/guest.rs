@@ -5275,8 +5275,8 @@ pub(crate) mod tests {
 
     /// A guest the host removes, through a running relay with two real sign-ins: the relay closes
     /// them with 4003 and their Yoke takes it as the host's removal (the window then leaves on its
-    /// own); the same reusable link lets them back in without the host's Admit; and Leave takes
-    /// them out. Run it as `through_a_live_relay` is, e.g.
+    /// own); the same reusable link lets them back in without the host's Admit; and Leave stops
+    /// them, forgets the room on their Mac and is accepted by the relay. Run it as `through_a_live_relay` is, e.g.
     /// `YOKE_TEST_RELAY=… YOKE_TEST_HOST_TOKEN=… YOKE_TEST_GUEST_TOKEN=… \
     ///  cargo test -- --ignored --nocapture removed_rejoins_and_leaves_through_a_live_relay`
     #[test]
@@ -5419,6 +5419,10 @@ pub(crate) mod tests {
         guest.lock().unwrap().close().unwrap();
         let told = relay::leave_room(&base, &guest_token, &room_id);
         assert!(!gdir.join(FILE).exists(), "the room is forgotten");
+        assert!(
+            told.is_ok(),
+            "the relay takes a removed guest's leave: {told:?}"
+        );
         say(
             "step 2 PASS",
             format!(
@@ -5462,6 +5466,11 @@ pub(crate) mod tests {
             .collect();
         // An admitted member's leave changes nothing on the relay's list: the host removes them
         // (relay/src/room.ts, `leave`).
+        assert_eq!(
+            still,
+            ["admitted true"],
+            "the relay keeps an admitted member who leaves"
+        );
         say(
             "step 4 PASS",
             format!("left while in the project: connection stopped, room forgotten on this Mac, the relay accepted the leave; its list for them, unchanged by design: {still:?}"),
