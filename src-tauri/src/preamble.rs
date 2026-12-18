@@ -35,6 +35,9 @@ pub struct Scope {
     pub library: Option<String>,
     /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
     pub jobs: Option<String>,
+    /// Who asked for, and who is Accountable for, the tasks the message names, when that is
+    /// someone other than its author ([`crate::accountable::asked_lines`]).
+    pub asked: Vec<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -312,8 +315,23 @@ YOKE_AGENT_JSON
   host, Yoke holds the next until the host writes.
 ";
 
+/// The preamble's lines on who asked for the work a message names. Facts only: whether two
+/// asks conflict is the Concierge's call, not Yoke's.
+fn asked_brief(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n",
+    );
+    for line in lines {
+        out.push_str(&format!("  - {}\n", inline(line)));
+    }
+    out
+}
+
 /// Free text that goes inside a preamble line: one line.
-fn inline(s: &str) -> String {
+pub(crate) fn inline(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
@@ -577,6 +595,7 @@ fn scope(id: &str) -> Scope {
         share: None,
         library: None,
         jobs: None,
+        asked: Vec::new(),
     }
 }
 
@@ -777,6 +796,7 @@ pub fn render_with_risks(
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
+            ("asked", &asked_brief(&project.asked)),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -2392,6 +2412,30 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             version: 3,
         };
         BTreeMap::from([("marketing".to_string(), job)])
+    }
+
+    #[test]
+    fn a_ticket_says_who_asked_for_the_tasks_it_names_only_when_there_is_something_to_say() {
+        let line = "task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.";
+        let s = Scope {
+            asked: vec![line.into()],
+            ..scope("P")
+        };
+        let text = render_with("01J", &s, &host("Pat"), "", "Make task-ex1 a PDF", 0);
+        let (head, message) = text.split_once("[End of Yoke preamble.").unwrap();
+        assert!(head.ends_with(&format!(
+            "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n  - {line}\n"
+        )));
+        assert!(message.contains("Make task-ex1 a PDF"));
+        let plain = render_with(
+            "01J",
+            &scope("P"),
+            &host("Pat"),
+            "",
+            "Make task-ex1 a PDF",
+            0,
+        );
+        assert!(!plain.contains("Who asked for the work"));
     }
 
     fn with_jobs(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> String {
