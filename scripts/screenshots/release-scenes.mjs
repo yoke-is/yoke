@@ -19,6 +19,26 @@ const frame = async (locator) => {
   return '[data-release-frame]';
 };
 
+/**
+ * Waits until the first element `selector` (a CSS selector) finds has stayed the same node for
+ * `quietMs`, then scrolls it into view, in the page in one step. A panel that redraws as it
+ * loads (the Board's drawer is replaced a few times just after it opens) detaches the node a
+ * locator found, so a locator's scroll or box read in between fails with "not attached to the
+ * DOM" or finds nothing to capture.
+ */
+const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selector, quietMs }) => {
+  const seen = (window.__settled ??= {});
+  const el = document.querySelector(selector);
+  const now = performance.now();
+  if (!el || seen[selector]?.el !== el) {
+    seen[selector] = { el, since: now };
+    return false;
+  }
+  if (now - seen[selector].since < quietMs) return false;
+  el.scrollIntoView({ block: 'nearest' });
+  return true;
+}, { selector, quietMs }, { polling: 50 });
+
 /** Rewinds every project's read marks, for its chat and its agents' talk, so the mock's lines count as new. */
 const unread = (page) => page.evaluate(async () => {
   const [{ render, state }, { chat }, { agentsCursor }, { saveCursors }] = await Promise.all(
@@ -866,7 +886,8 @@ export const SCENES = {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-52"]').click();
       await page.locator('.drawer .start-task').waitFor();
-      // The panel redraws once the task loads, so frame it by class.
+      // The panel redraws once the task loads, so frame it by class, once it holds still.
+      await settled(page, '.drawer .task-assignee');
       return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
@@ -1217,9 +1238,8 @@ export const SCENES = {
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .lane .card.epic-card').first().click();
-      const section = page.locator('.drawer .epic-discussion');
-      await section.locator('.discussion-box textarea').waitFor();
-      await section.scrollIntoViewIfNeeded();
+      await page.locator('.drawer .epic-discussion .discussion-box textarea').waitFor();
+      await settled(page, '.drawer .epic-discussion');
       return { selector: '.drawer .epic-discussion', pad: 24 };
     },
   },
