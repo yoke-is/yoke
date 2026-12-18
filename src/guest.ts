@@ -476,7 +476,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   return b;
 }
 
-/** Leaving keeps no way back in: the relay lets them in again through a secret link the host hasn't
+/** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
  *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
 export const COME_BACK = "To come back, you'd need a secret link the host hasn't revoked, or a new invite.";
 
@@ -484,7 +484,7 @@ let leaving = false;
 let leavePending = false;
 /** An invite to another project, opened while this Yoke was still in one. */
 let otherLink: { link: string; name: string } | null = null;
-/** Asked "Leave for good?" on the Add project screen's offer. */
+/** The Add project screen's leave offer is asking to confirm. */
 let leavingFor = false;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */

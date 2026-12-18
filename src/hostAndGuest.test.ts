@@ -293,6 +293,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await vi.waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
