@@ -227,6 +227,10 @@ pub enum MemoryState {
         /// Sparkle: its chat goes without them until the host allows them, once, in Memory.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         ask_agents: bool,
+        /// The project was ticked before agents' terminal-session transcripts were named: they
+        /// wait for the host's yes in Memory.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        ask_transcripts: bool,
     },
 }
 
@@ -1268,6 +1272,7 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         notice: None,
         key: None,
         ask_agents: false,
+        ask_transcripts: false,
     }
 }
 

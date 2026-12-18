@@ -34,7 +34,7 @@ export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[]; feedback?: MomentFeedback[]; missing?: string[]; reading?: boolean; notice?: string | null; key?: "own"; ask_agents?: boolean };
+  | { state: "ready"; moments: Moment[]; feedback?: MomentFeedback[]; missing?: string[]; reading?: boolean; notice?: string | null; key?: "own"; ask_agents?: boolean; ask_transcripts?: boolean };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
