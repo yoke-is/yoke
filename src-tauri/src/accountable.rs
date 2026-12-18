@@ -394,6 +394,103 @@ impl<'b> Walk<'_, 'b> {
     }
 }
 
+/// The person behind `who`, to tell one person from another: the host, a member by room id,
+/// or a name.
+fn identity(who: &Author) -> String {
+    match who.role {
+        Role::Host => "host".into(),
+        _ if !who.id.is_empty() => format!("id:{}", who.id),
+        _ => format!("name:{}", name_key(&who.name)),
+    }
+}
+
+/// For each task or epic `text` names (`task-760w`, `epic-x2`, `task-760w.1`) that a person
+/// other than `asker` asked for or is Accountable for, one line saying who asked for it, in
+/// which message, and who is Accountable, for the ticket's preamble. Only facts: who asked is
+/// the first message the bead's description cites that a person wrote; who is Accountable is
+/// its own pick, else its default as the Board works it out. Nothing for an agent's or a
+/// scheduled review's message, nor for a task the asker both asked for and is Accountable for.
+#[allow(clippy::too_many_arguments)]
+pub fn asked_lines<'a>(
+    text: &str,
+    asker: &Author,
+    beads: &[Bead],
+    chosen: &BTreeMap<String, Entry>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Vec<String> {
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(task|epic)-([0-9A-Za-z]+(?:\.[0-9]+)*)\b").expect("valid")
+    });
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    if !matches!(asker.role, Role::Host | Role::Guest) {
+        return Vec::new();
+    }
+    let me = identity(asker);
+    // The asker's own name as the room knows it, for a guest whose name changed since.
+    let my_names: Vec<String> = match asker.role {
+        Role::Host => vec![name_key(host)],
+        _ => (members.iter())
+            .filter(|m| !asker.id.is_empty() && m.id == asker.id)
+            .map(|m| name_key(&m.name))
+            .chain([name_key(&asker.name)])
+            .filter(|n| !n.is_empty())
+            .collect(),
+    };
+    let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut seen = Vec::new();
+    let mut lines = Vec::new();
+    for m in NAMED.captures_iter(text) {
+        let shown = m[0].to_string();
+        let Some(bead) = beads
+            .iter()
+            .find(|b| b.id.rsplit_once('-').is_some_and(|(_, tail)| tail == &m[2]))
+        else {
+            continue;
+        };
+        if seen.contains(&bead.id) {
+            continue;
+        }
+        seen.push(bead.id.clone());
+        let asked = CITED.captures_iter(&bead.description).find_map(|c| {
+            let by = author(&c[1]).filter(|a| matches!(a.role, Role::Host | Role::Guest))?;
+            Some((by, c[0].to_string()))
+        });
+        let accountable = match chosen.get(&bead.id) {
+            Some(pick) => pick.name().to_string(),
+            None => {
+                let (found, _) =
+                    default_for(bead, &by_id, chosen, host, members, prior_names, &author);
+                found.name
+            }
+        };
+        let asked_by_other = asked.as_ref().is_some_and(|(by, _)| identity(by) != me);
+        let accountable_other = !my_names.contains(&name_key(&accountable));
+        if !asked_by_other && !accountable_other {
+            continue;
+        }
+        let accountable = crate::preamble::inline(&accountable);
+        lines.push(match asked {
+            Some((by, msg)) => {
+                let by = if by.role == Role::Host {
+                    host
+                } else {
+                    &by.name
+                };
+                format!(
+                    "{shown} was asked for by {} in {msg}; {accountable} is Accountable.",
+                    crate::preamble::inline(by)
+                )
+            }
+            None => format!("{accountable} is Accountable for {shown}."),
+        });
+    }
+    lines
+}
+
 /// One change of who is Accountable for a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -772,6 +869,84 @@ mod tests {
                 member("Dee", RoomRole::Owner, false),
             ],
         )
+    }
+
+    #[test]
+    fn a_ticket_naming_someone_elses_task_says_who_asked_and_who_is_accountable() {
+        let bead = |id: &str, description: &str| -> Bead {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Export", "status": "open", "priority": 2,
+                "issue_type": "task", "description": description,
+            }))
+            .unwrap()
+        };
+        let beads = vec![
+            bead("yoke-ex1", "From msg-01ANA: make the export a CSV."),
+            bead("yoke-ex2", "From msg-01HOST: the export should be a PDF."),
+            bead("yoke-ex2.1", "No message cited."),
+        ];
+        let members = vec![
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+        ];
+        let ana = Author::guest("ana", "Ana");
+        let ben = Author::guest("ben", "Ben");
+        let host = Author {
+            name: "Dan".into(),
+            role: Role::Host,
+            ..Default::default()
+        };
+        let authors = HashMap::from([("01ANA", ana.clone()), ("01HOST", host.clone())]);
+        let none = MemberNames::new();
+        let chosen = BTreeMap::new();
+        let lines = |text: &str, by: &Author| {
+            asked_lines(text, by, &beads, &chosen, "Dan", &members, &none, |id| {
+                authors.get(id)
+            })
+        };
+        // A guest names the host's task, and the host a guest's.
+        assert_eq!(
+            lines("Make task-ex2 a CSV too", &ana),
+            ["task-ex2 was asked for by Dan in msg-01HOST; Dan is Accountable."]
+        );
+        assert_eq!(
+            lines("What about task-ex1?", &host),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // Another guest, and a child task with no cited message, which falls to the host.
+        assert_eq!(
+            lines("task-ex1 and task-ex2.1, and task-ex1 again", &ben),
+            [
+                "task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.",
+                "Dan is Accountable for task-ex2.1."
+            ]
+        );
+        // The same person asked for it and is Accountable: nothing to say.
+        assert!(lines("Change task-ex1 to TSV", &ana).is_empty());
+        assert!(lines("Change task-ex2 and task-ex2.1", &host).is_empty());
+        // A pick of someone else is still said, even to the one who asked.
+        let picked = BTreeMap::from([("yoke-ex1".to_string(), Entry::Name("Ben".into()))]);
+        assert_eq!(
+            asked_lines(
+                "task-ex1",
+                &ana,
+                &beads,
+                &picked,
+                "Dan",
+                &members,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ben is Accountable."]
+        );
+        // An agent's message, and a task the project doesn't have, get nothing.
+        let agent = Author {
+            name: "lark".into(),
+            role: Role::Agent,
+            ..Default::default()
+        };
+        assert!(lines("task-ex1", &agent).is_empty());
+        assert!(lines("task-zz9", &ben).is_empty());
     }
 
     #[test]
