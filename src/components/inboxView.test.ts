@@ -25,9 +25,9 @@ vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: str
 const needs = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? needs.ids : []) }));
 const showInChat = vi.hoisted(() => vi.fn());
-const handles = vi.hoisted(() => ({ own: [] as string[] }));
+const handles = vi.hoisted(() => ({ own: [] as string[], self: [] as string[] }));
 const showAnswerInChat = vi.hoisted(() => vi.fn());
-vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own }));
+vi.mock("./chatView", () => ({ showInChat, showAnswerInChat, ownHandles: () => handles.own, selfHandles: () => handles.self }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
 vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
@@ -50,6 +50,7 @@ beforeEach(() => {
   room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
   handles.own = [];
+  handles.self = [];
   hands.count = 0;
   hands.tasks = [];
   hands.hide = false;
@@ -362,6 +363,20 @@ it("lists a mention of you blue until it is opened there or from the rail, even 
   localStorage.removeItem("yoke.mentionsOpened");
   [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
   expect(blue()).toHaveLength(0);
+});
+
+it("lists a reminder you left yourself with your own @name under Mentions until you open it", async () => {
+  const reminder: ChatEvent[] = [{ type: "sent", id: "r1", at: Date.now() - 60_000, text: "@ana renew the domain on Friday", to: "p", label: "AD" }];
+  chat.threads = new Map([["p", reminder]]);
+  handles.own = ["ana", "all-people"];
+  handles.self = ["ana"];
+  const { inboxView, mentionCounts } = await import("./inboxView");
+  const blue = () => [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Mentions'] .inbox-item.mentioned")];
+  expect(blue().map((b) => b.textContent)).toEqual([expect.stringMatching(/renew the domain on Friday/)]);
+  expect(mentionCounts().get("p")).toBe(1);
+  blue()[0].click();
+  expect(showInChat).toHaveBeenCalledWith("p", "r1");
+  expect(blue()).toEqual([]);
 });
 
 it("keeps a question waiting on your answer under Needs you, not blue, beside a blue mention", async () => {

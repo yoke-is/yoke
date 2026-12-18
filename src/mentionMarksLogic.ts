@@ -12,10 +12,11 @@ export const mentionKey = (t: Turn): string => t.group_id ?? t.id;
  *  thread from before marks existed would otherwise light up with all of them. */
 export const MARK_DAYS = 7;
 
-/** The turns to mark blue, first delivery of each, in thread order: written by someone else in
- *  the last `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet
- *  and not already marked red. */
-export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number): Turn[] {
+/** The turns to mark blue, first delivery of each, in thread order: written in the last
+ *  `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet and not
+ *  already marked red. The viewer's own message counts only when it names one of `self`, their own
+ *  name: a reminder to themself, not an @all-people they wrote to everyone. */
+export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[]): Turn[] {
   const since = now - MARK_DAYS * 86_400_000;
   // Any delivery waiting on the viewer's answer makes the whole message red.
   const redKeys = new Set(turns.filter((t) => red.has(t.id)).map(mentionKey));
@@ -24,7 +25,7 @@ export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonl
     const key = mentionKey(t);
     if (seen.has(key)) return false;
     seen.add(key);
-    return t.at >= since && !t.posted && !t.cancelled && !isMine(t, viewer) && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, me);
+    return t.at >= since && !t.posted && !t.cancelled && !opened.has(key) && !redKeys.has(key) && mentionsAny(t.text, isMine(t, viewer) ? self : me);
   });
 }
 
