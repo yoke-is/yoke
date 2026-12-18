@@ -648,5 +648,7 @@ pub fn settle_interrupted(ends: &Ends, dir: &Path) {
     }
 }
 
+pub mod ssh;
+
 #[cfg(test)]
 mod tests;
