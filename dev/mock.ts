@@ -69,6 +69,7 @@
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   memory=off          as an Owner guest: the host hasn't turned on Memory for the project
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
 //   mode=guest          this Mac is a guest in every project
@@ -2531,6 +2532,7 @@ mockIPC(async (cmd, args) => {
       if (!guestIn(a.id)) throw { kind: "invalid", message: "This project's Memory is on this Mac." };
       if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host let in can open the project's Memory." };
       await new Promise((r) => setTimeout(r, 200));
+      if (params.get("memory") === "off") throw { kind: "invalid", message: "The host hasn't turned on Memory for this project." };
       const dismissed = dismissedFinds(a.id);
       const moments = foundMoments(a.id).filter((m) => !dismissed.some((d) => d.moment === m.id)).map((m) => ({ ...m, library_item: undefined }));
       return { state: "ready", moments, feedback: [], missing: [] };
