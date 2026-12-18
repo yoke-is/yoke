@@ -1077,6 +1077,11 @@ export const SCENES = {
     run: async ({ page }) => {
       const idle = page.locator('aside.panel ul.agents > .agent:has(.retire-line)').first();
       await idle.waitFor();
+      // The window is rebuilt just after it loads and again on the first 5 s availability read.
+      // A rebuild under a still pointer can leave no row hovered for a few frames, and the
+      // picture is then measured without the retire line. Hover once the panel has stayed put
+      // for longer than that read.
+      await settled(page, 'aside.panel', 6000);
       await idle.hover();
       await idle.locator('.retire-line .link').waitFor();
       return { selector: 'aside.panel .agent:hover', pad: 60 };
