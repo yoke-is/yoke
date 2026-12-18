@@ -32,7 +32,7 @@ try {
     await page.clock.runFor(100);
   };
   const send = async (text) => {
-    const box = page.locator('.composer-wrap textarea');
+    const box = page.locator('.composer-wrap .vc-text');
     await box.fill(text);
     await box.press('Enter');
     await page.locator('.thread .msg', { hasText: text }).first().waitFor({ state: 'attached' });

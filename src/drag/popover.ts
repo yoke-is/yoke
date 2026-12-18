@@ -119,6 +119,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
+      thread: () => p.id,
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
@@ -161,7 +162,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
     const attached = sentAttachments(t.text);
     const body = markdown(attached?.body ?? t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id);
     parts.push(h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...body,
-      attached ? sentAttachmentStrip(attached.files) : null)));
+      attached ? sentAttachmentStrip(attached.files, p.id) : null)));
   }
   for (const r of t.replies) {
     if (r.note) continue;
@@ -169,7 +170,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text)),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id),
       ),
     );

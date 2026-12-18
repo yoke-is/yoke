@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from "vitest";
 import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+import { textBox } from "../voice/textBox";
 
 describe("dot placement", () => {
   it("places each prompt by its share of the thread, on a rail the view's height", () => {
@@ -272,6 +273,19 @@ describe("the rail", () => {
     expect(thread.scrollTop).toBe(400 - 16);
   });
 
+  it("treats the chat box as a field: Option+arrow steps when it is empty and moves its caret when it isn't", () => {
+    mount();
+    const key = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+    const box = textBox({ label: "Message", className: "vc-text" });
+    document.body.append(box);
+    box.value = "one\ntwo";
+    key(box);
+    expect(thread.scrollTop).toBe(0);
+    box.value = "";
+    key(box);
+    expect(thread.scrollTop).toBe(400 - 16);
+  });
+
   it("scrolling moves the current mark without re-measuring the prompts or redrawing the dots", () => {
     const rail = mount();
     const first = rail.querySelector(".rail-line i");
@@ -297,6 +311,84 @@ describe("the rail", () => {
     pointer(r.el, "pointermove", 300);
     expect(thread.scrollTop).toBe(30_000 - 16);
     expect(r.el.classList.contains("scrub")).toBe(true);
+  });
+
+  describe("a red tick for a question waiting on an answer", () => {
+    const setup = () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      const msg = prompts[10].el;
+      msg.dataset.msg = "ask-10";
+      const opened: string[] = [];
+      const answer = (tag: string) => ({ el: msg, label: "Answer Ada's question", open: () => opened.push(tag) });
+      r.update(prompts, [answer("first")]);
+      r.layout();
+      const tick = () => r.el.querySelector<HTMLButtonElement>(".rail-answer")!;
+      return { r, answer, opened, tick };
+    };
+
+    it("opens when a render moves the rail between press and release, on the newest question", () => {
+      const { r, answer, opened, tick } = setup();
+      const pressed = tick();
+      pressed.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      // A render builds a new box for the thread and moves the rail into it; a browser drops the
+      // native click of a press whose element left the page, so the release alone has to open it.
+      r.update(prompts.slice(), [answer("second")]);
+      r.el.remove();
+      document.body.append(r.el);
+      r.layout();
+      expect(tick()).toBe(pressed);
+      pressed.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(opened).toEqual(["second"]);
+    });
+
+    it("scrubs the thread when dragged from, and isn't opened by the drag", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(true);
+      pointer(r.el, "pointerup", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it("ends a press released off the rail, so a later hover doesn't scrub", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(0);
+      expect(opened).toEqual([]);
+    });
+
+    it("isn't opened by a right-click or a Control-click", () => {
+      const { opened, tick } = setup();
+      const t = tick();
+      for (const init of [{ button: 2 }, { button: 0, ctrlKey: true }]) {
+        t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true, ...init }));
+        t.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true, ...init }));
+      }
+      expect(opened).toEqual([]);
+    });
+
+    it("opens once on a press that stays put, without jumping the thread, and from the keyboard", () => {
+      const { r, opened, tick } = setup();
+      const t = tick();
+      t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      t.dispatchEvent(new PointerEvent("pointermove", { clientY: 41, bubbles: true }));
+      expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+      t.dispatchEvent(new PointerEvent("pointerup", { clientY: 41, bubbles: true }));
+      // The browser's own click after that release doesn't open it a second time.
+      t.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+      expect(opened).toEqual(["first"]);
+      expect(thread.scrollTop).toBe(0);
+      // Enter or Space: a click with no pointer behind it.
+      t.dispatchEvent(new MouseEvent("click", { detail: 0, bubbles: true }));
+      expect(opened).toEqual(["first", "first"]);
+    });
   });
 
   it("stepTarget finds nothing past either end", () => {

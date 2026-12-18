@@ -341,14 +341,22 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
-    hire_in(
+    let hire = hire_in(
         b,
         project,
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
-    )
+    )?;
+    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
+    if hire == Hire::Hired {
+        if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
+            eprintln!("yoke: couldn't clear {name}'s earlier autonomy: {e}");
+        }
+    }
+    Ok(hire)
 }
 
 /// How a cook starts besides its name, folder and account: the model and effort Add agent
@@ -383,6 +391,15 @@ pub fn hire_as(
     )
 }
 
+/// Whose name is being changed, so [`name_taken_by`] doesn't count their own names against them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Renaming<'a> {
+    /// The agent with this kitchen name.
+    Agent(&'a str),
+    /// The project's Concierge (the swarm's `sous`).
+    Concierge,
+}
+
 /// Whether `name` already means someone in `project`, ignoring case: a Concierge or an `@project`
 /// handle (any project's, since those are found first), an agent in `roster` or its display name,
 /// or a connected session.
@@ -392,6 +409,18 @@ pub(crate) fn name_taken(
     roster: &[crate::bridge::AgentState],
     name: &str,
 ) -> Result<bool> {
+    name_taken_by(store, project, roster, name, None)
+}
+
+/// [`name_taken`], leaving out the names of whoever is `renaming`.
+pub(crate) fn name_taken_by(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+    renaming: Option<Renaming>,
+) -> Result<bool> {
+    let concierge = renaming == Some(Renaming::Concierge);
     let aliases = load_aliases(store)?;
     let aliases = aliases.projects.get(&project.id);
     let projects = store.load_projects()?.unwrap_or_default();
@@ -402,22 +431,81 @@ pub(crate) fn name_taken(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("-");
-        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+        let own_chief = concierge && p.id == project.id;
+        (!own_chief && name.eq_ignore_ascii_case(&p.chief)) || name.eq_ignore_ascii_case(&handle)
     });
     let session = crate::session_members::names(store, &project.id)
         .iter()
         .any(|s| s.eq_ignore_ascii_case(name));
-    Ok(name.eq_ignore_ascii_case("sous")
+    let concierge_name = name.eq_ignore_ascii_case(crate::bridge::CHIEF_OF_STAFF)
         || name.eq_ignore_ascii_case("Concierge")
-        || name.eq_ignore_ascii_case(&project.chief)
+        || name.eq_ignore_ascii_case(&project.chief);
+    Ok((concierge_name && !concierge)
         || reserved_project
         || session
         || roster.iter().any(|a| {
-            a.name.eq_ignore_ascii_case(name)
+            let own = match renaming {
+                Some(Renaming::Agent(cook)) => a.name == cook,
+                Some(Renaming::Concierge) => a.name == crate::bridge::CHIEF_OF_STAFF,
+                None => false,
+            };
+            !own && (a.name.eq_ignore_ascii_case(name)
                 || aliases
                     .and_then(|aliases| aliases.get(&a.name))
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name)))
         }))
+}
+
+/// The project's agents, or when its swarm can't be read, every agent Yoke keeps a display name for
+/// there: renaming works while a swarm is unreachable and keeps clear of the names Yoke has. An
+/// agent with no display name isn't known then, so its kitchen name isn't checked.
+fn roster_for_rename(
+    b: &KitchenBridge,
+    project: &Project,
+) -> Result<Vec<crate::bridge::AgentState>> {
+    if let Ok(status) = b.status(project) {
+        return Ok(status.agents);
+    }
+    let aliases = load_aliases(b.store())?;
+    Ok(aliases
+        .projects
+        .get(&project.id)
+        .into_iter()
+        .flat_map(|names| names.keys())
+        .map(|cook| crate::bridge::AgentState {
+            name: cook.clone(),
+            ..Default::default()
+        })
+        .collect())
+}
+
+/// Give `cook` in `project` the display name `alias` (blank goes back to its kitchen name), refusing
+/// a name someone else in the project already has.
+pub fn rename(b: &KitchenBridge, project: &Project, cook: &str, alias: &str) -> Result<Aliases> {
+    check_cook(cook)?;
+    let wanted = alias.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Agent(cook));
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    set_alias(b.store(), &project.id, cook, wanted)
+}
+
+/// Name `project`'s Concierge `chief` (blank goes back to "Concierge"), refusing a name someone
+/// else in the project already has.
+pub fn rename_concierge(b: &KitchenBridge, project: &Project, chief: &str) -> Result<Project> {
+    let wanted = chief.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Concierge);
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    Ok(b.store().set_chief(&project.id, chief)?)
 }
 
 pub(crate) fn name_taken_text(name: &str) -> String {
@@ -483,7 +571,7 @@ fn hire_in(
             };
             if !signed_in {
                 return problem(
-                    format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
+                    format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
                 );
             }
             Some(acc)
@@ -557,7 +645,7 @@ fn hire_in(
         accounts::trust_folder(b.store(), folder);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -726,8 +814,8 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
-/// another address.
+/// `ssh -t` for another Mac, which must hold its known host key (as `key_alias` when Yoke
+/// reaches it by another address).
 fn attach_line(
     host: &str,
     key_alias: Option<&str>,
@@ -756,11 +844,11 @@ fn attach_line(
     }
     // A host is never read as an ssh option, whatever it starts with.
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
-    let mut ssh = vec!["ssh", "-t"];
+    // The known key must match, as in Yoke's own ssh calls; a relaxed personal ssh config would
+    // otherwise accept a new or changed key, or whichever machine answers on .local.
+    let mut ssh = vec!["ssh", "-t", "-o", "StrictHostKeyChecking=yes"];
     if let Some(key) = &key {
-        // The alias's known key must match; a relaxed personal ssh config would otherwise
-        // trust whichever machine answers on .local.
-        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+        ssh.extend(["-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -1071,11 +1159,23 @@ mod tests {
         );
         let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
-        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // A Mac reached by its own address still needs its known key, whatever the person's own
+        // ssh config says about unknown or changed keys.
+        assert_eq!(
+            outer[..6],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "--",
+                "me@imac"
+            ]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
         // The remote shell reads that argument back into kitchen's argv.
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "site", "--", "eng-2"]
         );
     }
@@ -1110,9 +1210,9 @@ mod tests {
         let k = "/Users/a b/bin/kit'chen";
         let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(outer[4..6], ["--", "-oProxyCommand=x"]);
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(
@@ -2282,6 +2382,101 @@ mod tests {
         assert_eq!(
             &rig.calls()[0],
             &["peek", "--kitchen", "chef", "--full", "--", "eng1"]
+        );
+    }
+
+    /// A project with agents Atlas (shown as Maple) and eng1, a Concierge called AD, a connected
+    /// session Dragon and another project called Cedar 2, whose Concierge is Oak.
+    fn crowded() -> (Rig, Project) {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"Atlas","role":"eng","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "ad", "/");
+        let store = rig.bridge.store();
+        let p = store.set_chief(&p.id, "AD").unwrap();
+        set_alias(store, &p.id, "Atlas", "Maple").unwrap();
+        let other = rig.project("box", "other", "/");
+        store.rename_project(&other.id, "Cedar 2", None).unwrap();
+        store.set_chief(&other.id, "Oak").unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        (rig, p)
+    }
+
+    #[test]
+    fn renaming_an_agent_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in [
+            "maple",
+            "ATLAS",
+            "ad",
+            "Concierge",
+            "sous",
+            "cedar-2",
+            "oak",
+            "dragon",
+        ] {
+            let e = rename(&rig.bridge, &p, "eng1", name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        let names = load_aliases(rig.bridge.store()).unwrap().projects[&p.id].clone();
+        assert_eq!(names, BTreeMap::from([("Atlas".into(), "Maple".into())]));
+    }
+
+    #[test]
+    fn an_agent_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        for (name, shown) in [
+            ("maple", Some("maple")),
+            ("Atlas", None),
+            ("Birch", Some("Birch")),
+            ("", None),
+        ] {
+            rename(&rig.bridge, &p, "Atlas", name).unwrap();
+            let a = load_aliases(store).unwrap();
+            let got = a.projects.get(&p.id).and_then(|n| n.get("Atlas"));
+            assert_eq!(got.map(String::as_str), shown, "{name}");
+        }
+        rename(&rig.bridge, &p, "eng1", "Builder").unwrap();
+    }
+
+    #[test]
+    fn renaming_the_concierge_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in ["eng1", "Maple", "atlas", "cedar-2", "Oak", "DRAGON"] {
+            let e = rename_concierge(&rig.bridge, &p, name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        assert_eq!(rig.bridge.store().get_project(&p.id).unwrap().chief, "AD");
+    }
+
+    #[test]
+    fn the_concierge_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        for (name, chief) in [
+            ("ad", "ad"),
+            ("Concierge", "Concierge"),
+            ("sous", "sous"),
+            ("Juniper", "Juniper"),
+            ("", ""),
+        ] {
+            let got = rename_concierge(&rig.bridge, &p, name).unwrap();
+            assert_eq!(got.chief, chief, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_swarm_still_keeps_renames_clear_of_saved_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        let p = store
+            .modify_project(&p.id, |p| p.kitchen.host = "down".into())
+            .unwrap();
+        let e = rename_concierge(&rig.bridge, &p, "Maple").unwrap_err();
+        assert_eq!(e.to_string(), name_taken_text("Maple"));
+        assert_eq!(
+            rename_concierge(&rig.bridge, &p, "Juniper").unwrap().chief,
+            "Juniper"
         );
     }
 }

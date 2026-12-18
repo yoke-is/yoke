@@ -68,8 +68,8 @@ try {
     await page.setViewportSize({ width: 760, height: 520 });
     await viewer.getByRole("button", { name: "Chat", exact: true }).click();
     const popover = page.locator(".yk-pop");
-    await popover.locator("textarea").waitFor();
-    for (const control of [popover.locator("textarea"), popover.locator(".vc-send")]) {
+    await popover.locator(".vc-text").waitFor();
+    for (const control of [popover.locator(".vc-text"), popover.locator(".vc-send")]) {
       const box = await control.boundingBox();
       assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 760 && box.y + box.height <= 520,
         `Ask control is outside the resized window: ${JSON.stringify(box)}`);

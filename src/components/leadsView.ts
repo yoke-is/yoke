@@ -65,9 +65,10 @@ const needsOf = (p: Project, shown: (a: AgentState) => string) => (a: AgentState
 
 /**
  * The panel's list, by job when a job is on; null to list the agents as before. `row` draws one
- * agent's row as the All agents list does.
+ * agent's row, `everyone` the All agents list, and `macs` the person's other Macs, which Leads
+ * shows last.
  */
-export function leadsList(p: Project, list: AgentState[], row: (a: AgentState) => HTMLElement): HTMLElement | null {
+export function leadsList(p: Project, list: AgentState[], row: (a: AgentState) => HTMLElement, everyone: () => HTMLElement, macs: () => HTMLElement[]): HTMLElement | null {
   const r = jobsOf(p.id);
   if (!r || !Object.values(r.jobs.jobs).some((j) => j?.on)) return null;
   const view = viewOf(p.id);
@@ -77,7 +78,7 @@ export function leadsList(p: Project, list: AgentState[], row: (a: AgentState) =
     render();
   }, view === v ? "seg on" : "seg");
   const control = h("div", { class: "agents-view", role: "group", "aria-label": "Show agents" }, pick("leads"), pick("all"));
-  if (view === "all") return h("div", {}, control, plain(list, row));
+  if (view === "all") return h("div", {}, control, everyone());
   const shown = (a: AgentState) => agentName(p, a, agents.aliases[p.id]);
   const l = leads(list, r.jobs, r.status, shown, needsOf(p, shown));
   const ul = h("ul", { class: "agents leads" });
@@ -86,13 +87,8 @@ export function leadsList(p: Project, list: AgentState[], row: (a: AgentState) =
   if (l.others.length) {
     ul.append(group(p, "others", h("span", { class: "job-name" }, "Other agents"), null, l.othersLine, !!l.othersLine, () => l.others.map(row)));
   }
+  ul.append(...macs());
   return h("div", {}, control, ul);
-}
-
-function plain(list: AgentState[], row: (a: AgentState) => HTMLElement): HTMLElement {
-  const ul = h("ul", { class: "agents" });
-  for (const a of list) ul.append(row(a));
-  return ul;
 }
 
 function group(p: Project, key: string, title: HTMLElement, badge: HTMLElement | null, line: string | null, urgent: boolean, body: () => HTMLElement[], foot?: HTMLElement | null): HTMLElement {

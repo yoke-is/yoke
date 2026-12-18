@@ -104,8 +104,15 @@ it("swallows a held key's repeats only when its first press acted", () => {
   expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
   expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(true);
   app.state.role = "guest";
-  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+});
+
+it("opens Add project with ⌘N on a Mac that only joined a project", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
 });
 
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
@@ -419,6 +426,19 @@ it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open
   app.selectedProject.mockReturnValueOnce(undefined as never);
   pressedAnywhere();
   expect(attachments.screenshot).not.toHaveBeenCalled();
+});
+
+it("takes no screenshot from ⌘⇧2 on a Mac that hosts while the project it joined is on screen", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { selected: "b", joined: { room: "b" } });
+  app.selectedProject.mockReturnValueOnce({ id: "b" });
+  pressedAnywhere();
+  expect(attachments.screenshot).not.toHaveBeenCalled();
+  // Its own project, open beside the joined one, still takes it.
+  app.state.selected = "a";
+  pressedAnywhere();
+  expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
+  Object.assign(app.state, { joined: undefined });
 });
 
 it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {

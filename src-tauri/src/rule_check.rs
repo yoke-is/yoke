@@ -601,6 +601,7 @@ mod tests {
                 project: p.id.clone(),
                 tickets: Default::default(),
                 read: Default::default(),
+                shared: None,
             };
             // As the room gathers them: the tasks, then the agents, which use the tasks just read.
             sous.beads().unwrap();

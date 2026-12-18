@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { readFileSync } from "node:fs";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -73,16 +74,41 @@ describe("buildBoard", () => {
     bead("t-9"),
   ];
 
-  it("shows open epics with n of m and keeps epics out of the columns", () => {
+  it("shows open epics with n of m, and each epic in the column its tasks put it in", () => {
     const m = buildBoard(beads, null);
     expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
     const e = m.epics[0];
     expect([e.done, e.total, e.blocked, e.working]).toEqual([1, 4, 1, 1]);
     expect(e.line).toBe("1 of 4 done, 1 blocked");
     expect(m.columns.backlog.map((b) => b.id).sort()).toEqual(["e-1.4", "t-9"]);
-    expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-1.3"]);
+    // A stalled task holds its epic in Blocked, above the tasks there.
+    expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-1", "e-1.3"]);
     expect(m.columns.in_progress.map((b) => b.id)).toEqual(["e-1.2"]);
+    // A closed epic has no place in the lanes, as on the left.
     expect(m.columns.done.map((b) => b.id)).toEqual(["e-1.1"]);
+  });
+
+  it("lists open epics at the top of a lane in the left's order, and keeps closed ones out of Done", () => {
+    const m = buildBoard(
+      [
+        bead("t-1", { priority: 0 }),
+        bead("e-b", { issue_type: "epic", rank: 2 }),
+        bead("e-a", { issue_type: "epic", rank: 1 }),
+        // Ranked last, but it holds an open P0, so it leads on the left and in its lane.
+        bead("e-p0", { issue_type: "epic", rank: 3 }),
+        bead("e-p0.1", { parent: "e-p0", priority: 0, labels: ["blocked"] }),
+        bead("e-blocked", { issue_type: "epic", rank: 4 }),
+        bead("e-blocked.1", { parent: "e-blocked", labels: ["blocked"] }),
+        bead("e-finished", { issue_type: "epic" }),
+        bead("e-finished.1", { parent: "e-finished", status: "closed", closed_at: "2026-12-01T00:00:00Z" }),
+        bead("e-old", { issue_type: "epic", status: "closed", closed_at: "2026-12-11T00:00:00Z" }),
+        bead("t-new", { status: "closed", closed_at: "2026-12-10T00:00:00Z" }),
+      ],
+      null,
+    );
+    expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-a", "e-b", "t-1"]);
+    expect(m.columns.blocked.map((b) => b.id)).toEqual(["e-p0", "e-blocked", "e-p0.1", "e-blocked.1"]);
+    expect(m.columns.done.map((b) => b.id)).toEqual(["e-finished", "t-new", "e-finished.1"]);
   });
 
   it("draws an epic's strip as a mini board: a bar per task, naming it, grouped by column in board order", () => {
@@ -104,9 +130,9 @@ describe("buildBoard", () => {
   it("colours each status: backlog gray, blocked amber, in progress green, done black; red is for needs you", () => {
     expect(NEEDS_YOU_COLOR).toBe("var(--bad, #a61b1b)");
     expect(STATUS_COLOR).toEqual({
-      backlog: "var(--idle, #a8a69f)",
-      blocked: "var(--warn, #e07b00)",
-      in_progress: "var(--ok, #2f9e5b)",
+      backlog: "var(--idle, #807e77)",
+      blocked: "var(--warn-mark, #b05e00)",
+      in_progress: "var(--ok, #2a8f52)",
       done: "var(--ink, #15140f)",
     });
   });
@@ -115,6 +141,7 @@ describe("buildBoard", () => {
     const m = buildBoard(beads, "e-1");
     expect(m.filter).toBe("e-1");
     expect(m.columns.backlog.map((b) => b.id)).toEqual(["e-1.4"]);
+    expect(Object.values(m.columns).flat().some((b) => b.issue_type === "epic")).toBe(false);
   });
 
   it("drops a filter whose epic is gone", () => {
@@ -349,7 +376,8 @@ describe("a bead's mark", () => {
     expect(mark(epic, [kid("a")])).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
     expect(mark(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
-    expect(mark({ ...epic, status: "in_progress", assignee: "eng1" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    // Its tasks say how it's going: marked In progress with none started, it hasn't started.
+    expect(mark({ ...epic, status: "in_progress", assignee: "eng1" })).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
     expect(mark(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     // A closed task's label waits on no one.
@@ -397,11 +425,18 @@ describe("an epic's status", () => {
     expect(status({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "closed" })])).toBe("blocked");
   });
 
-  it("is Backlog when no task has started, and its own status when it has no tasks", () => {
+  it("is Backlog when it has no tasks or none has started, even if the epic itself was marked In progress", () => {
     expect(status(epic, [kid("a"), kid("b")])).toBe("backlog");
     expect(status(epic)).toBe("backlog");
-    expect(status({ ...epic, status: "in_progress", assignee: "eng1" })).toBe("in_progress");
+    expect(status({ ...epic, status: "in_progress", assignee: "eng1" })).toBe("backlog");
+    expect(status({ ...epic, status: "in_progress", assignee: "eng1" }, [kid("a"), kid("b")])).toBe("backlog");
+    // Its own hold still shows: an epic waiting on its person is Blocked.
     expect(status({ ...epic, labels: ["needs-you"] })).toBe("blocked");
+  });
+
+  it("is In progress, not Backlog, once some tasks are done and the rest not started", () => {
+    const nine = Array.from({ length: 9 }, (_, i) => kid(`d${i}`, { status: "closed" }));
+    expect(status(epic, [...nine, kid("last")])).toBe("in_progress");
   });
 
   it("is what statusColumn gives an epic; a task keeps its own column", () => {
@@ -466,10 +501,12 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
     expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
   });
-  it("offers approval from a structured note on a blocked task without the Needs-you label", () => {
+  it("reads a structured note on a blocked task without the Needs-you label too, instead of showing its labels raw", () => {
     const t = bead("t", { status: "blocked" });
     const note = "The blocker: Staging is out of date.\nProposed fix: Deploy the new build.\nWhat you can do: Approve the deploy.";
-    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({ how: note, approve: true });
+    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({
+      blocker: "Staging is out of date.", proposal: "Deploy the new build.", how: "Approve the deploy.", approve: true,
+    });
   });
   it("reads instructions on the next line, across lines up to a blank one, and with Windows line ends", () => {
     const t = bead("t", { status: "blocked" });
@@ -502,15 +539,33 @@ describe("the label filter", () => {
   ];
   const ids = (m: ReturnType<typeof buildBoard>) => Object.values(m.columns).flat().map((b) => b.id).sort();
 
-  it("keeps only the tasks with that label in the lanes, done ones too, and every epic on the left", () => {
+  it("keeps only the tasks and epics with that label in the lanes, done ones too, and every epic on the left", () => {
     const m = buildBoard(beads, null, "ui");
-    expect(ids(m)).toEqual(["e-1.1", "t-3"]);
+    expect(ids(m)).toEqual(["e-1", "e-1.1", "t-3"]);
     expect(m.epics.map((e) => e.epic.id)).toEqual(["e-1"]);
+  });
+
+  it("keeps an open epic without the label out of the lanes, though its labelled tasks stay", () => {
+    const m = buildBoard(beads, null, "site");
+    expect(ids(m)).toEqual(["e-1.2"]);
   });
 
   it("narrows an epic filter further rather than replacing it", () => {
     expect(ids(buildBoard(beads, "e-1", "site"))).toEqual(["e-1.2"]);
-    expect(ids(buildBoard(beads, null, null))).toEqual(["e-1.1", "e-1.2", "t-3", "t-4"]);
+    expect(ids(buildBoard(beads, null, null))).toEqual(["e-1", "e-1.1", "e-1.2", "t-3", "t-4"]);
+  });
+});
+
+describe("laneSummary", () => {
+  const epic = (id: string) => bead(id, { issue_type: "epic" });
+  it("counts tasks, names epics apart with units, and caps tasks only", () => {
+    expect(laneSummary([bead("a"), bead("b")])).toEqual({ shown: [bead("a"), bead("b")], hidden: 0, count: "2" });
+    expect(laneSummary([epic("e")]).count).toBe("0 tasks · 1 epic");
+    expect(laneSummary([epic("e"), epic("f"), bead("a")]).count).toBe("1 task · 2 epics");
+    const capped = laneSummary([epic("e"), bead("a"), bead("b"), bead("c")], 2);
+    expect(capped.shown.map((b) => b.id)).toEqual(["e", "a", "b"]);
+    expect(capped.hidden).toBe(1);
+    expect(laneSummary([]).count).toBe("0");
   });
 });
 
@@ -578,5 +633,115 @@ describe("readBeadsAnswer", () => {
   it("refuses a missing list for a version the caller doesn't hold", () => {
     expect(() => readBeadsAnswer({ version: "v2" }, "v1")).toThrow();
     expect(() => readBeadsAnswer({ version: "v2" }, null)).toThrow();
+  });
+});
+
+describe("dragging an epic between lanes", () => {
+  const epic = bead("e", { issue_type: "epic", title: "Ship it" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", title: `Task ${id}`, ...over });
+  const working = (id: string, who = "eng1") => kid(id, { status: "in_progress", assignee: who });
+  const plan = (kids: Bead[], to: Column, e = epic) => {
+    const all = [e, ...kids];
+    return epicDrop(e, to, all, new Map(all.map((x) => [x.id, x])));
+  };
+
+  it("goes from Backlog to In progress: the Concierge is asked to start it, and nothing stops", () => {
+    expect(plan([kid("a"), kid("b")], "in_progress")).toEqual({ kind: "start", tasks: 2 });
+    expect(plan([], "in_progress")).toEqual({ kind: "start", tasks: 0 });
+    // Only tasks waiting in Backlog count: a blocked one isn't picked up.
+    expect(plan([kid("a"), kid("b", { labels: ["blocked"] })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a"), bead("sub", { parent: "e", issue_type: "epic" })], "in_progress")).toEqual({ kind: "start", tasks: 1 });
+  });
+
+  it("isn't started twice: once asked, a second drag forward is refused", () => {
+    expect(plan([kid("a")], "in_progress", { ...epic, status: "in_progress" })).toEqual({
+      kind: "refuse", why: "it's already marked started, and it shows In progress once one of its tasks starts",
+    });
+  });
+
+  it("takes back a start dragged back to Backlog before any task started; an unstarted one does nothing", () => {
+    expect(plan([kid("a")], "backlog", { ...epic, status: "in_progress" })).toEqual({ kind: "withdraw" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("predicts where it lands with its own start taken back too", () => {
+    expect(plan([working("a")], "backlog", { ...epic, status: "in_progress" })).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("tells two lists of the same tasks apart from changed ones", () => {
+    expect(sameTasks([working("a"), working("b")], [working("b"), working("a")])).toBe(true);
+    expect(sameTasks([working("a")], [working("a"), working("b")])).toBe(false);
+    expect(sameTasks([working("a"), working("b")], [working("a"), working("c")])).toBe(false);
+  });
+
+  it("goes back from In progress to Backlog, stopping every task under way and only those", () => {
+    const p = plan([working("a"), working("b", "eng2"), kid("c"), kid("d", { status: "closed" })], "backlog");
+    expect(p.kind).toBe("stop");
+    if (p.kind !== "stop") return;
+    expect(p.tasks.map((t) => t.id)).toEqual(["a", "b"]);
+    // Done tasks keep it In progress after the stop, and the person is told so beforehand.
+    expect(p.after).toBe("in_progress");
+    expect(plan([working("a"), kid("c")], "backlog")).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("is refused onto Blocked or Done: its tasks put it there", () => {
+    for (const to of ["blocked", "done"] as const) {
+      const p = plan([working("a")], to);
+      expect(p.kind).toBe("refuse");
+      if (p.kind === "refuse") expect(p.why).toBe(`its tasks decide when it's ${to === "done" ? "Done" : "Blocked"}`);
+    }
+  });
+
+  it("is refused out of Blocked or Done, where its tasks hold it", () => {
+    expect(plan([working("a"), kid("b", { status: "blocked" })], "backlog")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a", { status: "closed" })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Done" });
+  });
+
+  it("does nothing dropped on its own lane", () => {
+    expect(plan([working("a")], "in_progress")).toEqual({ kind: "none" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("is refused back to Backlog when nothing is under way: only done tasks keep it In progress", () => {
+    expect(plan([kid("a", { status: "closed" }), kid("b")], "backlog")).toEqual({ kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" });
+  });
+
+  it("asks before stopping, naming each task and who has it", () => {
+    const a = working("a");
+    const b = working("b", "eng2");
+    expect(epicStopQuestion(epic, [a, b], "backlog")).toBe(
+      "Move epic-e back to Backlog? This stops work on 2 tasks: task-a “Task a” (eng1) and task-b “Task b” (eng2). They go back to Backlog, and the Concierge tells their agents to stop.",
+    );
+    expect(epicStopQuestion(epic, [a], "in_progress")).toBe(
+      "Move epic-e back to Backlog? This stops work on 1 task: task-a “Task a” (eng1). It goes back to Backlog, and the Concierge tells its agent to stop. The epic stays In progress, since some of its tasks are done.",
+    );
+  });
+
+  it("tells the Concierge to start or to stop, naming the tasks", () => {
+    expect(epicStartTicket(epic, 2)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
+    expect(epicStartTicket(epic, 0)).toBe("Moved e “Ship it” to In progress on the board. Start its work: none of its tasks waits in Backlog, so plan what comes next.");
+    expect(epicWithdrawTicket(epic)).toBe("Moved e “Ship it” back to Backlog on the board before any of its tasks started. Don't start its work.");
+    expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
+      "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",
+    );
+  });
+});
+
+describe("board columns shared with the Mac app's shared-item snapshot", () => {
+  it("gives every bead in test-fixtures/board-columns.json its listed status", () => {
+    const shared = JSON.parse(readFileSync(new URL("../test-fixtures/board-columns.json", import.meta.url), "utf8")) as {
+      beads: (Partial<Bead> & { id: string; status: string })[];
+      expected: Record<string, [string, boolean]>;
+    };
+    const all: Bead[] = shared.beads.map((b) => ({
+      title: "", description: "", issue_type: "task", priority: null, assignee: null, labels: [], parent: null,
+      dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
+    }));
+    const byId = new Map(all.map((b) => [b.id, b]));
+    const got = Object.fromEntries(Object.keys(shared.expected).map((id) => {
+      const b = byId.get(id)!;
+      return [id, [statusColumn(b, all, byId), beadMark(b, all, byId).color === NEEDS_YOU_COLOR]];
+    }));
+    expect(got).toEqual(shared.expected);
   });
 });

@@ -67,10 +67,12 @@ rm -f "$t"; exit 1
 /// Leave `message`, a request, for the session it is to.
 pub(crate) fn leave_request(b: &KitchenBridge, project: &Project, message: &Message) -> Result<()> {
     let reply_file = format!("~/.yoke/replies/{}.md", message.id);
-    let context = message.request_context(&format!(
-        "To answer, write Markdown to {reply_file}.tmp on this Mac, then rename it to {reply_file}. \
-         Yoke returns it to the sending project's chat."
-    ));
+    let how = format!("To answer, write Markdown to {reply_file}.tmp on this Mac, then rename it to {reply_file}.");
+    let context = message.thread_context(&how).unwrap_or_else(|| {
+        message.request_context(&format!(
+            "{how} Yoke returns it to the sending project's chat."
+        ))
+    });
     let mut file = file(message, &context)?;
     file["reply_file"] = json!(reply_file);
     write(b, project, &message.to.name, &message.id, LEAVE, &file)

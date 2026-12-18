@@ -100,6 +100,12 @@ export function kitchenLabel(p: Project): string {
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 
+/** A project's name, and where its swarm runs when another project has the same name, so two
+ *  of them can be told apart: "Yoke · yoke on this Mac". */
+export function projectLabel(p: Project, all: readonly Project[]): string {
+  return all.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} · ${kitchenLabel(p)}` : p.name;
+}
+
 /** Sous first, then busy agents, then the rest; alphabetical within each. */
 export function orderAgents(agents: AgentState[]): AgentState[] {
   const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.state === "busy" ? 1 : 2);

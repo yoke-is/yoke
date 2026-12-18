@@ -1,4 +1,4 @@
-// Headless check of Add agent's model and effort: offered per runtime, sent with the hire,
+// Headless check of Add agents → model and effort: offered per runtime, sent with the hire,
 // remembered for the project's next agent, and shown in the agent's row.
 //   python3 scripts/check-ui.py -- node dev/modelChoice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -15,12 +15,16 @@ try {
 
   const appRow = page.locator('.agents .agent:not(.remote-cook)').filter({ has: page.locator('.name', { hasText: /^app$/ }) });
   await appRow.waitFor();
+  // A closed row shows only the role; opening it (its caret) adds the model.
+  assert.equal(await appRow.locator('.role').textContent(), 'eng');
+  await appRow.locator('button.caret[aria-expanded="false"]').click();
+  await appRow.locator('button.caret[aria-expanded="true"]').waitFor();
   assert.equal(await appRow.locator('.role').textContent(), 'eng · Opus, high effort');
   await page.locator('aside.panel').screenshot({ path: `${out}/1-row-model.png` });
 
   const openAdd = async () => {
-    await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-    return page.getByRole('dialog', { name: 'Add agent' });
+    await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+    return page.getByRole('dialog', { name: 'Add agents' });
   };
   let dialog = await openAdd();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

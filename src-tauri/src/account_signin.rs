@@ -258,7 +258,7 @@ fn folder_email(dir: &Path) -> Option<String> {
 }
 
 /// `program`'s full path: on `path`, else where the login shell finds it.
-fn resolve(program: &str, path: &str) -> Option<PathBuf> {
+pub(crate) fn resolve(program: &str, path: &str) -> Option<PathBuf> {
     if let Some(p) = path
         .split(':')
         .map(|d| Path::new(d).join(program))
@@ -282,7 +282,7 @@ fn resolve(program: &str, path: &str) -> Option<PathBuf> {
 
 /// The sign-in's environment: Yoke's own minus anything that would pick a login for the CLI,
 /// with `extra` on top.
-fn signin_env(
+pub(crate) fn signin_env(
     base: impl Iterator<Item = (String, String)>,
     extra: Vec<(String, String)>,
 ) -> Vec<(String, String)> {

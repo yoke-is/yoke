@@ -20,11 +20,11 @@ const update = (n: number, over: Partial<InstructionUpdate> = {}): InstructionUp
 describe("Settings > Agents: recommended updates", () => {
   it("shows missing-key setup even before any recommendations exist", async () => {
     const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status"
-      ? { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." } : []);
+      ? { state: "missing-key", message: "The weekly scan needs an Exa API key." } : []);
     const el = instructionUpdatesSection(call as never, () => {});
     await flush();
     expect(el.hidden).toBe(false);
-    expect(el.textContent).toContain("The weekly scan needs an Exa API key in your Yoke vault.");
+    expect(el.textContent).toContain("The weekly scan needs an Exa API key.");
     expect(call).toHaveBeenCalledWith("instruction_scan_status");
   });
 

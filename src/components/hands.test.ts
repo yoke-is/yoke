@@ -1,85 +1,117 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "view" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setView: vi.fn() }));
+const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
 vi.mock("../agentPrompts", () => ({ prompts: live }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
-vi.mock("../chat", () => ({ chat: { beadIds: new Map() } }));
+const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
+vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
-it("keeps human-only steps together and saves completion with Undo", async () => {
+const snap = (items = [{ ...item }]) => ({ items });
+beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
+const draw = (hands: typeof import("./hands")) => {
+  const s = hands.handsSection();
+  document.body.replaceChildren(...(s ? [s] : []));
+};
+
+it("lists each human-only item with its steps in the Inbox, and saves Mark handled with Undo", async () => {
   const hands = await import("./hands");
-  let snapshot = { items: [{ ...item }], last_shown: hands.localDay() };
+  let snapshot = snap();
   app.call.mockImplementation(async (cmd, args) => {
-    if (cmd === "hands_set_done") snapshot = { ...snapshot, items: [{ ...item, done: args.done }] };
+    if (cmd === "hands_set_done") snapshot = snap([{ ...item, done: args.done }]);
     return structuredClone(snapshot);
   });
-  await hands.refreshHands(true); hands.openHands();
-  document.body.replaceChildren(hands.handsOverlay()!);
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector("section")!.getAttribute("aria-label")).toBe("Only you can do");
   expect(document.body.textContent).toContain("Finish browser sign-in.");
+  expect(hands.handsCount()).toBe(1);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
-  await Promise.resolve(); document.body.replaceChildren(hands.handsOverlay()!);
+  await Promise.resolve(); draw(hands);
   expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
+  // A handled item stays listed for Undo, but no longer counts.
+  expect(hands.handsCount()).toBe(0);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");
-  app.call.mockResolvedValue({ items: [{ ...item }], last_shown: hands.localDay() });
-  await hands.refreshHands(true); hands.openHands(); await Promise.resolve();
-  document.body.replaceChildren(hands.handsOverlay()!);
+  app.call.mockResolvedValue(snap());
+  await hands.refreshHands(true); await Promise.resolve(); draw(hands);
   let release!: (value: unknown) => void;
-  app.call.mockImplementation((cmd) => cmd === "hands_list" ? new Promise(resolve => { release = resolve; }) : Promise.resolve({ items: [{ ...item, done: true }], last_shown: hands.localDay() }));
+  app.call.mockImplementation((cmd) => cmd === "hands_list" ? new Promise(resolve => { release = resolve; }) : Promise.resolve(snap([{ ...item, done: true }])));
   const refresh = hands.refreshHands(true);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
-  await Promise.resolve(); release({ items: [{ ...item }], last_shown: hands.localDay() }); await refresh;
-  document.body.replaceChildren(hands.handsOverlay()!);
+  await Promise.resolve(); release(snap()); await refresh;
+  draw(hands);
   expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
 });
 it("keeps guest sessions out of the host checklist", async () => {
   app.state.role = "guest";
   const hands = await import("./hands"); await hands.refreshHands(true);
-  expect(hands.handsButton()).toBeNull(); expect(hands.handsOverlay()).toBeNull(); expect(app.call).not.toHaveBeenCalled();
+  expect([hands.handsSection(), hands.handsCount()]).toEqual([null, 0]); expect(app.call).not.toHaveBeenCalled();
 });
 it("routes a reviewed task warning through host attention", async () => {
   const hands = await import("./hands");
   const warning = { project: "p", title: "Finish sign-in", body: "Needs you soon. It's on the Board." };
-  app.call.mockImplementation(async (cmd) => ({
-    items: [], last_shown: hands.localDay(),
-    ...(cmd === "hands_refresh" ? { warnings: [warning] } : {}),
-  }));
+  app.call.mockImplementation(async (cmd) => ({ ...snap([]), ...(cmd === "hands_refresh" ? { warnings: [warning] } : {}) }));
   await hands.refreshHands(true);
   await vi.waitFor(() => expect(tellAboutTask).toHaveBeenCalledWith("p", warning.title, warning.body));
 });
-it("uses the local calendar day for the daily presentation", async () => {
-  const { localDay } = await import("./hands");
-  expect(localDay(new Date(2026, 11, 16, 0, 1))).toBe("2026-12-16");
-});
-it("keeps live guarded choices in the same checklist", async () => {
+it("lists agents' live on-screen choices in the same section and counts them", async () => {
   live.open.set("p", [{ id: "prompt" }]);
   const hands = await import("./hands");
-  app.call.mockResolvedValue({ items: [], last_shown: hands.localDay() });
-  await hands.refreshHands(true); hands.openHands();
-  document.body.replaceChildren(hands.handsOverlay()!);
-  expect(hands.handsButton()!.textContent).toBe("Hands 1");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true); draw(hands);
+  expect(hands.handsCount()).toBe(1);
+  expect(document.querySelector("h2")!.textContent).toBe("Only you can do1");
   expect(document.body.textContent).toContain("Approve once");
-  expect(document.body.textContent).not.toContain("No items collected.");
+  expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
 });
-
+it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
+  live.open.set("p", [{ id: "prompt" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect(hands.handsSection(() => false, () => null, () => true)?.textContent).toContain("Approve once");
+  expect(hands.handsSection(() => false, () => null, (p) => p !== "p")).toBeNull();
+});
+it("leaves its section out of the Inbox when nothing needs the person", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect([hands.handsCount(), hands.handsSection()]).toEqual([0, null]);
+});
+it("marks an item from a task as a task, from an epic as an epic, and any other, and a live choice, as chat", async () => {
+  marks.set("p", new Map([["e-1", { epic: true }]]));
+  live.open.set("p", [{ id: "prompt" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([{ ...item }, { ...item, id: "two", source: "task/p/t-1" }, { ...item, id: "three", source: "task/p/e-1" }]));
+  await hands.refreshHands(true); draw(hands);
+  expect([...document.querySelectorAll("h3 .inbox-kind")].map((k) => k.getAttribute("aria-label"))).toEqual(["Chat", "Task", "Epic", "Chat"]);
+  marks.clear();
+});
+it("leaves the Inbox for the prompt's project chat before its live view", async () => {
+  live.open.set("p", [{ id: "cut-off" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true); draw(hands);
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
+  expect([app.setMode.mock.lastCall?.[0], app.select.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "p", "chat"]);
+});
 it("rejects a stale read started while completion is being saved", async () => {
   const hands = await import("./hands");
-  const before = { items: [{ ...item }], last_shown: hands.localDay() };
+  const before = snap();
   app.call.mockResolvedValue(structuredClone(before));
-  await hands.refreshHands(true); hands.openHands(); await Promise.resolve(); await Promise.resolve();
-  document.body.replaceChildren(hands.handsOverlay()!);
+  await hands.refreshHands(true); await Promise.resolve(); await Promise.resolve();
+  draw(hands);
   let finishSave!: (value: unknown) => void, finishRead!: (value: unknown) => void;
   app.call.mockImplementation(cmd => {
     if (cmd === "hands_set_done") return new Promise(resolve => { finishSave = resolve; });
@@ -88,20 +120,63 @@ it("rejects a stale read started while completion is being saved", async () => {
   });
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   const refreshing = hands.refreshHands(true);
-  finishSave({ ...before, items: [{ ...item, done: true }] });
+  finishSave(snap([{ ...item, done: true }]));
   await Promise.resolve(); await Promise.resolve();
   finishRead(structuredClone(before)); await refreshing;
-  document.body.replaceChildren(hands.handsOverlay()!);
+  draw(hands);
   expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
 });
-
-it("closes Hands and routes to the prompt project chat before its live view", async () => {
-  app.select.mockReset(); app.setView.mockReset();
-  live.open.set("p", [{ id: "cut-off" }]);
+it("ignores a failure from a read that a newer change has superseded", async () => {
   const hands = await import("./hands");
-  app.call.mockResolvedValue({ items: [], last_shown: hands.localDay() });
-  await hands.refreshHands(true); hands.openHands(); document.body.replaceChildren(hands.handsOverlay()!);
-  [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
-  expect(hands.handsOverlay()).toBeNull();
-  expect(app.select).toHaveBeenCalledWith("p"); expect(app.setView).toHaveBeenCalledWith("chat");
+  app.call.mockResolvedValue(snap());
+  await hands.refreshHands(true); await Promise.resolve();
+  draw(hands);
+  let fail!: (e: unknown) => void;
+  app.call.mockImplementation((cmd) => cmd === "hands_list" ? new Promise((_, reject) => { fail = reject; }) : Promise.resolve(snap([{ ...item, done: true }])));
+  const refresh = hands.refreshHands(true);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
+  await Promise.resolve(); fail(new Error("offline")); await refresh;
+  draw(hands);
+  expect(document.body.textContent).not.toContain("couldn't be fully checked");
+});
+it("says how long a task closed on the Board takes to leave the list, only when a task is on it", async () => {
+  const hands = await import("./hands");
+  const delay = "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.";
+  let items = [{ ...item }];
+  app.call.mockImplementation(async () => snap(structuredClone(items)));
+  await hands.refreshHands(true);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_refresh"));
+  draw(hands);
+  expect(document.body.textContent).toContain("Finish browser sign-in.");
+  expect(document.body.textContent).not.toContain(delay);
+  items = [{ ...item, source: "task/p/yoke-human" }];
+  await vi.waitFor(async () => {
+    await hands.refreshHands(true);
+    draw(hands);
+    expect(document.body.textContent).toContain(delay);
+  });
+});
+
+it("names the tasks that an unhandled item stands for, per project", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/yoke-human" }, { ...item, id: "two", source: "task/p/yoke-done", done: true }, { ...item, id: "three", project: "q", source: "task/q/yoke-other" }]));
+  await hands.refreshHands(true);
+  expect([[...hands.handsTaskIds("p")], [...hands.handsTaskIds("q")]]).toEqual([["yoke-human"], ["yoke-other"]]);
+});
+it("gives each item its task's priority, lists P0 first and handled last, and keeps only what the Inbox filter keeps", async () => {
+  const hands = await import("./hands");
+  const task = (id: string, t: string, done = false) => ({ ...item, id, source: `task/p/${t}`, need: { title: id, steps: [] }, done });
+  app.call.mockResolvedValue(snap([task("low", "t-3"), task("none", "x"), { ...item, id: "plain", need: { title: "plain", steps: [] } }, task("urgent", "t-0"), task("handled", "t-00", true)]));
+  await hands.refreshHands(true);
+  const pri: Record<string, number> = { "t-3": 3, "t-0": 0, "t-00": 0 };
+  const priority = (_p: string, t: string | null) => (t ? pri[t] ?? null : null);
+  const titles = () => [...document.querySelectorAll("[data-hands-id] h3")].map((h) => h.textContent);
+  document.body.replaceChildren(hands.handsSection(() => true, priority)!);
+  expect(titles()).toEqual(["P0 urgent", "P– none", "P– plain", "P3 low", "P0 handled"]);
+  document.body.replaceChildren(hands.handsSection((_p, t) => priority("p", t) === 0, priority)!);
+  expect(titles()).toEqual(["P0 urgent", "P0 handled"]);
+  // The count is what the filter shows; with nothing shown, the section is left out, as when empty.
+  expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
+  expect(hands.handsSection(() => false, priority)).toBeNull();
 });

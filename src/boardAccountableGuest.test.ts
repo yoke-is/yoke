@@ -95,3 +95,41 @@ it("a host's pick shows as it is, and a task citing no message keeps the default
   const plain = await setup("collaborator", () => fromHost({}));
   await vi.waitFor(() => expect(selectedPerson(plain.acc())).toBe("DROdio (project owner)"));
 });
+
+it("a default the host worked out from a cited message shows as the host's board shows it", async () => {
+  task.description = "Filed from msg-01ABC.";
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "message" } } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana (asked in chat)"));
+});
+
+it("so does one from an epic filed from a chat message, and the host as owner of a task they're assigned", async () => {
+  others = [{ id: "epic-1", title: "An epic", status: "open", issue_type: "epic", assignee: null, labels: [], dependencies: [], description: "From msg-01ABC." }];
+  task.parent = "epic-1";
+  const epic = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "epic" } } }));
+  await vi.waitFor(() => expect(selectedPerson(epic.acc())).toBe("Ana (from the epic)"));
+  stopBoard();
+  document.body.replaceChildren();
+  task.assignee = "DROdio";
+  try {
+    const owner = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "DROdio", from: "host" } } }));
+    await vi.waitFor(() => expect(selectedPerson(owner.acc())).toBe("Project owner"));
+  } finally {
+    task.assignee = null;
+  }
+});
+
+it("a default sent in a shape this board doesn't know is left to the host's Mac", async () => {
+  task.description = "Filed from msg-01ABC.";
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "somewhere" } } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Default (the project owner's Mac works it out)"));
+});
+
+it("a task with no other default shows the project's Accountable person the host sent", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "Ana", chosen: true } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana (Accountable for the project)"));
+});
+
+it("the host as the project's default, not picked, still shows as the project owner", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "DROdio", chosen: false } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("DROdio (project owner)"));
+});

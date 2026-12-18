@@ -26,11 +26,15 @@ import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
+import { auditForm } from "./auditDialog";
+import { autonomyForm } from "./autonomyDialog";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
   | { kind: "jobs"; project: string }
+  | { kind: "audit"; project: string }
+  | { kind: "autonomy"; project: string; cook: string; shown: string }
   | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
@@ -38,6 +42,8 @@ let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
+let auditEl: HTMLElement | null = null;
+let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
@@ -52,7 +58,7 @@ function noteOpener() {
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
 export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
   const guest = isGuestIn(project);
-  if (guest && (kind !== "invite" || browserGuest || !admittedOwner(project))) return;
+  if (guest && (browserGuest || !admittedOwner(project))) return;
   noteOpener();
   open = { kind, project, bead, canvas };
   botsEl = null;
@@ -80,6 +86,25 @@ export function openJobs(project: string) {
   render();
 }
 
+/** The project's audit log, for its host. */
+export function openAudit(project: string) {
+  if (isGuestIn(project)) return;
+  noteOpener();
+  open = { kind: "audit", project };
+  auditEl = null;
+  invite = null;
+  render();
+}
+
+/** An agent's own autonomy, from its ⋯ menu: the owner's. */
+export function openAutonomy(project: string, cook: string, shown: string) {
+  noteOpener();
+  open = { kind: "autonomy", project, cook, shown };
+  autonomyEl = null;
+  invite = null;
+  render();
+}
+
 export function openSessionSetup(project: string, name: string) {
   noteOpener();
   open = { kind: "session", project, name };
@@ -90,7 +115,7 @@ export function openSessionSetup(project: string, name: string) {
 
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = instructionsEl = sessionEl = jobsEl = null;
+  open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -126,8 +151,9 @@ export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
   const guest = p && isGuestIn(p.id);
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
-  // Everyone in a project may read its jobs; the form itself says who may change them.
-  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && (open.kind !== "invite" || !owner))) {
+  // Everyone in a project may read its jobs; the form itself says who may change them. An
+  // admitted Owner also invites people and adds agents, through the host's app.
+  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
     return (open = null);
@@ -146,8 +172,62 @@ export function dialogOverlay(): HTMLElement | null {
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
+  if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
+  if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agent", addAgentForm(p)));
+  return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+}
+
+/** An admitted Owner's Add agents: a Claude or Codex agent the host's app starts on the host's Mac,
+ *  under the host's agent login, in the project's folder. Accounts, folders, models, sessions and
+ *  Plow chats are the host's own, so they stay in the host's Add agents. */
+function ownerAddAgentForm(p: Project): HTMLElement {
+  const st = state.status.get(p.id);
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  const taken = new Set<string>(["sous", "Concierge", p.chief ?? "", ...roster.map((a) => a.name)]);
+  const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  let backend: HireBackend = "claude";
+  const tiles = AGENT_TYPES.flatMap((t) => {
+    if (t.action.kind !== "hire") return [];
+    const runtime = t.action.backend;
+    const b = button([agentTypeIcon(t.key), h("span", { class: "label" }, t.label)], () => {
+      backend = runtime;
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === b));
+      name.focus();
+    }, "type-tile");
+    b.setAttribute("aria-pressed", String(runtime === backend));
+    return [b];
+  });
+  const add = h("button", { type: "submit", class: "btn primary" }, "Add");
+  const out = h("div", { class: "hire-status", role: "status" });
+  const say = (text: string) => out.replaceChildren(h("p", { class: "notice" }, text));
+  let busy = false;
+  const form = h("form", { class: "hire", "aria-label": "New agent" }, h("label", {}, h("span", {}, "Name"), name), h("div", { class: "actions" }, add), out);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const n = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
+    busy = add.disabled = true;
+    out.replaceChildren(h("p", { class: "muted" }, `Asking the host's Yoke to add ${n}…`));
+    try {
+      const added = await call<string>("guest_hire", { id: p.id, name: n, backend });
+      taken.add(added);
+      name.value = nextCookName(taken);
+      say(`Added ${added} on the host's Mac. It shows under Agents when it's ready.`);
+    } catch (err) {
+      say(message(err));
+    } finally {
+      busy = add.disabled = false;
+    }
+  });
+  return h(
+    "div",
+    { class: "add-agent" },
+    h("p", { class: "help" }, `For ${p.name}. The host's Yoke starts it on their Mac and their agent login, and notes that you asked.`),
+    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
+    form,
+  );
 }
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));

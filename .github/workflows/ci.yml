@@ -51,6 +51,19 @@ jobs:
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/changelog-health-notice.test.sh
+      # A pushed branch is public, and old commits can come back through one (an old main merged
+      # in), so every commit the pull request brings is checked, not only its final files.
+      - name: No forbidden name in this pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Both in full (main's whole history is about 18 MB): the check refuses a cut range.
+          git fetch --quiet --no-tags origin "$BASE" "$HEAD_SHA"
+          bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
       - id: classify
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
@@ -333,21 +346,48 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+      # People's Macs run the scripts with Apple's /bin/bash, which is bash 3.2, and BSD tools; the
+      # runner's `bash` may be a newer one installed beside it. The two script-test steps below put
+      # Apple's first on their own PATH, so they meet the same quirks (prefix assignments into a
+      # process substitution, BSD date) that agents' Macs do. Later steps keep the runner's bash.
+      - name: Make Apple's bash 3.2 available to the script tests
+        if: matrix.ui
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-bash"
+          ln -sf /bin/bash "$RUNNER_TEMP/mac-bash/bash"
+          v=$("$RUNNER_TEMP/mac-bash/bash" --version | sed -n 1p)
+          echo "$v"
+          case "$v" in *"version 3.2."*) ;; *) echo "expected bash 3.2"; exit 1 ;; esac
       - name: Release script tests
         if: matrix.ui
         run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/notary.test.sh
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/no-app-window.test.sh
+          bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
+          bash scripts/tests/no-push-protected-keys.test.sh
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
           bash scripts/tests/cancel-superseded.test.sh
+          bash scripts/tests/changelog-health-notice.test.sh
+      # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
+      - name: Script tests under bash 3.2
+        if: matrix.ui
+        run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
+          bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
+          bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+          npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui
         id: tmux-cache

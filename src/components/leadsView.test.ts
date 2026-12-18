@@ -149,4 +149,25 @@ describe("leads view", () => {
     expect(names(el)).toHaveLength(5);
     expect(JSON.parse(localStorage.getItem("yoke.agents-view")!)).toEqual({ p: "all" });
   });
+
+  it("shows the person's other Macs in both views, and heads All agents with each person", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    app.state.projects = [p, { id: "ph", name: "Pool House", folder: "", kitchen: { host: "pool.local", name: "ph" }, remote_agent: true }];
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "ph-1", role: "eng", state: "idle", active: null }] });
+    try {
+      let el = await panel();
+      const last = [...el.querySelector(".agents.leads")!.children].slice(-3);
+      expect(last.map((li) => li.className.split(" ")[0])).toEqual(["job", "agent", "remote-cooks"]);
+      expect(last[1].textContent).toContain("Pool House");
+      expect(names(el)).toContain("ph-1");
+      [...el.querySelectorAll<HTMLElement>(".agents-view button")].find((b) => b.textContent === "All agents")!.click();
+      el = await panel();
+      expect(el.querySelector(".job")).toBeNull();
+      expect(el.querySelectorAll(".owner-head").length).toBeGreaterThan(0);
+      expect(names(el)).toContain("ph-1");
+    } finally {
+      app.state.projects = [];
+    }
+  });
 });

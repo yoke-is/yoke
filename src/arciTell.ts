@@ -2,7 +2,8 @@ import { call, render, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
-import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange } from "./arciNotice";
+import type { ArciEntry } from "./arciPeople";
+import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange, type TellWhy } from "./arciNotice";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
 import { addTaskNews, pruneTaskNews } from "./taskNews";
@@ -39,7 +40,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
   const [host, room, chosen, lists] = await Promise.all([
     call<string>("host_name").catch(() => ""),
     call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: projectId }).catch(() => null),
-    call<Record<string, string>>("accountable_list", { id: projectId }).catch(() => ({})),
+    call<Record<string, ArciEntry>>("accountable_list", { id: projectId }).catch(() => ({})),
     call<Record<string, ArciLists>>("arci_lists", { id: projectId }).catch(() => ({})),
   ]);
   const byId = new Map(after.map((b) => [b.id, b]));
@@ -57,7 +58,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     const b = nowById.get(change.id);
     return !!b && taskState(b, nowById) === change.to;
   });
-  if (addTaskNews(projectId, holds, Date.now())) render();
+  if (addTaskNews(projectId, holds, Date.now(), undefined, new Set(state.projects.map((p) => p.id)))) render();
   tell(projectId, heard);
 }
 
@@ -73,7 +74,7 @@ function tell(projectId: string, heard: Parameters<typeof noticeFor>[0]) {
 interface SentChange extends Pick<TaskChange, "title" | "to"> {
   at: number;
   /** Member id → why they are told. */
-  tell: Record<string, "accountable" | "informed">;
+  tell: Record<string, TellWhy>;
 }
 
 /** Tell this guest, `member` in `room`, of the tasks that became blocked or finished and concern

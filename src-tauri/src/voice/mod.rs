@@ -12,6 +12,7 @@ pub mod engine;
 pub mod model;
 pub mod permission;
 pub mod speaker;
+pub mod talk_key;
 pub mod timeline;
 pub mod transcribe;
 
@@ -471,6 +472,12 @@ fn voice_forget() -> Result<(), UiError> {
     Ok(())
 }
 
+/// The window's Push to talk key is Fn (`true`) or another key: see [`talk_key`].
+#[tauri::command]
+fn voice_talk_key(fn_key: bool) {
+    talk_key::set_fn_is_talk_key(fn_key);
+}
+
 /// Open System Settings at Privacy & Security > Microphone.
 #[tauri::command]
 fn voice_open_settings() -> Result<(), UiError> {
@@ -492,13 +499,17 @@ fn voice_open_settings() -> Result<(), UiError> {
 
 /// Append one line to `voice.log` beside the app's log (see [`timeline`], [`crate::applog::dir`]).
 #[tauri::command]
-fn voice_log(kind: String, data: std::collections::BTreeMap<String, f64>) -> Result<(), UiError> {
+fn voice_log(
+    kind: String,
+    data: std::collections::BTreeMap<String, f64>,
+    thread: Option<String>,
+) -> Result<(), UiError> {
     let dir = crate::applog::dir();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
+    timeline::append(&dir, &kind, &data, thread.as_deref(), now).map_err(|m| err("failed", m))
 }
 
 /// Report a screen lock, an imminent sleep, and the wake or unlock after, to the UI for as long
@@ -601,6 +612,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_start,
         voice_stop,
         voice_open_settings,
+        voice_talk_key,
         voice_log,
         voice_voiceprint,
         voice_enroll,

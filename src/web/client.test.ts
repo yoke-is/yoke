@@ -134,7 +134,8 @@ for (const recovery of ['hello', 'not-member']) it(`recovers a pending join afte
   const reopened = await BrowserStore.open(factory, database);
   const after = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, reopened);
   try {
-    expect(sockets).toHaveLength(1);
+    // Startup starts recovery without waiting for its socket.
+    await expect.poll(() => sockets.length).toBe(1);
     expect(await after.invoke('list_projects')).toEqual([]);
     // A repeated click during recovery shares the startup socket and keeps the stored secret.
     await after.invoke('guest_join', { link, name: 'Alice' }); expect(sockets).toHaveLength(1); expect(redeems).toBe(1);
@@ -147,4 +148,26 @@ for (const recovery of ['hello', 'not-member']) it(`recovers a pending join afte
     expect((await reopened.rooms('A'))[0].secret).toBeUndefined(); expect(redeems).toBe(recovery === 'hello' ? 1 : 2);
     expect(await after.invoke('list_projects')).toMatchObject([{ id: room }]);
   } finally { after.dispose(); reopened.db.close(); }
+});
+
+it('starts usable while a pending room waits on a token refresh that never settles', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const room = 'd'.repeat(32), key = encode(new Uint8Array(32));
+  await store.write('A', { room, relay: cfg.relay, key, name: 'Alice', secret: 'pending-invite', outbox: [{ id: 'queued', text: 'unsent', at: 1 }] });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (() => new Promise<Response>(() => {})) as typeof fetch };
+  const socket = vi.fn();
+  const starting = createWebClient(cfg, authEnv, { fetch: authEnv.fetch, socket, persist: async () => {}, changed: () => {}, now: () => 1000 }, [cfg.relay], async () => true, store, null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const client = await Promise.race([starting, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 3000); })]);
+  clearTimeout(timer);
+  expect(client).not.toBeNull();
+  try {
+    expect(await client!.invoke('list_projects')).toEqual([]);
+    expect(await client!.invoke('guest_view')).toMatchObject({ room, secret: 'pending-invite', connected: false });
+    expect(socket).not.toHaveBeenCalled();
+    expect((await store.rooms('A'))[0]).toMatchObject({ room, secret: 'pending-invite', outbox: [{ id: 'queued' }] });
+  } finally { client?.dispose(); }
 });

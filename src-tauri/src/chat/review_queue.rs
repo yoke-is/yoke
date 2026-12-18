@@ -47,13 +47,20 @@ impl Anchor {
     fn follow_up(&self, hash: &str, text: String) -> Event {
         let file = format!("review-{hash}.md");
         match self {
-            Self::Reply { id, is_final, .. } => Event::Reply {
+            // Names the reply it checked, so the chat can show an edit in place of exactly that
+            // one; a message can have several replies waiting on their checks at once.
+            Self::Reply {
+                id,
+                file: reviewed,
+                is_final,
+            } => Event::Reply {
                 id: id.clone(),
                 at: now_ms(),
                 file,
                 seq: None,
                 is_final: *is_final,
-                text,
+                text: format!("{text}\n\n<!-- yoke:reviews {reviewed} -->"),
+                from: None,
             },
             Self::Post { id, .. } => Event::Posted {
                 id: format!("review{}", &hash[..20]),
@@ -118,6 +125,57 @@ pub(super) fn stage(
 }
 
 impl Threads {
+    /// Counts staged, published replies and posts. Orphaned replies use the separate
+    /// Concierge gate and never create a pending check here.
+    pub(crate) fn queued_reply_checks(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        policy: &str,
+    ) -> Result<usize> {
+        let entries = match fs::read_dir(directory(bridge, &project.id)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let now = now_ms();
+        let mut count = 0;
+        let mut threads = HashMap::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let pending = match store::read_json::<Pending>(&path) {
+                Ok(Some(pending)) => pending,
+                Ok(None) => continue,
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if now.saturating_sub(pending.at) >= reply_review::WAIT_MS {
+                continue;
+            }
+            let source = pending.anchor.source(&project.id);
+            let hash = reply_review::key(&project.id, &source, &pending.text, policy);
+            if path.file_stem().and_then(|stem| stem.to_str()) != Some(hash.as_str())
+                || !reply_review::ready_for_pool(bridge, &hash, now)?
+            {
+                continue;
+            }
+            let events = match threads.entry(pending.thread) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let events = self.load(entry.key())?;
+                    entry.insert(events)
+                }
+            };
+            if pending.anchor.is_current(events) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     /// Runs independently of reply publication. A final reply stops its own poll, so the
     /// project's continuing outbox poll wakes this worker even after the thread is answered.
     pub(crate) fn check_ready_replies(&self, bridge: &KitchenBridge, project: &str) -> Result<()> {
@@ -184,9 +242,10 @@ impl Threads {
             can_dispatch: !expired,
         };
         let verdict = match reply_review::check_in_background(bridge, self, project, candidate) {
-            Ok(Some(verdict)) => Some(verdict),
+            Ok(reply_review::VerdictPoll::Ready(verdict)) => Some(verdict),
+            Ok(reply_review::VerdictPoll::Unsaved(error)) => return Err(error),
             _ if expired => None,
-            Ok(None) => return Ok(()),
+            Ok(reply_review::VerdictPoll::Waiting) => return Ok(()),
             Err(error) => return Err(error),
         };
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
