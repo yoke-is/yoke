@@ -192,6 +192,12 @@ describe("a message Yoke says wasn't picked up", () => {
       chat.threads.set("p", [sent, note, since]);
       expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
     }
+    // Progress on m1 is stale once the lead has answered a later message: it may be busy on a third.
+    const m2 = { ...sent, id: "m2", at: Date.now() + 1, text: "And the signup page" } as const;
+    const m2Done = { type: "reply", id: "m2", at: Date.now() + 2, file: "m2.md", seq: null, is_final: true, text: "Signup is fixed." } as const;
+    const m3 = { ...sent, id: "m3", at: Date.now() + 3, text: "Now the footer" } as const;
+    chat.threads.set("p", [sent, progress, m2, m2Done, m3]);
+    expect([...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent?.replace(/, \d.*/, ""))).toEqual(["Waiting for Concierge, who is busy", "Waiting for Concierge, who is busy"]);
     // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
     for (const state of ["idle", "blocked"]) {
       app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
