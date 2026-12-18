@@ -243,6 +243,28 @@ describe("sendMessage", () => {
     }
   });
 
+  it("asks again in the channel on screen, where the message was said", async () => {
+    const { askAgain } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { to?: string; cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      choose(fanHome.id, "c1");
+      await askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id, cook: "dragon" } as never);
+      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, "dragon", "c1"]]);
+    } finally {
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
   it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
     const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
     const { encodeReply } = await import("./replyLogic");
