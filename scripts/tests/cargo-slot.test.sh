@@ -111,7 +111,7 @@ expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 # and a build with room, go ahead.
 fresh
 out=$(YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=5 bash "$script" test 2>&1); st=$?
-expect "under the floor a build refuses, says why" "75|yes|no" "$st|$(echo "$out" | grep -q 'only 5 GiB free on this volume, and a build needs 20' && echo yes)|$(echo "$out" | grep -q '^args:' && echo yes || echo no)"
+expect "under the floor a build refuses, says why" "75|yes|no" "$st|$(echo "$out" | grep -q 'only 5 GiB free on the volume this build writes to, and a build needs 20' && echo yes)|$(echo "$out" | grep -q '^args:' && echo yes || echo no)"
 expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 fresh
 out=$(YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=5 bash "$script" metadata 2>/dev/null)
@@ -125,6 +125,29 @@ expect "the floor defaults to 20 GiB" "75" "$st"
 fresh
 out=$(YOKE_CARGO_MIN_FREE_GB=0 YOKE_CARGO_FREE_GB=1 bash "$script" check 2>/dev/null)
 expect "YOKE_CARGO_MIN_FREE_GB=0 turns the check off" "args: check" "$(echo "$out" | head -1)"
+fresh
+YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=5 bash "$script" +stable t >/dev/null 2>&1; st=$?
+expect "a toolchain and an alias don't slip past it" 75 "$st"
+fresh
+out=$(YOKE_CARGO_MIN_FREE_GB=20GB YOKE_CARGO_FREE_GB=5 bash "$script" build 2>&1); st=$?
+expect "a floor that isn't a number falls back to 20, and says so" "75|yes" "$st|$(echo "$out" | grep -q 'not a whole number' && echo yes)"
+out=$(env -u YOKE_CARGO_SLOT_DIR HOME="$tmp/home" CI=1 YOKE_CARGO_MIN_FREE_GB=20 YOKE_CARGO_FREE_GB=1 bash "$script" test 2>/dev/null)
+expect "CI's own path runs without the check" "args: test" "$(echo "$out" | head -1)"
+# The real df: its fourth column read in KiB, for the folder CARGO_TARGET_DIR's nearest existing
+# parent; output it can't read skips the check.
+mkdir -p "$tmp/dfbin" "$tmp/target-parent"
+cat > "$tmp/dfbin/df" <<'EOF2'
+#!/bin/sh
+echo "$2" > "$DF_SEEN"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n%s\n' "$DF_LINE"
+EOF2
+chmod +x "$tmp/dfbin/df"
+fresh
+DF_SEEN="$tmp/df-seen" DF_LINE='/dev/disk 100 90 10485760 99% /' PATH="$tmp/dfbin:$PATH" CARGO_TARGET_DIR="$tmp/target-parent/not-yet" YOKE_CARGO_MIN_FREE_GB=20 bash "$script" build >/dev/null 2>&1; st=$?
+expect "df's KiB read as 10 GiB, on the target's existing parent" "75|$tmp/target-parent" "$st|$(cat "$tmp/df-seen")"
+fresh
+out=$(DF_SEEN=/dev/null DF_LINE='garbled' PATH="$tmp/dfbin:$PATH" YOKE_CARGO_MIN_FREE_GB=20 bash "$script" build 2>/dev/null)
+expect "df output it can't read skips the check" "args: build" "$(echo "$out" | head -1)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

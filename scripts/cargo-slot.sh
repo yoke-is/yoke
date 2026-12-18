@@ -19,8 +19,9 @@
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 900)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
-#   YOKE_CARGO_MIN_FREE_GB  free space a build, check, clippy or test needs on the volume it runs
-#                        on before it starts (default 20; 0 turns the check off)
+#   YOKE_CARGO_MIN_FREE_GB  free space a build, check, clippy or test needs before it starts, on
+#                        the volume of CARGO_TARGET_DIR or, without one, the folder it runs in
+#                        (default 20; 0 turns the check off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
 #                        runner has the machine to itself.
 #   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_GB  the cargo to run, and a load and free space
@@ -63,12 +64,18 @@ if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@
 
 # A build that runs out of disk fails part-way, and its half-written files fill the volume for every
 # other build on the Mac: refuse to start one while the volume is nearly full.
-case "${1:-}" in
-  build|check|clippy|test|run|bench|doc)
+sub="${1:-}"
+case "$sub" in +*) sub="${2:-}" ;; esac
+case "$sub" in
+  build|b|check|c|clippy|test|t|run|r|bench|doc)
     floor="${YOKE_CARGO_MIN_FREE_GB:-20}"
-    free="${YOKE_CARGO_FREE_GB:-$(df -Pk . 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }')}"
+    case "$floor" in *[!0-9]*) echo "cargo-slot: YOKE_CARGO_MIN_FREE_GB=$floor is not a whole number of GiB; using 20" >&2; floor=20 ;; esac
+    # Where the build writes: CARGO_TARGET_DIR's nearest existing folder, or here.
+    at="${CARGO_TARGET_DIR:-.}"
+    while [ ! -d "$at" ] && [ "$at" != / ] && [ "$at" != . ]; do at=$(dirname "$at"); done
+    free="${YOKE_CARGO_FREE_GB:-$(df -Pk "$at" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1048576) }')}"
     if [ -n "$free" ] && [ "$floor" -gt 0 ] && [ "$free" -lt "$floor" ]; then
-      echo "cargo-slot: only $free GiB free on this volume, and a build needs $floor (YOKE_CARGO_MIN_FREE_GB). Free space first: stale worktrees, their target/ folders, and build-dirs no checkout uses (.build-cache/bin/prune-build-dirs on the shared Mac)." >&2
+      echo "cargo-slot: only $free GiB free on the volume this build writes to, and a build needs $floor (YOKE_CARGO_MIN_FREE_GB). Free space first: stale worktrees, their target/ folders, and build-dirs no checkout uses (.build-cache/bin/prune-build-dirs on the shared Mac)." >&2
       exit 75
     fi
     ;;
