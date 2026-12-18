@@ -984,3 +984,13 @@ it("links only to https addresses", async () => {
   expect(document.querySelector("article a")).toBeNull();
   expect(document.querySelector("article p")!.textContent).toBe("[run](javascript:alert(1)) and [plain](http://example.test)");
 });
+
+it("reads a heading with a long run of spaces at once, and takes off only its closing #s", async () => {
+  snapshot = { ...item, text: ["## Plan ##", "# C# notes", "#" + " ".repeat(30000) + "x" + " ".repeat(30000) + "y"].join("\n") };
+  const started = performance.now();
+  await open();
+  await vi.waitFor(() => expect(document.querySelectorAll("article .md-heading")).toHaveLength(3));
+  expect(performance.now() - started).toBeLessThan(2000);
+  const headings = [...document.querySelectorAll("article .md-heading")].map((h) => h.textContent!.replace(/ +/g, " "));
+  expect(headings).toEqual(["Plan", "C# notes", "x y"]);
+});

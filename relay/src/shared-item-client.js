@@ -362,10 +362,16 @@ function formatted(text, refs, mentions) {
       paragraph = list = null;
       continue;
     }
-    const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    // Read from the trimmed line, with closing #s taken off by hand: a pattern that also skips
+    // trailing spaces backtracks over a long run of them for seconds.
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line.trim());
     if (heading) {
+      let label = heading[2];
+      let end = label.length;
+      while (end > 0 && label[end - 1] === '#') end--;
+      if (end < label.length && (end === 0 || /\s/.test(label[end - 1]))) label = label.slice(0, end).trimEnd();
       // The page's own h1 and h2 are the title and its sections, so the words' headings sit below them.
-      blocks.push(el('h' + Math.min(heading[1].length + 2, 6), 'md-heading', ...words(heading[2])));
+      blocks.push(el('h' + Math.min(heading[1].length + 2, 6), 'md-heading', ...words(label)));
       paragraph = list = null;
       continue;
     }
