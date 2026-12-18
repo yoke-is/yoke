@@ -1265,7 +1265,7 @@ mod tests {
             .any(|e| matches!(e, Event::Posted { text, .. } if text == "Neighbor update")));
         assert!(dir.join("sent/ordinary.md").exists());
         assert!(t.outbox_errors.lock().unwrap().contains_key(&source.id));
-        assert!(dir.join("claimed/ask.md").exists());
+        assert!(held_file(&rig, &source, "ask.md").exists());
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
@@ -1441,6 +1441,24 @@ mod tests {
         fs::write(replies.join(file), text).unwrap();
     }
 
+    /// Where a file that `source` wrote to its outbox sits once a poll has read it and held it:
+    /// the poll first moves every file into `claimed/` (OUTBOX_POLL_SCRIPT in bridge.rs), so a
+    /// held post is no longer at the path it was written to.
+    fn held_file(
+        rig: &crate::bridge::tests::Rig,
+        source: &Project,
+        file: &str,
+    ) -> std::path::PathBuf {
+        rig.dir
+            .path()
+            .join(".yoke/outbox")
+            .join(&source.id)
+            .join("claimed")
+            .join(file)
+    }
+
+    /// Writes a thread post to `source`'s outbox. After a poll holds it, look for it with
+    /// `held_file`: it has moved to `claimed/`.
     fn thread_post(
         rig: &crate::bridge::tests::Rig,
         source: &Project,
@@ -2320,7 +2338,7 @@ mod tests {
             [Event::Posted { text: held, .. }, Event::Posted { text, .. }]
                 if held.starts_with("Held:") && text == "Ordinary update"
         ));
-        assert!(dir.join("claimed/ask.md").exists());
+        assert!(held_file(&rig, &source, "ask.md").exists());
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
         assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 3);
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
@@ -2347,13 +2365,7 @@ mod tests {
             [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held:")
         ));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
-        assert!(rig
-            .dir
-            .path()
-            .join(".yoke/outbox")
-            .join(&source.id)
-            .join("claimed/second.md")
-            .exists());
+        assert!(held_file(&rig, &source, "second.md").exists());
     }
 
     #[test]
