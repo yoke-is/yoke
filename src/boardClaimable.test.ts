@@ -40,6 +40,13 @@ it("leaves out the same labels as the claim command", () => {
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
 });
 
+it("never counts a task the Board shows in Blocked for its label as claimable", () => {
+  const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
+  const all = new Map(marked.map((b) => [b.id, b]));
+  expect(buildBoard(marked, null).columns.blocked.map((b) => b.id)).toEqual(["marked", "stalled"]);
+  expect(marked.filter((b) => claimableNow(b, all))).toEqual([]);
+});
+
 it("counts a blank assignee as nobody, and a task whose blocker closed as free", () => {
   const done = bead("done", { status: "closed" });
   const waited = bead("waited", { dependencies: [{ issue_id: "waited", depends_on_id: "done", type: "blocks" }] as never });
