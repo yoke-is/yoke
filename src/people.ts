@@ -73,6 +73,6 @@ export function projectPeople(p: Project): Person[] {
  *  one else has joined, the person at this Mac alone, to leave themself reminders. */
 export function peopleMentions(p: Project, taken: Iterable<string>): PersonMention[] {
   const people = projectPeople(p);
-  const me = isGuestIn(p.id) ? "" : ownName();
-  return personMentions(p.id, people.length || !me ? people : [{ name: me, self: true }], taken);
+  if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
+  return personMentions(p.id, [{ name: ownName(), self: true }], taken);
 }

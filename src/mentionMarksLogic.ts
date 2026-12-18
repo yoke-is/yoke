@@ -16,7 +16,7 @@ export const MARK_DAYS = 7;
  *  `MARK_DAYS` before `now`, mentioning one of `me` (the viewer's handles), not opened yet and not
  *  already marked red. The viewer's own message counts only when it names one of `self`, their own
  *  name: a reminder to themself, not an @all-people they wrote to everyone. */
-export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[] = []): Turn[] {
+export function mentionMarks(turns: readonly Turn[], viewer: Author, me: readonly string[], opened: ReadonlySet<string>, red: ReadonlySet<string>, now: number, self: readonly string[]): Turn[] {
   const since = now - MARK_DAYS * 86_400_000;
   // Any delivery waiting on the viewer's answer makes the whole message red.
   const redKeys = new Set(turns.filter((t) => red.has(t.id)).map(mentionKey));

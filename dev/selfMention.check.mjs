@@ -1,6 +1,7 @@
 // python3 scripts/check-ui.py --base origin/main -- node dev/selfMention.check.mjs
 // A reminder to yourself: typing @ in the chat box offers your own name last, marked You; picked
-// and sent, it shows as your person pill in the message.
+// and sent, it shows as your person pill in the message. A screenshot aid: with --base it only takes
+// the before shot of the list there, and Vitest covers the logic.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
