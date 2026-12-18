@@ -178,7 +178,7 @@ function runCli(batch) {
 }
 
 // Failures a retry minutes later can't fix: a bad or expired token, or a usage limit that resets in hours.
-const LASTING = /\b401\b|authenticat|oauth|usage limit|hit your limit/i;
+const LASTING = /\b401\b|authenticat|oauth|usage limit|hit your (\w+ )?limit/i;
 
 // A subscription has rate limits and brief outages, so a failed call is tried up to 3 times, unless it
 // failed for a lasting reason.
