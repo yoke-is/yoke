@@ -61,6 +61,9 @@ pub struct Cook {
     pub running: bool,
     /// Whose agent it is; `None` when Yoke hasn't recorded one.
     pub owner: Option<Who>,
+    /// A lead paused on a limit that can't be switched now ([`lead_stays`]): never moved, only
+    /// accounted for.
+    pub lead_stays: bool,
 }
 
 /// A move [`pick`] chose.
@@ -305,10 +308,7 @@ impl StayWhy {
             ),
             StayWhy::Lead => "the swarm can't switch the lead's account now".into(),
             StayWhy::Runtime => "Yoke moves only Claude agents".into(),
-            StayWhy::NotYours => {
-                "Yoke couldn't match its owner to the person signed in, and moves only their agents"
-                    .into()
-            }
+            StayWhy::NotYours => "Yoke moves only the signed-in person's own agents".into(),
             StayWhy::Unsaved => "it runs on an account Yoke hasn't saved".into(),
             StayWhy::NoRoom(each) if each.is_empty() => {
                 "Yoke has no other Claude account saved".into()
@@ -441,6 +441,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
         .cloned()
         .collect();
+    cooks.retain(|c| !c.lead_stays);
     let mut held = BTreeSet::new();
     // A person's Move back stands: only their own press of the button moves that agent again.
     if how == "auto" {
@@ -487,6 +488,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             StayWhy::Unsaved
         } else if held.contains(&(c.project.clone(), c.name.clone())) {
             StayWhy::Held
+        } else if c.lead_stays {
+            StayWhy::Lead
         } else if mv.is_none() {
             let from = account_of(c);
             StayWhy::NoRoom(no_room_words(&accts, &from, &full, room, now, &checks))
@@ -617,6 +620,7 @@ fn log_stay(
         line["held_by"] = v["how"].clone();
     }
     append(store, &line)?;
+    logged.retain(|_, at| now - *at < 3600);
     logged.insert(key, now);
     Ok(())
 }
@@ -887,7 +891,10 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     let cook = cooks
         .iter()
         .find(|c| {
-            c.project == last.project && c.name == last.name_after() && account_of(c) == last.to
+            !c.lead_stays
+                && c.project == last.project
+                && c.name == last.name_after()
+                && account_of(c) == last.to
         })
         .ok_or_else(|| {
             failed(&format!(
@@ -1355,6 +1362,7 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
         account: a.account,
         paused: a.paused,
         active: a.active,
+        lead_stays: false,
         owner: a.owner.map(|o| Who {
             name: o.name,
             user_id: o.user_id,
@@ -1561,7 +1569,6 @@ impl Mover for Live<'_> {
         let projects = store.load_projects()?.unwrap_or_default();
         let pending = pending_leads(&move_log(store)?);
         let mut observed = BTreeMap::new();
-        let mut waiting_leads = Vec::new();
         for p in projects.iter().filter(|p| p.is_local()) {
             let Ok(mut st) = self.b.status(p) else {
                 continue;
@@ -1575,13 +1582,11 @@ impl Mover for Live<'_> {
                     st.agents.iter().find_map(|a| a.lead_cutover()).cloned(),
                 );
             }
-            // A lead already moving isn't left where it is.
-            waiting_leads.extend(
-                st.agents
-                    .iter()
-                    .filter(|a| !lead_pending && lead_stays(a))
-                    .map(|a| cook_of(&p.id, a.clone())),
-            );
+            let waiting = st.agents.iter().filter(|a| !lead_pending && lead_stays(a));
+            cooks.extend(waiting.map(|a| Cook {
+                lead_stays: true,
+                ..cook_of(&p.id, a.clone())
+            }));
             cooks.extend(cooks_of(&p.id, st, !lead_pending));
         }
         if !pending.is_empty() {
@@ -1601,11 +1606,6 @@ impl Mover for Live<'_> {
         }
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
-        for lead in &waiting_leads {
-            if let Err(e) = self.log_stay(&stay(lead, &accts, StayWhy::Lead)) {
-                eprintln!("yoke: couldn't log why the lead stays paused: {e}");
-            }
-        }
         Ok((cooks, accts, crate::owners::current(self.b)))
     }
 
@@ -2071,6 +2071,7 @@ mod tests {
             active: Some("t1".into()),
             running: true,
             owner,
+            lead_stays: false,
         }
     }
 
@@ -2475,6 +2476,8 @@ mod tests {
         applied: RefCell<Vec<Move>>,
         logged: RefCell<Vec<String>>,
         stays: RefCell<Vec<Stay>>,
+        /// Agents it reports besides its two.
+        others: Vec<Cook>,
     }
 
     impl Mover for Fake {
@@ -2492,14 +2495,12 @@ mod tests {
             if self.stop_after_read {
                 self.stop.set(true);
             }
-            Ok((
-                vec![
-                    cook("eng", None, Some(SPEND), Some(me())),
-                    cook("qa", None, Some(SPEND), Some(me())),
-                ],
-                self.accts.clone(),
-                Some(me()),
-            ))
+            let mut cooks = vec![
+                cook("eng", None, Some(SPEND), Some(me())),
+                cook("qa", None, Some(SPEND), Some(me())),
+            ];
+            cooks.extend(self.others.clone());
+            Ok((cooks, self.accts.clone(), Some(me())))
         }
         fn signed_in(&self, to: &AccountView) -> Option<SignIn> {
             let id = &to.account.id;
@@ -2540,6 +2541,7 @@ mod tests {
             applied: RefCell::default(),
             logged: RefCell::default(),
             stays: RefCell::default(),
+            others: Vec::new(),
         }
     }
 
@@ -2576,10 +2578,69 @@ mod tests {
             why(&f, "auto"),
             [("eng".into(), said.into()), ("qa".into(), said.into())]
         );
+        // An agent that could never move says so, even while another moves.
+        let mut f = fake(false, false);
+        let sam = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        f.others = vec![
+            Cook {
+                backend: Some("codex".into()),
+                ..cook("cx", None, Some(SPEND), Some(me()))
+            },
+            cook("sams", None, Some(SPEND), Some(sam.clone())),
+            cook("new", Some("elsewhere"), Some(SPEND), Some(me())),
+            Cook {
+                lead_stays: true,
+                ..cook("sous", None, Some(SPEND), Some(me()))
+            },
+            Cook {
+                lead_stays: true,
+                ..cook("sous", None, Some(SPEND), Some(sam))
+            },
+            cook("busy", None, None, Some(me())),
+        ];
+        why(&f, "auto");
+        assert_eq!(f.applied.borrow()[0].cook, "eng");
+        let keys: Vec<_> = f
+            .stays
+            .borrow()
+            .iter()
+            .map(|s| (s.cook.clone(), s.why.key()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("cx", "runtime"),
+                ("sams", "not_yours"),
+                ("new", "unsaved"),
+                ("sous", "lead"),
+                ("sous", "not_yours")
+            ]
+            .map(|(c, k)| (c.to_string(), k))
+        );
         // The button's press answers the person itself, and Stop logs nothing.
         f.stays.borrow_mut().clear();
         assert_eq!(why(&f, "button"), []);
         assert_eq!(why(&fake(true, false), "auto"), []);
+    }
+
+    #[test]
+    fn an_account_is_as_full_as_the_fuller_of_its_window_and_its_spend_cap() {
+        let account = |used: Option<f64>, spend: Option<f64>| {
+            let mut a = acct("w", "Work", used);
+            a.spend = spend.map(|p| crate::spend::Spend {
+                used_percent: Some(p),
+                as_of: NOW,
+            });
+            a
+        };
+        let full = BTreeSet::new();
+        let takes = |used, spend| no_room(&account(used, spend), &full, 80.0, NOW).is_none();
+        assert!(takes(Some(5.0), Some(5.0)) && takes(None, Some(5.0)) && takes(None, None));
+        assert!(!takes(Some(5.0), Some(95.0)) && !takes(Some(95.0), Some(5.0)));
+        assert!(!takes(None, Some(80.0)));
     }
 
     #[test]
