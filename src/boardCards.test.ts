@@ -187,7 +187,7 @@ describe("priority and size on a card", () => {
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
     el.querySelector<HTMLElement>(".card .prio")!.click();
     el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
-    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: bd update: locked"));
+    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: the task list is busy with another change. Try again in a moment."));
     expect(el.querySelector(".card .prio")!.textContent).toBe("P2");
   });
 });
