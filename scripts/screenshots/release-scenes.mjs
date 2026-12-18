@@ -35,7 +35,7 @@ const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selec
     return false;
   }
   if (now - seen[selector].since < quietMs) return false;
-  el.scrollIntoView({ block: 'nearest' });
+  el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   return true;
 }, { selector, quietMs }, { polling: 50 });
 
