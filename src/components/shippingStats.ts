@@ -5,7 +5,7 @@ import { isGuestIn } from "../role";
 import { accountableFor, accountablePeople, type Member } from "../accountableLogic";
 import type { ArciEntry } from "../arciPeople";
 import { readBeadsAnswer, type Bead, type BeadsAnswer } from "../boardLogic";
-import type { Project } from "../logic";
+import type { Project, UiError } from "../logic";
 import { dayKey, level, shippedBy, weeksEnding, type PersonShipped } from "./shippingStatsLogic";
 
 /** A year of weeks, as GitHub's contribution graph shows. */
@@ -35,8 +35,13 @@ async function load(p: Project, state: Loaded) {
     // The Mac always has an account name; "Host" only stands in if reading it failed.
     state.value = { beads, host: typeof host === "string" && host.trim() ? host : "Host", members, chosen: chosen && typeof chosen === "object" ? chosen : {} };
     state.error = false;
-  } catch {
+  } catch (e) {
     if (request !== state.request) return;
+    // Refused before the swarm is ready: the app redraws once it is, and that draw reads again.
+    if ((e as UiError | null)?.kind === "preparing" && !state.value) {
+      if (projects.get(p.id) === state) projects.delete(p.id);
+      return;
+    }
     state.error = true;
   }
   render();

@@ -26,10 +26,10 @@ export function whenNear(el: Element, show: () => void) {
 export type ImageTools = (image: { src: string; alt: string; index: number; img: HTMLImageElement }) => HTMLElement | null;
 
 /** Embedded raster images never fetch a remote URL or depend on the sender's filesystem.
- *  `missing` is told when the picture can't be shown. */
-export function messageImage(src: string, alt: string, tools?: ImageTools, index = 1, missing?: () => void): HTMLElement {
+ *  `project`: whose thread the message is in. `missing` is told when the picture can't be shown. */
+export function messageImage(src: string, alt: string, project: string | null, tools?: ImageTools, index = 1, missing?: () => void): HTMLElement {
   const ref = imageRef(src);
-  const ready = ref ? loadedImage(src) : src;
+  const ready = ref ? loadedImage(src, project) : src;
   const lazy = ready === undefined;
   // Until it arrives, a blank picture of the image's own size takes its place, so the layout
   // is the same before and after and nothing above the view moves.
@@ -39,7 +39,7 @@ export function messageImage(src: string, alt: string, tools?: ImageTools, index
   let shown = ready ?? null;
   if (lazy) {
     whenNear(button, () => {
-      imageData(src).then(
+      imageData(src, project).then(
         (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
         () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; missing?.(); },
       );

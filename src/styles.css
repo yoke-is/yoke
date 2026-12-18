@@ -403,13 +403,14 @@ input, select { font: inherit; color: inherit; }
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
 /* Beside the Agents panel, the prompt rail's line is the one line between chat and panel: it runs on
-   down past the message box, so the panel reads as part of the chat, not a column of its own. */
-.window:has(> aside.panel) > main.chat {
+   down past the message box, so the panel reads as part of the chat, not a column of its own. An
+   invited person's narrow window shows the panel over the chat, so there is no line to draw. */
+.window:not(.compact-guest):has(> aside.panel) > main.chat {
   background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat;
   background-position: right var(--rail-gap, 4px) bottom 0; background-size: 2px calc(100% - var(--sub-bar-h));
 }
-.window:has(> aside.panel) .rail-line { right: 0; }
-.window:has(> aside.panel) .rail-back { right: 1px; }
+.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; }
+.window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
@@ -417,7 +418,9 @@ input, select { font: inherit; color: inherit; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; }
-.channels li { display: flex; align-items: center; gap: 4px; }
+.channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.channel-row-actions { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; padding: 0 4px 2px 22px; }
+.channel-row-actions > * { white-space: nowrap; }
 .channel-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .channel-row:hover { background: var(--side-hover); }
 .channel-row.current { background: var(--side-sel); font-weight: 600; }
@@ -428,8 +431,11 @@ input, select { font: inherit; color: inherit; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
 .channel-input { flex: 1 1 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); font: inherit; }
 .channel-agents { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; font-weight: 400; }
-.channel-agents-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
-.channel-agents-choice legend { padding: 0; color: var(--faint); }
+.channel-agents-choice, .channel-people-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
+.channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
+.channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
+.channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
@@ -551,6 +557,21 @@ input, select { font: inherit; color: inherit; }
 .agent-chat-body > .who { float: right; margin: 0 0 0 8px; }
 .agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
 .agent-chat-log .msg :is(p, ul, ol) { font-size: inherit; line-height: inherit; }
+/* Two people's asks side by side, above the Concierge's proposed reading. Red while it waits on a person. */
+.reading-card { margin: 6px 0 8px; padding: 10px 12px; border: 1px solid var(--bad, #a61b1b); border-radius: var(--radius-control); }
+.reading-card.closed { border-color: var(--line); }
+.reading-card .reading-head p { margin: 0 0 8px; }
+.reading-card .reading-head b { color: var(--bad, #a61b1b); }
+.reading-card.closed .reading-head p { color: var(--muted); }
+.reading-asks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.reading-ask { min-width: 0; padding: 8px 10px; border-radius: var(--radius-control); background: var(--side); }
+.reading-ask h4, .reading-card h4.reading-proposal { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+.reading-ask .reading-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.reading-ask .reading-words { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reading-ask.missing .reading-who { color: var(--ink); }
+.reading-ask.missing p.muted { margin: 0; font-size: 12px; }
+.reading-card .reading-hold { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.reading-card h4.reading-proposal { margin: 10px 0 0; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
@@ -1356,6 +1377,14 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .msg .reaction-picker { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; display: flex; gap: 2px; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
 .msg .reaction-pick { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius-chip); background: none; font-size: 16px; cursor: pointer; }
 .msg .reaction-pick:hover, .msg .reaction-pick:focus-visible, .msg .reaction-pick[aria-pressed="true"] { background: var(--side); }
+/* The Audit log: one entry per row, newest first. */
+.dialog .audit-log { max-height: min(70vh, 640px); overflow-y: auto; }
+.dialog .audit-rows { list-style: none; margin: 0; padding: 0; }
+.dialog .audit-row { display: flex; flex-direction: column; gap: 2px; padding: 10px 0; border-top: 1px solid var(--line); }
+.dialog .audit-head { display: flex; gap: 10px; align-items: baseline; }
+.dialog .audit-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dialog .audit-action { font-weight: 600; }
+.dialog .audit-who, .dialog .audit-terms { font-size: 12.5px; color: var(--muted); }
 
 /* iOS Safari zooms in on a focused field whose text is under 16px, on a phone either way up and on
    an iPad. A Mac reports a fine pointer, so the app keeps its sizes there. The floor has to beat

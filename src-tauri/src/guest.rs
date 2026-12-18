@@ -267,6 +267,7 @@ impl Redeem for RelayRedeem {
                     (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
+                    (503, "room_unavailable") => crate::relay::ROOM_UNAVAILABLE.into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
@@ -558,7 +559,7 @@ const LIBRARY_LAST: &str = "library-last:";
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
 const LIBRARY_HOST_UPDATE: &str =
-    "The host’s Yoke or relay needs an update before you can use their Library.";
+    "Ask the host to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -1894,6 +1895,14 @@ impl GuestRoom {
         (self.j.agents.as_ref())
             .map(|a| a["jobs"].clone())
             .filter(|j| j.is_object())
+    }
+
+    /// Whether each job's rules hold, as the host worked it out with the agents
+    /// (`rule_check::JobStatus` by job); None when it sent none.
+    pub fn job_status(&self) -> Option<serde_json::Value> {
+        (self.j.agents.as_ref())
+            .map(|a| a["job_status"].clone())
+            .filter(|s| s.is_object())
     }
 
     /// The jobs after this guest's change, shown at once rather than put back by the
@@ -4277,9 +4286,10 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(g.host_online(Instant::now()));
+        // What the guest can do about it: ask the host, not puzzle over the host's setup.
         assert_eq!(
             g.queue_library(&Ask::List {}, &[]).unwrap_err(),
-            LIBRARY_HOST_UPDATE
+            "Ask the host to update Yoke: their Library needs a newer version before you can use it."
         );
         assert!(!g.library_pending());
 
@@ -6338,6 +6348,33 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_room_that_fails_on_redeem_is_named_not_blamed_on_sign_in() {
+        for (body, want) in [
+            (
+                r#"{"error":"room_unavailable"}"#,
+                crate::relay::ROOM_UNAVAILABLE,
+            ),
+            (
+                r#"{"error":"identity_unavailable"}"#,
+                "Yoke's sign-in service can't be reached right now. Try again in a minute.",
+            ),
+        ] {
+            let (base, t) = http_once(503, body);
+            let invite = Invite {
+                relay: base,
+                room: ROOM.into(),
+                key: None,
+                token: None,
+                secret: "inv".into(),
+                name: String::new(),
+            };
+            let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+            t.join().unwrap();
+            assert_eq!(got, Err(want.to_string()));
+        }
+    }
+
+    #[test]
     fn redeeming_signs_in_with_clerk_and_explains_a_non_member() {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
@@ -7994,7 +8031,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         fn admit(&self, m: &str) -> Result<(), String> {
             self.people.admit(m)
         }
-        fn revoke(&self, m: &str) -> Result<(), String> {
+        fn revoke(&self, m: &str) -> Result<bool, String> {
             self.people.revoke(m)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {

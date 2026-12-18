@@ -44,7 +44,12 @@ try {
   assert.match(text, /Approve merging PR #49/);
   assert.match(text, /at your approval threshold/);
   assert.match(text, /Merge PR #49 once CI is green/);
-  await card.screenshot({ path: `${out}/inbox-card-blocked-task.png` });
+  await card.screenshot({ path: `${out}/inbox-card-blocked-task${process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : ''}.png` });
+  if (process.env.SHOT_TAG !== 'before') {
+    // The card names the project with where its swarm runs, and the pull request as GitHub has it.
+    assert.match(text, / on this Mac/);
+    assert.match(text, /yoke-is\/yoke #49 · open/);
+  }
   await card.getByRole('button', { name: 'Approve' }).click();
   await card.getByText('Approved. Posted on the task.').waitFor();
   const posted = await page.evaluate(async () => {

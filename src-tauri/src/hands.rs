@@ -26,11 +26,14 @@ pub struct Item {
     pub need: Need,
     pub done: bool,
     pub active: bool,
+    /// For a reply's item: the one task the reply names (`task-<id>`, without the prefix), so
+    /// marking either one's item handled marks both: they ask for the same thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     items: BTreeMap<String, Item>,
-    last_shown: Option<String>,
     #[serde(default)]
     problem: Option<String>,
     #[serde(default)]
@@ -47,7 +50,6 @@ struct Change {
 #[derive(Serialize)]
 pub struct Snapshot {
     pub items: Vec<Item>,
-    pub last_shown: Option<String>,
     pub problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<TaskWarning>,
@@ -67,7 +69,6 @@ fn load(bridge: &KitchenBridge) -> Result<Saved> {
 fn snapshot(saved: Saved) -> Snapshot {
     Snapshot {
         items: saved.items.into_values().collect(),
-        last_shown: saved.last_shown,
         problem: saved.problem,
         warnings: Vec::new(),
     }
@@ -82,6 +83,71 @@ pub(crate) fn collect(
     project: &str,
     source: &str,
     need: Need,
+) -> Result<()> {
+    collect_naming(bridge, id, project, source, need, None)
+}
+
+/// [`collect`] for a reply, `text` being what it said: one that names exactly one task is
+/// linked to that task's item.
+pub(crate) fn collect_reply(
+    bridge: &KitchenBridge,
+    id: &str,
+    project: &str,
+    source: &str,
+    need: Need,
+    text: &str,
+) -> Result<()> {
+    let task = if source.starts_with("task/") {
+        None
+    } else {
+        named_task(text)
+    };
+    collect_naming(bridge, id, project, source, need, task)
+}
+
+/// The one task `text` names as `task-<id>`, without the prefix; none when it names several. A
+/// reply that names one task in passing is linked too: both items stay in the change log.
+fn named_task(text: &str) -> Option<String> {
+    let mut named = BTreeSet::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("task-") {
+        let before = rest[..at].chars().next_back();
+        let after = &rest[at + "task-".len()..];
+        let id: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+            .collect();
+        let id = id.trim_end_matches('.').to_string();
+        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') && !id.is_empty() {
+            named.insert(id);
+        }
+        rest = after;
+    }
+    (named.len() == 1)
+        .then(|| named.into_iter().next())
+        .flatten()
+}
+
+/// The task a task's item stands for, without its prefix: `task/p/yoke-7gx9l` → `7gx9l`.
+fn task_of(item: &Item) -> Option<&str> {
+    let id = item.source.strip_prefix("task/")?.rsplit('/').next()?;
+    Some(id.rsplit_once('-').map_or(id, |(_, rest)| rest))
+}
+
+/// Whether `a` and `b` ask for the same thing: a reply's item and the item of the one task it names.
+fn same_ask(a: &Item, b: &Item) -> bool {
+    let linked =
+        |reply: &Item, task: &Item| reply.task.is_some() && reply.task.as_deref() == task_of(task);
+    a.id != b.id && a.project == b.project && (linked(a, b) || linked(b, a))
+}
+
+fn collect_naming(
+    bridge: &KitchenBridge,
+    id: &str,
+    project: &str,
+    source: &str,
+    need: Need,
+    task: Option<String>,
 ) -> Result<()> {
     if need.title.trim().is_empty()
         || need.steps.is_empty()
@@ -117,6 +183,7 @@ pub(crate) fn collect(
     {
         item.active = false;
     }
+    // A card that comes later isn't handled through its linked card: it may ask something new.
     saved.items.insert(
         id.into(),
         Item {
@@ -126,6 +193,7 @@ pub(crate) fn collect(
             need,
             done: handled,
             active: true,
+            task,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -156,48 +224,64 @@ pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str
     Ok(())
 }
 
+/// Mark an item handled, or not, with the active items that ask for the same thing. A save
+/// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
+    let saved = save_done(bridge, id, done);
+    if let Err(error) = &saved {
+        crate::report::record(&format!(
+            "yoke: Mark {} wasn't saved for checklist item {id}: {error}",
+            if done { "handled" } else { "Undo" }
+        ));
+    }
+    saved
+}
+
+fn save_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
-    let item = saved.items.get_mut(id).ok_or_else(|| {
+    let item = saved.items.get(id).cloned().ok_or_else(|| {
         BridgeError::Invalid("That checklist item is no longer available.".into())
     })?;
-    if item.done != done {
-        item.done = done;
-        saved.changes.push(Change {
-            id: id.into(),
-            done,
-            at: crate::chat::now_ms(),
-            who: bridge.host_author().name,
-        });
+    let ids: Vec<String> = saved
+        .items
+        .values()
+        .filter(|other| other.id == id || other.active && same_ask(&item, other))
+        .filter(|other| other.done != done)
+        .map(|other| other.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        let (at, who) = (crate::chat::now_ms(), bridge.host_author().name);
+        for changed in ids {
+            if let Some(other) = saved.items.get_mut(&changed) {
+                other.done = done;
+            }
+            saved.changes.push(Change {
+                id: changed,
+                done,
+                at,
+                who: who.clone(),
+            });
+        }
         store::write_json(&path(bridge), &saved)?;
     }
     Ok(snapshot(saved))
 }
-pub fn seen(bridge: &KitchenBridge, day: &str) -> Result<Snapshot> {
-    if day.len() != 10
-        || !day.bytes().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        })
-    {
-        return Err(BridgeError::Invalid(
-            "The checklist date is unavailable.".into(),
-        ));
-    }
-    let _lock = bridge.store().lock();
-    let mut saved = load(bridge)?;
-    saved.last_shown = Some(day.into());
-    store::write_json(&path(bridge), &saved)?;
-    Ok(snapshot(saved))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_list_saved_with_the_old_daily_reminder_day_still_loads() {
+        let rig = crate::bridge::tests::Rig::new();
+        let file = path(&rig.bridge);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"items":{"one":{"id":"one","project":"p","source":"s","need":{"title":"Sign in","steps":["Open Accounts."]},"done":false,"active":true}},"last_shown":"2026-12-16","changes":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
+    }
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -210,14 +294,145 @@ mod tests {
         assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
         assert!(set_done(&rig.bridge, "one", true).unwrap().items[0].done);
         assert!(!set_done(&rig.bridge, "one", false).unwrap().items[0].done);
-        seen(&rig.bridge, "2026-12-16").unwrap();
-        assert_eq!(
-            read(&rig.bridge).unwrap().last_shown.as_deref(),
-            Some("2026-12-16")
-        );
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }
+    #[test]
+    fn a_reply_and_the_task_it_names_are_handled_together() {
+        let rig = crate::bridge::tests::Rig::new();
+        let ask = |title: &str| Need {
+            title: title.into(),
+            steps: vec!["Approve it.".into()],
+        };
+        collect(
+            &rig.bridge,
+            "t",
+            "p",
+            "task/p/yoke-7gx9l",
+            ask("Approve the docs deploy for v0.1.25"),
+        )
+        .unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r",
+            "p",
+            "~/.yoke/outbox/p/sent/v0126-live.md",
+            ask("Approve the docs deploy"),
+            "Docs are ready: task-7gx9l.",
+        )
+        .unwrap();
+        collect_reply(
+            &rig.bridge,
+            "other",
+            "p",
+            "~/.yoke/outbox/p/sent/both.md",
+            ask("Two asks"),
+            "See task-7gx9l and task-abc.",
+        )
+        .unwrap();
+        collect(
+            &rig.bridge,
+            "elsewhere",
+            "q",
+            "task/q/yoke-7gx9l",
+            ask("Another project's"),
+        )
+        .unwrap();
+        let done = |s: &Snapshot| {
+            let mut ids: Vec<String> = s
+                .items
+                .iter()
+                .filter(|i| i.done)
+                .map(|i| i.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(done(&set_done(&rig.bridge, "r", true).unwrap()), ["r", "t"]);
+        assert_eq!(
+            done(&set_done(&rig.bridge, "t", false).unwrap()),
+            Vec::<String>::new(),
+            "Undo puts both back"
+        );
+        assert_eq!(done(&set_done(&rig.bridge, "t", true).unwrap()), ["r", "t"]);
+        let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
+        assert_eq!(saved.changes.len(), 6, "each item's change is logged");
+    }
+
+    #[test]
+    fn a_card_that_comes_after_its_linked_card_was_handled_still_asks() {
+        let rig = crate::bridge::tests::Rig::new();
+        let ask = |title: &str| Need {
+            title: title.into(),
+            steps: vec!["Do it.".into()],
+        };
+        collect(
+            &rig.bridge,
+            "t",
+            "p",
+            "task/p/yoke-7gx9l",
+            ask("Approve the deploy"),
+        )
+        .unwrap();
+        set_done(&rig.bridge, "t", true).unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r",
+            "p",
+            "outbox/r.md",
+            ask("Sign in to Cloudflare"),
+            "For task-7gx9l.",
+        )
+        .unwrap();
+        let reply = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == "r")
+            .unwrap();
+        assert!(!reply.done, "a later card may ask something new");
+        // Undo on it reopens the linked task item too, which was handled before it came.
+        set_done(&rig.bridge, "r", true).unwrap();
+        let undone = set_done(&rig.bridge, "r", false).unwrap();
+        assert!(undone.items.iter().all(|i| !i.done));
+    }
+
+    #[test]
+    fn a_reply_names_one_task_by_its_alias() {
+        assert_eq!(named_task("Done: task-7gx9l."), Some("7gx9l".into()));
+        assert_eq!(
+            named_task("task-760w.1 and again task-760w.1"),
+            Some("760w.1".into())
+        );
+        assert_eq!(named_task("task-a and task-b"), None);
+        assert_eq!(named_task("a subtask-1 and epic-task-x"), None);
+        assert_eq!(named_task("nothing"), None);
+        let item = |source: &str| Item {
+            id: "i".into(),
+            project: "p".into(),
+            source: source.into(),
+            need: Need {
+                title: "t".into(),
+                steps: vec!["s".into()],
+            },
+            done: false,
+            active: true,
+            task: None,
+        };
+        assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
+        assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
+        assert_eq!(task_of(&item("outbox/r.md")), None);
+    }
+
+    #[test]
+    fn a_mark_handled_that_isnt_saved_is_logged() {
+        let rig = crate::bridge::tests::Rig::new();
+        assert!(set_done(&rig.bridge, "gone-7f3c1", true).is_err());
+        assert!(crate::report::recent_lines()
+            .iter()
+            .any(|l| l.contains("Mark handled wasn't saved for checklist item gone-7f3c1")));
+    }
+
     fn need(step: &str) -> Need {
         Need {
             title: "Sign in".into(),

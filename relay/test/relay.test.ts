@@ -812,9 +812,10 @@ describe("invites", () => {
     const tok = await token(ada);
     expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
     expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
-    // Their row went with the leave; the Remove still counts.
+    // Their row went with the leave; the Remove still counts, and the answer says it was recorded,
+    // which a relay from before this fix never said.
     const remove = await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken });
-    expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member" }]);
+    expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member", removed: true }]);
     // The room's socket doesn't let them in on their old sign-in.
     const c = await connect(r.room);
     c.send({ type: "auth", token: tok });

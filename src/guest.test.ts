@@ -442,18 +442,27 @@ describe("an invite link Yoke was opened with", () => {
   it("says how to get back in when the joined project the link opens no longer lets this guest in", async () => {
     const { takeJoinLink } = await import("./guest");
     const room = "0123456789abcdef0123456789abcdef";
-    for (const over of [{ removed: true }, { deleted: true }, { left_org: true }]) {
+    const secret = `yoke://join/studio/owner/${room}#k=key&i=secret`;
+    const invite = `yoke://join/studio/owner/${room}#i=secret&w=token`;
+    const toastFor = async (over: object, link: string) => {
       Object.assign(app.state, { role: "host", joined: view({ room, ...over }), projects: [{ id: room, name: "Studio" }] });
       document.querySelector(".toast")?.remove();
       app.select.mockClear();
       app.call.mockReset();
       app.call.mockResolvedValue(undefined);
-      app.call.mockResolvedValueOnce(`yoke://join/studio/owner/${room}#k=key&i=secret`);
+      app.call.mockResolvedValueOnce(link);
       await takeJoinLink();
       expect(app.select).toHaveBeenCalledWith(room);
-      const said = document.querySelector(".toast")?.textContent ?? "";
-      expect(said).toContain("Studio no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.");
-      expect(said).not.toContain("Yoke opened it");
+      return document.querySelector(".toast")?.textContent ?? "";
+    };
+    // The relay lets a removed person back in through a secret link the host hasn't revoked.
+    const back = await toastFor({ removed: true }, secret);
+    expect(back).toContain("The host removed you from Studio. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.");
+    expect(back).not.toContain("Yoke opened it");
+    // A single-use invite is spent once used, and a room that is gone or an org they left takes no link.
+    for (const [over, link] of [[{ removed: true }, invite], [{ removed: true, deleted: true }, secret], [{ deleted: true }, secret], [{ left_org: true }, secret]] as const) {
+      const said = await toastFor(over, link);
+      expect([over, link, said]).toEqual([over, link, expect.stringContaining("Studio no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.")]);
     }
   });
 

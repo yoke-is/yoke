@@ -28,6 +28,8 @@ pub const HOST: &str = "host";
 pub const RELAY: &str = "relay";
 /// A reply posted on a shared item's page, which the relay passes on from whoever it signed in.
 const SHARE_REPLY: &str = "share-reply";
+/// The most of the host's own replies from shared item pages kept to post again.
+const HOST_REPLIES_KEPT: usize = 20;
 /// Messages remembered for dedupe; a guest resends only its unacked few.
 const DONE_MAX: usize = 1000;
 
@@ -297,6 +299,10 @@ pub struct Room {
     pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
+    /// The host's own replies from a shared item page that couldn't be posted in the chat yet,
+    /// oldest first, at most `HOST_REPLIES_KEPT`: tried again on each tick until one goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_replies: Vec<Held>,
     /// Members the host removed: anything still arriving from them is dropped.
     #[serde(default)]
     pub revoked: Vec<String>,
@@ -304,6 +310,10 @@ pub struct Room {
     /// for Admit, and only the host's own Admit lets them in: no relay frame does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub returned: Vec<String>,
+    /// Removals the relay said it recorded. One in `revoked` but not here went to a relay that
+    /// didn't say, which lost it if the person had just left: it goes again (`resend_removals`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recorded: Vec<String>,
     /// Invites made, so closing the room can withdraw the unused ones.
     #[serde(default)]
     pub invites: Vec<String>,
@@ -413,6 +423,8 @@ impl Room {
         r.revoked_links.clear();
         r.snapshots.clear();
         r.epoch_told.clear();
+        // The new relay has recorded no removals: they're sent to it (`resend_removals`).
+        r.recorded.clear();
         r
     }
 
@@ -726,7 +738,9 @@ pub struct RequesterInvite {
 pub trait Members {
     fn list(&self) -> Result<Vec<Member>, String>;
     fn admit(&self, member: &str) -> Result<(), String>;
-    fn revoke(&self, member: &str) -> Result<(), String>;
+    /// Remove a member: true once the relay says it recorded the removal. False from a relay that
+    /// doesn't say, which lost it if the person had just left their waiting request.
+    fn revoke(&self, member: &str) -> Result<bool, String>;
     /// Withdraw an invite on the relay: true when the relay says it was already gone (someone
     /// else revoked it, or an earlier try went through but its answer was lost).
     fn drop_invite(&self, invite: &str) -> Result<bool, String>;
@@ -1573,22 +1587,32 @@ impl HostRoom {
         let taken = |h: &Self| {
             h.room.done.iter().any(|d| d.member == from && d.id == id)
                 || h.room.held.iter().any(|h| h.member == from && h.id == id)
+                || h.room
+                    .host_replies
+                    .iter()
+                    .any(|h| h.member == from && h.id == id)
         };
         if taken(self) {
             return Vec::new();
         }
         let context = target.reply_context();
         if self.me.as_deref() == Some(from) {
-            let author = Author {
-                name: sous.host_name(),
-                ..Author::default()
+            let reply = Held {
+                member: from.into(),
+                id,
+                text,
+                context: Some(context),
+                canvas: None,
+                cook: None,
             };
-            match sous.send(&text, Some(&context), &author) {
-                Ok(Event::Sent { id: message, .. }) => {
-                    self.finish(from, &id, Ack::Sent { message });
+            if !self.post_host_reply(&reply, sous, true) {
+                self.room.host_replies.push(reply);
+                if self.room.host_replies.len() > HOST_REPLIES_KEPT {
+                    let over = self.room.host_replies.len() - HOST_REPLIES_KEPT;
+                    self.room.host_replies.drain(..over);
+                    eprintln!("yoke: dropped the oldest of the host's replies waiting to post");
                 }
-                Ok(_) => eprintln!("yoke: posting the host's reply from a shared item page: unexpected thread event"),
-                Err(e) => eprintln!("yoke: posting the host's reply from a shared item page: {e}"),
+                self.persist();
             }
             return Vec::new();
         }
@@ -1605,6 +1629,51 @@ impl HostRoom {
         // Only what was kept matters: an answer's frame would reach nobody waiting for it.
         self.take_send(from, &id, msg, sous, members);
         Vec::new()
+    }
+
+    /// Post the host's own reply from a shared item page in the chat as theirs; false when the
+    /// chat couldn't take it, so it is tried again. A refusal is logged only on the `first` try,
+    /// not on each tick after.
+    fn post_host_reply(&mut self, reply: &Held, sous: &dyn Sous, first: bool) -> bool {
+        let author = Author {
+            name: sous.host_name(),
+            ..Author::default()
+        };
+        match sous.send(&reply.text, reply.context.as_deref(), &author) {
+            Ok(Event::Sent { id: message, .. }) => {
+                self.finish(&reply.member, &reply.id, Ack::Sent { message });
+                true
+            }
+            Ok(_) => {
+                eprintln!("yoke: posting the host's reply from a shared item page: unexpected thread event");
+                true
+            }
+            Err(e) => {
+                if first {
+                    eprintln!(
+                        "yoke: posting the host's reply from a shared item page: {e}; trying again"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// Try again to post the host's replies from shared item pages that couldn't go before,
+    /// oldest first, stopping at the first that still can't. True when one went.
+    pub fn retry_host_replies(&mut self, sous: &dyn Sous) -> bool {
+        let mut posted = false;
+        while let Some(reply) = self.room.host_replies.first().cloned() {
+            if !self.post_host_reply(&reply, sous, false) {
+                break;
+            }
+            self.room.host_replies.remove(0);
+            posted = true;
+        }
+        if posted {
+            self.persist();
+        }
+        posted
     }
 
     fn on_send(
@@ -2739,7 +2808,54 @@ impl HostRoom {
     /// Take in the relay's member list: new members (not admitted) and names.
     pub fn refresh(&mut self, members: &dyn Members) -> Result<(), String> {
         self.merge(members.list()?);
+        self.resend_removals(members);
         Ok(())
+    }
+
+    /// Remove again each removed member the relay hasn't said it recorded, after a member read
+    /// (so someone back through an invite is no longer among them), and never while everything
+    /// is stopped. Each try is a line in `room-removals.jsonl` beside `rooms/`.
+    fn resend_removals(&mut self, members: &dyn Members) {
+        let unrecorded: Vec<String> = (self.room.revoked.iter())
+            .filter(|r| !self.room.recorded.contains(r))
+            .cloned()
+            .collect();
+        let Some(dir) = self
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        let running = matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        if unrecorded.is_empty() || !running {
+            return;
+        }
+        for id in unrecorded {
+            let said = members.revoke(&id);
+            if said == Ok(true) {
+                self.room.recorded.push(id.clone());
+            }
+            let line = serde_json::json!({
+                "at": crate::chat::now_ms(),
+                "project": self.room.project,
+                "member": id,
+                "recorded": said.as_ref().ok(),
+                "error": said.as_ref().err(),
+            });
+            let write = || -> io::Result<()> {
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("room-removals.jsonl"))?;
+                io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+            };
+            if let Err(e) = write() {
+                eprintln!("yoke: logging a removal sent again: {e}");
+            }
+        }
+        self.persist();
     }
 
     /// Take in a member list read from the relay.
@@ -3514,9 +3630,13 @@ impl HostRoom {
 
     /// Remove a member: the relay closes their sockets; their held messages go.
     pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
-        members.revoke(member)?;
+        let recorded = members.revoke(member)?;
         self.removals += 1;
         self.room.revoked.push(member.into());
+        self.room.recorded.retain(|r| r != member);
+        if recorded {
+            self.room.recorded.push(member.into());
+        }
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
@@ -3982,6 +4102,9 @@ pub struct AppSous<'a> {
     pub project: String,
     /// The first word of each active ticket, kept while the ticket is active.
     pub tickets: std::sync::Mutex<TicketWords>,
+    /// The tasks the beads snapshot just read, for the agents snapshot that follows it in
+    /// `gather`; none when that read failed, and `agents` then reads them itself.
+    pub read: std::sync::Mutex<Option<Vec<crate::beads::Bead>>>,
     /// The bridge again, for work started off the room's thread; without it that work runs in
     /// place.
     pub shared: Option<std::sync::Arc<crate::bridge::KitchenBridge>>,
@@ -4040,8 +4163,10 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
         let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
             crate::beads::last_comments_in(self.bridge, &project, all, ids)
         })
@@ -4142,9 +4267,21 @@ impl Sous for AppSous<'_> {
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
         let host = shared_host(signed_in, &self.bridge.host_author().name);
+        let jobs = self.jobs();
+        let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Whether each job's rules hold, worked out here so members see the host's view of them.
+        let status = jobs.as_ref().and_then(|_| {
+            let agents = st.agents.clone();
+            crate::rule_check::read_with(self.bridge, &p, read, || {
+                crate::rule_check::roles_of(self.bridge, &p, agents)
+            })
+            .map_err(|e| eprintln!("yoke: room job status: {e}"))
+            .ok()
+        });
         let mut v = shared_agents(st, &p.chief, &tasks, &host);
-        if let (Some(jobs), Some(o)) = (self.jobs(), v.as_object_mut()) {
+        if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
+            o.insert("job_status".into(), serde_json::json!(status));
         }
         Ok(v)
     }
@@ -4382,8 +4519,10 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         members: Vec::new(),
         member_names: BTreeMap::new(),
         held: Vec::new(),
+        host_replies: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
+        recorded: Vec::new(),
         invites: Vec::new(),
         links: Vec::new(),
         done: Vec::new(),
@@ -4755,8 +4894,8 @@ pub(crate) mod tests {
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn revoke(&self, _: &str) -> Result<(), String> {
-            Ok(())
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
         }
         fn drop_invite(&self, _: &str) -> Result<bool, String> {
             Ok(false)
@@ -4788,15 +4927,15 @@ pub(crate) mod tests {
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn revoke(&self, id: &str) -> Result<(), String> {
+        fn revoke(&self, id: &str) -> Result<bool, String> {
             if self.stuck.borrow().iter().any(|s| s == id) {
                 return Err(format!("{id}: relay error"));
             }
             self.gone.borrow_mut().push(id.into());
-            Ok(())
+            Ok(true)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {
-            self.revoke(id).map(|()| false)
+            self.revoke(id).map(|_| false)
         }
         fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
             Err("relay error".into())
@@ -5494,8 +5633,8 @@ pub(crate) mod tests {
             fn admit(&self, _: &str) -> Result<(), String> {
                 Err(ROOM_GONE.into())
             }
-            fn revoke(&self, _: &str) -> Result<(), String> {
-                Ok(())
+            fn revoke(&self, _: &str) -> Result<bool, String> {
+                Ok(true)
             }
             fn drop_invite(&self, _: &str) -> Result<bool, String> {
                 Ok(false)
@@ -5815,6 +5954,67 @@ pub(crate) mod tests {
             sous.contexts.borrow()[0].as_deref(),
             Some("Reply on the shared task demo-1")
         );
+    }
+
+    #[test]
+    fn the_hosts_own_reply_that_the_chat_refused_is_kept_and_posted_on_a_later_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(dir.path());
+        h.room.auto_approve = false;
+        let hello = Frame {
+            v: 1,
+            seq: Some(0),
+            kind: "hello".into(),
+            member: Some("user_host".into()),
+            ..Frame::default()
+        };
+        h.on_frame(hello, &sous, &sam());
+        let share = "a".repeat(32);
+        let key = shared_task(dir.path(), &share);
+        *sous.fail.borrow_mut() = Some("the thread is busy".into());
+        let reply = |seq| share_reply(seq, "user_host", &share, "reply-0000000001", &key, "Mine");
+        h.on_frame(reply(1), &sous, &sam());
+        h.on_frame(reply(2), &sous, &sam());
+        assert!(sous.sent.borrow().is_empty());
+        assert_eq!(h.room.host_replies.len(), 1, "kept once, a repeat included");
+        assert!(!h.retry_host_replies(&sous), "the chat still refuses it");
+        let saved = HostRoom::load(dir.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.host_replies.len(), 1, "kept through a restart");
+
+        *sous.fail.borrow_mut() = None;
+        assert!(h.retry_host_replies(&sous));
+        let sent = sous.sent.borrow().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0].0.as_str(), sent[0].1.role), ("Mine", Role::Host));
+        assert_eq!(
+            sous.contexts.borrow()[0].as_deref(),
+            Some("Reply on the shared task demo-1")
+        );
+        assert!(h.room.host_replies.is_empty());
+        assert!(!h.retry_host_replies(&sous));
+        h.on_frame(reply(3), &sous, &sam());
+        assert_eq!(sous.sent.borrow().len(), 1, "posted once");
+
+        // At most HOST_REPLIES_KEPT wait, the newest, in order.
+        *sous.fail.borrow_mut() = Some("the thread is busy".into());
+        for n in 0..=HOST_REPLIES_KEPT as u64 {
+            let id = format!("reply-{n:010}x");
+            let text = format!("r{n}");
+            h.on_frame(
+                share_reply(10 + n, "user_host", &share, &id, &key, &text),
+                &sous,
+                &sam(),
+            );
+        }
+        let kept: Vec<&str> = h
+            .room
+            .host_replies
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(kept.len(), HOST_REPLIES_KEPT);
+        assert_eq!((kept[0], kept[HOST_REPLIES_KEPT - 1]), ("r1", "r20"));
     }
 
     #[test]
@@ -6169,6 +6369,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let sam = Author::guest("m1", "Sam");
@@ -6228,6 +6429,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let mut h = HostRoom::new(
@@ -6331,6 +6533,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let mut h = HostRoom::new(
@@ -6384,6 +6587,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous
@@ -6409,6 +6613,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous
@@ -6429,6 +6634,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous
@@ -7042,6 +7248,108 @@ pub(crate) mod tests {
             asked_again: false,
             ..Default::default()
         }])
+    }
+
+    /// A relay that answers each Remove saying whether it recorded it (`records`); an older relay
+    /// never said so. Lists `list` as its members.
+    struct Recording {
+        records: bool,
+        list: Vec<Member>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl Recording {
+        fn new(records: bool, list: Vec<Member>) -> Recording {
+            let asked = RefCell::default();
+            Recording {
+                records,
+                list,
+                asked,
+            }
+        }
+    }
+
+    impl Members for Recording {
+        fn list(&self) -> Result<Vec<Member>, String> {
+            Ok(self.list.clone())
+        }
+        fn admit(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn revoke(&self, id: &str) -> Result<bool, String> {
+            self.asked.borrow_mut().push(id.into());
+            Ok(self.records)
+        }
+        fn drop_invite(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+            Err("not asked".into())
+        }
+    }
+
+    #[test]
+    fn removals_an_older_relay_may_have_lost_go_again_until_a_relay_records_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        // Removed through a relay that never said whether it recorded the removal; m3 has come
+        // back through an invite since, so only the host's Admit decides about them.
+        h.room.revoked = vec!["m1".into(), "m2".into(), "m3".into()];
+        let m3_back = Member {
+            id: "m3".into(),
+            returning: true,
+            ..Default::default()
+        };
+        let old = Recording::new(false, vec![m3_back]);
+        h.refresh(&old).unwrap();
+        h.refresh(&old).unwrap();
+        assert_eq!(*old.asked.borrow(), ["m1", "m2", "m1", "m2"], "asked again");
+        // While everything is stopped, nothing goes.
+        let stopped = d.path().join(crate::stop::FILE);
+        std::fs::write(&stopped, "{}").unwrap();
+        let new = Recording::new(true, Vec::new());
+        h.refresh(&new).unwrap();
+        assert!(new.asked.borrow().is_empty());
+        std::fs::remove_file(&stopped).unwrap();
+        h.refresh(&new).unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.refresh(&new).unwrap();
+        assert_eq!(
+            *new.asked.borrow(),
+            ["m1", "m2"],
+            "once recorded, never again"
+        );
+        // A Remove the relay records the first time needs no second try.
+        h.revoke("m4", &new).unwrap();
+        h.refresh(&new).unwrap();
+        assert_eq!(*new.asked.borrow(), ["m1", "m2", "m4"]);
+        // Each one sent again is logged beside the rooms, with what the relay answered.
+        let log = std::fs::read_to_string(d.path().join("room-removals.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let said: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                (
+                    l["member"].as_str().unwrap(),
+                    l["recorded"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("m1", false),
+                ("m2", false),
+                ("m1", false),
+                ("m2", false),
+                ("m1", true),
+                ("m2", true)
+            ]
+        );
+        assert!(lines.iter().all(|l| l["project"] == "P"));
     }
 
     #[test]
@@ -8449,8 +8757,8 @@ pub(crate) mod tests {
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn revoke(&self, _: &str) -> Result<(), String> {
-            Ok(())
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {
             self.dropped.borrow_mut().push(id.into());
@@ -8785,8 +9093,8 @@ pub(crate) mod tests {
         fn admit(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn revoke(&self, _: &str) -> Result<(), String> {
-            Ok(())
+        fn revoke(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {
             self.dropped.borrow_mut().push(id.into());
@@ -9197,6 +9505,24 @@ pub(crate) mod tests {
                 7
             )
         );
+    }
+
+    #[test]
+    fn a_moved_room_sends_its_removals_to_the_new_relay() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.revoke("m1", &Recording::new(true, Vec::new())).unwrap();
+        h.room = h.room.moved_to(
+            "https://yoke.is",
+            "fedcba9876543210fedcba9876543210",
+            "org",
+            "user_host",
+            1,
+        );
+        let new = Recording::new(true, Vec::new());
+        h.refresh(&new).unwrap();
+        h.refresh(&new).unwrap();
+        assert_eq!(*new.asked.borrow(), ["m1"], "once, on the new relay");
     }
 
     #[test]

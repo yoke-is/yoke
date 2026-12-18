@@ -5,7 +5,7 @@ import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../c
 import { button, h } from "../dom";
 import { agentsCursor, inboxCount, inboxOf, inboxUnread, isAhead, lastKey, seenAll, startCursors, unreadIn, withoutOwnName, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
-import { isRemoteAgent } from "../logic";
+import { isRemoteAgent, projectLabel } from "../logic";
 import { turns as turnsOf, type ChatEvent } from "../thread";
 import { firstLine } from "../attention";
 import { ownHandles, selfHandles, showAnswerInChat, showInChat } from "./chatView";
@@ -231,7 +231,11 @@ function needsYouSection(allTasks: { project: string; id: string }[], allNews: T
     (x) => ("news" in x ? x.news.at : 0));
   if (!both.length) return null;
   const title = "Tasks that need you";
-  const projectName = (id: string) => state.projects.find((p) => p.id === id)?.name ?? "";
+  // Two projects of one name are told apart by where each one's swarm runs.
+  const projectName = (id: string) => {
+    const p = state.projects.find((x) => x.id === id);
+    return p ? projectLabel(p, state.projects) : "";
+  };
   const blocked = (n: TaskNews, p: Priority) => {
     const project = projectName(n.project);
     const row = button([

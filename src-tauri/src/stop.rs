@@ -1154,6 +1154,7 @@ pub const REFUSED: &[(&str, &str)] = &[
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
@@ -1167,7 +1168,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_forget",
     "dm_unforget",
     "hands_list",
-    "hands_seen",
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
@@ -1258,6 +1258,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
