@@ -1,19 +1,162 @@
 const $ = selector => document.querySelector(selector);
 const plow = location.pathname.startsWith("/plow");
-const sessionKey = "yoke-local-session";
-if (/^#[a-f0-9]{64}$/.test(location.hash)) {
-  const code=location.hash.slice(1);
-  history.replaceState(null, "", location.pathname);
-  try {
-    const res=await fetch("/api",{method:"POST",redirect:"error",credentials:"omit",
-      headers:{"Content-Type":"application/json","X-Yoke-Local":code},body:"{}"});
-    if (res.ok) {
-      const {session}=await res.json();
-      if(session) sessionStorage.setItem(sessionKey, session);
-    }
-  } catch { /* Show the launch instructions below. */ }
+const launchCode = /^#[a-f0-9]{64}$/.test(location.hash) ? location.hash.slice(1) : "";
+if (location.hash) history.replaceState(null, "", location.pathname);
+// Retire the old tab-scoped credential. Never persist a copy of the Mac's key.
+try { sessionStorage.removeItem("yoke-local-session"); } catch { /* Private browsing. */ }
+
+const encoder = new TextEncoder();
+const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+  .replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
+const decode = value => Uint8Array.from(atob(value.replaceAll("-","+").replaceAll("_","/")), c=>c.charCodeAt(0));
+const signing = {name:"ECDSA", namedCurve:"P-256"};
+let identity, connected=false, connecting=false;
+const changes = typeof BroadcastChannel === "function" ? new BroadcastChannel("yoke-local-access") : null;
+
+// WebKit can refuse to clone CryptoKey objects. Persist only encrypted
+// bytes there. The wrapping key is specific to this installation and public
+// key, lives in memory only, and cannot itself authenticate a request.
+async function wrappingKey(browser) {
+  const {key}=await post("/wrapping-key","{}",{"X-Yoke-Browser":browser});
+  return crypto.subtle.importKey("raw",decode(key),"AES-GCM",false,["wrapKey","unwrapKey"]);
 }
-const token = sessionStorage.getItem(sessionKey);
+
+async function candidate(wrapped) {
+  const pair=await crypto.subtle.generateKey(signing,wrapped,["sign","verify"]);
+  const browser=encode(await crypto.subtle.exportKey("raw",pair.publicKey));
+  if (!wrapped) return {browser,key:pair.privateKey};
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const blob=await crypto.subtle.wrapKey("pkcs8",pair.privateKey,await wrappingKey(browser),{name:"AES-GCM",iv});
+  return {browser,iv,blob};
+}
+
+// Recheck in a write transaction so simultaneous first tabs choose one key.
+async function browserIdentity() {
+  const db=await new Promise((resolve,reject)=>{
+    const opening=indexedDB.open("yoke-local",1);
+    opening.onupgradeneeded=()=>opening.result.createObjectStore("profiles");
+    opening.onsuccess=()=>resolve(opening.result);
+    opening.onerror=()=>reject(opening.error);
+  });
+  function readOrCreate(entry,replacing) {
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction("profiles", entry ? "readwrite" : "readonly");
+      const store=tx.objectStore("profiles");
+      const read=store.get("signing");
+      let chosen;
+      read.onsuccess=()=>{
+        chosen=read.result;
+        if (entry && (!chosen || chosen.browser===replacing)) {
+          try { store.put(entry,"signing"); chosen=entry; }
+          catch(e) { reject(e); tx.abort(); }
+        }
+      };
+      tx.oncomplete=()=>resolve(chosen);
+      tx.onabort=()=>reject(tx.error);
+    });
+  }
+  try {
+    let record=await readOrCreate();
+    if (!record) {
+      try { record=await readOrCreate(await candidate(false)); }
+      catch(e) {
+        if(e.name!=="DataCloneError")throw e;
+        record=await readOrCreate(await candidate(true));
+      }
+    }
+    for (let i=0;i<2;i++) {
+      if (record.key) return record;
+      const wrapping=await wrappingKey(record.browser);
+      try {
+        const key=await crypto.subtle.unwrapKey("pkcs8",record.blob,wrapping,
+          {name:"AES-GCM",iv:record.iv},signing,false,["sign"]);
+        return {browser:record.browser,key};
+      } catch(e) {
+        if (i) throw e;
+        // The user may have reset all local browser access on the Mac.
+        record=await readOrCreate(await candidate(true),record.browser);
+      }
+    }
+  } finally { db.close(); }
+}
+
+async function post(path,body="{}",extra={}) {
+  let res;
+  try {
+    res=await fetch(path,{method:"POST",cache:"no-store",redirect:"error",credentials:"omit",
+      headers:{"Content-Type":"application/json","X-Yoke-Browser":identity?.browser,...extra},body});
+  } catch {
+    throw Error("Can’t reach Yoke. Open or resume the Mac app, then refresh.");
+  }
+  if(!res.ok) {
+    const error=Error(await res.text());
+    if (res.status===403) {
+      error.denied=true;
+      if (connected) lock("This browser’s access has ended.");
+    }
+    throw error;
+  }
+  return res.json();
+}
+
+async function api(op, data = {}) {
+  const body=JSON.stringify({op,...data});
+  const {nonce}=await post("/challenge");
+  const proof=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},identity.key,encoder.encode(nonce+"\n"+body));
+  return post("/api",body,{"X-Yoke-Nonce":nonce,"X-Yoke-Proof":encode(proof)});
+}
+
+function lock(reason="") {
+  revision++;
+  connected=false;
+  selected=undefined;
+  mode="tasks";
+  drafts.clear();
+  $("dialog").close();
+  for(const area of [list,title,tools,body,notice,$("article")]) area.replaceChildren();
+  document.body.classList.add("locked");
+  $("#access-note").textContent=reason;
+  $("#match").hidden=true;
+  $("#connect").disabled=false;
+  $("#connect").textContent="Connect this browser";
+}
+
+async function connect() {
+  if(connecting)return;
+  connecting=true;
+  const connectButton=$("#connect");
+  connectButton.disabled=true;
+  connectButton.textContent="Waiting for approval…";
+  $("#access-note").textContent="";
+  try {
+    const {code}=await post("/request");
+    $("#match").textContent=code;
+    $("#match").hidden=false;
+    $("#access-note").textContent="Check that this code matches the one in Yoke on this Mac, then click Allow in Yoke.";
+    const until=Date.now()+90000;
+    while(!connected && Date.now()<until) {
+      await new Promise(resolve=>setTimeout(resolve,750));
+      if(connected)return;
+      const {approved}=await post("/approval");
+      if(approved===false) return lock("The request was declined or expired. You can try again.");
+      if(approved) {
+        changes?.postMessage("paired");
+        return await refresh();
+      }
+    }
+    if (!connected) lock("Approval expired. Try again.");
+  } catch(e) { if(!connected)lock(e.message); }
+  finally { connecting=false; }
+}
+
+async function forget() {
+  if(!confirm("Disconnect this browser profile from both Yoke and Plow? All its tabs will need approval again."))return;
+  try {
+    await api("forget");
+    lock("Browser disconnected.");
+    changes?.postMessage("forgotten");
+  } catch(e) { warn(e); }
+}
 const list = $("#list"), title = $("#heading"), tools = $("#tools"), body = $("#content"), notice = $("#notice");
 const environments = { local: "Local (dev)", staging: "Staging", prod: "Prod" };
 const trackers = { linear: "Linear", beads: "Beads", postgres: "Postgres" };
@@ -38,13 +181,7 @@ function button(words, action, css = "") {
   b.onclick = action;
   return b;
 }
-function warn(e) { notice.textContent = e.message || "Can’t reach Yoke. Open it on this Mac and try again."; }
-async function api(op, data = {}) {
-  const res = await fetch("/api", { method:"POST", cache:"no-store", redirect:"error", credentials:"omit",
-    headers:{"Content-Type":"application/json","X-Yoke-Local":token}, body:JSON.stringify({op,...data}) });
-  if (!res.ok) throw Error(await res.text());
-  return res.json();
-}
+function warn(e) { if (connected) notice.textContent = e.message || "Open Yoke on this Mac and try again."; }
 function empty(heading, description) {
   body.replaceChildren(el("div","empty", el("h2","",heading),el("p","",description)));
 }
@@ -157,10 +294,12 @@ async function show() {
 async function refresh() {
   const seq=++revision;
   notice.textContent="";
-  if(!token) return empty("Open this page from Yoke", "In the Mac app, choose Project registry → Local web, then open Yoke or Plow. The connection stays in this browser tab.");
+  if (!identity) return;
   try {
     const response=await api(plow?"plow":"projects");
     if(seq!==revision) return;
+    connected=true;
+    document.body.classList.remove("locked");
     list.replaceChildren();
     title.replaceChildren();
     tools.replaceChildren();
@@ -187,6 +326,37 @@ async function refresh() {
     }
     selected=entries.find(e=>(e.uid||e.id)===(selected?.uid||selected?.id))||entries[0];
     await show();
-  } catch(e){ if(seq===revision)warn(e); }
+  } catch(e){
+    if(seq!==revision)return;
+    if(!connected)lock(e.denied ? "" : e.message);
+    else warn(e);
+  }
 }
-await refresh();
+
+$("#connect").onclick=connect;
+$("#forget").onclick=forget;
+if(changes) changes.onmessage=({data})=>{
+  if(data==="forgotten")lock("Browser disconnected.");
+  if(data==="paired" && !connected && identity)void refresh();
+};
+window.addEventListener("pageshow",e=>{if(e.persisted) location.reload();});
+
+async function start() {
+  try { identity=await browserIdentity(); }
+  catch(e) {
+    lock(e.name==="Error" ? e.message : "Allow this site to store data in this browser, then reload the page.");
+    $("#connect").textContent="Reload";
+    $("#connect").onclick=()=>location.reload();
+    return;
+  }
+  if(launchCode) {
+    try {
+      await post("/pair","{}",{"X-Yoke-Local":launchCode});
+      changes?.postMessage("paired");
+    } catch(e) {
+      if (!e.denied) return lock(e.message);
+    }
+  }
+  await refresh();
+}
+await start();

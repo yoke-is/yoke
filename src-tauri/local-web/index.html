@@ -7,8 +7,21 @@
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
-<body>
-<header><img src="/logo.svg" width="88" alt="Yoke"><nav aria-label="Apps"><a href="/">Projects</a><a href="/plow">Plow</a></nav><span class="machine">On this Mac</span><button id="refresh">Refresh</button></header>
+<body class="locked">
+<header><img src="/logo.svg" width="88" alt="Yoke"><nav aria-label="Apps"><a href="/">Projects</a><a href="/plow">Plow</a></nav><span class="machine">On this Mac</span><button id="refresh">Refresh</button><button id="forget">Forget browser</button></header>
+<section id="access" aria-labelledby="access-title">
+  <div class="access-card">
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2">
+      <rect x="1" y="4" width="40" height="30" rx="5"/><path d="M17 40h9m-5-6v6M1 13h40M7 9h.1m4 0h.1"/>
+      <circle cx="34" cy="31" r="9" fill="#ffb700"/><path d="m30 31 3 3 5-6"/>
+    </svg>
+    <h1 id="access-title">Connect to Yoke on this Mac</h1>
+    <p>Approve this browser once to open Yoke and Plow from a bookmark or a new tab.</p>
+    <div aria-live="polite"><strong id="match" hidden></strong><p id="access-note"></p></div>
+    <button id="connect" class="accent" disabled>Checking connection…</button>
+    <p class="private">Anyone using this browser profile can view your hosted projects and send Plow messages. Only connect a profile you trust.</p>
+  </div>
+</section>
 <div class="workspace">
 <aside><h2 id="directory">Projects</h2><div id="list"></div></aside>
 <main><div id="heading"></div><div id="tools"></div><div id="notice" role="status"></div><section id="content"></section></main>

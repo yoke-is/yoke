@@ -1,5 +1,6 @@
 //! Opt-in local views of the running host. No relay, shell or generic IPC
-//! proxy. A dedicated credential lives only on this Mac and in its browser.
+//! proxy. This Mac never gives its installation key to the browser.
+mod trust;
 use crate::{
     beads, bots,
     bridge::{BridgeError, KitchenBridge, Result},
@@ -19,8 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tiny_http::{Header, Method, Request, Response, Server};
+use trust::Browsers;
 const ADDR: &str = "127.0.0.1:1421";
-const DENIED: &str = "Open Local web from the project registry in Yoke.";
+const DENIED: &str = "Connect this browser to Yoke.";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static LISTENER: OnceLock<Arc<Listener>> = OnceLock::new();
 static PAIR: Mutex<Option<(Instant, String)>> = Mutex::new(None);
@@ -75,6 +77,7 @@ pub(crate) fn open(plow: bool) -> Result<()> {
 }
 
 struct Host {
+    app: tauri::AppHandle,
     b: Arc<KitchenBridge>,
     guest: Arc<Guest>,
     threads: Arc<Threads>,
@@ -167,18 +170,52 @@ fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
     let value = found.next()?.value.as_str();
     found.next().is_none().then_some(value)
 }
-fn allowed(host: &str, origin: &str, key: &str, token: &str) -> bool {
-    matches!(host, ADDR | "localhost:1421")
-        && origin == format!("http://{host}")
-        && token.len() == 64
-        && key == token
+fn allowed(host: &str, origin: &str) -> bool {
+    host == ADDR && origin == format!("http://{ADDR}")
 }
-fn handle(host: &Host, mut req: Request, token: &str) {
+
+fn connect(host: &Host, browsers: &mut Browsers, browser: &str, req: Request) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let Ok(random) = random_key() else {
+        return reply(req, 503, "text/plain", "Try again.");
+    };
+    let code = &random[..6].to_uppercase();
+    let Some(answer) = browsers.request(browser) else {
+        return reply(
+            req,
+            409,
+            "text/plain",
+            "Finish the pending approval in Yoke first.",
+        );
+    };
+    reply(
+        req,
+        200,
+        "application/json",
+        &json!({"code":code}).to_string(),
+    );
+    host.app.dialog().message(format!(
+        "Only allow this if your browser shows {code}.\n\nAnyone using this browser profile can view all projects hosted on this Mac, sync tasks, and read and send Plow messages. Use Forget browser in local web to disconnect."
+    )).title("Remember this browser?").buttons(MessageDialogButtons::OkCancelCustom("Allow".into(),"Cancel".into()))
+        .show(move |yes| {let _=answer.set(yes);});
+}
+
+fn handle(host: &Host, mut req: Request, browsers: &mut Browsers) {
     let addr = header(&req, "Host").unwrap_or("");
     if !matches!(addr, ADDR | "localhost:1421") {
         return reply(req, 403, "text/plain", DENIED);
     }
     if req.method() == &Method::Get {
+        // localhost and 127.0.0.1 have separate browser storage. Never
+        // redirect a POST or build a redirect from an arbitrary Host header.
+        if addr == "localhost:1421" && matches!(req.url(), "/" | "/plow" | "/plow/") {
+            let dest = format!("http://{ADDR}{}", req.url());
+            let _ = req.respond(
+                Response::empty(302)
+                    .with_header(Header::from_bytes(b"Location", dest.as_bytes()).unwrap()),
+            );
+            return;
+        }
         let (mime, body) = match req.url() {
             "/" | "/plow" | "/plow/" => (
                 "text/html; charset=utf-8",
@@ -201,33 +238,76 @@ fn handle(host: &Host, mut req: Request, token: &str) {
         return reply(req, 200, mime, body);
     }
     let origin = header(&req, "Origin").unwrap_or("");
-    let key = header(&req, "X-Yoke-Local").unwrap_or("");
+    let browser = header(&req, "X-Yoke-Browser").unwrap_or("").to_owned();
     if req.method() != &Method::Post
-        || req.url() != "/api"
-        || origin != format!("http://{addr}")
+        || !allowed(addr, origin)
+        || !host.active()
         || header(&req, "Content-Type") != Some("application/json")
         || !matches!(req.body_length(), Some(1..=65536))
+        || !Browsers::valid(&browser)
     {
         return reply(req, 403, "text/plain", DENIED);
     }
-    if !allowed(addr, origin, key, token) {
-        if host.active() && redeem(&mut PAIR.lock().unwrap(), key) {
+    match req.url() {
+        "/wrapping-key" => {
             return reply(
                 req,
                 200,
                 "application/json",
-                &json!({"session":token}).to_string(),
-            );
+                &json!({"key":browsers.wrapping_key(&browser)}).to_string(),
+            )
         }
-        return reply(req, 403, "text/plain", DENIED);
+        "/pair" => {
+            let code = header(&req, "X-Yoke-Local").unwrap_or("");
+            if !redeem(&mut PAIR.lock().unwrap(), code) {
+                return reply(req, 403, "text/plain", DENIED);
+            }
+            return saved(req, browsers.remember(&browser));
+        }
+        "/request" => return connect(host, browsers, &browser, req),
+        "/approval" => {
+            return match browsers.approved(&browser) {
+                Ok(value) => reply(
+                    req,
+                    200,
+                    "application/json",
+                    &json!({"approved":value}).to_string(),
+                ),
+                Err(_) => reply(req, 503, "text/plain", "Could not save browser access."),
+            }
+        }
+        "/challenge" => {
+            return match browsers.challenge(&browser) {
+                Some(nonce) => reply(
+                    req,
+                    200,
+                    "application/json",
+                    &json!({"nonce":nonce}).to_string(),
+                ),
+                None => reply(req, 403, "text/plain", DENIED),
+            }
+        }
+        "/api" => {}
+        _ => return reply(req, 404, "text/plain", "Missing"),
     }
     let mut body = vec![];
     if req.as_reader().take(65537).read_to_end(&mut body).is_err() || body.len() > 65536 {
         return reply(req, 400, "text/plain", "Invalid request");
     }
-    let Ok(input) = serde_json::from_slice(&body) else {
+    if !browsers.verify(
+        &browser,
+        header(&req, "X-Yoke-Nonce").unwrap_or(""),
+        header(&req, "X-Yoke-Proof").unwrap_or(""),
+        &body,
+    ) {
+        return reply(req, 403, "text/plain", DENIED);
+    }
+    let Ok(input) = serde_json::from_slice::<Value>(&body) else {
         return reply(req, 400, "text/plain", "Invalid request");
     };
+    if input["op"] == "forget" {
+        return saved(req, browsers.forget(&browser));
+    }
     match host.api(input) {
         Ok(data) => reply(req, 200, "application/json", &data.to_string()),
         Err(BridgeError::Refused(m))
@@ -244,7 +324,15 @@ fn handle(host: &Host, mut req: Request, token: &str) {
     }
 }
 
+fn saved(req: Request, result: Result<()>) {
+    match result {
+        Ok(()) => reply(req, 200, "application/json", "{}"),
+        Err(_) => reply(req, 503, "text/plain", "Could not save browser access."),
+    }
+}
+
 pub(crate) fn start(
+    app: tauri::AppHandle,
     b: Arc<KitchenBridge>,
     guest: Arc<Guest>,
     threads: Arc<Threads>,
@@ -252,6 +340,7 @@ pub(crate) fn start(
 ) {
     let piece = Arc::new(Listener {
         host: Arc::new(Host {
+            app,
             b,
             guest,
             threads,
@@ -302,10 +391,11 @@ impl Halt for Listener {
         stop::keep(
             &self.loops,
             stop::spawn("local-web", move || {
+                let mut browsers = Browsers::new(host.b.store().dir(), &key);
                 while ticket == clock.load(Ordering::Acquire) && host.active() {
                     match server.recv_timeout(std::time::Duration::from_millis(250)) {
                         Ok(Some(req)) if ticket == clock.load(Ordering::Acquire) => {
-                            handle(&host, req, &key)
+                            handle(&host, req, &mut browsers)
                         }
                         Ok(None) => continue,
                         _ => break,
@@ -318,12 +408,12 @@ impl Halt for Listener {
 }
 
 #[test]
-fn only_own_browser_with_host_secret() {
-    let key = "a".repeat(64);
-    assert!(allowed(ADDR, "http://127.0.0.1:1421", &key, &key));
-    assert!(!allowed("other:1421", "http://other:1421", &key, &key));
-    assert!(!allowed(ADDR, "https://other", &key, &key));
-    assert!(!allowed(ADDR, "http://127.0.0.1:1421", "", &key));
+fn only_canonical_loopback_origin_can_request_pairing() {
+    assert!(allowed(ADDR, "http://127.0.0.1:1421"));
+    assert!(!allowed("other:1421", "http://other:1421"));
+    assert!(!allowed(ADDR, "https://other"));
+    assert!(!allowed(ADDR, "http://localhost:1421"));
+    assert!(!allowed(ADDR, "http://127.0.0.1:1420"));
 }
 
 #[test]

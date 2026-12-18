@@ -78,3 +78,19 @@ article .content { margin-bottom:20px }
   .lane { scroll-snap-align:start }
   .filters input { width:100% }
 }
+#access,.locked .workspace,.locked #forget,.locked #refresh { display:none }
+.locked #access { display:grid; place-items:center; min-height:calc(100dvh - 76px); padding:22px; background:var(--warm) }
+.access-card { padding:36px; max-width:440px; border-radius:16px; border:1px solid var(--line); background:white; box-shadow:0 8px 26px #29282108 }
+.access-card h1 { margin:20px 0 10px }
+.access-card p { color:var(--muted); line-height:1.55 }
+#connect { margin:22px 0 0; width:100%; padding:11px }
+.access-card .private { font-size:12px; padding-top:16px; margin-top:22px; border-top:1px solid var(--line) }
+#match:not([hidden]) { display:block; letter-spacing:5px; font:600 24px ui-monospace,monospace; margin-top:16px }
+#access-note:not(:empty) { margin-top:10px; color:#725018 }
+#forget { color:var(--muted); border-color:transparent; font-size:12px; margin-left:-14px }
+@media(max-width:760px) {
+  header { flex-wrap:wrap }
+  #forget { margin-left:0; padding-inline:3px }
+  .access-card { padding:24px }
+  #connect { font-size:15px }
+}

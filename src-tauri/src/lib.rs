@@ -6568,14 +6568,6 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
-    if host {
-        local_web::start(
-            Arc::clone(&bridge),
-            Arc::clone(&guest),
-            Arc::clone(&threads),
-            Arc::clone(&stop),
-        );
-    }
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let item_share_refresh = {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
@@ -6776,6 +6768,15 @@ pub fn run() {
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
+            if host {
+                local_web::start(
+                    app.handle().clone(),
+                    Arc::clone(&b),
+                    Arc::clone(app.state::<Arc<guest::Guest>>().inner()),
+                    Arc::clone(app.state::<Arc<Threads>>().inner()),
+                    Arc::clone(&stop),
+                );
+            }
             let held = Arc::clone(&stop);
             updater::spawn_checks(
                 app.handle().clone(),

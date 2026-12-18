@@ -63,8 +63,14 @@ WHERE project_id = $1 ORDER BY byte_offset;
 
 ## Local web on the host Mac
 
-Open **Project registry → Local web → Open Yoke** or **Open Plow** on the Mac. Keep Yoke running. The server listens only on `127.0.0.1:1421`. A short-lived, single-use code opens the selected view and the browser clears it from the URL. The tab keeps its own session. Starting at the address without the code shows directions to connect. A teammate needs an invitation through **Invite people** to use shared Yoke features.
+Keep the Mac app running. Enable local web with **Project registry → Local web → Open Yoke** or **Open Plow**. This opens and remembers your default browser profile on this Mac. The single-use code in the URL expires after one minute and is cleared from the address bar when the page opens.
+
+Bookmark [Yoke](http://127.0.0.1:1421/) and [Plow](http://127.0.0.1:1421/plow). Both addresses use the same connection. Localhost on port 1421 redirects to the numeric loopback address so the browser uses one origin. You can close the tab, reopen your browser or restart Yoke. The login for sharing projects is independent.
+
+To use an additional profile, click **Connect this browser** on the local page. Confirm that the code matches the one in Yoke on this Mac, then click **Allow** within 90 seconds. Click **Cancel** if the code differs or you did not request access. Clearing site data or closing a private session can require pairing again. Teammates can join a shared project through **Invite people**.
 
 The browser has access to all projects hosted on this Mac, including task search, details and sync, up to 200 recent chat messages and saved memories. Configure storage, invite teammates and edit tasks in the Mac app. The Plow tab lists the connected agent’s conversations and reads recent messages. **Send** speaks as that agent. To connect the agent, run `plow setup` in Terminal and refresh. Plow Latch has a separate sign-in.
+
+**Forget browser** revokes access for this profile across both views, including other open tabs. Yoke remembers up to 32 profiles. Each browser stores its signing key in IndexedDB. If the browser cannot store a non-exportable key, it saves an encrypted copy that needs the same Mac to unlock. Yoke stores installation-specific fingerprints in `local-web.browsers.json`. Browser requests sign a one-time challenge and the exact request body.
 
 **Stop** pauses the listener. To disable local web and revoke existing sessions, quit Yoke and remove `~/Library/Application Support/is.yoke.app/local-web.enabled` before reopening Yoke. That file contains a private local credential. Opening either local web view in the Mac app enables the listener again with a fresh credential.
