@@ -21,6 +21,12 @@
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
 // user-facing (a refactor under src/, say) has no entry, but yoke.is/changelog/handled.json lists
 // it as handled, so it needs no waiver; the report lists those commits.
+// Whatever is user-visible, a release also blocks on key switches when, since the tag, a commit
+// changed where the app connects or signs in (the relay compiled in, or which YOKE_CLERK_*
+// variables the build reads) or a YOKE_CLERK_* repository variable was updated: the build ships
+// main and the repository's variables as they are now, whatever a ticket says the release covers.
+// The report lists each one; check them against the release's scope, then waive the gap with
+// what was checked.
 // Changelog gaps only warn while changelog-sync's latest finished run on main is not a success,
 // since entries can't arrive then; once it is green they block like the others. A check that
 // can't run (no network, gh not signed in) blocks: an unknown is not a pass. The report goes to
@@ -76,6 +82,33 @@ export function readRange(git, range) {
   });
 }
 
+// Commits in RANGE that change a production switch: the relay constants, or the YOKE_CLERK_*
+// lines of the release build and the compiled-in Clerk settings. Oldest first, like the rest.
+export const SWITCHES = [
+  { pattern: "^pub const (DEFAULT|PRODUCTION|STAGING)_RELAY", paths: ["src-tauri/src/relay.rs"] },
+  { pattern: "YOKE_CLERK_", paths: [".github/workflows/release.yml", "scripts/release-local.sh"] },
+  { pattern: "option_env!", paths: ["src-tauri/src/auth.rs"] },
+];
+export function readSwitchCommits(git, range) {
+  const found = new Map();
+  for (const { pattern, paths } of SWITCHES) {
+    const out = git(["log", "--no-merges", "--reverse", "--format=%H%x1f%cI%x1f%s", "-G", pattern, range, "--", ...paths]);
+    for (const line of out.split("\n").filter(Boolean)) {
+      const [sha, date, subject] = line.split("\x1f");
+      found.set(sha, { sha, date, subject });
+    }
+  }
+  return [...found.values()].sort((a, b) => a.date.localeCompare(b.date)).map(({ sha, subject }) => ({ sha, subject }));
+}
+
+// The relay a build of this source connects to by default, from relay.rs.
+export function compiledRelay(source) {
+  const value = (name) => source.match(new RegExp(`pub const ${name}: &str = ([^;]+);`))?.[1].trim();
+  const relay = value("DEFAULT_RELAY");
+  if (!relay) return null;
+  return JSON.parse(relay.startsWith('"') ? relay : value(relay) ?? "null");
+}
+
 // Parses --waive KEY=REASON values; a waiver needs a reason.
 export function parseWaivers(values) {
   const waivers = new Map();
@@ -90,15 +123,24 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), waivers = new Map() }) {
+export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
-  if (!visible.length) {
-    const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
-      "Nothing for the docs, the Features page or the changelog to catch up with.",
-      ...[...waivers.keys()].map((k) => `  (unused waiver ${k}: no such gap)`), "", "Release gate passed."].join("\n");
-    return { gaps: [], blocked: false, report };
-  }
+  const switched = switchCommits.length + switchVars.length;
+  const switches = [`Production switches changed since ${since} (${switched}):`,
+    `  Relay compiled in: ${relay ?? "UNKNOWN: DEFAULT_RELAY not found in src-tauri/src/relay.rs"}`,
+    ...switchCommits.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`),
+    ...switchVars.map((v) => `  repository variable ${v.name} updated ${v.updatedAt}`), ""];
   const gaps = [];
+  if (switched) gaps.push({ key: "switches", strict: true, what: "this release changes where the app connects or signs in (listed above)",
+    how: "Check each against the release's scope, then rerun with --waive switches=\"in scope: what you checked\"" });
+  if (!visible.length) {
+    for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : "blocking";
+    const blocked = gaps.some((g) => g.state === "blocking");
+    const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
+      "Nothing for the docs, the Features page or the changelog to catch up with.", "", ...switches,
+      ...gapLines(gaps, waivers), "", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed."].join("\n");
+    return { gaps, blocked, report };
+  }
   if (!docsCommits.length) gaps.push({ key: "docs", what: `no docs change on ${SITE_REPO} since ${since}`, strict: true });
   if (covers !== release) gaps.push({ key: "docs-release", strict: true, what: covers
     ? `yoke.is/docs says it covers v${covers}, but this release is v${release}`
@@ -112,7 +154,6 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
     else gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
   }
   for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
-  const unused = [...waivers.keys()].filter((k) => !gaps.some((g) => g.key === k));
 
   const lines = [`Release gate: changes since ${since}`, ""];
   lines.push(`User-visible commits (${visible.length}):`, ...(visible.length ? visible.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`) : ["  none"]), "");
@@ -122,16 +163,21 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
   else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
-  lines.push(gaps.length ? "Gaps:" : "Gaps: none");
-  for (const g of gaps) {
-    if (g.state === "waived") lines.push(`  WAIVED   ${g.key}: ${g.what}. Reason: ${waivers.get(g.key)}`);
-    else if (g.state === "warning") lines.push(`  WARNING  ${g.key}: ${g.what}`);
-    else lines.push(`  BLOCKING ${g.key}: ${g.what}. Fix it, or rerun with --waive ${g.key}="why this release needs none"`);
-  }
-  for (const k of unused) lines.push(`  (unused waiver ${k}: no such gap)`);
+  lines.push(...switches, ...gapLines(gaps, waivers));
   const blocked = gaps.some((g) => g.state === "blocking");
   lines.push("", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed.");
   return { gaps, blocked, report: lines.join("\n") };
+}
+
+function gapLines(gaps, waivers) {
+  const lines = [gaps.length ? "Gaps:" : "Gaps: none"];
+  for (const g of gaps) {
+    if (g.state === "waived") lines.push(`  WAIVED   ${g.key}: ${g.what}. Reason: ${waivers.get(g.key)}`);
+    else if (g.state === "warning") lines.push(`  WARNING  ${g.key}: ${g.what}`);
+    else lines.push(`  BLOCKING ${g.key}: ${g.what}. ${g.how ?? `Fix it, or rerun with --waive ${g.key}="why this release needs none"`}`);
+  }
+  for (const k of waivers.keys()) if (!gaps.some((g) => g.key === k)) lines.push(`  (unused waiver ${k}: no such gap)`);
+  return lines;
 }
 
 // ---- Gathering the facts ----------------------------------------------------------------------------------
@@ -196,13 +242,20 @@ async function main(argv) {
   since ||= git(["describe", "--tags", "--abbrev=0", "--match", "v*"]).trim();
   const sinceDate = git(["log", "-1", "--format=%cI", since]).trim();
   const commits = readRange(git, `${since}..HEAD`);
-  // With nothing user-visible there is nothing to look up, so a release of chores doesn't
-  // depend on yoke.is or the site repo answering.
+  const switchFacts = {
+    relay: compiledRelay(readFileSync(new URL("../../src-tauri/src/relay.rs", import.meta.url), "utf8")),
+    switchCommits: readSwitchCommits(git, `${since}..HEAD`),
+    switchVars: JSON.parse(gh(["variable", "list", "--repo", APP_REPO, "--json", "name,updatedAt"]))
+      .filter((v) => v.name.startsWith("YOKE_CLERK_") && Date.parse(v.updatedAt) > Date.parse(sinceDate))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+  // With nothing user-visible there is nothing to look up on the site, so a release of chores
+  // doesn't depend on yoke.is or the site repo answering.
   if (!commits.some((c) => !choreReason(c))) {
-    const result = evaluate({ since, commits, waivers });
+    const result = evaluate({ since, commits, waivers, ...switchFacts });
     console.log(result.report);
     if (log) writeFileSync(log, result.report + "\n");
-    return 0;
+    return result.blocked ? 1 : 0;
   }
   let res;
   try {
@@ -215,7 +268,7 @@ async function main(argv) {
   const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const featuresExists = featuresOnSite();
   const result = evaluate({
-    since, commits, waivers, featuresExists,
+    since, commits, waivers, featuresExists, ...switchFacts,
     release: readRelease(),
     // A docs page that moved names no release: a gap, not a crash.
     docsRelease: docsRelease(siteFile(DOCS_PAGE) ?? ""),

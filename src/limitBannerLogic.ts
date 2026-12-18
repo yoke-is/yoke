@@ -11,6 +11,8 @@ export interface LimitBanner {
   text: string;
   /** The destination offered by Move paused agents. */
   moveTo?: string;
+  /** What a closed banner is remembered by: its level and accounts, so a new level or account shows again. */
+  key?: string;
 }
 
 export interface UsageLimitBanner extends LimitBanner {
@@ -19,6 +21,8 @@ export interface UsageLimitBanner extends LimitBanner {
   room?: string;
   plan?: string;
   action?: string;
+  /** The account whose agents the plan would move, when it names somewhere to move them. */
+  moveFrom?: string;
 }
 
 /** Use at which the banner turns blue, yellow and red. */
@@ -67,7 +71,11 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // Only show one countdown when it belongs to the whole reading. Monthly spend has no known reset.
   const reset = !mixed && Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
   // The chip keeps the highest severity even when the actionable hand-off advice is for Claude.
-  const banner = { level: top.level, text, count, reset };
+  // The reset ends the episode: the same reading after it is a new warning, shown again. Monthly
+  // spend has no known reset, so the calendar month stands in for it.
+  const episode = Number.isFinite(top.w.resets_at) ? top.w.resets_at : new Date(nowSec * 1000).toISOString().slice(0, 7);
+  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode]);
+  const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
   if (switchAt === null) return banner;
@@ -85,12 +93,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   if (target) {
     const move = timing ? `${timing}move` : "Move";
     const plan = `${move} eligible ${agent} to ${target.label} ${condition}.`;
-    return { ...banner, room, plan };
+    return { ...banner, room, plan, moveFrom: a.id };
   }
   if (unread) {
     const attempt = timing ? `${timing}try` : "Try";
     const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
-    return { ...banner, plan };
+    return { ...banner, plan, moveFrom: a.id };
   }
   const claudeCount = signedIn.filter((account) => account.provider === "claude").length;
   const allNear = claudeCount > 1 && near.filter(({ a }) => a.provider === "claude").length === claudeCount;
@@ -100,6 +108,79 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     plan: `Keep ${agent} on their current accounts.`,
     action: "Add another Claude account.",
   };
+}
+
+/** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
+export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
+
+export interface PlannedAgent {
+  project: string;
+  cook: string;
+  account: string;
+  how: PlanHow;
+}
+
+const STAYS: Partial<Record<PlanHow, string>> = {
+  concierge: "the Concierge",
+  lead_not_ready: "until it’s ready to switch",
+  codex: "Codex",
+  not_yours: "someone else’s",
+  unsaved: "an account Yoke hasn’t saved",
+  not_running: "not running",
+};
+
+/** How the banner names agents: by a name the person gave one, or else counted by project, since an
+ * agent's kitchen name isn't one people set up or know. `project` is null when only one is involved. */
+export interface AgentNames {
+  given: (p: { project: string; cook: string }) => string | null;
+  project: (id: string) => string | null;
+}
+
+const UNNAMED: AgentNames = { given: () => null, project: () => null };
+
+/** ["Ada", "2 agents in Yoke", "an agent in Site"]: the named ones, then the rest counted per project
+ * (by id, so two projects that share a name keep their own counts). */
+function whoOf(list: readonly { project: string; cook: string }[], names: AgentNames): string[] {
+  const named: string[] = [];
+  const counts = new Map<string, number>();
+  for (const p of list) {
+    const given = names.given(p);
+    if (given) named.push(given);
+    else counts.set(p.project, (counts.get(p.project) ?? 0) + 1);
+  }
+  const rest = [...counts].map(([id, n]) => {
+    const where = names.project(id);
+    return `${n === 1 ? "an agent" : `${n} agents`}${where ? ` in ${where}` : ""}`;
+  });
+  return [...named, ...rest];
+}
+
+/** The banner's lines about the agents on `account`: which switch in place, which a new agent
+ * replaces, which wait for the person, and which stay and why. */
+export function planLines(plan: PlannedAgent[], account: string, names: AgentNames = UNNAMED): string[] {
+  const here = plan.filter((p) => p.account === account);
+  const of = (how: PlanHow) => whoOf(here.filter((p) => p.how === how), names);
+  const lines: string[] = [];
+  const inPlace = of("in_place").join(", ");
+  if (inPlace) lines.push(`Switch in place, same conversation: ${inPlace}.`);
+  const replaced = of("replaced").join(", ");
+  if (replaced) lines.push(`Replaced by a new agent with the same tickets: ${replaced}.`);
+  const held = of("held").join(", ");
+  if (held) lines.push(`Wait for you after a Move back or a failed move: ${held}.`);
+  // The swarm's own name for the Concierge isn't the one people see, so it goes by its role. Each
+  // other item carries its own reason, so a name never reads as staying for no reason.
+  const stays = (Object.keys(STAYS) as PlanHow[]).flatMap((how) => {
+    if (!here.some((p) => p.how === how)) return [];
+    if (how === "concierge") return ["the Concierge"];
+    // A lead that can switch but isn't ready yet moves on a later check, unlike the Concierge.
+    if (how === "lead_not_ready") {
+      const n = here.filter((p) => p.how === how).length;
+      return [n === 1 ? `the lead agent (${STAYS[how]})` : `${n} lead agents (until they’re ready to switch)`];
+    }
+    return of(how).map((who) => `${who} (${STAYS[how]})`);
+  }).join(", ");
+  if (stays) lines.push(`Stay: ${stays}.`);
+  return lines;
 }
 
 /** What a screen reader is told: the banner without its countdown, which changes every minute and
@@ -183,6 +264,23 @@ function loginName(c: PausedCook): string {
   return host ? `The ${kind} login on ${host}` : `This Mac's ${kind} login`;
 }
 
+/** Whether a paused-agents banner closed at `closed` stays closed at `key`: only an account that
+ *  wasn't paused when it was closed shows it again, so projects whose status is still being read
+ *  after a reload don't bring it back. */
+export function pausedStillClosed(closed: string | undefined, key: string): boolean {
+  const ids = (k: string | undefined): string[] | null => {
+    try {
+      const v: unknown = JSON.parse(k ?? "");
+      return Array.isArray(v) && v[0] === "paused" && Array.isArray(v[1]) ? (v[1] as string[]) : null;
+    } catch {
+      return null;
+    }
+  };
+  const was = ids(closed);
+  const now = ids(key);
+  return !!was && !!now && now.every((id) => was.includes(id));
+}
+
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
 export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false): LimitBanner | null {
@@ -190,6 +288,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (!hit.length) return null;
   const c = hit[0];
   const id = keyOf(c);
+  const key = JSON.stringify(["paused", [...new Set(hit.map(keyOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
   const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
   const label = a?.label ?? (c.account ? "an account" : loginName(c));
@@ -197,13 +296,13 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
-  if (!a) return { level: "danger", text: `${head}${others}` };
+  if (!a) return { level: "danger", text: `${head}${others}`, key };
   const full = new Set(hit.map(keyOf));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
   const manualTargets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
   const manual = manualTargets?.known[0] ?? manualTargets?.unread;
-  if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}` };
-  if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.` };
+  if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}`, key };
+  if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.`, key };
 
   const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
   const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
@@ -219,7 +318,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
     next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
     if (automatic.id !== manual.id) next += ` ${press}`;
   } else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
-  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label };
+  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label, key };
 }
 
 /** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */
@@ -240,12 +339,45 @@ export interface LastMove {
 /** How long after a move the banner offers Move back. */
 const MOVED_FOR_SEC = 24 * 3600;
 
-/** The line above Move back, for a day after the move; null when there is none to offer. */
-export function movedLine(last: LastMove | null, nowSec: number): string | null {
+/** The line above Move back, for a day after the move; null when there is none to offer. The agent
+ * goes by the name the person gave it, else as an agent in its project. */
+export function movedLine(last: LastMove | null, nowSec: number, names: AgentNames = UNNAMED): string | null {
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const why = last.at_percent ? `reached ${last.at_percent}% of its limit` : "hit its limit";
-  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
-  return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
+  const where = names.project(last.project);
+  const who = names.given(last) ?? (last.cook === "sous" ? "the lead agent" : `an agent${where ? ` in ${where}` : ""}`);
+  const moved = `Yoke moved ${who} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
+  return last.renamed ? `${moved} A new agent continues its work there.` : moved;
+}
+
+/** How long the banner can say a lead move is under way: the core's watcher (WATCH_EVERY in
+ * src-tauri/src/limit_move.rs, a minute) reports a lead that hasn't resumed on the new account as a
+ * problem after two of its checks. */
+export const LEAD_PENDING_FOR_SEC = 120;
+
+/** What to say once a move command comes back with the swarm holding a request to move the lead:
+ * the lead's conversation continues on the new account only once it resumes there. `back` is the
+ * move being undone, for Move back. It stays true once the move finishes, since the core doesn't
+ * report a finished move back. Null for any other result. */
+export function leadPendingLine(result: unknown, back: LastMove | null): string | null {
+  if ((result as { state?: unknown } | null)?.state !== "lead_pending") return null;
+  const to = back ? ` back to “${back.from_label}”` : " to another account";
+  return `Yoke started moving the lead agent${to}. Its conversation continues there once it resumes.`;
+}
+
+/** A handover the core logged as needing attention, and the agent it was moving. */
+export interface HandoffFailure { at: number; detail: string; project: string; cook: string }
+
+/** One line per distinct problem, led by who it is about: the core's words name no agent, so two
+ * agents' identical problems would otherwise read as one with no way to tell whom to check. */
+export function handoffLines(failures: readonly HandoffFailure[], names: AgentNames): string[] {
+  const byDetail = new Map<string, HandoffFailure[]>();
+  for (const f of failures) byDetail.set(f.detail, [...(byDetail.get(f.detail) ?? []), f]);
+  return [...byDetail].map(([detail, list]) => {
+    const who = whoOf(list, names).join(", ");
+    // Only Yoke's own "an agent in …" gets a capital; a name the person gave stays as they wrote it.
+    return `${who.startsWith("an agent") ? `A${who.slice(1)}` : who}: ${detail}`;
+  });
 }
 
 const MOVE_FAILED = "Yoke couldn't move the agent";

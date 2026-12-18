@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { optionTexts, peoplePicker, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
+import { optionTexts, peoplePicker, selectPerson, selectedPerson, shownPeople } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => ({ state: { relayUp: true } }));
@@ -21,7 +21,7 @@ async function setup(fail = false, guest = false, list?: () => Promise<Record<st
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return list ? list() : { ...chosen };
     if (cmd === "accountable_set") {
       if (fail) throw { kind: "invalid", message: "nope" };
@@ -78,12 +78,12 @@ it("shows a Responsible agent tag with its worker tooltip", async () => {
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {
   const { acc, call, el } = await setup();
   selectPerson(acc(), "Ana");
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "" }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", member: "a", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Ana is Accountable now."));
   expect(selectedPerson(acc())).toBe("Ana");
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana" }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana", expect_member: "a" }));
 });
 
 it("a refused change puts the one before back and says why", async () => {
@@ -133,7 +133,7 @@ it("a task an agent filed from someone's chat message defaults to that person", 
     if (cmd === "beads_list") return [{ ...filed }];
     if (cmd === "bead_show") return { bead: { ...filed }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return {};
     return null;
   });
@@ -145,4 +145,36 @@ it("a task an agent filed from someone's chat message defaults to that person", 
   const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
   await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Ana"]));
   expect(selectedPerson(acc())).toBe("Ana (asked in chat)");
+  // The pill shows the person, not where the default came from: that is its tooltip.
+  expect(shownPeople(peoplePicker(acc()))).toEqual(["Ana"]);
+  const pill = peoplePicker(acc())!.querySelector(".arci-chip")!;
+  expect(pill.getAttribute("title")).toBe("Ana (asked in chat)");
+  expect(pill.querySelector(".member-avatar")?.textContent).toBe("A");
+});
+
+it.each([
+  [{ created_by: "Ana" }, "created it"],
+  [{ description: "From msg-01ANA." }, "asked in chat"],
+])("keeps the default Accountable person after a member rename", async (source, why) => {
+  const bead = { ...task, ...source };
+  const renamed = [{ ...members[0], name: "Anika" }, members[1]];
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return [bead];
+    if (cmd === "bead_show") return { bead, comments: [] };
+    if (cmd === "host_name") return "DROdio";
+    if (cmd === "room_view") return { members: renamed, member_names: { a: ["Ana"] } };
+    if (cmd === "accountable_list") return {};
+    return null;
+  });
+  const links = {
+    mentions: () => [], show: () => {},
+    messageAuthor: () => ({ id: "a", name: "Ana", host: false }),
+  };
+  const el = boardView(project as never, call as never, false, vi.fn(async () => true), undefined, links);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+  await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Anika"]));
+  expect(selectedPerson(acc())).toBe(`Anika (${why})`);
 });

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { STEER_MAX, mayCancel, steerRefusal } from "./steerLogic";
+import { STEER_MAX, mayCancel, steerRefusal, OWNER_STEER_HELD } from "./steerLogic";
 import type { Target } from "./thread";
 
 const cook = (body: string): Target => ({ kind: "cook", project: "p", cook: "eng1", label: "Builder", body });
@@ -18,8 +18,8 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX)))).toMatchObject({ cook: "eng1" });
   });
 
-  it("lets an Owner guest steer, and refuses other guests and windows in no room", () => {
-    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toEqual({ project: "p", cook: "eng1", body: "go" });
+  it("refuses every guest, an Owner because the host approves their requests first, and windows in no room", () => {
+    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toBe(OWNER_STEER_HELD);
     for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only an Owner can steer/);
     expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only an Owner can steer/);
   });
@@ -28,7 +28,7 @@ describe("steerRefusal", () => {
     const refused = "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
     const said = (role: "host" | "guest" | "fresh", access?: string) => steerRefusal(role, cook("go"), undefined, access);
     expect(said("host")).toMatchObject({ body: "go" });
-    expect(said("guest", "owner")).toMatchObject({ body: "go" });
+    expect(said("guest", "owner")).toBe(OWNER_STEER_HELD);
     expect(said("guest", "collaborator")).toBe(refused);
     expect(said("guest", "viewer")).toBe(refused);
     expect(said("fresh")).toBe(refused);

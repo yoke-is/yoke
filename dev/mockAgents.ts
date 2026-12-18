@@ -12,6 +12,9 @@ const NAMES = "yoke-mock-agent-names";
 const names = (): Record<string, Record<string, string>> => JSON.parse(localStorage.getItem(NAMES) ?? "{}");
 export const mockAgentAliases = names;
 const mockBackends = new Map<string, string>();
+type AutonomySetting = { level?: string; approves?: { id: string; name: string }[] };
+/** `agent_autonomy*`: each agent's changes, oldest first. */
+const mockAutonomy: Record<string, { before: AutonomySetting; after: AutonomySetting }[]> = {};
 export function registerMockAgent(project: string, name: string, backend: string) {
   mockBackends.set(JSON.stringify([project, name]), backend);
 }
@@ -150,6 +153,9 @@ const PROMPT = {
 
 const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 
+/** Settings' "Count agent sessions on this Mac" switch: on unless set to "off". */
+export const AGENT_SESSIONS_KEY = "yoke-mock-agent-sessions";
+
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {
   switch (cmd) {
     case "agent_aliases":
@@ -181,6 +187,30 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       o[a.cook] = text.trimEnd() + "\n";
       saveOwn(o);
       return null;
+    }
+    // An agent's own autonomy, as agent_autonomy.rs keeps it: nothing of its own follows
+    // Settings below YOLO, and YOLO needs the owner's tick.
+    case "agent_autonomy":
+    case "agent_autonomy_set":
+    case "agent_autonomy_undo": {
+      const key = `${a.id}:${a.cook}`;
+      // Its args aren't all strings: the setting, the tick and the count of changes seen.
+      const x = a as unknown as { setting: AutonomySetting; responsible: boolean; expect: number };
+      const log = (mockAutonomy[key] ??= []);
+      const now = (): AutonomySetting => log[log.length - 1]?.after ?? {};
+      if (cmd !== "agent_autonomy" && x.expect !== log.length) throw { kind: "refused", message: "This agent's autonomy changed since you opened it. Its current setting is shown now." };
+      if (cmd === "agent_autonomy_set") {
+        if (x.setting.level === "yolo" && now().level !== "yolo" && !x.responsible) throw { kind: "invalid", message: "At YOLO this agent runs other people's requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on." };
+        log.push({ before: now(), after: x.setting });
+      }
+      if (cmd === "agent_autonomy_undo") {
+        const last = log[log.length - 1];
+        if (!last) throw { kind: "refused", message: "There's no change to undo" };
+        if (last.before.level === "yolo" && last.after.level !== "yolo") throw { kind: "invalid", message: "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again." };
+        log.push({ before: now(), after: last.before });
+      }
+      const s = now();
+      return { level: s.level ?? "senior", chosen: s.level ?? null, follows: "senior", approves: s.approves ?? [], version: log.length };
     }
     case "agent_attach_command":
       return `/Users/me/.local/bin/kitchen attach --kitchen yoke -- ${a.cook}`;
@@ -216,6 +246,16 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       // A line no longer on screen is refused, as kitchen's --expect does.
       if (!a.text.trim() || a.text.includes("GONE")) throw { kind: "failed", message: "command failed: kitchen press: expected text not found" };
       return null;
+    case "agent_sessions": {
+      if (localStorage.getItem(AGENT_SESSIONS_KEY) === "off") return null;
+      // A few sessions a day over the last months, from a fixed pattern so shots repeat.
+      const out: [string, number][] = [];
+      for (let back = 0; back < 120; back++) {
+        const runs = [3, 0, 1, 5, 2, 0, 4][back % 7] * (back % 11 === 0 ? 0 : 1);
+        for (let i = 0; i < runs; i++) out.push([new Date(Date.now() - back * 86_400_000 - i * 3_600_000).toISOString(), 10 + i]);
+      }
+      return out;
+    }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }

@@ -15,16 +15,16 @@ This adapter is explicit: **it does not prove Cloudflare's namespace isolation, 
 From the repository root:
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID='op://Yoke/Yoke Deploy Cloudflare/account id' \
-CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Deploy Cloudflare/credential' \
-/Users/drodio/.local/bin/yoke-op run -- node hosting/scripts/namespace.mjs --check
+CLOUDFLARE_ACCOUNT_ID=<hosting account id> \
+CLOUDFLARE_API_TOKEN=<token> \
+node hosting/scripts/namespace.mjs --check
 ```
 
-Use the same injection with `node hosting/scripts/staging-smoke.mjs --run /private/tmp/namespace-evidence.json` for a real platform test. It uploads uniquely named probe scripts into `yoke-user-staging`, deploys temporary dispatcher/outbound Workers, tests actual namespace invocation, credential stripping, untrusted request features, CPU termination, subrequest limits, egress denial and cache isolation when available, then deletes every probe and records cleanup. The temporary public endpoint requires a random test key. Its membership decision is explicitly simulated: this does not prove the real Clerk-to-relay sign-in flow. No production namespace, relay binding, DNS record or paid subscription is changed. The account must already have a `workers.dev` subdomain for the temporary endpoint; the probe does not complete account onboarding itself. Run only after the offline setup tests and local hosting check pass.
+Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /private/tmp/namespace-evidence.json` for a real platform test. It uploads uniquely named probe scripts into `yoke-user-staging`, deploys temporary dispatcher/outbound Workers, tests actual namespace invocation, credential stripping, untrusted request features, CPU termination, subrequest limits, egress denial and cache isolation when available, then deletes every probe and records cleanup. The temporary public endpoint requires a random test key. Its membership decision is explicitly simulated: this does not prove the real Clerk-to-relay sign-in flow. No production namespace, relay binding, DNS record or paid subscription is changed. The account must already have a `workers.dev` subdomain for the temporary endpoint; the probe does not complete account onboarding itself. Run only after the offline setup tests and local hosting check pass.
 
 ## Production configuration
 
-User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. The vault item is `Yoke Deploy Cloudflare`; inject its credential through `yoke-op run` when available. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
 
 | Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
 | --- | --- | --- | --- | --- |

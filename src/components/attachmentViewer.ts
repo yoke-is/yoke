@@ -4,6 +4,7 @@ import { Copy, Download, MessageSquare, SquarePen } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { writeClipboard } from "./copyButton";
+import { blogShare } from "./blogShare";
 import { iconButton, ShareBoxIcon } from "./icons";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { createViewerAnnotation } from "./viewerAnnotation";
@@ -130,7 +131,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
       v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
-        share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls.filter((control) => !control.disabled)] : [tool],
+        share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
       )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
@@ -206,7 +207,8 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
     panel.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    controls[0].focus();
+    controls()[0].focus();
+    void blogs.load();
   }, "viewer-action");
   trigger.setAttribute("aria-controls", panel.id);
   trigger.setAttribute("aria-expanded", "false");
@@ -271,8 +273,10 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     await copyDisplayedImage(image, picture);
     return "Image copied.";
   }, "Couldn't copy the image. Try again."));
-  const controls = [native, caption, copyCaption, ...destinations, copyImage];
-  panel.append(native, captionField, copyCaption, ...destinations, copyImage);
+  const blogs = blogShare(caption, captionField, async () => (await backend()).call, run);
+  // Read on each use, since the blogs' controls arrive once their list is read.
+  const controls = (): HTMLElement[] => [native, caption, ...blogs.controls, copyCaption, ...destinations, copyImage];
+  panel.append(native, captionField, blogs.section, copyCaption, ...destinations, copyImage);
   return { trigger, panel, controls, dismiss };
 }
 

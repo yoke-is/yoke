@@ -22,10 +22,16 @@ class CheckUiTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
         self.server_script = self.repo / "server.py"
-        self.server_script.write_text('''import http.server, os, sys
+        # HTTPServer looks up the bound host's name, which took 35 s on GitHub's macOS runner
+        # and outlasted every startup deadline here; the stand-in serves without one.
+        self.server_script.write_text('''import http.server, os, socketserver, sys
 from pathlib import Path
 port = int(sys.argv[1])
-server = http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
+class Server(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+server = Server(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler)
 Path("server.pid").write_text(str(os.getpid()))
 print(f"Local: http://127.0.0.1:{port}/", flush=True)
 server.serve_forever()
@@ -105,6 +111,17 @@ server.serve_forever()
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
+
+    def test_failed_check_shows_the_dev_servers_output(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
+        self.assertIn("Dev server output:", error.getvalue())
+        self.assertIn(f"Local: http://127.0.0.1:{self.port}/", error.getvalue())
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error):
+            self.assertEqual(self.run_check("pass"), 0)
+        self.assertNotIn("Dev server output", error.getvalue())
 
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)

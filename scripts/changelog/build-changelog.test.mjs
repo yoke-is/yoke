@@ -264,10 +264,17 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
     }
   });
   it("doesn't retry a usage limit, which resets in hours", async () => {
-    for (const says of ["Claude AI usage limit reached|1765600000", "You've hit your limit · resets 3pm (America/Los_Angeles)"]) {
+    for (const says of ["Claude AI usage limit reached|1765600000", "You've hit your limit · resets 3pm (America/Los_Angeles)", "You've hit your weekly limit · resets 2am (UTC)"]) {
       const waits = [];
       await withEnv({ FAKE_MODE: "limit", FAKE_SAYS: says, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(says));
       expect(waits, says).toEqual([]);
+    }
+  });
+  it("still retries a rate limit that clears in seconds", async () => {
+    for (const says of ["API Error: 429 Rate limit reached", "You've hit your rate limit, retry in 30s"]) {
+      const waits = [];
+      await withEnv({ FAKE_MODE: "limit", FAKE_SAYS: says, CLAUDE_BIN: fake() }, () => expect(callCli([c()], { wait: async (ms) => waits.push(ms) })).rejects.toThrow(says));
+      expect(waits, says).toEqual([15000, 30000]);
     }
   });
   it("doesn't retry a rejected token, and quotes the CLI's reason", async () => {

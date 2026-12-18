@@ -14,12 +14,15 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
+import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
+import { blogSettingsSection } from "./blogSettings";
 import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
+import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
@@ -51,6 +54,8 @@ interface SettingsData {
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
   backlog_sweep: boolean;
+  /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
+  agent_sessions?: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -84,6 +89,9 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
+/** The yoke.is docs section on who answers for agent work and what YOLO means. */
+const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
+
 const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
@@ -94,6 +102,12 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -138,6 +152,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
   };
   const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
@@ -181,10 +196,12 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
     search.dispose();
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
   let pendingSweep: boolean | null = null;
+  let pendingSessions: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -230,7 +247,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
+  const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
+  const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
@@ -325,6 +344,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
+  const docsNote = h("span", { "aria-live": "polite" });
+  const docsLink = btn("Who answers for your agents", () => {
+    docsNote.textContent = "";
+    void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
+  }, "link");
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
@@ -339,6 +363,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -513,6 +538,22 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
 
+    const sessionsBox = h("input", { type: "checkbox", name: "agent_sessions" });
+    sessionsBox.checked = pendingSessions ?? d?.agent_sessions ?? true;
+    sessionsBox.disabled = d === null || pendingSessions !== null;
+    sessionsBox.addEventListener("change", () => {
+      if (!d || pendingSessions !== null) return;
+      const on = sessionsBox.checked;
+      pendingSessions = on;
+      sessionsBox.disabled = true;
+      void save(async () => {
+        await call("set_agent_sessions", { on });
+        reloadAgentSessions();
+      },
+        on ? "Your Shipped chart counts your agent sessions." : "Your Shipped chart no longer counts your agent sessions, and Yoke deleted what it kept of them.",
+        () => { pendingSessions = null; });
+    });
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -576,6 +617,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       capacity,
       autoscaleSection(call),
       yourVoice,
+      pushToTalk,
       h(
         "section",
         {},
@@ -601,6 +643,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       knightwatch,
       onePassword,
+      blogs,
       orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
@@ -611,7 +654,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -640,6 +683,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h(
         "section",
         {},
+        h("h2", {}, "Shipped chart"),
+        h("label", { class: "check" }, sessionsBox, "Count agent sessions on this Mac, yours and your agents'"),
+        settingsHelp("Yoke reads each session's start time, folder and message count from this Mac's agent history, never what was said. It keeps them on this Mac and shows them only on your own row of a project's Shipped chart. Turning this off deletes what it kept."),
+      ),
+      h(
+        "section",
+        {},
         h("h2", {}, "Help"),
         settingsHelp("Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
         btn("Report a problem", openReport),
@@ -649,7 +699,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
