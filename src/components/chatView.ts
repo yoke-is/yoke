@@ -369,7 +369,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
-  const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now()).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
   const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
