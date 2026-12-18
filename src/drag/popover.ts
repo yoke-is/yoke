@@ -162,7 +162,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
     const attached = sentAttachments(t.text);
     const body = markdown(attached?.body ?? t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id);
     parts.push(h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...body,
-      attached ? sentAttachmentStrip(attached.files) : null)));
+      attached ? sentAttachmentStrip(attached.files, p.id) : null)));
   }
   for (const r of t.replies) {
     if (r.note) continue;

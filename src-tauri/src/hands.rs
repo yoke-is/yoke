@@ -30,7 +30,6 @@ pub struct Item {
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     items: BTreeMap<String, Item>,
-    last_shown: Option<String>,
     #[serde(default)]
     problem: Option<String>,
     #[serde(default)]
@@ -47,7 +46,6 @@ struct Change {
 #[derive(Serialize)]
 pub struct Snapshot {
     pub items: Vec<Item>,
-    pub last_shown: Option<String>,
     pub problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<TaskWarning>,
@@ -67,7 +65,6 @@ fn load(bridge: &KitchenBridge) -> Result<Saved> {
 fn snapshot(saved: Saved) -> Snapshot {
     Snapshot {
         items: saved.items.into_values().collect(),
-        last_shown: saved.last_shown,
         problem: saved.problem,
         warnings: Vec::new(),
     }
@@ -174,30 +171,21 @@ pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot
     }
     Ok(snapshot(saved))
 }
-pub fn seen(bridge: &KitchenBridge, day: &str) -> Result<Snapshot> {
-    if day.len() != 10
-        || !day.bytes().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        })
-    {
-        return Err(BridgeError::Invalid(
-            "The checklist date is unavailable.".into(),
-        ));
-    }
-    let _lock = bridge.store().lock();
-    let mut saved = load(bridge)?;
-    saved.last_shown = Some(day.into());
-    store::write_json(&path(bridge), &saved)?;
-    Ok(snapshot(saved))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_list_saved_with_the_old_daily_reminder_day_still_loads() {
+        let rig = crate::bridge::tests::Rig::new();
+        let file = path(&rig.bridge);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"items":{"one":{"id":"one","project":"p","source":"s","need":{"title":"Sign in","steps":["Open Accounts."]},"done":false,"active":true}},"last_shown":"2026-12-16","changes":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
+    }
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -210,11 +198,6 @@ mod tests {
         assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
         assert!(set_done(&rig.bridge, "one", true).unwrap().items[0].done);
         assert!(!set_done(&rig.bridge, "one", false).unwrap().items[0].done);
-        seen(&rig.bridge, "2026-12-16").unwrap();
-        assert_eq!(
-            read(&rig.bridge).unwrap().last_shown.as_deref(),
-            Some("2026-12-16")
-        );
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }

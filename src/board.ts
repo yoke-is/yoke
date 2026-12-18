@@ -2634,7 +2634,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, this.project.id, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -2674,7 +2674,7 @@ class Board {
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
             const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
-            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
+            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt, this.project.id))) : null;
             return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
@@ -2788,6 +2788,10 @@ class Board {
       const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
       const jump = messagePill(l.key, (key) => this.links.show(key));
       jump.dataset.msg = l.key;
+      if (l.agent) {
+        jump.title = "Show in the agent-to-agent chat log";
+        jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
+      }
       return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
         h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
         h("div", { class: "text" }, ...this.mediaProse(l.text)),
