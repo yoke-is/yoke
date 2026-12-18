@@ -23,8 +23,8 @@ import { isGuestIn } from "../role";
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
 
-/** The project the person opened another Mac from, for that Mac's way back. */
-let openedFrom: string | null = null;
+/** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
+let openedFrom: { from: string; to: string } | null = null;
 
 /** The host's other Macs, other than `here`; none in someone else's project, whose agents these aren't. */
 export function otherMacs(here: Project): Project[] {
@@ -74,7 +74,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
   mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
-  const open = withContext(button(r.name, () => { openedFrom = here.id; select(r.id); }, "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
+  const open = withContext(button(r.name, () => { openedFrom = { from: here.id, to: r.id }; select(r.id); }, "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
   open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
   const host = state.role !== "guest";
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
@@ -115,9 +115,11 @@ const toProject = (r: Project) => withContext(button("Add to Projects list", () 
  *  Macs, which the sidebar doesn't list: the way back to the project it was opened from, and the
  *  way to list it under Projects. Null otherwise. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
+  // The way back lasts while that Mac stays open; reached another way later, it has none.
+  if (openedFrom?.to !== p.id) openedFrom = null;
   if (isGuestIn(p.id) || !isRemote(p.kitchen.host)) return null;
   if (isRemoteAgent(p)) {
-    const from = openedFrom === p.id ? undefined : state.projects.find((x) => x.id === openedFrom);
+    const from = state.projects.find((x) => x.id === openedFrom?.from);
     const back = from ? withContext(button(`Back to ${from.name}`, () => select(from.id), "link back"), controlContext(`Go back to ${from.name}`, from)) : null;
     return h("p", { class: "note remote-switch" }, back, back ? h("br") : null, "Shown with your Macs, not in Projects. ", toProject(p));
   }

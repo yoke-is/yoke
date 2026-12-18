@@ -867,6 +867,21 @@ describe("remote agents", () => {
     }
   });
 
+  it("keeps the person's other Macs while this project's own agents can't be listed", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    for (const st of [undefined, "loading", { kind: "failed", message: "kitchen daemon is not running" }, { kind: "unreachable", message: "ssh: timed out" }]) {
+      if (st === undefined) app.state.status.delete("p"); else app.state.status.set("p", st as never);
+      const panel = agentsPanel(p as never);
+      expect([panel.querySelector(".remote-mac .name")?.textContent, panel.querySelector('.remote-cook[data-cook="sous"] .name')?.textContent]).toEqual(["Pool House iMac", "AP"]);
+    }
+  });
+
+  it("names the viewer's header by the email's first part, never the whole address", async () => {
+    app.state.status.get("p")!.agents[0].owner = { name: "drodio@gmail.com", this_mac: true };
+    const { agentsPanel } = await import("./agentsPanel");
+    expect(agentsPanel(p as never).querySelector(".owner-head .owner-name")!.textContent).toBe("drodio");
+  });
+
   it("offers a remote agent's own panel the way back to the project it was opened from", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
@@ -875,6 +890,9 @@ describe("remote agents", () => {
     expect(back.textContent).toBe("Back to Yoke");
     click(back);
     expect(app.select).toHaveBeenLastCalledWith("p");
+    // Once another panel shows, reaching that Mac another way later offers no stale way back.
+    agentsPanel(p as never);
+    expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
     const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
     expect(note.textContent).toContain("Shown with your Macs, not in Projects.");
     click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);

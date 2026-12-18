@@ -69,8 +69,8 @@ export function workerLine(workers: readonly Worker[]): string {
 }
 
 /** Whether the viewer owns agents of `o`: by sign-in id, or on the viewer's own Mac an owner named
- *  from this Mac's account, recorded while nobody was signed in: that is the same person at this Mac,
- *  signed in or not. A guest's view names the host's Mac account. */
+ *  from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
+ *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
 function own(o: AgentOwner, viewer: string | null, guest: boolean): boolean {
   return o.user_id ? o.user_id === viewer : o.this_mac && !guest;
 }
@@ -84,11 +84,12 @@ export interface OwnerGroup<A> {
   agents: A[];
 }
 
-/** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
- *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
- *  even when a signed-in owner has the same name. */
+/** The viewer's own group; `ownerKey` never returns it, since its keys are prefixed. */
 const YOU = "you";
 
+/** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
+ *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
+ *  even when a signed-in owner has the same name, except in the viewer's own view (`own`). */
 function ownerKey(o: AgentOwner | null | undefined): string {
   const name = o?.name.trim();
   if (!o || !name) return "";
