@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? 'evidence/web';
 await mkdir(out, { recursive: true });
@@ -85,6 +86,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await chat.waitFor();
         await projectsToggle.click();
         assert.equal(await projectsToggle.getAttribute('aria-expanded'), 'true');
+        const openProjects = () => openProjectMenu(page);
+        await openProjects();
         await side.locator('.proj[aria-current="true"]').click();
         await chat.waitFor();
         await projectsToggle.click();

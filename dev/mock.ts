@@ -455,8 +455,13 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-/** Each change to a task's status, priority or assignee, as bd records them in interactions.jsonl. */
-const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [];
+/** Each change to a task's status, priority, assignee or labels, and each claim, as
+ *  `bd history --events` reads them. The mock agent claimed
+ *  its task and asked for a person an hour ago, with its own bd calls. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 65 * 60_000).toISOString(), by: "mock", field: "claim", before: null, after: "mock" },
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 60 * 60_000).toISOString(), by: "mock", field: "label", before: null, after: "needs-you" },
+];
 const logField = (bead: string, field: string, before: unknown, after: unknown) => {
   const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
   if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
@@ -1819,7 +1824,11 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
-        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+        const labels = (b.labels ?? []) as string[];
+        if (w.status !== "blocked" && labels.includes("needs-you")) {
+          logField(a.bead, "label", "needs-you", null);
+          b.labels = labels.filter((label) => label !== "needs-you");
+        }
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {
@@ -2012,6 +2021,20 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
       return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
+    // An Owner's new agent: the mock host's app starts it, as its own Add agents would.
+    case "guest_hire": {
+      await new Promise((r) => setTimeout(r, 600));
+      if (params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can add agents." };
+      if (cutOff) throw CUT_OFF;
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
+      if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
+      return a.name;
+    }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));

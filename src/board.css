@@ -423,3 +423,5 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .card.epic-card .line { color: rgba(255, 255, 255, 0.72); }
 .board-view .card.epic-card .why { color: rgba(255, 255, 255, 0.88); }
 .board-view .card.epic-card .why.needs-you { color: #ff9b8f; }
+.board-view .card .work-order { margin: 4px 0 0; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
+.board-view .lane .lane-order-note { margin: -2px 0 8px; font: 400 11.5px/1.35 system-ui, sans-serif; color: var(--muted); }

@@ -54,6 +54,9 @@ struct Waiting {
     session: Option<String>,
     replacement: Option<String>,
     noted: bool,
+    /// Yoke's own setup message: a paused agent takes it once it runs again, so only a ticket
+    /// the swarm dropped or an agent that can't take it is worth the person's attention.
+    unwatched: bool,
 }
 
 impl OpenIndex {
@@ -75,6 +78,7 @@ impl OpenIndex {
                 session: m.session.clone(),
                 replacement: None,
                 noted: self.noted.contains(&m.id),
+                unwatched: m.unwatched,
             })
             .collect()
     }
@@ -363,7 +367,9 @@ impl Threads {
                     }
                     Pickup::Stuck { why, over } => {
                         let again = std::mem::replace(&mut wait.stuck, true);
-                        if again && lasting(wait.since) && !m.noted {
+                        let waits_its_turn =
+                            m.unwatched && !over && matches!(why, Why::Held("paused"));
+                        if again && lasting(wait.since) && !m.noted && !waits_its_turn {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
                     }
@@ -631,6 +637,15 @@ mod tests {
         }
 
         fn message_to(&self, to: &Project, id: &str, ticket: &str) {
+            self.sent_to(to, id, ticket, false);
+        }
+
+        /// Yoke's own setup message `id` for a switch the host turned, held as `ticket`.
+        fn setup(&self, id: &str, ticket: &str) {
+            self.sent_to(&self.project, id, ticket, true);
+        }
+
+        fn sent_to(&self, to: &Project, id: &str, ticket: &str, unwatched: bool) {
             self.add(Event::Sent {
                 id: id.into(),
                 at: self.sent,
@@ -642,6 +657,7 @@ mod tests {
                 author: Author::default(),
                 ticket: Some(ticket.into()),
                 group_id: None,
+                unwatched,
             });
         }
 
@@ -759,6 +775,7 @@ mod tests {
             author: Author::default(),
             ticket: Some("t1".into()),
             group_id: None,
+            unwatched: false,
         });
         s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
         s.look(270);
@@ -1056,6 +1073,43 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_message_to_a_paused_agent_asks_nothing_of_the_person_and_waits_for_its_reply() {
+        let s = Swarm::on(LOCAL);
+        s.setup("m1", "t1");
+        s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
+        s.looks(270, 900);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        let open = s.threads.open_messages(&s.project.id).unwrap();
+        assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+    }
+
+    #[test]
+    fn a_setup_message_lost_or_with_nobody_to_take_it_is_still_called_out() {
+        for (agents, status, note) in [
+            (vec![("sous", paused())], "completed", "AP is paused"),
+            (vec![], "queued", "Not picked up: AP has left the swarm"),
+            (
+                vec![("sous", idle())],
+                "queued",
+                "Not picked up: AP isn't working",
+            ),
+            (
+                vec![("sous", blocked())],
+                "queued",
+                "Not picked up: AP is blocked",
+            ),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.setup("m1", "t1");
+            s.says(&agents, &[("t1", "sous", status)]);
+            s.looks(270, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{status}: {notes:?}");
+            assert!(notes[0].contains(note), "{status}: {notes:?}");
+        }
+    }
+
+    #[test]
     fn a_message_a_paused_agent_dropped_is_never_said_to_be_picked_up() {
         // Its ticket was over before the note, so the agent running again proves nothing.
         let mut s = Swarm::on(LOCAL);
@@ -1170,6 +1224,7 @@ mod tests {
                 },
                 ticket: Some("t1".into()),
                 group_id: None,
+                unwatched: false,
             });
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             s.looks(270, 330);
@@ -1442,6 +1497,7 @@ mod tests {
             author: Author::default(),
             ticket: None,
             group_id: None,
+            unwatched: false,
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));

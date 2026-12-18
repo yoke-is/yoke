@@ -8,7 +8,7 @@ const open = async (q) => {
   const p = await b.newPage({ viewport: { width: 1400, height: 900 } });
   await p.goto(base + q);
   await p.waitForSelector("html[data-mock-ready]");
-  await p.locator("nav.side .proj").first().waitFor();
+  await p.locator("nav.side .project-switch").first().waitFor();
   return p;
 };
 const rows = (p) => p.locator("nav.side > button").allInnerTexts();

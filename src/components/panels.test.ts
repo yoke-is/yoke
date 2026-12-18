@@ -735,7 +735,8 @@ describe("remote agents", () => {
   });
 
   it("lists another Mac's Plow agent under Remote in the agents panel, not in Projects", async () => {
-    const { sidebar } = await import("./sidebar");
+    const { setProjectMenu, sidebar } = await import("./sidebar");
+    setProjectMenu(true);
     expect([...sidebar().querySelectorAll(".proj .name")].map((n) => n.textContent)).toEqual(["Yoke", "Site"]);
     const { agentsPanel } = await import("./agentsPanel");
     const group = agentsPanel(p as never).querySelector(".remote-group")!;
@@ -879,8 +880,10 @@ describe("sidebar", () => {
     vi.clearAllMocks();
   });
 
+  /** The sidebar with its project dropdown open. */
   async function side() {
-    const { sidebar } = await import("./sidebar");
+    const { setProjectMenu, sidebar } = await import("./sidebar");
+    setProjectMenu(true);
     return sidebar();
   }
 
