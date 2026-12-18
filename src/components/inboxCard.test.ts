@@ -19,6 +19,8 @@ const chat = vi.hoisted(() => ({
   chat: { sendError: new Map<string, string>() },
 }));
 vi.mock("../chat", () => chat);
+const channels = vi.hoisted(() => ({ channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general") }));
+vi.mock("./channelsPanel", () => channels);
 
 const detail: BeadDetail = {
   bead: { id: "yoke-9", title: "Merge the release", status: "open", priority: 1, issue_type: "task", labels: ["needs-you"], assignee: "vale", dependencies: [] } as unknown as BeadDetail["bead"],
@@ -37,6 +39,26 @@ beforeEach(() => {
   chat.sendToLead.mockResolvedValue(true);
   chat.threadTurns.mockReset();
   chat.threadTurns.mockReturnValue([]);
+  channels.channelOfMessage.mockReset();
+  channels.channelOfMessage.mockResolvedValue("general");
+});
+
+it("approves a question in the channel it was asked in, and sends nothing when that can't be read", async () => {
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const a = { kind: "ask" as const, item: { project: "p", projectName: "Yoke", key: "q1#2", at: 1, who: "vale", asker: "vale", text: "Shall I offer the secret price?" }, discuss: vi.fn() };
+  channels.channelOfMessage.mockResolvedValueOnce("c1");
+  openInboxCard(a);
+  expect(await approve(a)).toBe(true);
+  expect(channels.channelOfMessage).toHaveBeenCalledWith("p", "q1#2");
+  expect(chat.sendMessage.mock.calls[0].at(-1)).toBe("c1");
+  closeInboxCard();
+  chat.sendMessage.mockClear();
+  channels.channelOfMessage.mockResolvedValueOnce(null);
+  openInboxCard(a);
+  expect(await approve(a)).toBe(false);
+  expect(chat.sendMessage).not.toHaveBeenCalled();
+  expect((await shown()).textContent).toContain("The approval wasn't sent.");
+  closeInboxCard();
 });
 
 const shown = async () => {
@@ -69,6 +91,8 @@ it("Approve on a question sends the approval to the agent that asked; Show in th
   openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q1", at: 1, who: "vale", asker: "vale", text: "Shall I merge now?\nRecommendation: merge it." }, discuss });
   let el = await shown();
   document.body.append(el);
+  // The card's own focus on opening comes first, as it does before anyone can press Approve.
+  await new Promise((r) => requestAnimationFrame(r));
   expect(el.textContent).toContain("Shall I merge now?");
   expect(el.textContent).toContain("merge it.");
   buttonNamed(el, "Approve")!.focus();

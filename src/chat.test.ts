@@ -207,7 +207,7 @@ describe("sendMessage", () => {
 
   it("sends a button's request in General while a channel of chosen agents is on screen, and typed words in that channel", async () => {
     const { agents } = await import("./agents");
-    const { sendMessage } = await import("./chat");
+    const { sendMessage, tellConcierge } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
     agents.frontDesks = {};
@@ -225,34 +225,18 @@ describe("sendMessage", () => {
       await sendMessage(fanHome as never, "Approved.", undefined, false);
       await sendMessage(fanHome as never, "Document the deployment.");
       await sendMessage(fanHome as never, "@AP and @Dragon, look at this.", undefined, false);
+      // As a comment on a Board task and an approval posted on a blocked task tell the Concierge.
+      await tellConcierge(fanHome as never, "Approved on task-1.");
       // As the composer sends.
       await sendMessage(fanHome as never, "@Dragon what's next?", undefined, true, "@Dragon what's next?", [], true);
-      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([
-        [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, "dragon", null], [fanHome.id, "dragon", "c1"],
-      ]);
-    } finally {
+      // Said in a channel that isn't on screen, as an approval of a question asked there: it goes
+      // there, to the channel's agent when it names no one.
       choose(fanHome.id, "general");
-      app.call.mockReset();
-    }
-  });
-
-  it("asks again in General while a channel of chosen agents is on screen", async () => {
-    const { askAgain } = await import("./chat");
-    const { channelsOf, choose } = await import("./components/channelsPanel");
-    setupFanout();
-    const calls: { to?: string; cook?: string; channel?: string }[] = [];
-    app.call.mockImplementation(async (cmd: string, args) => {
-      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
-      if (cmd === "chat_send") calls.push(args);
-      return null;
-    });
-    try {
-      channelsOf(fanHome.id);
-      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
-      choose(fanHome.id, "c1");
-      await askAgain(fanHome as never, { text: "Still there?", to: fanHome.id } as never);
-      await askAgain(fanHome as never, { text: "Still there?", to: fanHome.id, cook: "dragon" } as never);
-      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, null, null], [fanHome.id, "dragon", null]]);
+      await sendMessage(fanHome as never, "Approved.", undefined, false, undefined, [], "c1");
+      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([
+        [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, "dragon", null],
+        [fanHome.id, "sous", null], [fanHome.id, "dragon", "c1"], [fanHome.id, "dragon", "c1"],
+      ]);
     } finally {
       choose(fanHome.id, "general");
       app.call.mockReset();
