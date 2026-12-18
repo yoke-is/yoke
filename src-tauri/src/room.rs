@@ -2909,17 +2909,6 @@ impl HostRoom {
     /// (so someone back through an invite is no longer among them), and never while everything
     /// is stopped. Each try is a line in `room-removals.jsonl` beside `rooms/`.
     fn resend_removals(&mut self, members: &dyn Members) {
-        // Someone the host lists as admitted was let back in after that removal (an earlier
-        // version could leave their id here when it did): the Admit came later, so it stands.
-        let before = self.room.revoked.len();
-        let admitted: Vec<String> = (self.room.members.iter())
-            .filter(|m| m.admitted)
-            .map(|m| m.id.clone())
-            .collect();
-        self.room.revoked.retain(|r| !admitted.contains(r));
-        if self.room.revoked.len() != before {
-            self.persist();
-        }
         let unrecorded: Vec<String> = (self.room.revoked.iter())
             .filter(|r| !self.room.recorded.contains(r))
             .cloned()
@@ -2974,11 +2963,14 @@ impl HostRoom {
 
     /// Take in a member list read without the room held, after `removals()` gave `before`. A
     /// removal since then may postdate the read, so the list's word that someone is back waits
-    /// for the next one.
+    /// for the next one. Someone listed after a removal the relay never recorded is back too: it
+    /// took them off its list then, and marks as `returning` only those whose removal it recorded.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
         for m in list {
-            if m.returning && fresh {
+            let unrecorded =
+                self.room.revoked.contains(&m.id) && !self.room.recorded.contains(&m.id);
+            if (m.returning || unrecorded) && fresh {
                 self.came_back(&m.id);
             }
             self.joined(&m.id, &m.name, m.photo, m.role);
@@ -3417,7 +3409,7 @@ impl HostRoom {
             return (Vec::new(), Err(e));
         }
         // The host's own Admit ends a removal, here as on the relay; a list read before it can't
-        // make them a returnee again, and it is never sent again.
+        // make them a returnee again, and the removal is never sent again.
         self.room.returned.retain(|r| r != member);
         self.room.revoked.retain(|r| r != member);
         self.room.recorded.retain(|r| r != member);
@@ -7994,32 +7986,43 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_removal_never_goes_again_for_someone_the_host_lists_as_an_admitted_member() {
+    fn someone_back_after_a_removal_the_relay_never_recorded_waits_for_admit_and_isnt_removed_again(
+    ) {
         let d = tempfile::tempdir().unwrap();
-        let mut h = host_room(d.path());
-        // An earlier version left an admitted Owner's id among the removed after letting them
-        // back in. Sending that removal again would shut them out of a project they're in.
-        h.room.members.push(Member {
+        let sous = FakeSous::default();
+        let owner = Member {
             id: "owner".into(),
             name: "Mary".into(),
             admitted: true,
             role: RoomRole::Owner,
             ..Default::default()
-        });
-        h.room.revoked = vec!["gone".into(), "owner".into()];
-        let relay = Recording::new(true, Vec::new());
-        h.refresh(&relay).unwrap();
-        assert_eq!(*relay.asked.borrow(), ["gone"]);
-        assert_eq!(
-            h.room.revoked,
-            ["gone"],
-            "the host's later Admit is what stands"
-        );
-        assert!(h.member("owner").is_some_and(|m| m.admitted));
-        // Saved that way, so a later launch doesn't send it either.
+        };
+        // The host removed two people through an older relay, which records no removal. The Owner
+        // came back through a link, so that relay lists them with no `returning` mark.
+        let mut h = host_room(d.path());
+        h.room.members.push(owner.clone());
+        let old = Recording::new(false, Vec::new());
+        h.revoke("owner", &old).unwrap();
+        h.revoke("gone", &old).unwrap();
+        // The host's app updates and connects to a relay that does record removals.
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
-        h.refresh(&relay).unwrap();
-        assert_eq!(*relay.asked.borrow(), ["gone"]);
+        let new = Recording::new(true, vec![owner.clone()]);
+        // A list read before a removal made since says nothing about who is back.
+        h.merge_read(vec![owner.clone()], h.removals() + 1);
+        assert!(h.room.members.is_empty());
+        // The read on connecting, then the first refresh.
+        h.merge_read(vec![owner], h.removals());
+        h.refresh(&new).unwrap();
+        assert_eq!(*new.asked.borrow(), ["gone"], "only who is still out");
+        assert!(
+            matches!(&h.room.members[..], [m] if m.id == "owner" && !m.admitted),
+            "they wait for the host's Admit"
+        );
+        h.admit("owner", &sous, &new).1.unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.refresh(&new).unwrap();
+        assert!(h.member("owner").is_some_and(|m| m.admitted));
+        assert_eq!(*new.asked.borrow(), ["gone"]);
     }
 
     #[test]
@@ -9813,6 +9816,7 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         h.link(RoomRole::Viewer, &relay).unwrap();
         h.room.revoked.push("m3".into());
+        h.room.recorded.push("m3".into());
         let listed: Vec<Member> = serde_json::from_value(serde_json::json!([
             {"id": "m1", "name": "Ada", "role": "viewer", "admitted": true},
             {"id": "m3", "name": "Cy", "role": "viewer", "admitted": true},
