@@ -35,6 +35,7 @@ import {
   beadLabel,
   COLUMNS,
   claimableNow,
+  deferredKey,
   inLineOrder,
   placeInLine,
   workOrder,
@@ -50,6 +51,9 @@ import {
   columnTitle,
   commentTicket,
   newestComments,
+  posted,
+  type Posted,
+  unlisted,
   splitComments,
   auditLog,
   createdEntry,
@@ -87,6 +91,7 @@ import {
   unblockPlan,
   APPROVED,
   citedMessages,
+  refusalWords,
 } from "./boardLogic";
 import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
@@ -224,6 +229,15 @@ class Board {
   /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
   private commentsFailed = false;
   private commentsOwed = false;
+  /** Blocked task id → its comments, read again only when bd counts a new one (host only), so a
+   *  panel still waiting on bd's read of the whole task can draw its Unblock note. */
+  private blockedComments = new Map<string, BeadDetail["comments"]>();
+  /** The list version whose blocked tasks' comments were read, and whether a read runs or is owed. */
+  private blockedVersion: string | null | undefined = undefined;
+  private readingBlocked = false;
+  private blockedOwed = false;
+  /** Task id → its comments from a read of them alone, started when its panel opened with no copy. */
+  private panelComments = new Map<string, BeadDetail["comments"]>();
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
   /** On a guest's board, each claimable task's place in the agents' line. */
@@ -307,6 +321,8 @@ class Board {
   /** A title or comment write is in flight; each control waits only for its own. */
   private renaming = false;
   private posting = false;
+  /** Comments bd took from this window that its reads of the task don't list yet, by task. */
+  private postedHere = new Map<string, Posted[]>();
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
   /** bd's last list as it came, and its version: a poll that finds it unchanged reads it again. */
@@ -323,6 +339,8 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  /** `deferredKey` when last drawn. */
+  private drawnDeferred = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
@@ -361,7 +379,7 @@ class Board {
     // bd takes a second or more to list; a board starts from the project's last list (its own
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
-    if (!room) this.staleFilter = savedStaleFilter(project.id);
+    this.staleFilter = savedStaleFilter(project.id);
     this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
@@ -407,7 +425,7 @@ class Board {
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -417,6 +435,7 @@ class Board {
       this.error = null;
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
+      if (!this.room && this.blockedStale()) void this.readBlockedComments();
       this.land(beads);
       this.landShared(beads);
       this.onBeads(beads, read);
@@ -479,6 +498,9 @@ class Board {
     }
     void this.loadPeople();
     const read = this.readDetail(id);
+    // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
+    this.panelComments.delete(id);
+    if (this.detail.data === null && !this.room) void this.readPanelComments(id);
     this.render();
     await read;
   }
@@ -494,6 +516,7 @@ class Board {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      this.panelComments.delete(id);
       if (this.detail?.id === id) {
         this.detail.data = d;
         this.detailError = null;
@@ -799,7 +822,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${refusalWords(asUiError(e))}`);
       return null;
     }
   }
@@ -879,10 +902,26 @@ class Board {
     this.posting = false;
     if (actor !== null) {
       if (!keepDraft) this.draft = "";
-      if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
+      // bd holds it now: it shows on the task at once, whatever the read back or the ticket take.
+      const listed = this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data) ? this.detail.data.comments : [];
+      const mine = posted({ author: actor, text: text.trim(), created_at: new Date().toISOString() }, listed);
+      this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
+      this.render();
+      void this.tell(commentTicket(b, actor, text)).then(
+        (told) => told || this.toast("Posted, but couldn't tell the Concierge."),
+        () => this.toast("Posted, but couldn't tell the Concierge."),
+      );
       await this.reload(b.id);
     }
     this.render();
+  }
+
+  /** A task's comments as bd last listed them, with any posted here that it doesn't list yet. */
+  private withPosted(id: string, listed: BeadDetail["comments"]): BeadDetail["comments"] {
+    const mine = unlisted(this.postedHere.get(id) ?? [], listed);
+    if (mine.length) this.postedHere.set(id, mine);
+    else this.postedHere.delete(id);
+    return [...listed, ...mine.map((p) => p.comment)];
   }
 
   /** A card from the host's snapshot: loading until it arrives. */
@@ -1216,6 +1255,7 @@ class Board {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
+    this.drawnDeferred = deferredKey(this.beads ?? []);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;
@@ -1286,7 +1326,7 @@ class Board {
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     if (!this.presentation) nodes.push(this.kindsBar());
-    if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
+    if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1363,9 +1403,16 @@ class Board {
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
-  /** When the task last moved, its newest comment counted. */
+  /** When the task last moved, its newest comment counted. On a guest's board that is as the host
+   *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
+    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
     return lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
+  private roomTimes(): boolean {
+    return (this.beads ?? []).some((b) => b.last_comment !== undefined);
   }
 
   /** In-progress cards and which of them the stale filter keeps now. */
@@ -1395,6 +1442,67 @@ class Board {
   private commentsStale(): boolean {
     const version = this.listed?.version ?? null;
     return version === null || version !== this.lastCommentsVersion;
+  }
+
+  /** The list changed since its blocked tasks' comments were read; one without a version always has. */
+  private blockedStale(): boolean {
+    const version = this.listed?.version ?? null;
+    return version === null || version !== this.blockedVersion;
+  }
+
+  /** The blocked tasks' comments, once per list version and one read at a time; bd reads a task's
+   *  again only when its comment count moved. A failed read waits for the next poll. */
+  private async readBlockedComments() {
+    if (this.readingBlocked) {
+      this.blockedOwed = true;
+      return;
+    }
+    const version = this.listed?.version ?? null;
+    const byId = new Map((this.beads ?? []).map((b) => [b.id, b]));
+    const ids = (this.beads ?? []).filter((b) => b.issue_type !== "epic" && columnOf(b, byId) === "blocked").map((b) => b.id);
+    this.readingBlocked = true;
+    const gen = this.generation;
+    const got = ids.length
+      ? await this.call<Record<string, BeadDetail["comments"] | null> | null>("bead_blocked_comments", { id: this.project.id, beads: ids }).catch(() => null)
+      : {};
+    this.readingBlocked = false;
+    const owed = this.blockedOwed;
+    this.blockedOwed = false;
+    if (this.stopped || gen !== this.generation) return;
+    if (got) {
+      // A task whose read failed answers null; the next poll asks again.
+      if (!Object.values(got).includes(null)) this.blockedVersion = version;
+      const open = this.detail?.id;
+      const before = open ? this.blockedComments.get(open) : undefined;
+      // A task whose read failed answers null and is skipped: what was read of it before stands
+      // until it leaves the blocked tasks.
+      const asked = new Set(ids);
+      for (const id of [...this.blockedComments.keys()]) if (!asked.has(id)) this.blockedComments.delete(id);
+      for (const [id, comments] of Object.entries(got)) if (Array.isArray(comments)) this.blockedComments.set(id, comments);
+      if (open && JSON.stringify(before) !== JSON.stringify(this.blockedComments.get(open))) this.render();
+    }
+    if (owed && got && this.blockedStale()) void this.readBlockedComments();
+  }
+
+  /** A panel opened with no copy of the task: its comments alone, so its Unblock note shows before
+   *  bd's read of the whole task answers. A failure leaves that read to tell. */
+  private async readPanelComments(id: string) {
+    const gen = this.generation;
+    const comments = await this.call<BeadDetail["comments"]>("bead_comments", { id: this.project.id, bead: id }).catch(() => null);
+    if (this.stopped || gen !== this.generation || !Array.isArray(comments) || this.detail?.id !== id) return;
+    // The whole read answered first: it is newer.
+    if (this.detail.data && !("kind" in this.detail.data)) return;
+    this.panelComments.set(id, comments);
+    this.render();
+  }
+
+  /** Comments known for a task whose whole read hasn't answered: the longer of the two early reads. */
+  private earlyComments(id: string): BeadDetail["comments"] | undefined {
+    const panel = this.panelComments.get(id);
+    const blocked = this.blockedComments.get(id);
+    if (!panel) return blocked;
+    if (!blocked) return panel;
+    return panel.length > blocked.length ? panel : blocked;
   }
 
   /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
@@ -1799,7 +1907,7 @@ class Board {
       ),
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "in_progress" ? this.age(b) : null,
       column === "done" && !this.room ? this.shipping(b) : null,
       // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
       column === "backlog" ? this.place(b) : null,
@@ -2108,7 +2216,7 @@ class Board {
     this.pending.delete(id);
     if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${asUiError(failed).message}`;
+      this.flash = `Couldn't change ${id}'s priority: ${refusalWords(asUiError(failed))}`;
       this.render();
     }
     this.reread();
@@ -2204,7 +2312,9 @@ class Board {
       const size = sizeOf(b);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels }, true);
-      const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
+      // Drawn from the list, the box uses comments read on their own, when there are any.
+      const early = fromList ? this.earlyComments(b.id) : undefined;
+      const unblock = this.unblockSection(known, byId, early ?? data.comments, !!fromList && !early);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
@@ -2242,7 +2352,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, this.withPosted(b.id, data.comments))),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);

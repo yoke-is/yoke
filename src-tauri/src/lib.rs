@@ -262,6 +262,8 @@ const HOST_ONLY: &[&str] = &[
     "arci_lists",
     "bd_init",
     "bead_activity",
+    "bead_blocked_comments",
+    "bead_comments",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -2378,6 +2380,12 @@ async fn chat_send(
                 )
                 .into());
             }
+            // A channel that holds only some agents takes a message only to one of them: an
+            // agent of this project, not one of another project's of the same name.
+            let named = cook.as_deref().filter(|_| to.id == id);
+            if let Some(why) = channels::refusal(b.store().dir(), &id, c, named)? {
+                return Err(BridgeError::Invalid(why).into());
+            }
         }
         let sent = (|| -> bridge::Result<Event> {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
@@ -2428,12 +2436,19 @@ async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     .await
 }
 
-/// Add a channel named `name` to project `id`. Logged; `channel_remove` is its undo.
+/// Add a channel named `name` to project `id`, holding `agents` by name (every agent when
+/// absent). Logged; `channel_remove` is its undo.
 #[tauri::command]
-async fn channel_add(b: State<'_, Bridge>, id: String, name: String) -> R<serde_json::Value> {
+async fn channel_add(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, &b.host_author().name)?;
+        let author = b.host_author().name;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
     })
     .await
@@ -2975,6 +2990,34 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
             &b.store().get_project(&id)?,
             &bead,
             priority,
+        )?)
+    })
+    .await
+}
+
+/// One bead's comments, without the rest of it: a single bd read, for a task panel drawn from the
+/// Board's list while the read of the whole task is still running.
+#[tauri::command]
+async fn bead_comments(b: State<'_, Bridge>, id: String, bead: String) -> R<Vec<beads::Comment>> {
+    blocking(&b, move |b| {
+        Ok(beads::comments(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// The named blocked tasks' comments, read again only when bd counts a new one, so the Board
+/// draws a task's Unblock note at once (`beads::blocked_comments`).
+#[tauri::command]
+async fn bead_blocked_comments(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<std::collections::BTreeMap<String, Option<Vec<beads::Comment>>>> {
+    blocking(&b, move |b| {
+        Ok(beads::blocked_comments(
+            b,
+            &b.store().get_project(&id)?,
+            &beads,
         )?)
     })
     .await
@@ -7050,6 +7093,8 @@ pub fn run() {
             beads_list,
             bead_show,
             bead_activity,
+            bead_blocked_comments,
+            bead_comments,
             bead_set_priority,
             bead_write,
             accountable_list,

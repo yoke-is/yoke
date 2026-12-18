@@ -142,6 +142,11 @@ export function beadTitle(projectId: string, id: string): string | undefined {
   return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.title;
 }
 
+/** A task's priority as the project's Board last read it: null for none, undefined when not read. */
+export function beadPriority(projectId: string, id: string): number | null | undefined {
+  return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.priority;
+}
+
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
@@ -304,6 +309,53 @@ export function agentGroupsFrom(f: (p: Project) => readonly string[]) {
 const routeIn = (p: Project, text: string) =>
   isGuestIn(p.id) ? route(text, p, [p], NO_BOTS, projectCooks(p)) : route(text, p, ownProjects(), chat.bots, projectCooks(p));
 
+/** Whether the host's message goes on with Help (sent as `continueHelp` words it) rather than to
+ *  whoever it names: it leads with @help, or continues an open Help conversation and @-mentions
+ *  no one. */
+function goesToHelp(p: Project, text: string, recipientText: string, groups: readonly string[]): boolean {
+  if (leadingMention(recipientText)?.[1].toLowerCase() === "help") return true;
+  if (continueHelp(text, threadTurns(p.id)) === text) return false;
+  const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
+  return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
+}
+
+/** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
+ *  name or answers, else the Concierge. `context` carries a chosen Reply. */
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[]): Target[] {
+  const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context), Date.now());
+  const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
+  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
+  return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
+}
+
+/** What the host's message to `cook` says once its leading @`cook` is taken off, as the agent gets it. */
+function bodyFor(text: string, cook: string): string {
+  const leading = leadingMention(text);
+  return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
+}
+
+/**
+ * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
+ * that isn't `p`'s Concierge alone: worked out as `sendMessage` does, from the same `text` (the
+ * message as it will go, references and attachments included), `recipientText` (the words typed)
+ * and `context` (a chosen Reply). Empty for the Concierge, Help, or a Plow bot.
+ */
+export function draftRecipients(p: Project, text: string, context?: string, recipientText = text): string[] {
+  if (!saysSomething(text) || isBareHelp(text)) return [];
+  if (isGuestIn(p.id)) {
+    const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
+    // A bare @name is refused on send, so it reaches no one.
+    return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
+  }
+  const groups = agentGroups(p);
+  if (goesToHelp(p, text, recipientText, groups)) return [];
+  const targets = withoutFrontDesks(hostTargets(p, text, recipientText, context, groups));
+  const [only] = targets;
+  if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
+  return targets.flatMap((t) => (t.kind === "kitchen" || t.kind === "cook" ? [t.label] : []));
+}
+
 /**
  * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
  * staff). `context` (a selection's block) goes ahead of the text. With `help` false, an open Help
@@ -323,23 +375,9 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
   const groups = agentGroups(p);
-  if (explicitHelp) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
-  if (helpText !== text) {
-    const recipients = new Set([...recipientMentions(p, ownProjects(), projectCooks).map(({ handle }) => mentionKey(handle)), ...groups]);
-    if (!authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k))) {
-      return sendTo(p, p.id, helpText, context, undefined, false, sketches);
-    }
-  }
-  const select = () => {
-    const answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), decodeReply(context), Date.now());
-    const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
-    // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
-    return targets[0].kind === "bot" || targets[0].kind === "setup"
-      ? [routeIn(p, text)]
-      : targets;
-  };
+  if (help && goesToHelp(p, text, recipientText, groups)) return sendTo(p, p.id, helpText, context, undefined, false, sketches);
+  const select = () => hostTargets(p, text, recipientText, context, groups);
   let targets = select();
   if (targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
@@ -351,9 +389,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const [t] = targets;
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context, undefined, false, sketches);
   if (t.kind === "cook") {
-    const leading = leadingMention(text);
-    const body = leading?.[1].toLowerCase() === t.cook.toLowerCase() ? text.slice(leading[0].length) : text;
-    if (saysSomething(body)) return sendTo(p, t.project, text, context, t.cook, false, sketches);
+    if (saysSomething(bodyFor(text, t.cook))) return sendTo(p, t.project, text, context, t.cook, false, sketches);
   }
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
@@ -650,16 +686,20 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
 
 type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
 
+/** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
+ *  desk once, through the Concierge. */
+function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
+  const kitchens = new Set(targets.flatMap(t => (t.kind === "kitchen" ? [t.project] : [])));
+  return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
+}
+
 async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[]): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
-  const kitchens = new Set(recipients.filter(r => r.kind === "kitchen").map(r => r.project));
-  const targets = recipients.filter(r =>
-    r.kind !== "cook" || !kitchens.has(r.project) || agents.frontDesks[r.project] !== r.cook,
-  );
+  const targets = withoutFrontDesks(recipients);
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
   for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
