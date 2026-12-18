@@ -19,7 +19,7 @@ const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: v
 const inbox = vi.hoisted(() => ({ search: vi.fn() }));
 vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
 vi.mock("./components/agentChatLogPanel", () => ({ AGENT_CHAT_LOG_TITLE: "Agent-to-agent chat log", openAgentChatLog: talk.open }));
-import { closeCommandPalette, installCommandPalette, openCommandPalette } from "./commandPalette";
+import { closeCommandPalette, commandPaletteButton, installCommandPalette, openCommandPalette } from "./commandPalette";
 import { chatTask, clearChatTask } from "./components/chatTaskPanel";
 import { textBox } from "./voice/textBox";
 installCommandPalette();
@@ -183,4 +183,10 @@ it("opens a project's agent-to-agent log from any view, with what's new between 
   expect(group.textContent).not.toContain("Pool House iMac");
   key("Enter");
   expect(app.select).toHaveBeenCalledWith("local"); expect(talk.open).toHaveBeenCalledWith("local"); expect(app.setView).not.toHaveBeenCalled();
+});
+it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
+  const b = commandPaletteButton(); document.body.append(b);
+  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "Meta+K", "Search (⌘K)", "⌘K", true]);
+  b.click();
+  expect(input()).not.toBeNull();
 });

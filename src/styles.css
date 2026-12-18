@@ -85,9 +85,15 @@ input, select { font: inherit; color: inherit; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
-.side .lockup { width: 92px; margin: 4px 10px 14px; }
+.side .lockup { width: 92px; margin: 4px 10px 14px; object-fit: contain; object-position: left; }
 .side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
+.side-top .lockup { min-width: 0; }
+.side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
+/* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
+   The query measures the content box: about 177px fits the one-line logo, the magnifier with its hint
+   and the fold button, so the hint shows from a 198px sidebar (232px by default) and goes below that. */
+@container side (max-width: 176px) { .side .command-launch kbd { display: none; } }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
 .proj .rail-dot { display: none; }
@@ -95,6 +101,7 @@ input, select { font: inherit; color: inherit; }
 /* Folded to its icons: each row is a centred icon, its words kept for screen readers and tooltips. */
 .side.collapsed { padding: 12px 8px; align-items: stretch; }
 .side.collapsed .side-top { justify-content: center; margin-bottom: 10px; }
+.side.collapsed .side-tools { flex-direction: column; }
 .side.collapsed :is(.label, .proj .name, .proj .sub, .side-head h2, .account-row .name, .command-launch kbd) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side.collapsed .side-head { justify-content: center; margin: 10px 0 6px; }
 .side.collapsed .projects li > :not(.proj) { display: none; }
