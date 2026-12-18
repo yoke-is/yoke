@@ -15,6 +15,20 @@ main{max-width:46rem;margin:clamp(1rem,7vh,5rem) max(clamp(1rem,5vw,3rem),calc((
 header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.5rem 1rem;margin:0 0 .85rem}
 h1{flex:1 1 16rem;margin:0;font-size:clamp(1.5rem,5vw,2.35rem);line-height:1.18;overflow-wrap:anywhere}
 article{white-space:pre-wrap;overflow-wrap:anywhere}
+article p{margin:0 0 .75rem}
+article ul,article ol{margin:0 0 .75rem;padding-left:1.5rem}
+article li{margin:.15rem 0}
+article .md-heading{margin:1rem 0 .4rem;font-size:1.05rem;line-height:1.3}
+article code{padding:.05em .3em;border-radius:4px;font:.88em/1.4 ui-monospace,"SF Mono",monospace;background:#f1f0ec}
+article pre{margin:0 0 .75rem;padding:.75rem 1rem;border-radius:8px;background:#f1f0ec;overflow-x:auto;white-space:pre}
+article pre code{padding:0;background:none}
+article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
+article .md-link{display:inline;margin:0;padding:0;border:0;text-decoration:underline}
+.arci{display:inline-flex;align-items:center;justify-content:center;width:1.25em;height:1.25em;margin:0 2px;border-radius:3px;font-size:.8em;font-weight:700;line-height:1;color:#fff;vertical-align:.05em}
+.arci-a{background:#7c4dcc}
+.arci-r{background:#2f6fd6}
+.arci-c{background:#1f7a45}
+.arci-i{background:#e0b100;color:#2b2400}
 nav{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.5rem;margin-left:auto}
 nav a{margin:0}
 nav .primary{border-color:#ffb200;color:#21201c;background:#ffb200;font-weight:600;text-decoration:none}
@@ -115,11 +129,28 @@ function headers(policy: string): Record<string, string> {
   };
 }
 
-function html(title: string, body: string, scripts: string, token: string): string {
+/**
+ * The card a chat app (Slack, iMessage) draws for a shared item's link. The item is sealed with a key
+ * only the link's fragment holds, which no server sees, so the card can't name who shared it or quote
+ * it: it says what the link is and why the words aren't shown.
+ */
+const CARD = `<meta name="description" content="Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Yoke">
+<meta property="og:title" content="Shared with you on Yoke">
+<meta property="og:description" content="Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.">
+<meta property="og:image" content="https://yoke.is/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Yoke logo: five strands merging into one amber bar above the word yoke.">
+<meta name="twitter:card" content="summary_large_image">
+`;
+
+function html(title: string, body: string, scripts: string, token: string, head = ""): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} · Yoke</title><style nonce="${token}">${STYLE}</style>
+${head}<title>${title} · Yoke</title><style nonce="${token}">${STYLE}</style>
 </head><body>${body}${scripts}</body></html>`;
 }
 
@@ -130,7 +161,7 @@ export function sharedItemPage(room: string, id: string, webApp: string): Respon
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
-  return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
+  return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token, CARD), {
     headers: {
       ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",
@@ -212,6 +243,13 @@ window.addEventListener('load', async () => {
         if (!hidden.persisted) channel.postMessage({ gone: true });
       });
       document.querySelector('h1').textContent = 'Signed in';
+      const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
+      // Only a member can reply on the item tab or open the item in Yoke; anyone else is told why
+      // not, without links that would open nothing.
+      if (done.reply !== true) {
+        status.textContent = note || "This account isn't a member of this project. Ask a project member to add you.";
+        return;
+      }
       const nav = document.querySelector('nav');
       for (const link of destinations(done, webApp)) {
         const a = document.createElement('a');
@@ -220,10 +258,9 @@ window.addEventListener('load', async () => {
         a.textContent = link.label;
         nav.append(a);
       }
-      const note = typeof done.note === 'string' ? done.note.slice(0, 300) : '';
-      status.textContent = nav.children.length ? 'Open this item in Yoke.' : note || 'Return to the shared item tab.';
       // This tab keeps a member who can reply there signed in.
-      if (done.reply === true) status.textContent += ' Keep this tab open while you reply.';
+      status.textContent = 'Return to the shared item tab to reply there' + (nav.children.length ? ', or open the item in Yoke' : '') +
+        '. Keep this tab open while you reply.';
     });
     const user = window.Clerk.user;
     channel.postMessage({ token, name: user?.fullName || user?.firstName || user?.username || '' });

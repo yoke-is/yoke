@@ -11,8 +11,8 @@ const WAITING = 'Waiting for the owner to let you in.';
 
 /** A signed-in reader who isn't a member: their session, where they stand with the project (`none`,
  *  `requested` or `waiting`, or null before it is read), and whether a Request to join waits on a
- *  fresh sign-in because the session had expired. */
-const asker = { token: null, standing: null, retry: false };
+ *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
+const asker = { token: null, standing: null, retry: false, reading: null };
 
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
@@ -81,7 +81,8 @@ async function readItem(key, token) {
   actions.replaceChildren();
   session = member === true ? token ?? null : null;
   offerReply(key, !!token, member === true && !!session);
-  if (member !== true && token) void offerRequest(token, false);
+  // The sign-in tab says where a reader who isn't a member stands, so it waits for this read.
+  if (member !== true && token) asker.reading = offerRequest(token, false);
   const target = itemTarget(item);
   if (!target) return;
   // Yoke for Mac is signed in with its own account and opens the item only in a project it has, so
@@ -94,7 +95,7 @@ async function readItem(key, token) {
   if (!main.dataset.webApp) return;
   if (member === true) linkTo(main.dataset.webApp + '/#' + target, 'Open in browser');
   else if (!token) offerSignIn(key, false);
-  else if (!standingNote()) status.textContent = 'This account isn\'t a project member, so it can\'t open this item in the browser.';
+  else if (!standingNote()) status.textContent = 'This account isn\'t a member of this project. Ask a project member to add you.';
 }
 
 
@@ -278,6 +279,120 @@ function withPills(text, refs, mentions = null) {
   return parts.filter(part => part !== '');
 }
 
+/** ARCI letters as the app's chat draws them (ARCI and TOKEN in src/arciLogic.ts): [A], [R], [C] or
+ *  [I] on its own right before an @mention is a coloured square; anywhere else it stays text. */
+const ARCI = { A: 'Accountable', R: 'Responsible', C: 'Consulted', I: 'Informed' };
+const ARCI_TOKEN = /(?<=^|[\s(])\[([ARCI])\](?=\s*@[\p{L}\p{N}_])/gu;
+
+function arciPill(letter) {
+  const square = el('span', 'arci arci-' + letter.toLowerCase(), letter);
+  square.title = ARCI[letter];
+  square.setAttribute('role', 'img');
+  square.setAttribute('aria-label', ARCI[letter] + ':');
+  return square;
+}
+
+/** A run of plain words: its ARCI letters, references and @-mentions drawn as the app draws them. */
+function decorated(text, refs, mentions) {
+  const parts = [];
+  let at = 0;
+  for (const match of text.matchAll(ARCI_TOKEN)) {
+    parts.push(...withPills(text.slice(at, match.index), refs, mentions), arciPill(match[1]));
+    at = match.index + match[0].length;
+  }
+  parts.push(...withPills(text.slice(at), refs, mentions));
+  return parts;
+}
+
+/** `code`, **bold**, *italic* or _italic_, and [a link](https://…), as the app's Markdown shows them.
+ *  Code stays as written; bold and italic words keep their pills. */
+const INLINE = new RegExp([
+  '`([^`\\n]+)`',
+  '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
+  '\\[([^\\]\\n]+)\\]\\((https://[^\\s()]+)\\)',
+  '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
+  '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
+].join('|'), 'gu');
+
+function inline(text, refs, mentions) {
+  const parts = [];
+  let at = 0;
+  for (const match of text.matchAll(INLINE)) {
+    parts.push(...decorated(text.slice(at, match.index), refs, mentions));
+    const [, code, bold, label, href, star, under] = match;
+    if (code !== undefined) parts.push(el('code', null, code));
+    else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
+    else if (label !== undefined) {
+      const link = el('a', 'md-link', label);
+      link.href = href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      parts.push(link);
+    } else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
+    at = match.index + match[0].length;
+  }
+  parts.push(...decorated(text.slice(at), refs, mentions));
+  return parts;
+}
+
+/** The item's words as the app shows a message: paragraphs, headings, lists, rules and code blocks,
+ *  with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
+function formatted(text, refs, mentions) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let paragraph = null;
+  let list = null;
+  const words = line => inline(line, refs, mentions);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const code = [];
+      for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
+      blocks.push(el('pre', null, el('code', null, code.join('\n'))));
+      paragraph = list = null;
+      continue;
+    }
+    if (!line.trim()) {
+      paragraph = list = null;
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      blocks.push(el('hr'));
+      paragraph = list = null;
+      continue;
+    }
+    const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      // The page's own h1 and h2 are the title and its sections, so the words' headings sit below them.
+      blocks.push(el('h' + Math.min(heading[1].length + 2, 6), 'md-heading', ...words(heading[2])));
+      paragraph = list = null;
+      continue;
+    }
+    const entry = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
+    if (entry) {
+      const ordered = entry[2] !== undefined;
+      if (!list || list.ordered !== ordered) {
+        list = { ordered, node: el(ordered ? 'ol' : 'ul', 'md-list') };
+        if (ordered && entry[2] !== '1') list.node.start = Number(entry[2]);
+        blocks.push(list.node);
+      }
+      paragraph = null;
+      list.node.append(el('li', null, ...words(entry[3])));
+      continue;
+    }
+    // An indented line goes on with the list entry above it.
+    if (list && /^\s/.test(line)) {
+      list.node.lastElementChild.append(el('br'), ...words(line.trim()));
+      continue;
+    }
+    list = null;
+    if (paragraph) paragraph.append(el('br'), ...words(line));
+    else blocks.push(paragraph = el('p', null, ...words(line)));
+  }
+  return blocks;
+}
+
 /** The last part of the item itself: an epic's tasks, or its words. Replies go below it. */
 const itemEnd = () => main.querySelector('.lanes') ?? content;
 
@@ -293,7 +408,7 @@ function showItem(item) {
   const refs = Array.isArray(item.refs) ? item.refs.map(pillOf).filter(Boolean).slice(0, 200) : [];
   const byId = new Map(refs.map(ref => [ref.id, ref]));
   const column = item.kind === 'message' ? null : columnOf(item.status);
-  content.replaceChildren(...withPills(item.text, refs, mentionsIn(item.mentions)));
+  content.replaceChildren(...formatted(item.text, refs, mentionsIn(item.mentions)));
   content.hidden = !item.text;
   if (!column) return;
   const self = { id: item.id, epic: item.kind === 'epic', status: column, needsYou: item.needs_you === true,
@@ -491,8 +606,11 @@ function signInHref(key) {
       for (const link of document.querySelectorAll('a[data-sign-in]')) link.remove();
       if (join.open) join.close();
       status.textContent = 'Opening shared item…';
-      try { await readItem(key, token); }
-      catch { showUnavailable(); }
+      try {
+        await readItem(key, token);
+        await asker.reading;
+      } catch { showUnavailable(); }
+      asker.reading = null;
       // The sign-in tab is the one in front: it shows what this tab now offers, or why not.
       const links = [...actions.querySelectorAll('a:not([data-sign-in])')]
         .map(link => ({ label: link.textContent, href: link.getAttribute('href') }));
