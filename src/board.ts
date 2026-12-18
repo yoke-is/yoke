@@ -88,6 +88,7 @@ import {
   unblockPlan,
   APPROVED,
   citedMessages,
+  refusalWords,
 } from "./boardLogic";
 import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
@@ -802,7 +803,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${this.label(bead)}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${refusalWords(asUiError(e))}`);
       return null;
     }
   }
@@ -2119,7 +2120,7 @@ class Board {
     this.pending.delete(id);
     if (failed) {
       set(before);
-      this.flash = `Couldn't change ${id}'s priority: ${asUiError(failed).message}`;
+      this.flash = `Couldn't change ${id}'s priority: ${refusalWords(asUiError(failed))}`;
       this.render();
     }
     this.reread();
