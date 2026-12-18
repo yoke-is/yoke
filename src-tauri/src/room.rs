@@ -389,10 +389,6 @@ pub struct Room {
     /// What each member was last handed of those keys, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
-    /// Messages sent in a private channel that couldn't be placed there, by id: none of their
-    /// events is shared (`channels::withhold`).
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    withheld: BTreeSet<String>,
 }
 
 /// A private channel's keys. No Debug: it holds them.
@@ -3978,17 +3974,8 @@ impl HostRoom {
     /// (`channel_keys`). Runs with the room locked (from `apply`), which holds up the relay
     /// connection: keep it fast, and do slow work in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
-        // Kept in the room's file first, so a restart doesn't share what was withheld.
-        let withheld = crate::channels::take_withheld(&self.room.project);
-        if !withheld.is_empty() {
-            self.room.withheld.extend(withheld);
-            self.persist();
-        }
-        // `events` were read before this: a message sent in a channel since is placed by the
-        // time its hold ends, so the channels read after the check below place it.
-        if crate::channels::sending(&self.room.project) {
-            return Vec::new();
-        }
+        // Read after `events`: a message sent in a channel is recorded there before it is
+        // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
         let view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
@@ -4012,14 +3999,6 @@ impl HostRoom {
                 eprintln!("yoke: a thread event is too big to share with the room");
                 continue;
             };
-            let held =
-                crate::channels::message_of(&e).is_some_and(|m| self.room.withheld.contains(m));
-            if held {
-                eprintln!(
-                    "yoke: a message in a private channel that wasn't placed stays on this Mac"
-                );
-                continue;
-            }
             let id = format!("e{}", from + i);
             let Some(channel) = crate::channels::private_of(&view, &e) else {
                 out.push(self.out("event", &id, &e));
@@ -4045,8 +4024,7 @@ impl HostRoom {
         out
     }
 
-    /// The messages `member` can't read: those in private channels they aren't in, and those
-    /// withheld from the room.
+    /// The messages `member` can't read: those in private channels they aren't in.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let closed = |id: &String| {
@@ -4055,11 +4033,7 @@ impl HostRoom {
             people.is_some_and(|p| !p.iter().any(|x| x == member))
         };
         let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
-        let withheld = crate::channels::withheld(&self.room.project);
-        Ok((placed.map(|(message, _)| message.clone()))
-            .chain(self.room.withheld.iter().cloned())
-            .chain(withheld)
-            .collect())
+        Ok(placed.map(|(message, _)| message.clone()).collect())
     }
 
     /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
@@ -5004,7 +4978,6 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
-        withheld: BTreeSet::new(),
     }
 }
 
@@ -6992,7 +6965,6 @@ pub(crate) mod tests {
         for (message, channel) in [("s2", &theirs), ("s3", &sams), ("s4", &open)] {
             crate::channels::place(dir.path(), &project, message, channel).unwrap();
         }
-        h.room.withheld.insert("s5".into());
         let find = |id: &str, message: Option<&str>, turns: &[&str]| {
             serde_json::json!({
                 "id": id, "kind": "decision", "title": null, "text": id,
@@ -7007,7 +6979,6 @@ pub(crate) mod tests {
             find("general-then-theirs", Some("s1"), &["sent-s1", "steered-s2"]),
             find("sams", Some("s3"), &["sent-s3"]),
             find("open", Some("s4"), &["sent-s4"]),
-            find("withheld", Some("s5"), &["sent-s5"]),
             find("another-id", Some("s22"), &["sent-s22"]),
         ]});
         let file = dir.path().join("memory").join(format!("{project}.json"));
@@ -7356,6 +7327,7 @@ pub(crate) mod tests {
                 None,
                 &[],
                 false,
+                None,
             )
             .unwrap();
         let calls = rig.calls();
