@@ -21,7 +21,9 @@
 #                        empty turns it off)
 #   YOKE_CARGO_MIN_FREE_GB  free space a build, check, clippy or test needs before it starts, on
 #                        the volume of CARGO_TARGET_DIR or, without one, the folder it runs in
-#                        (default 20; 0 turns the check off)
+#                        (default 20; 0 turns the check off). It reads the subcommand only first
+#                        or after a +toolchain (not after global flags), ignores a target-dir set
+#                        in a cargo config, and skips itself when df's output can't be read.
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
 #                        runner has the machine to itself.
 #   YOKE_CARGO, YOKE_CARGO_LOAD, YOKE_CARGO_FREE_GB  the cargo to run, and a load and free space
