@@ -408,7 +408,7 @@ mod tests {
             .find(|i| i.id == "r")
             .unwrap();
         assert!(!reply.done, "a later card may ask something new");
-        // Marking it handled then marks both, and Undo reopens both.
+        // Undo on it reopens the linked task item too, which was handled before it came.
         set_done(&rig.bridge, "r", true).unwrap();
         let undone = set_done(&rig.bridge, "r", false).unwrap();
         assert!(undone.items.iter().all(|i| !i.done));
