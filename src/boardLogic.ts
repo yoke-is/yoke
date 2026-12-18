@@ -88,13 +88,27 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task, carrying none of the labels above and not deferred past `now` (bd's ready list
- *  hides such a task until then). A task in progress with nobody on it isn't: the claim command
- *  reads only open ones. A deferral date the Board can't read doesn't hide the task. */
+ *  open task, carrying none of the labels above, under nothing held for one reading and not
+ *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
+ *  read doesn't hide the task. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
-    && !ancestorWaits(b, byId) && !(Date.parse(b.defer_until ?? "") > now);
+    && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+/** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
+ *  people's asks wait for one agreed reading, and the label may sit on the parent alone, so its
+ *  tasks wait with it. */
+function heldForOneReading(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (up.labels.includes("one-reading")) return true;
+    seen.add(up.id);
+  }
+  return false;
 }
 
 /** The ids of tasks deferred past `now`, as one key: when it changes, a deferral has passed and

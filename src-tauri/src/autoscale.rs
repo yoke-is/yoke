@@ -353,6 +353,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
                     .labels
                     .iter()
                     .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
+                && !crate::beads::held_for_one_reading(b, beads)
                 && !b
                     .dependencies
                     .iter()
@@ -2880,6 +2881,13 @@ mod tests {
             ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
             1
         );
+        // A task under an epic held for one reading waits with it.
+        let mut held = bead("held-epic");
+        held.issue_type = "epic".into();
+        held.labels.push("one-reading".into());
+        let mut under = bead("under");
+        under.parent = Some("held-epic".into());
+        assert_eq!(ready(&[held, under, bead("free")]), 1);
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {
