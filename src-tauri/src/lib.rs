@@ -260,6 +260,8 @@ const HOST_ONLY: &[&str] = &[
     "arci_lists",
     "bd_init",
     "bead_activity",
+    "bead_blocked_comments",
+    "bead_comments",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -3005,6 +3007,34 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
             &b.store().get_project(&id)?,
             &bead,
             priority,
+        )?)
+    })
+    .await
+}
+
+/// One bead's comments, without the rest of it: a single bd read, for a task panel drawn from the
+/// Board's list while the read of the whole task is still running.
+#[tauri::command]
+async fn bead_comments(b: State<'_, Bridge>, id: String, bead: String) -> R<Vec<beads::Comment>> {
+    blocking(&b, move |b| {
+        Ok(beads::comments(b, &b.store().get_project(&id)?, &bead)?)
+    })
+    .await
+}
+
+/// The named blocked tasks' comments, read again only when bd counts a new one, so the Board
+/// draws a task's Unblock note at once (`beads::blocked_comments`).
+#[tauri::command]
+async fn bead_blocked_comments(
+    b: State<'_, Bridge>,
+    id: String,
+    beads: Vec<String>,
+) -> R<std::collections::BTreeMap<String, Option<Vec<beads::Comment>>>> {
+    blocking(&b, move |b| {
+        Ok(beads::blocked_comments(
+            b,
+            &b.store().get_project(&id)?,
+            &beads,
         )?)
     })
     .await
@@ -7011,6 +7041,8 @@ pub fn run() {
             beads_list,
             bead_show,
             bead_activity,
+            bead_blocked_comments,
+            bead_comments,
             bead_set_priority,
             bead_write,
             accountable_list,
