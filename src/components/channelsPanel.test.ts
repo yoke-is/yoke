@@ -22,9 +22,20 @@ const app = {
       }) };
       return { view: saved, before };
     }
+    if (cmd === "channel_agents") {
+      let before: string[] | null = null;
+      saved = { ...saved, channels: saved.channels.map((c) => {
+        if (c.id !== a!.channel) return c;
+        before = (c as { agents?: string[] }).agents ?? null;
+        const { agents: _gone, ...rest } = c as typeof c & { agents?: string[] };
+        return a!.agents ? { ...rest, agents: a!.agents as string[] } : rest;
+      }) };
+      return { view: saved, before };
+    }
     return null;
   }),
   render: vi.fn(),
+  state: { status: new Map<string, unknown>() },
 };
 vi.mock("../app", () => app);
 const flush = async () => {
@@ -240,5 +251,55 @@ describe("the Channels panel", () => {
     document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!.click();
     drawWith();
     expect(document.querySelector(".channel-people-edit")).toBeNull();
+  });
+
+  it("changes the agents a channel holds, marks one no longer in the project, and Undo sets the earlier list back", async () => {
+    saved = { ...saved, channels: [...saved.channels, { id: "c-room", name: "room", at: 9, agents: ["app", "dev"] } as never] };
+    app.state.status.set("t", { agents: [] });
+    panel.channelsOf("t");
+    await flush();
+    const s = { id: "t" } as never;
+    const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(s, [], new Set(), cooks));
+    panel.choose("t", "c-room");
+    drawWith();
+    const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-room"]')!;
+    const gone = () => row().closest("li")!.querySelector(".channel-gone")?.textContent;
+    expect(gone()).toBe("dev isn't in this project any more.");
+    // Before the project's agents are read, none is said to have left.
+    app.state.status.set("t", "loading");
+    drawWith();
+    expect(gone()).toBeUndefined();
+    app.state.status.set("t", { agents: [] });
+    drawWith();
+
+    document.querySelector<HTMLButtonElement>(".channel-agents-edit")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-agents-form legend")?.textContent).toBe("Agents in room");
+    const box = (a: string) => document.querySelector<HTMLInputElement>(`.channel-agents-form .channel-agent[value="${a}"]`)!;
+    expect(["app", "rev", "dev"].map((a) => box(a).checked)).toEqual([true, false, true]);
+    expect(box("dev").closest("label")!.textContent).toBe("devnot in the project");
+    for (const [a, on] of [["dev", false], ["rev", true]] as const) {
+      box(a).checked = on;
+      box(a).dispatchEvent(new Event("change"));
+    }
+    document.querySelector<HTMLButtonElement>(".channel-agents-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "rev"] });
+    drawWith();
+    expect(row().querySelector(".channel-agents")?.textContent).toBe("App, Rev");
+    expect(gone()).toBeUndefined();
+    expect(document.querySelector(".channel-agents-form")).toBeNull();
+
+    document.querySelector<HTMLButtonElement>(".channel-agents-undo")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "dev"] });
+    drawWith();
+    expect(row().querySelector(".channel-agents")?.textContent).toBe("App, dev");
+    expect(document.querySelector(".channel-agents-undo")).toBeNull();
+    // General holds every agent: nothing to change there.
+    panel.choose("t", "general");
+    drawWith();
+    expect(document.querySelector(".channel-agents-edit")).toBeNull();
   });
 });

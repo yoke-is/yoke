@@ -1836,6 +1836,18 @@ mockIPC(async (cmd, args) => {
       else delete c.people;
       return { view: channelsView(a.id), before };
     }
+    // As channels.rs's set_agents: the agents the channel holds, and those it held before (for Undo).
+    case "channel_agents": {
+      const { channel: id, agents } = args as { channel: string; agents?: string[] };
+      if (id === "general") throw { kind: "invalid", message: "General holds every agent." };
+      if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
+      const c = mockChannels(a.id).channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is gone." };
+      const before = c.agents ?? null;
+      if (agents) c.agents = [...new Set(agents)];
+      else delete c.agents;
+      return { view: channelsView(a.id), before };
+    }
     case "channel_remove": {
       const saved = mockChannels(a.id);
       const id = (args as { channel: string }).channel;
