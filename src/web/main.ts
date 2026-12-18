@@ -8,8 +8,7 @@ import "./shell.css";
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;
 const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
-/** Opened at its own address, with no invite or shared item to show first. */
-const plainVisit = location.pathname === "/" && !initialSharedItem;
+const path = location.pathname;
 if (callback) history.replaceState(null, "", "/");
 
 function notice(message: string, role = "alert") {
@@ -54,14 +53,14 @@ async function bootWeb() {
     env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
     return parseSharedItem(pending);
   };
-  const arrival = { cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
   client.auth.onSignedOut((_sub, here) => {
     staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takePendingSharedItem();
     location.replace("/");
   });
 
-  if (plainVisit && !env.session.getItem("yoke.refresh") && startsOnArrival(arrival)) {
+  if (startsOnArrival(arrival)) {
     notice("Signing you in…", "status");
     return client.auth.beginSignIn();
   }
@@ -119,7 +118,7 @@ async function bootWeb() {
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);
         if (forgotten && !signedIn) {
-          staySignedOut({ ...arrival, cookie: document.cookie }, true);
+          staySignedOut(arrival, false);
           location.replace("/");
         }
         return forgotten as T;

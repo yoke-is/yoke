@@ -5,7 +5,7 @@ function store() {
   const kept = new Map<string, string>();
   return { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
 }
-const tab = (cookie: string, local = store()) => ({ cookie, issuer: "https://clerk.yoke.is", host: "app.yoke.is", session: store(), local: () => local });
+const tab = (cookie: string, local = store()) => ({ path: "/", sharedItem: false, cookie, issuer: "https://clerk.yoke.is", host: "app.yoke.is", session: store(), local: () => local });
 
 describe("arriving from yoke.is", () => {
   it("reads the time of the last sign-in from Clerk's cookie, plain or suffixed", () => {
@@ -19,6 +19,19 @@ describe("arriving from yoke.is", () => {
     expect([startsOnArrival(t), startsOnArrival(t)]).toEqual([true, false]);
     expect(startsOnArrival(tab("__client_uat=0"))).toBe(false);
     expect(startsOnArrival(tab(""))).toBe(false);
+  });
+  it("leaves the callback, invites, shared items and a signed-in tab alone", () => {
+    const signedIn = tab("__client_uat=10");
+    signedIn.session.setItem("yoke.refresh", "token");
+    for (const t of [
+      { ...tab("__client_uat=10"), path: "/oauth/callback" },
+      { ...tab("__client_uat=10"), path: `/join/${"a".repeat(32)}` },
+      { ...tab("__client_uat=10"), sharedItem: true },
+      signedIn,
+    ]) {
+      expect(startsOnArrival(t)).toBe(false);
+      expect(t.session.getItem("yoke.web.arrived")).toBeNull();
+    }
   });
   it("ignores the cookie when the issuer is on another site", () => {
     const t = tab("__client_uat=10");

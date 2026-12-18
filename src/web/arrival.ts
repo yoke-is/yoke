@@ -1,15 +1,18 @@
+import { REFRESH } from "./auth";
+
 // Signing in on yoke.is gives this app no token of its own. Clerk's `__client_uat` cookie covers
-// every yoke.is address and holds only the time of the last sign-in there, or 0 once signed out, so
-// it says when to start this app's own sign-in without asking for a press.
+// every yoke.is address and holds only a time, or 0 once signed out, so it says when to start this
+// app's own sign-in without asking for a press. Clerk may also move the time on when a session there
+// changes, so a later one means signed in there since, not always a new sign-in.
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
 /** sessionStorage: this tab started a sign-in on arrival, or signed out, so it waits to be asked. */
 const ASKED = "yoke.web.arrived";
-/** localStorage: the yoke.is sign-in this browser signed out of here; only a newer one counts. */
+/** localStorage: the cookie's time when this browser signed out of here; only a later one counts. */
 const LEFT = "yoke.web.signedOutAt";
 
-/** When someone last signed in on yoke.is, or 0. Clerk keeps a plain and a suffixed copy. */
+/** The cookie's time, or 0 when nobody is signed in on yoke.is. Clerk keeps a plain and a suffixed copy. */
 export function siteSignIn(cookie: string): number {
   return Math.max(0, ...[...cookie.matchAll(/(?:^|;\s*)__client_uat(?:_[\w-]+)?=(\d+)(?=;|$)/g)].map((m) => Number(m[1])));
 }
@@ -20,8 +23,10 @@ function sameSite(issuer: string, host: string): boolean {
   return site(new URL(issuer).hostname) === site(host);
 }
 
-/** Whether to start the sign-in now. Yes at most once per tab, so one that fails never goes round. */
-export function startsOnArrival(at: { cookie: string; issuer: string; host: string; session: Store; local: () => Store }): boolean {
+/** Whether to start the sign-in now. Yes at most once per tab, so one that fails never goes round.
+ *  Only at the app's own address: the callback, an invite and a shared item each have their own step. */
+export function startsOnArrival(at: { path: string; sharedItem: boolean; cookie: string; issuer: string; host: string; session: Store; local: () => Store }): boolean {
+  if (at.path !== "/" || at.sharedItem || at.session.getItem(REFRESH)) return false;
   if (at.session.getItem(ASKED) || !sameSite(at.issuer, at.host)) return false;
   const since = siteSignIn(at.cookie);
   let left = 0;
@@ -33,7 +38,7 @@ export function startsOnArrival(at: { cookie: string; issuer: string; host: stri
   return true;
 }
 
-/** Signed out in this tab. `chosen` is false when another tab ended it, which says nothing about new tabs. */
+/** This tab waits to be asked from now on, and so do new tabs when the person chose to sign out here. */
 export function staySignedOut(at: { cookie: string; session: Store; local: () => Store }, chosen: boolean) {
   at.session.setItem(ASKED, "1");
   if (!chosen) return;
