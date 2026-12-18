@@ -449,6 +449,16 @@ describe("@ a cook", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+    // So does a long paste, which waits beside the box rather than in it.
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    const long = Array.from({ length: 30 }, (_, i) => `Log line ${i + 1}: the test timed out.`).join("\n");
+    Object.defineProperty(paste, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? long : "") } });
+    text.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
   });
 
   it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {

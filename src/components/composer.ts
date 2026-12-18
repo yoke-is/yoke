@@ -214,6 +214,8 @@ function showPastes(b: Built) {
       },
     })))] : []),
   );
+  // A paste goes after the words, so it can give a bare @name something to say.
+  showTo(b);
 }
 
 /** Put `words` where the caret was last in the box (it keeps it while unfocused), caret after them. */
