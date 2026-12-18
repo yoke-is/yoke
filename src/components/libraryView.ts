@@ -7,6 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { browserGuest } from "../platform";
 import { isGuestIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -814,6 +815,8 @@ function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
 }
 
 function rights(p: Project) {
+  // The web app only reads the Library.
+  if (browserGuest) return { add: false, edit: false, remove: false };
   return libraryRights(roleIn(p.id), state.joined?.access);
 }
 
@@ -933,7 +936,8 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
 function preview(p: Project, i: LibraryItem): HTMLElement {
   const kind = previewOf(i);
   if (kind === "link") return h("div", { class: "lib-preview link" }, h("span", { class: "lib-url-text" }, i.url ?? ""));
-  if (kind === "none" || kind === "pdf") return iconPreview(i);
+  // The web app's security policy plays no media.
+  if (kind === "none" || kind === "pdf" || (browserGuest && (kind === "audio" || kind === "video"))) return iconPreview(i);
   if (!loadsContent(i)) return h("div", { class: "lib-preview text" }, h("pre", {}, i.excerpt));
   readContent(p, i);
   const got = contents.get(i.id);
