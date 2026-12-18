@@ -2195,6 +2195,7 @@ mod tests {
             tap: true,
             pending: false,
             duplicate_of: None,
+            sign_in: None,
         }
     }
 

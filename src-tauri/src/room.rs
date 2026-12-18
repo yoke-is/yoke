@@ -57,9 +57,14 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     pub library_unicast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<bool>,
     /// In the relay's hello, whether it carries direct messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm: Option<bool>,
+    /// In the relay's host hello, whether it carries private channels' `channel` frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// A relay `member` frame's new member, in plain beside an empty body.
@@ -91,6 +96,9 @@ pub struct Frame {
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
 pub const EPOCH: &str = "epoch";
+
+/// The frame type of a thread event in a private channel, sealed with that channel's key.
+pub const CHANNEL: &str = "channel";
 
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
@@ -375,7 +383,37 @@ pub struct Room {
     /// are sent here from there (`Rooms::move_room`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<MovedFrom>,
+    /// Each private channel's keys, by channel id (`HostRoom::channel_keys`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    channel_keys: BTreeMap<String, ChannelKeys>,
+    /// What each member was last handed of those keys, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    channel_told: BTreeMap<String, Told>,
+    /// Messages sent in a private channel that couldn't be placed there, by id: none of their
+    /// events is shared (`channels::withhold`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    withheld: BTreeSet<String>,
 }
+
+/// A private channel's keys. No Debug: it holds them.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChannelKeys {
+    /// One per epoch, oldest first: the newest seals.
+    keys: Vec<String>,
+    /// The members handed the newest. Removing any of them from the channel starts another.
+    holders: Vec<String>,
+}
+
+/// The channel keys handed to one member: a hash of the set, and when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Told {
+    hash: u64,
+    at: u64,
+}
+
+/// How long before a member is handed their channel keys again: the relay keeps a `dm` a day,
+/// and someone offline longer would miss a key handed only once.
+pub const CHANNEL_KEYS_RESEND_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Where a moved project's room was, and whose app moved it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -428,6 +466,7 @@ impl Room {
         r.revoked_links.clear();
         r.snapshots.clear();
         r.epoch_told.clear();
+        r.channel_told.clear();
         // The new relay has recorded no removals: they're sent to it (`resend_removals`).
         r.recorded.clear();
         r
@@ -631,6 +670,9 @@ pub trait Sous {
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    fn registry(&self) -> Option<crate::registry::Registry> {
+        None
+    }
     /// Whom the beads concern; None when that can't be read.
     fn picks(&self) -> Option<Picks> {
         None
@@ -1111,6 +1153,7 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// The connected relay advertised private delivery in its hello.
     library_unicast: bool,
+    pub(crate) registry_supported: bool,
     /// The folder of the Memory the host's app answers an Owner's ask from: the signed-in
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
@@ -1120,6 +1163,8 @@ pub struct HostRoom {
     me: Option<String>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
+    /// The connected relay said it carries private channels' frames.
+    channel_relay: bool,
     /// The requests to join from shared items, as the relay last listed them. Never kept.
     requests: Vec<JoinRequest>,
     /// How many answers to requests to join this app has given since it opened the room: a list
@@ -1181,10 +1226,12 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
+            registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             library_budget: std::collections::HashMap::new(),
             me: None,
             dm_relay: false,
+            channel_relay: false,
             requests: Vec::new(),
             answers: 0,
             hiring: Vec::new(),
@@ -1273,7 +1320,12 @@ impl HostRoom {
     }
 
     fn out(&self, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
-        let body = self.key.seal(
+        self.out_with(&self.key, kind, id, plain)
+    }
+
+    /// `out`, sealed with `key` instead of the room key.
+    fn out_with(&self, key: &RoomKey, kind: &str, id: &str, plain: &impl Serialize) -> Frame {
+        let body = key.seal(
             Sender::Host,
             kind,
             &self.room.room,
@@ -1394,7 +1446,9 @@ impl HostRoom {
             "hello" => {
                 self.backlog_until = f.seq;
                 self.library_unicast = f.library_unicast == Some(true);
+                self.registry_supported = f.registry == Some(true);
                 self.dm_relay = f.dm == Some(true);
+                self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
                 return Vec::new();
             }
@@ -2409,7 +2463,12 @@ impl HostRoom {
                     eprintln!("yoke: an Owner's Memory ask found no Memory folder: {e}");
                     MEMORY_UNREADY.to_string()
                 })?;
-                let moments = crate::library_room::memory_for_guest(&dir, &self.room.project);
+                let hidden = self.hidden_from(member).map_err(|e| {
+                    eprintln!("yoke: an Owner's Memory ask: the channels can't be read: {e}");
+                    MEMORY_UNREADY.to_string()
+                })?;
+                let project = &self.room.project;
+                let moments = crate::library_room::memory_for_guest(&dir, project, &hidden);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
             Ask::List {} => Ok((
@@ -2853,7 +2912,7 @@ impl HostRoom {
                 Vec::new()
             }
             // Only the host's app sends these.
-            Ok(dm::Sealed::Moved { .. }) => Vec::new(),
+            Ok(dm::Sealed::Moved { .. } | dm::Sealed::Channels { .. }) => Vec::new(),
             Err(e) => {
                 eprintln!("yoke: a direct message from room member {from:?} was refused: {e}");
                 Vec::new()
@@ -3914,24 +3973,191 @@ impl HostRoom {
         self.room.shown
     }
 
-    /// Thread events not yet broadcast, as `event` frames. Runs with the room locked (from `apply`),
-    /// which holds up the relay connection: keep it fast, and do slow work in `Gathered::shrink`.
+    /// Thread events not yet broadcast, as `event` frames, and a private channel's as `channel`
+    /// frames sealed with that channel's key, after handing its people the keys they lack
+    /// (`channel_keys`). Runs with the room locked (from `apply`), which holds up the relay
+    /// connection: keep it fast, and do slow work in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+        // Kept in the room's file first, so a restart doesn't share what was withheld.
+        let withheld = crate::channels::take_withheld(&self.room.project);
+        if !withheld.is_empty() {
+            self.room.withheld.extend(withheld);
+            self.persist();
+        }
+        // `events` were read before this: a message sent in a channel since is placed by the
+        // time its hold ends, so the channels read after the check below place it.
+        if crate::channels::sending(&self.room.project) {
+            return Vec::new();
+        }
+        // Without knowing which messages are private, none is shared; the next round tries again.
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "yoke: the room waits to share the thread: its channels can't be read: {e}"
+                );
+                return Vec::new();
+            }
+        };
+        let mut out = self.channel_keys(&view);
         let from = self.room.shown.min(events.len());
-        let mut out = Vec::new();
+        let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
             // Agent coordination is private to the sending Mac. Older guests
             // also cannot decode these additive event variants.
             if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
-            match fit_event(e.clone()) {
-                Some(e) => out.push(self.out("event", &format!("e{}", from + i), &e)),
-                None => eprintln!("yoke: a thread event is too big to share with the room"),
+            let Some(e) = fit_event(e.clone()) else {
+                eprintln!("yoke: a thread event is too big to share with the room");
+                continue;
+            };
+            let held =
+                crate::channels::message_of(&e).is_some_and(|m| self.room.withheld.contains(m));
+            if held {
+                eprintln!(
+                    "yoke: a message in a private channel that wasn't placed stays on this Mac"
+                );
+                continue;
+            }
+            let id = format!("e{}", from + i);
+            let Some(channel) = crate::channels::private_of(&view, &e) else {
+                out.push(self.out("event", &id, &e));
+                continue;
+            };
+            // Until the relay's hello says what it carries, the thread waits here.
+            if self.me.is_none() {
+                shown = from + i;
+                break;
+            }
+            // Without a relay that carries both the keys and the frames, it stays on this Mac.
+            match self.channel_key(&channel.id) {
+                Some(key) if self.channel_relay && self.dm_relay => {
+                    out.push(self.out_with(&key, CHANNEL, &id, &e))
+                }
+                _ => eprintln!(
+                    "yoke: a message in a private channel stays on this Mac: the project's server can't carry it yet"
+                ),
             }
         }
-        self.room.shown = events.len();
+        self.room.shown = shown;
         self.persist();
+        out
+    }
+
+    /// The messages `member` can't read: those in private channels they aren't in, and those
+    /// withheld from the room.
+    fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
+        let view = crate::channels::view(&self.store_dir, &self.room.project)?;
+        let closed = |id: &String| {
+            let people =
+                (view.channels.iter().find(|c| &c.id == id)).and_then(|c| c.people.as_ref());
+            people.is_some_and(|p| !p.iter().any(|x| x == member))
+        };
+        let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
+        let withheld = crate::channels::withheld(&self.room.project);
+        Ok((placed.map(|(message, _)| message.clone()))
+            .chain(self.room.withheld.iter().cloned())
+            .chain(withheld)
+            .collect())
+    }
+
+    /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
+    /// Yoke without private channels reads a higher one as a newer room key it lacks.
+    fn channel_key(&self, channel: &str) -> Option<RoomKey> {
+        let keys = &self.room.channel_keys.get(channel)?.keys;
+        RoomKey::decode(keys.last()?)
+    }
+
+    /// Keep each private channel's keys in step with its people, and hand each member let in
+    /// the keys of the private channels they are in. A channel gets its first key when it
+    /// becomes private; removing someone from it, or from the room, starts a new key that only
+    /// those still in it are handed, so they alone can open what comes after. Someone added is
+    /// handed all of the channel's keys. Each member's set goes as one `dm` frame, routed to them
+    /// alone, when it changes and again each day it is unchanged. Persisted by the caller.
+    fn channel_keys(&mut self, view: &crate::channels::View) -> Vec<Frame> {
+        (self.room.channel_keys).retain(|id, _| view.channels.iter().any(|c| &c.id == id));
+        let mut private: Vec<(String, Vec<String>)> = Vec::new();
+        for c in &view.channels {
+            if let Some(people) = &c.people {
+                let people = (people.iter())
+                    .filter(|p| self.let_in(p))
+                    .cloned()
+                    .collect();
+                private.push((c.id.clone(), people));
+            }
+        }
+        for (id, people) in &private {
+            let k = self.room.channel_keys.entry(id.clone()).or_default();
+            if k.keys.is_empty() || k.holders.iter().any(|h| !people.contains(h)) {
+                k.keys.push(RoomKey::random().encode());
+                k.holders = people.clone();
+            } else {
+                for p in people {
+                    if !k.holders.contains(p) {
+                        k.holders.push(p.clone());
+                    }
+                }
+            }
+        }
+        let Some(me) = self
+            .me
+            .clone()
+            .filter(|_| self.dm_relay && self.channel_relay)
+        else {
+            return Vec::new();
+        };
+        let now = crate::chat::now_ms();
+        let mut out = Vec::new();
+        let members: Vec<String> = (self.room.members.iter())
+            .map(|m| m.id.clone())
+            .filter(|m| self.let_in(m))
+            .collect();
+        for member in members {
+            let keys: BTreeMap<String, Vec<String>> = (private.iter())
+                .filter(|(_, people)| people.contains(&member))
+                .filter_map(|(id, _)| {
+                    let k = self.room.channel_keys.get(id)?;
+                    Some((id.clone(), k.keys.clone()))
+                })
+                .collect();
+            let told = self.room.channel_told.get(&member);
+            if keys.is_empty() && told.is_none() {
+                continue;
+            }
+            let mut h = DefaultHasher::new();
+            keys.hash(&mut h);
+            let hash = h.finish();
+            let fresh = told.is_some_and(|t| {
+                t.hash == hash && (keys.is_empty() || now < t.at + CHANNEL_KEYS_RESEND_MS)
+            });
+            if fresh {
+                continue;
+            }
+            let handed = crate::dm::Sealed::Channels {
+                from: me.clone(),
+                to: member.clone(),
+                keys,
+            };
+            out.push(crate::dm::seal(
+                &self.key,
+                Sender::Host,
+                &self.room.room,
+                &handed,
+            ));
+            self.room
+                .channel_told
+                .insert(member, Told { hash, at: now });
+        }
+        // Someone no longer let in is handed nothing more, and starts afresh if they come back.
+        let room = &self.room;
+        let gone: Vec<String> = (room.channel_told.keys())
+            .filter(|m| !room.members.iter().any(|x| &x.id == *m))
+            .cloned()
+            .collect();
+        for m in gone {
+            self.room.channel_told.remove(&m);
+        }
         out
     }
 
@@ -4053,6 +4279,11 @@ impl HostRoom {
         let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
+            if kind == "registry"
+                && (!self.registry_supported || v["project_id"] != self.room.project)
+            {
+                continue;
+            }
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
                 // While whom they concern can't be read, nothing is noted: the next look compares
@@ -4142,6 +4373,9 @@ pub fn gather(
     let mut accountable = None;
     let mut asks = BTreeMap::new();
     if snapshots {
+        if let Some(registry) = sous.registry() {
+            snaps.push(("registry", serde_json::json!(registry)));
+        }
         let beads = sous.beads();
         if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
             let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
@@ -4445,6 +4679,14 @@ impl Sous for AppSous<'_> {
             return Err("The project lead can't be asked by name here.".into());
         }
         self.send_in_room(Some(cook), text, context, author)
+    }
+    fn registry(&self) -> Option<crate::registry::Registry> {
+        self.bridge
+            .store()
+            .registry(&self.project, None)
+            .map_err(|e| eprintln!("yoke: reading the project registry: {e}"))
+            .ok()
+            .map(|(r, _)| r)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
@@ -4760,6 +5002,9 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         announcement: None,
         epoch_told: BTreeMap::new(),
         moved_from: None,
+        channel_keys: BTreeMap::new(),
+        channel_told: BTreeMap::new(),
+        withheld: BTreeSet::new(),
     }
 }
 
@@ -6721,6 +6966,67 @@ pub(crate) mod tests {
         let owner = as_role(&mut h, RoomRole::Owner);
         h.room.revoked.push("m1".into());
         assert_eq!(memory_answer(&mut h, &owner), None);
+    }
+
+    #[test]
+    fn an_owner_gets_no_memory_from_a_private_channel_they_arent_in() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let add = |name: &str, people: Option<&str>| {
+            let people = people.map(|p| vec![p.to_string()]);
+            crate::channels::add(dir.path(), &project, name, None, people, "Dan")
+                .unwrap()
+                .0
+                .id
+        };
+        let (theirs, sams, open) = (
+            add("Theirs", Some("m2")),
+            add("Sam's", Some("m1")),
+            add("Open", None),
+        );
+        for (message, channel) in [("s2", &theirs), ("s3", &sams), ("s4", &open)] {
+            crate::channels::place(dir.path(), &project, message, channel).unwrap();
+        }
+        h.room.withheld.insert("s5".into());
+        let find = |id: &str, message: Option<&str>, turns: &[&str]| {
+            serde_json::json!({
+                "id": id, "kind": "decision", "title": null, "text": id,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": turns, "message": message,
+            })
+        };
+        let cache = serde_json::json!({"turn_ids": [], "moments": [
+            find("general", Some("s1"), &["sent-s1"]),
+            find("theirs", Some("s2"), &["sent-s2"]),
+            find("theirs-untraced", None, &["reply-s2-a.md"]),
+            find("general-then-theirs", Some("s1"), &["sent-s1", "steered-s2"]),
+            find("sams", Some("s3"), &["sent-s3"]),
+            find("open", Some("s4"), &["sent-s4"]),
+            find("withheld", Some("s5"), &["sent-s5"]),
+            find("another-id", Some("s22"), &["sent-s22"]),
+        ]});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["general", "sams", "open", "another-id"]);
+
+        // Without knowing which messages are private, no finds go.
+        let channels = dir.path().join("channels").join(format!("{project}.json"));
+        std::fs::write(channels, "not json").unwrap();
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_UNREADY.into()
+            })
+        );
     }
 
     #[test]

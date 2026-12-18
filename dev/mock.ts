@@ -127,6 +127,7 @@
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in
+//   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted  the local project's preview site
@@ -345,8 +346,16 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
-      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
-      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
+      // `&folder`: a Claude login in its own folder, which trusts your projects.
+      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false, trust_projects: true })] : []),
+      // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
+      // and one whose sign-in Yoke couldn't check.
+      ...(params.has("signedout")
+        ? [
+            mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
+            mockAccount("01jlab", "claude", "Lab", { email: "lab@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "unchecked", meter: meterOf(20, 40) }),
+          ]
+        : []),
     ]
   : [];
 // Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
@@ -522,6 +531,19 @@ let mockStop: {
   checked: params.get("stopped") !== "unreadable",
   saved: true,
   global_key: !params.has("nokey"),
+};
+/** The host's answers to one-reading cards, as readings.rs keeps them. */
+const readingAnswers: (Record<string, unknown> & { id: string; bead: string; undone: [string, number] | null; waits: string | null })[] = [];
+const holdReading = (bead: string, on: boolean) => {
+  const b = SAMPLE_BEADS.find((x) => x.id === bead) as { labels: string[] } | undefined;
+  if (b) b.labels = [...b.labels.filter((l) => l !== "one-reading"), ...(on ? ["one-reading"] : [])];
+};
+const settleReadings = () => {
+  for (const x of readingAnswers.filter((r) => r.waits)) {
+    x.waits = null;
+    if (!x.undone) holdReading(x.bead, false);
+  }
+  void emit("readings-changed", "");
 };
 /** Project id → the outside sessions connected to it. */
 const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
@@ -699,7 +721,13 @@ const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo &
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
 const guestOutbox: { id: string; text: string; context?: string; at: number; ack: { status: "held" } }[] = [];
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const repoHistory = new Map<string, string[][]>();
+const mockRegistry = (id: string) => {
+  const edits = repoHistory.get(id) ?? [];
+  return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
+    storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
+};
+const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1417,6 +1445,7 @@ mockIPC(async (cmd, args) => {
       ];
     // `?reopenfails`: Resume can't reopen one kitchen until Retry.
     case "resume_all":
+      setTimeout(settleReadings, 100);
       return (mockStop = {
         ...mockStop,
         stopped: false,
@@ -1480,15 +1509,49 @@ mockIPC(async (cmd, args) => {
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
+    case "set_environment":
+    case "change_memory_provider": {
+      const storage = mockRegistry(a.id).storage;
+      const change = cmd === "set_environment" ? { environment: a.environment } : { memories: (a.choice as unknown as {provider:string}).provider };
+      save(load().map(p => p.id === a.id ? { ...p, storage: { ...storage, ...change } as Project["storage"] } : p));
+      return null;
+    }
+    case "sync_project_tasks": return 12;
+    case "open_local_web": return null;
+    case "linear_destinations":
+      return [
+        { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
+        { team_id: "t", team: "Product", key: "PR", project_id: null, project: null },
+      ];
+    case "change_task_tracker": {
+      const task_tracker = a.selection ? "linear" : "beads";
+      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
+      return task_tracker;
+    }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
+      if (a.storage) {
+        const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
+        p.storage = { environment, tasks, memories, chat };
+        p.task_tracker = tasks;
+      }
       save([...load(), p]);
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
+    }
+    case "project_registry": {
+      const history = repoHistory.get(a.id) ?? [];
+      if (a.edit) {
+        history.push((a.edit as unknown as { repositories: string[] }).repositories.filter(Boolean));
+        repoHistory.set(a.id, history);
+      }
+      return { registry: mockRegistry(a.id), previous: history.length ? history.at(-2) ?? ["team/app","team/api"] : null,
+        room: rooms.has(a.id) ? "0123456789abcdef0123456789abcdef" : null, online: rooms.has(a.id), supported: true };
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));
@@ -1676,12 +1739,16 @@ mockIPC(async (cmd, args) => {
       if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !peopleAgents.some((x) => params.has("people") && x.name === cook) && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
-        // The host's app refuses every guest's steer: someone removed is told so, anyone but an
-        // Owner that only Owners steer, and an Owner that the host approves each request first.
+        // What the host's app answers a guest's steer: someone removed is told so, anyone but an
+        // Owner that only Owners steer, and an Owner that the host approves each request first,
+        // unless the agent is at YOLO (or lets Sam's requests through).
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
-        if (guestIn(a.id)) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
+        if (guestIn(a.id)) {
+          const own = (await agentMock("agent_autonomy", { id: a.id, cook })) as { level: string; approves: { id: string }[] };
+          if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
+        }
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
@@ -2018,6 +2085,25 @@ mockIPC(async (cmd, args) => {
     }
     case "jobs_start_over":
       return null;
+    case "readings_list":
+      return readingAnswers;
+    case "reading_answer": {
+      const { card, choice } = args as { card: Record<string, unknown> & { bead: string }; choice: string };
+      const waits = mockStop.stopped ? "notice" : null;
+      readingAnswers.push({ ...card, id: `r${readingAnswers.length + 1}`, choice, by: "Me", at: Date.now(), undone: null, waits });
+      if (!waits) holdReading(card.bead, false);
+      return [...readingAnswers];
+    }
+    case "reading_undo": {
+      const x = readingAnswers.find((r) => r.id === (args as { answer: string }).answer)!;
+      const told = x.waits === null;
+      Object.assign(x, { undone: ["Me", Date.now()], waits: told && mockStop.stopped ? "notice" : null });
+      holdReading(x.bead, true);
+      return [...readingAnswers];
+    }
+    case "reading_retry":
+      settleReadings();
+      return [...readingAnswers];
     case "jobs_set": {
       const { job, after, expect } = args as { job: string; after: MockJob | null; expect: number };
       const log = jobChanges.get(job) ?? [];
@@ -2401,6 +2487,18 @@ mockIPC(async (cmd, args) => {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.trust_projects = a.allow;
       return null;
+    }
+    case "account_sign_in_again": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) Object.assign(acc, { pending: true, signInAt: Date.now() + 2500 });
+      return null;
+    }
+    // The Terminal sign-in of `&signedout` finishes 2.5 s after Sign in again.
+    case "account_pending_done": {
+      const acc = savedAccounts.find((x) => x.pending);
+      if (!acc || Date.now() < Number(acc.signInAt)) return !acc;
+      Object.assign(acc, { pending: false, logged_in: true, sign_in: "in", meter: null });
+      return true;
     }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);

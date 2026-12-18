@@ -1,6 +1,7 @@
 import { agentRequestControls } from "./agentRequestControls";
-import { readingCard, type BeadFacts } from "../readingLogic";
-import { readingCard as readingCardView } from "./readingCard";
+import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
+import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
@@ -68,7 +69,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openAudit, openDialog, openJobs } from "./dialogs";
+import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -81,9 +82,9 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
-import { mayCancel } from "../steerLogic";
 import { browserGuest } from "../platform";
+import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { mayCancel } from "../steerLogic";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -469,6 +470,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
+    readingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
@@ -844,7 +846,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
-    const reading = r.isFinal && !t.bot && !elsewhere ? readingCard(r.text, t.id, chat.threads.get(p.id) ?? [], readingFacts(p.id)) : null;
+    const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
@@ -864,6 +866,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
+    if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
@@ -985,7 +988,10 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
  *  work, which a "go on" would be typed into. */
 function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, grouped: boolean): HTMLElement {
   const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
-  const back = roleIn(p.id) === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // "Go on" is a steer: the host's, or an admitted Owner's, which the host's app takes when the agent
+  // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
+  const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
+  const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
   const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
@@ -1152,8 +1158,10 @@ export function tickClocks() {
 
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
-  const label = beadsLabel(p.folder, beads);
-  const canInit = beads === false && !!p.folder;
+  const linear = p.task_tracker === "linear";
+  const postgres = p.task_tracker === "postgres";
+  const label = linear ? "Linear" : postgres ? "Postgres" : `Beads · ${beadsLabel(p.folder, beads)}`;
+  const canInit = !linear && !postgres && beads === false && !!p.folder;
   const content = withContext(
     h(
       "dl",
@@ -1162,13 +1170,15 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
-      h("dt", {}, "Beads"),
+      h("dt", {}, "Tasks"),
       h(
         "dd",
         {},
         label,
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
+        postgres ? null : " · ",
+        postgres ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"),
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),

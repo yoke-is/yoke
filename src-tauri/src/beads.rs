@@ -4,6 +4,7 @@
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::said::{self, Said};
+use crate::storage::{self, Change, TaskStore};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -116,6 +117,22 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        let tasks = store.list()?;
+        let blocked = blocked_tasks(&tasks);
+        return Ok(tasks
+            .iter()
+            .filter(|t| {
+                t.status == "open"
+                    && t.issue_type != "epic"
+                    && t.assignee.as_deref().is_none_or(str::is_empty)
+                    && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                    && !blocked.contains(&t.id)
+                    && !held_for_one_reading(t, &tasks)
+            })
+            .cloned()
+            .collect());
+    }
     let ready = parse_list(&bd(
         b,
         project,
@@ -149,11 +166,32 @@ fn without_held(ready: Vec<Bead>, open: &[Bead]) -> Vec<Bead> {
         .collect()
 }
 
+fn blocked_tasks(tasks: &[Bead]) -> std::collections::BTreeSet<String> {
+    let open: std::collections::HashSet<_> = tasks
+        .iter()
+        .filter(|t| t.status != "closed")
+        .map(|t| &t.id)
+        .collect();
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == "blocked"
+                || t.dependencies
+                    .iter()
+                    .any(|d| d.dep_type == "blocks" && open.contains(&d.depends_on_id))
+        })
+        .map(|t| t.id.clone())
+        .collect()
+}
+
 /// Use the tracker's dependency rules, including blockers outside this project.
 pub(crate) fn blocked_ids(
     b: &KitchenBridge,
     project: &Project,
 ) -> Result<std::collections::BTreeSet<String>> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        return Ok(blocked_tasks(&store.list()?));
+    }
     Ok(parse_list(&bd_read(b, project, &["blocked", "--json"])?)?
         .into_iter()
         .map(|bead| bead.id)
@@ -168,15 +206,20 @@ pub(crate) fn transfer_tasks(
     to: &str,
     before_write: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<String>> {
-    if !b.has_beads(project)? {
+    let remote = TaskStore::for_project(b.store(), &project.id)?;
+    if remote.is_none() && !b.has_beads(project)? {
         return Ok(Vec::new());
     }
     let who = format!("--assignee={from}");
-    let tasks: Vec<_> = parse_list(&bd_read(
-        b,
-        project,
-        &["list", &who, "--limit", "0", "--json"],
-    )?)?
+    let tasks: Vec<_> = if let Some(store) = &remote {
+        store.list()?
+    } else {
+        parse_list(&bd_read(
+            b,
+            project,
+            &["list", &who, "--limit", "0", "--json"],
+        )?)?
+    }
     .into_iter()
     .filter(|task| {
         task.assignee.as_deref() == Some(from)
@@ -197,7 +240,19 @@ pub(crate) fn transfer_tasks(
     let actor = b.host_author().name;
     args.extend([assignee.as_str(), "--actor", actor.as_str()]);
     before_write()?;
-    bd(b, project, &args)?;
+    if let Some(store) = remote {
+        for task in &tasks {
+            store.write(
+                &task.id,
+                Change::Edit(&Write::Assignee {
+                    assignee: to.to_string(),
+                }),
+                &actor,
+            )?;
+        }
+    } else {
+        bd(b, project, &args)?;
+    }
     Ok(tasks
         .iter()
         .map(|task| format!("task-{}", task.id.rsplit('-').next().unwrap_or(&task.id)))
@@ -229,6 +284,13 @@ fn list_since_within(
     known: Option<&str>,
     timeout: Duration,
 ) -> Result<(String, Option<Vec<Bead>>)> {
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        let tasks = store.list()?;
+        let version = version_of(&serde_json::to_string(&tasks).map_err(std::io::Error::other)?);
+        b.note_idle(&project.id, is_idle(&tasks));
+        let held = known == Some(version.as_str());
+        return Ok((version, (!held).then_some(tasks)));
+    }
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -410,6 +472,10 @@ pub(crate) fn show_checked(
     before_comments: impl FnOnce() -> Result<()>,
 ) -> Result<BeadDetail> {
     check_bead_id(id)?;
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        before_comments()?;
+        return store.show(id);
+    }
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
@@ -422,6 +488,9 @@ pub(crate) fn show_checked(
 /// One bead's comments, oldest first.
 pub fn comments(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<Comment>> {
     check_bead_id(id)?;
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        return store.show(id).map(|detail| detail.comments);
+    }
     parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)
 }
 
@@ -486,6 +555,11 @@ const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
 /// project's own Mac, in the C locale so its message for a missing file reads the same everywhere.
 /// A tracker with no such file has no changes yet.
 pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    if b.store().storage(&project.id)?.tasks != storage::Tasks::Beads {
+        return Err(BridgeError::Refused(
+            "This tracker doesn’t provide a Beads change history.".into(),
+        ));
+    }
     changes_within(b, project, id, EVENTS_REFUSED_TTL)
 }
 
@@ -771,6 +845,28 @@ pub fn last_comments_in(
         .iter()
         .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
         .collect();
+    let remote = match TaskStore::for_project(b.store(), &project.id) {
+        Ok(store) => store,
+        Err(_) => return Default::default(),
+    };
+    if let Some(store) = remote {
+        return ids
+            .iter()
+            .filter_map(|id| {
+                if counts.get(id).copied().unwrap_or_default() == 0 || check_bead_id(id).is_err() {
+                    return None;
+                }
+                let at = store
+                    .show(id)
+                    .ok()?
+                    .comments
+                    .into_iter()
+                    .filter_map(|c| c.created_at)
+                    .max()?;
+                Some((id.clone(), at))
+            })
+            .collect();
+    }
     let file = comment_times_file(b, project);
     let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
     let fresh = || CommentTimes {
@@ -880,6 +976,23 @@ pub fn blocked_comments(
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
         .collect();
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        // A provider switch can reuse task ids with the same counts. Keep the local
+        // comment cache exclusively for Beads, even when a remote read fails.
+        return Ok(ids
+            .iter()
+            .filter_map(|id| {
+                let count = *counts.get(id)?;
+                check_bead_id(id).ok()?;
+                let items = if count == 0 {
+                    Some(Vec::new())
+                } else {
+                    store.show(id).ok().map(|detail| detail.comments)
+                };
+                Some((id.clone(), items))
+            })
+            .collect());
+    }
     let key = format!(
         "{}\n{}\n{}",
         project.id, project.kitchen.host, project.folder
@@ -977,6 +1090,28 @@ pub fn with_last_comments(
     Ok(v)
 }
 
+/// Put the one-reading hold on `ids`, or take it off them, as `actor`.
+pub(crate) fn hold(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+    on: bool,
+    actor: &str,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["update"];
+    for id in ids {
+        check_bead_id(id)?;
+        args.push(id);
+    }
+    let flag = if on { "--add-label" } else { "--remove-label" };
+    args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
+    bd(b, project, &args)?;
+    Ok(())
+}
+
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
     check_bead_id(id)?;
@@ -984,6 +1119,9 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
         return Err(BridgeError::Invalid(format!(
             "priority {priority} is not 0-4"
         )));
+    }
+    if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
+        return store.write(id, Change::Priority(priority), &b.host_author().name);
     }
     bd(
         b,
@@ -1007,6 +1145,9 @@ pub struct SavedMemory {
 
 /// The project's saved memories, highest priority first, then by key.
 pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
+    if let Some(items) = storage::read_memories(b.store(), &project.id)? {
+        return parse_memories(&serde_json::to_string(&items).map_err(std::io::Error::other)?);
+    }
     parse_memories(&bd(b, project, &["memories", "--json"])?)
 }
 
@@ -1023,6 +1164,9 @@ pub fn remember(
 ) -> Result<()> {
     let said = credit(&memories(b, project)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
+    if storage::save_memory(b.store(), &project.id, key, &args[6], false)? {
+        return Ok(());
+    }
     bd(
         b,
         project,
@@ -1034,7 +1178,11 @@ pub fn remember(
 /// Delete memory `key` (`bd forget`) as `host`, returning it as it was so it can be restored.
 pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Result<SavedMemory> {
     let was = find(&memories(b, project)?, key)?;
-    bd(b, project, &forget_args(key, host)?).map(|_| was)
+    let args = forget_args(key, host)?;
+    if storage::delete_memory(b.store(), &project.id, key)? {
+        return Ok(was);
+    }
+    bd(b, project, &args).map(|_| was)
 }
 
 /// Put back a memory `forget` deleted, with its text, priority and the human it came from.
@@ -1047,6 +1195,9 @@ pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str
         )));
     }
     let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
+    if storage::save_memory(b.store(), &project.id, &m.key, &args[6], true)? {
+        return Ok(());
+    }
     bd(
         b,
         project,
@@ -1213,6 +1364,7 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
+    let remote = TaskStore::for_project(b.store(), &project.id)?;
     let starts = matches!(w, Write::Status { status } if status == "in_progress");
     let gives = match w {
         Write::Assignee { assignee } => Some(assignee.trim()).filter(|a| !a.is_empty()),
@@ -1222,10 +1374,14 @@ pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &
     let guarded = gives.is_some()
         && !crate::rule_check::blocking_labels(b.store().dir(), &project.id).is_empty();
     if starts || guarded {
-        let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+        let bead = if let Some(store) = &remote {
+            store.show(id)?.bead
+        } else {
+            parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?
+        };
         if starts {
             if let Some(why) = start_refusal(&bead) {
                 return Err(BridgeError::Refused(why));
@@ -1233,6 +1389,9 @@ pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &
         }
         let agent = gives.or(bead.assignee.as_deref()).unwrap_or_default();
         crate::rule_check::guard(b, project, &bead, agent, actor)?;
+    }
+    if let Some(store) = remote {
+        return store.write(id, Change::Edit(w), actor);
     }
     for args in commands {
         bd(
@@ -1327,6 +1486,32 @@ fn assignee_arg(assignee: &str) -> Result<String> {
 /// background, a list or show that will succeed can take well over `CALL_TIMEOUT`; the Board
 /// and an open task keep showing their last good copy while it runs.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The Linear Board already writes through. Its sync is a fresh scoped read.
+/// GitHub sync is a separate, explicit two-way operation in Beads.
+pub(crate) fn sync_project(b: &KitchenBridge, id: &str, tracker: storage::Tasks) -> Result<usize> {
+    let _guard = b.swarm_lock();
+    let project = b.store().get_project(id)?;
+    if b.store().storage(id)?.tasks != tracker
+        || b.store().dir().join(crate::stop::FILE).try_exists()?
+    {
+        return Err(BridgeError::Refused(
+            "Tracker changed or Yoke stopped. Refresh your Board.".into(),
+        ));
+    }
+    if tracker == storage::Tasks::Beads {
+        let answer=bd_within(b,&project,&["github","sync","--json"],Duration::from_secs(120))
+            .map_err(|_|BridgeError::Refused("GitHub sync failed. Check the Beads GitHub repository and token with bd github status. Review any partial changes before retrying.".into()))?;
+        if serde_json::from_str::<serde_json::Value>(&answer)
+            .is_ok_and(|v| v.get("error").is_some_and(|e| !e.is_null()))
+        {
+            return Err(BridgeError::Refused(
+                "Beads reported a GitHub sync error. Check bd github status.".into(),
+            ));
+        }
+    }
+    Ok(list(b, &project)?.len())
+}
 
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
     bd_within(b, project, args, CALL_TIMEOUT)

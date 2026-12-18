@@ -1,6 +1,7 @@
 // Headless check: two people's conflicting asks show side by side in the chat, each in its author's own
 // words, with a side whose message isn't in the chat saying so; the held task is red on the Board and
-// listed in the Inbox's Tasks that need you.
+// listed in the Inbox's Tasks that need you. The host answers it with a button or its key, takes that
+// back, and under Stop the card says agents are told after Resume.
 //   python3 scripts/check-ui.py -- node dev/oneReading.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -39,6 +40,37 @@ try {
   await missing.scrollIntoViewIfNeeded();
   await page.locator('.msg.one-reading').filter({ has: missing }).screenshot({ path: `${out}/card-missing-ask.png` });
 
+  // An ask whose words can't be shown can't be picked.
+  assert.equal(await missing.locator('xpath=..').getByRole('button', { name: 'Pick B' }).isDisabled(), true);
+
+  const answers = reply.locator('.reading-answers');
+  assert.deepEqual((await answers.locator('.reading-choice').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ')), ['1 Agree', '2 Pick A', '3 Pick B', '5 Keep both']);
+  await reply.locator('.reading-proposal').click();
+  await page.keyboard.press('2');
+  await answers.getByText('Me chose Pick A. The Concierge was told.').waitFor();
+  assert.equal(await answers.locator('.reading-choice').count(), 0);
+  assert.match(await held.innerText(), /One reading chosen for/);
+  await reply.screenshot({ path: `${out}/card-answered.png` });
+  await answers.getByRole('button', { name: 'Undo' }).click();
+  await answers.getByText("Me took back Pick A. Work already done under it isn't undone.").waitFor();
+  assert.equal(await answers.locator('.reading-choice').count(), 4, 'it can be answered again');
+  await held.getByText("Agents won't claim it until one reading is agreed.").waitFor();
+
+  const stopIs = (cmd) => page.evaluate(async (c) => {
+    const s = await import('/src/stop.ts');
+    if (c === 'stop') await s.stopAll('button');
+    else { await (await import('/src/app.ts')).call('resume_all', { reopen: [] }); await s.loadStop(); }
+  }, cmd);
+  await stopIs('stop');
+  await answers.getByRole('button', { name: 'Agree' }).click();
+  await answers.getByText('Me chose Agree. Agents are told after Resume.').waitFor();
+  assert.equal(await answers.locator('.reading-retry').count(), 0);
+  await reply.screenshot({ path: `${out}/card-stopped.png` });
+  await stopIs('resume');
+  await answers.getByText('Me chose Agree. The Concierge was told.').waitFor();
+  await answers.getByRole('button', { name: 'Undo' }).click();
+  await answers.locator('.reading-choice').first().waitFor();
+
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   const boardCard = page.locator('.board-view .card').filter({ hasText: 'Scale the countdown with transcript confidence' });
   await boardCard.waitFor();
@@ -58,7 +90,7 @@ try {
   await page.locator("section[aria-label='Tasks that need you']").screenshot({ path: `${out}/inbox.png` });
 
   assert.deepEqual(errors, []);
-  console.log('PASS one reading: both asks side by side, a missing ask said so, red on the Board and in the Inbox');
+  console.log('PASS one reading: both asks side by side, a missing ask said so, answered, taken back and waiting for Resume, red on the Board and in the Inbox');
 } finally {
   await browser.close();
 }
