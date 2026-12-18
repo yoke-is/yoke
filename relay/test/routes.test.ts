@@ -116,6 +116,24 @@ describe("shared item page routing", () => {
     expect(html).toContain('data-web-app=""');
   });
 
+  it("gives chat apps a Yoke card for the link that says why it can't quote the item", async () => {
+    const html = await (await worker.fetch(new Request(`${origin}/s/${id}/${id}`), configured)).text();
+    const head = /<head>([\s\S]*?)<\/head>/.exec(html)![1];
+    expect(head).toContain('<meta property="og:site_name" content="Yoke">');
+    expect(head).toContain('<meta property="og:title" content="Shared with you on Yoke">');
+    expect(head).toContain('<meta property="og:image" content="https://yoke.is/og.png">');
+    expect(head).toMatch(/<meta property="og:description" content="[^"]*encrypted[^"]*">/);
+    // The sign-in page is no link anyone shares.
+    const signIn = await (await worker.fetch(new Request(`${origin}/s/auth/${id}`), configured)).text();
+    expect(signIn).not.toContain("og:title");
+  });
+
+  it("keeps the item's code readable in dark mode", async () => {
+    const html = await (await worker.fetch(new Request(`${origin}/s/${id}/${id}`), configured)).text();
+    const dark = /@media\(prefers-color-scheme:dark\)\{([^\n]*)\}/.exec(html)![1];
+    expect(dark).toContain("article code,article pre{background:#2e2b26}");
+  });
+
   it("bundles each agent kind's mark, as markup without its title, for the page's mention pills", async () => {
     const html = await (await worker.fetch(new Request(`${origin}/s/${id}/${id}`), configured)).text();
     const kinds = /<template id="kinds">([\s\S]*?)<\/template>/.exec(html)![1];
