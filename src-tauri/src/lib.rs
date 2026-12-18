@@ -2420,6 +2420,10 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
+        // Until it is placed, the room shares none of the thread: a private channel's message
+        // mustn't go out sealed for everyone first.
+        // Any channel but General: one can be made private while the message is on its way.
+        let _sending = channel.as_deref().map(|_| channels::begin_sending(&id));
         let sent = (|| -> bridge::Result<Event> {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
                 return t.steer_cook(b, &id, &to, cook, &text);
@@ -2451,6 +2455,11 @@ async fn chat_send(
             // Sent already: a failed record leaves the message in General, never unsent.
             if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
                 eprintln!("yoke: a message was sent but not placed in its channel: {err}");
+                // Never shared as General's: a private channel's stays on this Mac instead, and so
+                // does one whose channel can't be read now either.
+                if channels::is_private(b.store().dir(), &id, c).unwrap_or(true) {
+                    channels::withhold(&id, message);
+                }
             }
         }
         Ok(Some(sent))
@@ -2459,7 +2468,7 @@ async fn chat_send(
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
-/// an invited person's window shows the whole thread, as before channels.
+/// an invited person's Yoke reads only what is sealed for them (`room.rs`).
 #[tauri::command]
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {

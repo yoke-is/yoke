@@ -30,6 +30,10 @@ use tungstenite::Message;
 /// `relay::PRESENCE_EVERY`), and a beat can wait behind a slow kitchen read on
 /// the host's socket loop, so this allows for a late beat as well as a missed one.
 pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
+/// How many private channels' frames a guest keeps unopened for keys handed later, and their
+/// most bytes in all: they are saved with the room at every frame.
+const SEALED_KEPT: usize = 50;
+const SEALED_BYTES: usize = 1 << 20;
 /// The relay's limit on a frame body, as sealed and encoded.
 const BODY_MAX: usize = 256 * 1024;
 const FILE: &str = "guest.json";
@@ -363,6 +367,17 @@ pub struct Joined {
     /// The host moved the project to another room: where, until this app has followed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moving: Option<Moving>,
+    /// The keys of each private channel the host's app handed this person, by channel id, one
+    /// per epoch, oldest first.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    channel_keys: BTreeMap<String, Vec<String>>,
+    /// The private channel of each event read with one of those keys, by event number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    in_channel: BTreeMap<u64, String>,
+    /// `channel` frames none of those keys opened yet, oldest first, for keys handed later: the
+    /// handout can come after the frames it opens. At most `SEALED_KEPT` and `SEALED_BYTES`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sealed: Vec<String>,
     /// A guest token: only a room joined before Clerk sign-in has one, and it can't reconnect.
     #[serde(default, rename = "token", skip_serializing)]
     legacy_token: Option<serde_json::Value>,
@@ -663,6 +678,9 @@ impl GuestRoom {
             host: None,
             legacy_token: None,
             moving: None,
+            channel_keys: BTreeMap::new(),
+            in_channel: BTreeMap::new(),
+            sealed: Vec::new(),
         };
         let g = GuestRoom::open(dir, j).map_err(|e| e.to_string())?;
         g.save()
@@ -1244,6 +1262,18 @@ impl GuestRoom {
             Ok(dm::Sealed::Moved { .. }) => {
                 eprintln!("yoke: a move notice from {from:?}, who isn't the host, was refused")
             }
+            Ok(dm::Sealed::Channels { keys, .. }) if sender == Sender::Host => {
+                self.j.channel_keys = keys;
+                for body in std::mem::take(&mut self.j.sealed) {
+                    if !self.open_channel(&body) {
+                        self.j.sealed.push(body);
+                    }
+                }
+                self.persist();
+            }
+            Ok(dm::Sealed::Channels { .. }) => {
+                eprintln!("yoke: channel keys from {from:?}, who isn't the host, were refused")
+            }
             Err(e) => eprintln!("yoke: a direct message from {from:?} was refused: {e}"),
         }
         // Handled, so a reconnect doesn't replay it: frames come in `seq` order.
@@ -1280,6 +1310,22 @@ impl GuestRoom {
         }
         if self.key_ask.is_some() {
             // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
+            return;
+        }
+        // A private channel's epochs are its own, not the room key's.
+        if f.kind == crate::room::CHANNEL {
+            if !self.open_channel(&body) {
+                self.j.sealed.push(body);
+                let mut bytes: usize = self.j.sealed.iter().map(String::len).sum();
+                while self.j.sealed.len() > SEALED_KEPT || bytes > SEALED_BYTES {
+                    bytes -= self.j.sealed.remove(0).len();
+                }
+            }
+            self.host_seen = Some(now);
+            if let Some(s) = f.seq {
+                self.j.last_seq = s;
+            }
+            self.persist();
             return;
         }
         if let Ok(epoch) = crate::seal::epoch_of(&body) {
@@ -1388,6 +1434,34 @@ impl GuestRoom {
         }
         self.prune();
         self.persist();
+    }
+
+    /// Read a private channel's event with the key handed for it, if this person holds one that
+    /// opens it. True when it is done with: read, or not a sealed event at all.
+    fn open_channel(&mut self, body: &str) -> bool {
+        if crate::seal::epoch_of(body).is_err() {
+            return true;
+        }
+        let room = &self.j.room;
+        for (channel, keys) in &self.j.channel_keys {
+            // The newest first: the older ones open what was said before someone was removed.
+            let opened = (keys.iter().rev())
+                .filter_map(|k| RoomKey::decode(k))
+                .find_map(|k| k.open(Sender::Host, crate::room::CHANNEL, room, body).ok());
+            let Some((id, plain)) = opened else {
+                continue;
+            };
+            let n = id.strip_prefix('e').and_then(|n| n.parse::<u64>().ok());
+            match (n, serde_json::from_slice::<Event>(&plain)) {
+                (Some(n), Ok(e)) => {
+                    self.j.events.entry(n).or_insert(e);
+                    self.j.in_channel.insert(n, channel.clone());
+                }
+                _ => eprintln!("yoke: an unreadable message in a private channel from the host"),
+            }
+            return true;
+        }
+        false
     }
 
     /// The host's app handing over the room key, wrapped to this guest's one-time key. Another
@@ -8652,5 +8726,373 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             1,
             "messages stay with the old room"
         );
+    }
+
+    /// A host message `id` saying `text`, as the thread records it.
+    fn said(id: &str, text: &str) -> Event {
+        Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author: crate::chat::Author::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        }
+    }
+
+    /// A host on a relay that carries private channels, with Sam (`m1`, the guest here) and Bo
+    /// (`m2`) let in, and a private channel for `people`.
+    fn private_channel(d: &Path, people: &[&str]) -> (HostRoom, GuestRoom, String) {
+        let (mut h, mut g) = pair(d);
+        let sous = FakeSous::default();
+        h.on_frame(
+            Frame {
+                channels: Some(true),
+                ..host_hello_as("host-me")
+            },
+            &sous,
+            &sam(),
+        );
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.room.members.push(crate::room::Member {
+            id: "m2".into(),
+            name: "Bo".into(),
+            admitted: true,
+            ..Default::default()
+        });
+        g.hello(true, Some("host-me"), None);
+        g.set_dm_relay(true);
+        let people = people.iter().map(|p| p.to_string()).collect();
+        let (c, _) =
+            crate::channels::add(&d.join("host"), "P", "Plans", None, Some(people), "Dan").unwrap();
+        (h, g, c.id)
+    }
+
+    /// What the relay delivers to `member` of the host's `frames`: a routed one only to them.
+    fn delivered_to(frames: Vec<Frame>, member: &str, seq: &mut u64) -> Vec<Frame> {
+        let mine = (frames.into_iter())
+            .filter(|f| f.to.as_deref().is_none_or(|to| to == member))
+            .collect();
+        relayed(mine, "host-me", seq)
+    }
+
+    fn texts(g: &GuestRoom) -> Vec<String> {
+        (g.thread().into_iter())
+            .filter_map(|e| match e {
+                Event::Sent { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn someone_not_in_a_private_channel_receives_its_messages_but_cant_read_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+        let events = [
+            said("s1", "the launch slips a week"),
+            said("g1", "hello all"),
+        ];
+        let out = h.broadcast(&events);
+        assert!(
+            out.iter()
+                .all(|f| !f.body.as_deref().unwrap().contains("launch")),
+            "sealed"
+        );
+        let kinds: Vec<_> = out
+            .iter()
+            .map(|f| (f.kind.as_str(), f.to.as_deref()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (crate::dm::KIND, Some("m2")),
+                (crate::room::CHANNEL, None),
+                ("event", None)
+            ],
+            "the key to Bo alone, then the message to everyone"
+        );
+        let mut seq = 0;
+        let to_sam = delivered_to(out, "m1", &mut seq);
+        assert!(
+            to_sam.iter().any(|f| f.kind == crate::room::CHANNEL),
+            "Sam's Yoke receives it"
+        );
+        for f in to_sam {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["hello all"], "and can't open it");
+        assert!(g.j.channel_keys.is_empty());
+        assert_eq!(g.j.last_seq, seq, "passed over, not waited on");
+        assert_eq!(g.problem, None);
+    }
+
+    #[test]
+    fn a_member_reads_a_private_channel_and_once_removed_cant_read_later_messages() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1", "m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let mut events = vec![said("s1", "first plan")];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["first plan"]);
+        assert_eq!(g.j.in_channel.get(&0), Some(&plans));
+        let held = g.j.channel_keys.clone();
+        assert_eq!(held[&plans].len(), 1);
+
+        // Sam is taken out of the channel: what is said there next is under a key he isn't handed.
+        crate::channels::set_people(&host_dir, "P", &plans, Some(vec!["m2".into()]), "Dan")
+            .unwrap();
+        crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+        events.push(said("s2", "second plan"));
+        let out = h.broadcast(&events);
+        let to_bo = out.iter().find(|f| f.to.as_deref() == Some("m2")).unwrap();
+        let bo = crate::dm::open(
+            &g.key,
+            Sender::Host,
+            ROOM,
+            "host-me",
+            "m2",
+            to_bo.body.as_deref().unwrap(),
+        )
+        .unwrap();
+        let crate::dm::Sealed::Channels { keys, .. } = bo else {
+            panic!("{bo:?}")
+        };
+        assert_eq!(keys[&plans].len(), 2, "Bo is handed the new key");
+        let later = out
+            .iter()
+            .find(|f| f.kind == crate::room::CHANNEL)
+            .unwrap()
+            .body
+            .clone()
+            .unwrap();
+        for f in delivered_to(out, "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["first plan"], "Sam keeps what he read");
+        assert!(g.j.channel_keys.is_empty(), "his keys are taken back");
+        // Even a Yoke that kept the keys it was handed can't open what came after.
+        g.j.channel_keys = held;
+        assert!(!g.open_channel(&later));
+        assert_eq!(texts(&g), ["first plan"]);
+    }
+
+    #[test]
+    fn removing_someone_from_the_project_starts_a_new_key_for_its_private_channels() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g, plans) = private_channel(d.path(), &["m1", "m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+        let mut events = vec![said("s1", "before")];
+        let first = h.broadcast(&events);
+        // Sam is still on the channel's list, but no longer let in to the project.
+        h.room.revoked.push("m1".into());
+        events.push(said("s2", "after"));
+        let out = h.broadcast(&events);
+        assert!(
+            out.iter().all(|f| f.to.as_deref() != Some("m1")),
+            "nothing more for Sam"
+        );
+        let later = out.iter().find(|f| f.kind == crate::room::CHANNEL).unwrap();
+        // A Yoke without private channels takes a higher epoch for a newer room key it lacks.
+        assert_eq!(crate::seal::epoch_of(later.body.as_deref().unwrap()), Ok(0));
+        let to_bo = out.iter().find(|f| f.to.as_deref() == Some("m2")).unwrap();
+        let bo = crate::dm::open(
+            &g.key,
+            Sender::Host,
+            ROOM,
+            "host-me",
+            "m2",
+            to_bo.body.as_deref().unwrap(),
+        )
+        .unwrap();
+        let crate::dm::Sealed::Channels { keys, .. } = bo else {
+            panic!("{bo:?}")
+        };
+        assert_eq!(keys[&plans].len(), 2);
+
+        // With both keys Bo reads what was said under each.
+        let mut as_bo = g;
+        as_bo.j.channel_keys = keys;
+        for f in first.iter().chain(&out) {
+            if f.kind == crate::room::CHANNEL {
+                assert!(as_bo.open_channel(f.body.as_deref().unwrap()));
+            }
+        }
+        assert_eq!(texts(&as_bo), ["before", "after"]);
+    }
+
+    #[test]
+    fn a_private_channel_message_that_comes_before_its_key_is_read_once_the_key_comes() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+        crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+        let mut seq = 0;
+        let mut frames = delivered_to(h.broadcast(&[said("s1", "early")]), "m1", &mut seq);
+        frames.reverse();
+        for f in frames {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["early"]);
+        assert!(g.j.sealed.is_empty());
+    }
+
+    #[test]
+    fn a_private_channel_message_stays_on_the_mac_when_the_relay_cant_carry_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g, plans) = private_channel(d.path(), &["m1"]);
+        // An older relay's hello: direct messages, but no private channels.
+        h.on_frame(host_hello_as("host-me"), &FakeSous::default(), &sam());
+        crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+        let out = h.broadcast(&[said("s1", "private"), said("g1", "public")]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].kind, "event");
+        let (_, plain) = g
+            .key
+            .open(Sender::Host, "event", ROOM, out[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(String::from_utf8(plain).unwrap().contains("public"));
+    }
+
+    #[test]
+    fn a_private_channel_message_waits_for_the_relays_hello() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, _, plans) = private_channel(d.path(), &["m1"]);
+        // The same room before this connection's hello named the host: what it carries is unknown.
+        let mut h = HostRoom::new(&d.path().join("host"), {
+            let mut r = crate::room::new_room("P", "https://relay.test", ROOM, "org_1", 0);
+            r.members = crate::room::tests::sam().0;
+            r
+        })
+        .unwrap();
+        crate::channels::place(&d.path().join("host"), "P", "s1", &plans).unwrap();
+        let events = [said("g1", "public"), said("s1", "private")];
+        let out = h.broadcast(&events);
+        assert_eq!(out.len(), 1, "General's goes; the private one waits");
+        assert_eq!(h.shown(), 1);
+        h.on_frame(
+            Frame {
+                channels: Some(true),
+                ..host_hello_as("host-me")
+            },
+            &FakeSous::default(),
+            &crate::room::tests::sam(),
+        );
+        let out = h.broadcast(&events);
+        assert!(
+            out.iter().any(|f| f.kind == crate::room::CHANNEL),
+            "{out:?}"
+        );
+        assert_eq!(h.shown(), 2);
+    }
+
+    #[test]
+    fn a_private_channel_message_that_couldnt_be_placed_stays_on_the_mac() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = private_channel(d.path(), &["m1"]);
+        // Its own project, so what is withheld doesn't touch other tests' rooms.
+        h.room.project = "P-unplaced".into();
+        crate::channels::withhold("P-unplaced", "s1");
+        let reply = Event::Reply {
+            id: "s1".into(),
+            at: 0,
+            file: "f".into(),
+            seq: None,
+            from: None,
+            is_final: true,
+            text: "on it".into(),
+        };
+        let mut events = vec![said("s1", "private"), reply.clone(), said("g1", "public")];
+        let out = h.broadcast(&events);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].kind, "event");
+        assert_eq!(h.shown(), 3);
+        // Kept in the room's file: a reply after a restart stays on the Mac too.
+        let saved = std::fs::read_to_string(d.path().join("host/rooms/P.json")).unwrap();
+        assert!(saved.contains("\"withheld\""), "{saved}");
+        assert!(crate::channels::take_withheld("P-unplaced").is_empty());
+        events.push(reply);
+        assert!(h.broadcast(&events).is_empty());
+    }
+
+    #[test]
+    fn a_guest_keeps_only_so_many_frames_it_cant_open() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        let other = RoomKey::random();
+        let big = "x".repeat(100_000);
+        for n in 0..SEALED_KEPT as u64 + 5 {
+            let body = other.seal(
+                Sender::Host,
+                crate::room::CHANNEL,
+                ROOM,
+                &format!("e{n}"),
+                big.as_bytes(),
+            );
+            g.on_frame(
+                Frame {
+                    kind: crate::room::CHANNEL.into(),
+                    from: Some(HOST.into()),
+                    seq: Some(n + 1),
+                    body: Some(body),
+                    ..Default::default()
+                },
+                Instant::now(),
+            );
+        }
+        let bytes: usize = g.j.sealed.iter().map(String::len).sum();
+        assert!(bytes <= SEALED_BYTES && !g.j.sealed.is_empty(), "{bytes}");
+        assert!(
+            g.j.sealed
+                .last()
+                .unwrap()
+                .starts_with(&format!("e{}.", SEALED_KEPT + 4)),
+            "newest kept"
+        );
+        assert_eq!(g.j.last_seq, SEALED_KEPT as u64 + 5);
+        assert_eq!(g.problem, None);
+    }
+
+    #[test]
+    fn the_thread_waits_while_a_message_is_being_placed_in_a_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _, _) = private_channel(d.path(), &["m1"]);
+        // Its own project, so the hold doesn't pause other tests' rooms.
+        h.room.project = "P-placing".into();
+        let host_dir = d.path().join("host");
+        crate::channels::add(
+            &host_dir,
+            "P-placing",
+            "Plans",
+            None,
+            Some(vec!["m1".into()]),
+            "Dan",
+        )
+        .unwrap();
+        let plans = crate::channels::view(&host_dir, "P-placing")
+            .unwrap()
+            .channels[1]
+            .id
+            .clone();
+        let events = [said("s1", "private")];
+        let placing = crate::channels::begin_sending("P-placing");
+        assert!(h.broadcast(&events).is_empty(), "written, not placed yet");
+        assert_eq!(h.shown(), 0);
+        crate::channels::place(&host_dir, "P-placing", "s1", &plans).unwrap();
+        drop(placing);
+        let out = h.broadcast(&events);
+        assert!(out.iter().any(|f| f.kind == crate::room::CHANNEL));
+        assert!(out.iter().all(|f| f.kind != "event"), "{out:?}");
     }
 }
