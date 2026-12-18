@@ -254,7 +254,7 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
     box.addEventListener("change", () => {
       pick.picked = box.checked ? [...pick.picked.filter((a) => a !== c.id), c.id] : pick.picked.filter((a) => a !== c.id);
     });
-    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null, c.gone ? h("span", { class: "channel-gone" }, "not in the project") : null);
+    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null, c.gone ? h("span", { class: "channel-pick-gone" }, "not in the project") : null);
   });
   const old = picks.length > 0 && items.some((c) => c.old);
   return h("fieldset", { class: cls }, h("legend", {}, legend), h("label", { class: "channel-pick" }, every, everyLabel), ...picks,

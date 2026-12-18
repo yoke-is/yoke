@@ -251,7 +251,7 @@ describe("the Channels panel", () => {
     panel.choose("s", "c-room");
     drawWith();
     const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-room"]')!;
-    const gone = () => row().closest("li")!.querySelector("p.channel-gone")?.textContent;
+    const gone = () => row().closest("li")!.querySelector(".channel-gone")?.textContent;
     expect(gone()).toBe("dev isn't in this project any more.");
     // Before the project's agents are read, none is said to have left.
     app.state.status.set("s", "loading");

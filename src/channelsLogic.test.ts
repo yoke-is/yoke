@@ -1,3 +1,4 @@
+import { channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
 import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
@@ -93,5 +94,15 @@ describe("channels", () => {
     expect(of("m1", "m2")).toBe("Bo and Cy can't read this until they open this project in the newest Yoke for Mac.");
     expect(of("m3")).toBeNull();
     expect(channelOldLine({ id: "c", name: "all", at: 1 }, people)).toBeNull();
+  });
+
+  it("names the agents a channel holds that have left the project", () => {
+    const cooks = [{ name: "app" }];
+    const of = (agents?: string[]) => channelGoneLine({ id: "c", name: "room", at: 1, ...(agents ? { agents } : {}) }, cooks);
+    expect(of()).toBeNull();
+    expect(of(["app"])).toBeNull();
+    expect(of(["app", "dev"])).toBe("dev isn't in this project any more.");
+    expect(of(["dev", "app", "rev"])).toBe("dev and rev aren't in this project any more.");
+    expect(of(["dev", "rev", "ops"])).toBe("dev, rev and ops aren't in this project any more.");
   });
 });

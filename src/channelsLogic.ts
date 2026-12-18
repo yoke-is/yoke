@@ -104,18 +104,6 @@ export function channelAgentsLine(c: Channel, cooks: readonly { name: string; la
   return c.agents.map((a) => cooks.find((k) => k.name === a)?.label ?? a).join(", ");
 }
 
-/** The agents `c` holds that aren't among the project's `cooks` any more. */
-export function goneAgents(c: Pick<Channel, "agents">, cooks: readonly { name: string }[]): string[] {
-  return (c.agents ?? []).filter((a) => !cooks.some((k) => k.name === a));
-}
-
-/** The agents a channel holds that have left the project, as a sentence; null when none has. */
-export function channelGoneLine(c: Channel, cooks: readonly { name: string }[]): string | null {
-  const gone = goneAgents(c, cooks);
-  if (!gone.length) return null;
-  return gone.length < 2 ? `${gone[0]} isn't in this project any more.` : `${gone.slice(0, -1).join(", ")} and ${gone[gone.length - 1]} aren't in this project any more.`;
-}
-
 /** Who a channel row says it is for: nothing for everyone in the project, else the host and the
  *  people chosen, short ("for you + 2", or "for you" alone) and in full by name ("you, Bo and Cy"). Someone no longer in
  *  the room is counted, as "someone who left". */
@@ -133,6 +121,18 @@ export function channelOldLine(c: Channel, people: readonly { id: string; label:
   if (!names.length) return null;
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${who} can't read this until they open this project in the newest Yoke for Mac.`;
+}
+
+/** The agents `c` holds that aren't among the project's `cooks` any more. */
+export function goneAgents(c: Pick<Channel, "agents">, cooks: readonly { name: string }[]): string[] {
+  return (c.agents ?? []).filter((a) => !cooks.some((k) => k.name === a));
+}
+
+/** The agents a channel holds that have left the project, as a sentence; null when none has. */
+export function channelGoneLine(c: Channel, cooks: readonly { name: string }[]): string | null {
+  const gone = goneAgents(c, cooks);
+  if (!gone.length) return null;
+  return gone.length < 2 ? `${gone[0]} isn't in this project any more.` : `${gone.slice(0, -1).join(", ")} and ${gone[gone.length - 1]} aren't in this project any more.`;
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */

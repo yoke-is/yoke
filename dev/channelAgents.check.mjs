@@ -39,7 +39,7 @@ try {
   await form.getByRole("button", { name: "Save" }).click();
   await held("app, reviewer");
 
-  const gone = panel.locator("p.channel-gone");
+  const gone = panel.locator(".channel-gone");
   assert.equal(await gone.count(), 0);
   await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("agent_retire", { id: "01SEEDLOCAL", cook: "reviewer" }));
   await gone.filter({ hasText: "reviewer isn't in this project any more." }).waitFor();

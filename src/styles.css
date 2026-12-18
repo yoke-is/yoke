@@ -435,7 +435,7 @@ input, select { font: inherit; color: inherit; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
 .channel-old { color: var(--danger); font-size: 11px; }
-.channel-gone { color: var(--faint); font-size: 11px; }
+.channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
 .channel-row ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-row ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
