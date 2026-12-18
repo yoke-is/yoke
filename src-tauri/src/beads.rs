@@ -832,12 +832,13 @@ static BLOCKED_COMMENTS: std::sync::Mutex<Option<std::collections::HashMap<Strin
 /// The comments of the named tasks, for the Board to draw a blocked task's Unblock note before a
 /// read of the whole task answers. A task is read again only once bd's list counts a different
 /// number of comments on it, so a new comment is seen on the next list; one with none answers
-/// empty without a read. A task whose read failed is left out.
+/// empty without a read. A task whose read failed answers `None`, so the Board asks again; one
+/// bd's list doesn't count comments on (or doesn't list) is left out, since no read would help.
 pub fn blocked_comments(
     b: &KitchenBridge,
     project: &Project,
     ids: &[String],
-) -> Result<std::collections::BTreeMap<String, Vec<Comment>>> {
+) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
     let counts: std::collections::HashMap<String, u64> = list(b, project)?
         .into_iter()
         .filter_map(|bead| Some((bead.id, bead.comment_count?)))
@@ -894,14 +895,13 @@ pub fn blocked_comments(
     tasks.retain(|id, _| ids.contains(id));
     let out = wanted
         .iter()
-        .filter_map(|(id, count)| {
-            if *count == 0 {
-                return Some(((*id).clone(), Vec::new()));
-            }
-            match tasks.get(*id)? {
-                (seen, comments) if seen == count => Some(((*id).clone(), comments.clone())),
+        .map(|(id, count)| {
+            let comments = match tasks.get(*id) {
+                _ if *count == 0 => Some(Vec::new()),
+                Some((seen, comments)) if seen == count => Some(comments.clone()),
                 _ => None,
-            }
+            };
+            ((*id).clone(), comments)
         })
         .collect();
     map.insert(key, tasks);
@@ -1575,10 +1575,13 @@ mod tests {
             r#"[{"author":"ops","text":"Unblock:\nThe blocker: x","created_at":"2026-12-18T00:34:06Z"}]"#,
         );
         let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
-        assert_eq!(got["p-a"][0].text, "Unblock:\nThe blocker: x");
+        assert_eq!(
+            got["p-a"].as_ref().unwrap()[0].text,
+            "Unblock:\nThe blocker: x"
+        );
         assert_eq!(
             got["p-quiet"],
-            Vec::<Comment>::new(),
+            Some(Vec::new()),
             "no comments: empty, without a read"
         );
         assert!(!got.contains_key("p-gone"));
@@ -1593,8 +1596,18 @@ mod tests {
                 {"author":"ops","text":"Unblock:\nThe blocker: y","created_at":"2026-12-18T05:41:18Z"}]"#,
         );
         let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
-        assert_eq!(got["p-a"].last().unwrap().text, "Unblock:\nThe blocker: y");
+        assert_eq!(
+            got["p-a"].as_ref().unwrap().last().unwrap().text,
+            "Unblock:\nThe blocker: y"
+        );
         assert_eq!(reads(), 2, "a new comment is read on the next list");
+
+        // A read that fails answers None, apart from a task that wasn't listed.
+        list(3);
+        comments("not json");
+        let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(got.get("p-a"), Some(&None));
+        assert!(!got.contains_key("p-gone"));
     }
 
     /// As after a relaunch: nothing read this run for project `id` is held in memory.

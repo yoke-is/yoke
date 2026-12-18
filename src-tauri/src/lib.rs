@@ -2996,7 +2996,7 @@ async fn bead_blocked_comments(
     b: State<'_, Bridge>,
     id: String,
     beads: Vec<String>,
-) -> R<std::collections::BTreeMap<String, Vec<beads::Comment>>> {
+) -> R<std::collections::BTreeMap<String, Option<Vec<beads::Comment>>>> {
     blocking(&b, move |b| {
         Ok(beads::blocked_comments(
             b,

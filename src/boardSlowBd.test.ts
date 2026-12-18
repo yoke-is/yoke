@@ -402,7 +402,7 @@ it("a blocked task's Unblock note stays when a later read of its comments fails"
   await vi.waitFor(() => expect(b.call).toHaveBeenCalledWith("bead_blocked_comments", { id: expect.any(String), beads: ["demo-1"] }));
   // The next list's read of the task's comments fails, so the answer leaves it out.
   const failing = b.call.getMockImplementation()!;
-  b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => (cmd === "bead_blocked_comments" ? {} : failing(cmd, args)));
+  b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => (cmd === "bead_blocked_comments" ? { "demo-1": null } : failing(cmd, args)));
   b.store.list = [{ ...needsYou, title: "Make the button blue." }];
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
   await vi.waitFor(() => expect(b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length).toBe(2));
@@ -419,14 +419,18 @@ it("a blocked task whose comments couldn't be read is asked about again on the n
   const real = b.call.getMockImplementation()!;
   // A list that keeps one version, as bd's does while nothing in it changes.
   b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
-    cmd === "bead_blocked_comments" ? {} : cmd === "beads_list" ? { version: "v1", beads: await real(cmd, args) } : real(cmd, args),
+    cmd === "bead_blocked_comments" ? answer : cmd === "beads_list" ? { version: "v1", beads: await real(cmd, args) } : real(cmd, args),
   );
+  let answer: Record<string, unknown> = { "demo-1": null };
   const el = boardView(project(), b.call as never, false);
   document.body.append(el);
   const asks = () => b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length;
   await vi.waitFor(() => expect(asks()).toBe(1));
-  // The list is unchanged, but the task was left out of the answer.
+  // The list is unchanged, but the task's read failed.
+  answer = {};
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
   await vi.waitFor(() => expect(asks()).toBe(2));
-  expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull();
+  // A task bd's list counts no comments on is left out, and isn't asked about again.
+  await vi.advanceTimersByTimeAsync(2 * POLL_MS + 1);
+  expect(asks()).toBe(2);
 });
