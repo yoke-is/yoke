@@ -379,6 +379,9 @@ describe("@ a cook", () => {
     // An agent spoken to by name, or @-mentioned, is; so are several.
     expect(draft("Builder, fix the flaky test")).toBe("Goes to Builder");
     expect(draft("@codex-1 @claude-1 pair on this")).toBe("Goes to Builder and claude-1");
+    // A bare @name is refused on send, so it names no one yet.
+    expect(draft("@codex-1")).toBeNull();
+    expect(draft("@codex-1 ")).toBeNull();
     // Each named draft is sent where the line said.
     for (const words of ["Builder, fix the flaky test", "ask Builder how it's going"]) {
       const named = draft(words);
@@ -395,5 +398,15 @@ describe("@ a cook", () => {
     expect(draft("main")).toBe("Goes to Builder");
     // Help keeps the message, whoever it names.
     expect(draft("@help how do I add an agent?")).toBeNull();
+  });
+
+  it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { draftRecipients } = m;
+    expect(draftRecipients(p as never, "@codex-1 fix the flaky test")).toEqual(["Builder"]);
+    expect(draftRecipients(p as never, "@codex-1")).toEqual([]);
+    expect(draftRecipients(p as never, "what's next?")).toEqual([]);
   });
 });

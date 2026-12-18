@@ -323,6 +323,12 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
 }
 
+/** What the host's message to `cook` says once its leading @`cook` is taken off, as the agent gets it. */
+function bodyFor(text: string, cook: string): string {
+  const leading = leadingMention(text);
+  return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
+}
+
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
  * that isn't `p`'s Concierge alone: worked out as `sendMessage` does. Empty for the Concierge, Help,
@@ -332,13 +338,15 @@ export function draftRecipients(p: Project, text: string, context?: string): str
   if (!saysSomething(text) || isBareHelp(text)) return [];
   if (isGuestIn(p.id)) {
     const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
-    return g.kind === "cook" ? [g.label] : [];
+    // A bare @name is refused on send, so it reaches no one.
+    return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, text, groups)) return [];
   const targets = hostTargets(p, text, text, context, groups);
   const [only] = targets;
   if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
   return targets.flatMap((t) => (t.kind === "kitchen" || t.kind === "cook" ? [t.label] : []));
 }
 
@@ -375,9 +383,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const [t] = targets;
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context, undefined, false, sketches);
   if (t.kind === "cook") {
-    const leading = leadingMention(text);
-    const body = leading?.[1].toLowerCase() === t.cook.toLowerCase() ? text.slice(leading[0].length) : text;
-    if (saysSomething(body)) return sendTo(p, t.project, text, context, t.cook, false, sketches);
+    if (saysSomething(bodyFor(text, t.cook))) return sendTo(p, t.project, text, context, t.cook, false, sketches);
   }
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);

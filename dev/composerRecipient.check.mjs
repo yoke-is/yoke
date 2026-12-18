@@ -18,13 +18,13 @@ try {
   const to = page.locator('.composer-wrap .composer-to');
   await box.fill('app, can you rerun CI?');
   await to.waitFor({ state: 'visible' });
-  assert.match(await to.textContent(), /^Goes to \S/);
+  assert.equal(await to.textContent(), 'Goes to app', 'the mock project has an agent named app');
   await page.locator('.composer-wrap').screenshot({ path: `${out}/composer-goes-to.png` });
   await box.fill('ask app how the build is going');
   await to.waitFor({ state: 'hidden' });
   await page.locator('.composer-wrap').screenshot({ path: `${out}/composer-concierge.png` });
   assert.deepEqual(errors, []);
-  console.log(`ok: the composer says "${'Goes to …'}" for a draft spoken to an agent by name, and nothing for the Concierge`);
+  console.log('ok: the composer says "Goes to app" for a draft spoken to an agent by name, and nothing for the Concierge');
 } finally {
   await browser.close();
 }

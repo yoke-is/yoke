@@ -680,7 +680,7 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const to = h("p", { class: "composer-to", hidden: "", "aria-live": "polite" });
+  const to = h("p", { class: "composer-to", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
   const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, to, vc.el)), note, to, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
