@@ -43,6 +43,12 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('main.chat').waitFor();
   await assertTargets(page, 'chat', ['.app-bar .modes button', '.app-bar .stop-act', '.sub-seg button', '.build-bar button.badge.needs-step', 'main.chat dd button.link']);
+  // The badge's reach stops short of the Board tab beside it.
+  const boardEdge = await page.locator('.sub-seg button').last().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.right - 1, r.top + r.height / 2));
+  });
+  assert.ok(boardEdge, 'a tap on the Board tab\'s right edge opened something else');
   await page.screenshot({ path: `${out}/chat.png` });
   await page.getByRole('button', { name: 'Agents', exact: true }).tap();
   await assertTargets(page, 'agents', ['.agent .caret.agent-pill']);
