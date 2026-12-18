@@ -1638,9 +1638,15 @@ mockIPC(async (cmd, args) => {
       agent.state = "idle";
       return e;
     }
-    case "chat_cancel":
-      record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
+    case "chat_cancel": {
+      // As Threads::delete: deleting a message removes every send of it to the agents.
+      const { message, delete: remove } = args as { message: string; delete?: boolean };
+      const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
+      const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
+    }
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;

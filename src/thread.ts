@@ -36,8 +36,9 @@ export type ChatEvent =
   | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
-  /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number }
+  /** The human cancelled message `id` before it was answered; `deleted` when they deleted it before
+   *  any agent replied, so it isn't shown to anyone. */
+  | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
 
@@ -88,6 +89,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  deleted?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -158,6 +161,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
+  // Messages their sender deleted before any agent replied: shown to no one.
+  const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -166,6 +171,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
+      if (c && e.deleted) c.deleted = true;
+      if (e.deleted) deleted.add(e.id);
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
@@ -199,7 +206,11 @@ export function turns(events: ChatEvent[]): Turn[] {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  return out;
+  if (!deleted.size) return out;
+  // A message to several agents goes only once every send of it is deleted: one whose delete
+  // stopped partway still shows, with its other sends open.
+  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
+  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -983,4 +994,15 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
     });
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/** Whether `viewer` may delete the message drawn for `group` (one turn, or one per agent it went
+ *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
+ *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
+export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
+  // Sends an earlier delete already took are done: the rest may still be deleted.
+  return group.some((t) => !t.deleted) && group.every((t) =>
+    viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
+    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
+    && !t.replies.some((r) => !r.note));
 }

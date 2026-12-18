@@ -538,6 +538,24 @@ export async function cancelMessage(p: Project, t: Turn) {
   render();
 }
 
+/** Delete the human's message drawn for `group` before any agent replied: each send is
+ *  cancelled and the message is gone for everyone in the project. */
+export async function deleteMessage(p: Project, group: readonly Turn[]) {
+  const first = group[0];
+  if (!first || group.some((t) => cancelling.has(t.id))) return;
+  for (const t of group) cancelling.add(t.id);
+  render();
+  chat.sendError.delete(p.id);
+  try {
+    replaceThread(p.id, await call<ChatEvent[]>("chat_cancel", { id: p.id, message: first.id, delete: true }));
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't delete: ${(e as UiError).message}`);
+  } finally {
+    for (const t of group) cancelling.delete(t.id);
+  }
+  render();
+}
+
 interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);

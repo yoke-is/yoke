@@ -1263,6 +1263,7 @@ mod tests {
         let line = serde_json::to_string(&Event::Cancelled {
             id: "m1".into(),
             at: s.sent,
+            deleted: false,
         })
         .unwrap();
         let cancels = format!("echo '{line}' >> {}", thread.display());
@@ -1489,6 +1490,7 @@ mod tests {
         s.add(Event::Cancelled {
             id: "m1".into(),
             at: s.sent + MINUTE,
+            deleted: false,
         });
         s.add(Event::Sent {
             id: "m2".into(),
