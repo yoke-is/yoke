@@ -5,7 +5,8 @@ import freeDomains from "./freeEmailDomains.json";
 /** How many domains a project may be shared with. */
 export const DOMAINS_MAX = 10;
 
-const FREE = new Set<string>(freeDomains as string[]);
+// Built on first use: most rooms never share with a domain.
+let free: Set<string> | null = null;
 
 /** A domain in the one form every comparison uses: trimmed, lowercase, an internationalized name in its
  *  `xn--` form. Null when it isn't a host name at all. */
@@ -30,7 +31,7 @@ export function sharingDomain(input: string): { domain: string } | { error: "bad
   const labels = domain.split(".");
   if (labels.length < 2 || !labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return { error: "bad_domain" };
   if (/^\d+$/.test(labels.at(-1)!)) return { error: "bad_domain" };
-  if (FREE.has(domain)) return { error: "free_domain" };
+  if ((free ??= new Set<string>(freeDomains as string[])).has(domain)) return { error: "free_domain" };
   return { domain };
 }
 

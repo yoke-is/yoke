@@ -3687,6 +3687,12 @@ describe("sharing a project with everyone at a domain", () => {
     expect(await (await addDomain(r, "eleventh.test")).json()).toMatchObject({ error: "too_many_domains" });
   });
 
+  it("adds a domain once when two asks for it arrive together", async () => {
+    const r = await project();
+    const both = await Promise.all([addDomain(r, "ibm.com"), addDomain(r, "ibm.com")]);
+    expect(both.map((b) => b.status).sort()).toEqual([201, 409]);
+  });
+
   it("is offered only in a project-scoped room", async () => {
     const r = await createRoom();
     const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, domain: "ibm.com" } });

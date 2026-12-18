@@ -182,6 +182,9 @@ const shareVisibility = (value: unknown): value is ShareVisibility => value === 
  *  for it; `dismissed`: the host said no, and asking again changes nothing. Neither admits anyone. */
 const JOIN_STATUSES = ["open", "dismissed", "invited"] as const;
 type JoinStatus = (typeof JOIN_STATUSES)[number];
+/** Each domain a room is shared with is on one invite at most. */
+const DOMAIN_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS invites_by_domain ON invites (domain) WHERE domain IS NOT NULL";
+
 const JOIN_REQUESTS_TABLE =
   "CREATE TABLE IF NOT EXISTS join_requests (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, photo TEXT, share TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL)";
 
@@ -226,6 +229,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
+    this.sql.exec(DOMAIN_INDEX);
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
     this.sql.exec(JOIN_REQUESTS_TABLE);
@@ -307,6 +311,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
+      ${DOMAIN_INDEX};
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
@@ -631,6 +636,10 @@ export class Room extends DurableObject<RoomEnv> {
       if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const reusable = body?.reusable === undefined ? false : body.reusable;
       if (typeof reusable !== "boolean") return error("bad_reusable", 400);
+      const id = randomHex(8);
+      const secret = randomToken();
+      // Before the domain checks, so nothing awaits between them and the insert they guard.
+      const hash = await sha256(secret);
       let domain: string | null = null;
       if (body?.domain !== undefined) {
         // A domain's link lets in whoever signs in at it, so it is reusable; and only a project-scoped
@@ -644,13 +653,11 @@ export class Room extends DurableObject<RoomEnv> {
         if (taken.some((t) => t.domain === domain)) return error("domain_exists", 409);
         if (taken.length >= DOMAINS_MAX) return error("too_many_domains", 409);
       }
-      const id = randomHex(8);
-      const secret = randomToken();
       const created = Date.now();
       const expires = created + (reusable ? REUSABLE_EXPIRES_MS : INVITE_MS);
       this.sql.exec(
         "INSERT INTO invites (id, hash, expires, role, reusable, created, domain) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        id, await sha256(secret), expires, role, reusable ? 1 : 0, created, domain,
+        id, hash, expires, role, reusable ? 1 : 0, created, domain,
       );
       await this.schedule();
       // So the app knows whether to ask for an email before it has handed over anyone's address.
