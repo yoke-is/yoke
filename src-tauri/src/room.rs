@@ -3560,9 +3560,9 @@ impl HostRoom {
 
     /// Why an admitted member's message to `cook` (the Concierge when None) goes to it without
     /// the host's Approve, or None when it waits: every message goes while the room lets them all
-    /// through, and otherwise one to an agent its owner put at YOLO or let this member's requests
-    /// through. The Concierge (`sous`, or no agent named) has no level of its own, so a message to
-    /// it waits. `host` is the host's name.
+    /// through, and otherwise one to an agent at YOLO, its own or the host's, or whose owner let
+    /// this member's requests through. The Concierge (`sous`, or no agent named) has no level of
+    /// its own, so it goes by the host's. `host` is the host's name.
     fn passes(&self, member: &str, cook: Option<&str>, host: &str) -> Option<Approval> {
         if self.room.auto_approve {
             return Some(Approval::Rule {
@@ -3570,7 +3570,7 @@ impl HostRoom {
                 rule: "everyone's requests in this project".into(),
             });
         }
-        let cook = cook.filter(|c| *c != "sous")?;
+        let cook = cook.unwrap_or("sous");
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
@@ -3588,6 +3588,7 @@ impl HostRoom {
             .unwrap_or_else(|| "the agent's owner".into());
         Some(match why {
             Approved::Yolo => Approval::Yolo { by },
+            Approved::HostYolo => Approval::Yolo { by: host.into() },
             Approved::Person { .. } => Approval::Rule {
                 by,
                 rule: format!("{}'s requests to {cook}", self.name_of(member)),
@@ -3998,7 +3999,9 @@ impl HostRoom {
         if self.closed {
             return Vec::new();
         }
-        let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
+        // A thread read before a slow look at the tasks can be behind one already broadcast.
+        let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
+        let mut out = news.map_or_else(Vec::new, |e| self.broadcast(e));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "beads" {
@@ -4040,6 +4043,8 @@ impl HostRoom {
 /// the beads and agents. Slow (kitchen, ssh, bd), so it runs without the room locked.
 pub struct Gathered {
     events: Option<Vec<Event>>,
+    /// Whether it read the snapshots too.
+    looked: bool,
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
@@ -4071,8 +4076,8 @@ impl Gathered {
 /// The most tasks whose comments one look reads.
 const ASKS_PER_LOOK: usize = 8;
 /// After this long reading comments, a look starts no more reads: a read can take seconds on a
-/// busy tracker, and the session thread that runs the look also answers the relay
-/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
+/// busy tracker, and the next look waits for this one. One read already started still runs to
+/// its end.
 const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
@@ -4119,6 +4124,7 @@ pub fn gather(
     }
     Gathered {
         events,
+        looked: snapshots,
         snapshots: snaps,
         picks,
         accountable,
@@ -5351,6 +5357,48 @@ pub(crate) mod tests {
         let shown: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../test-fixtures/audit-gate.json")).unwrap();
         assert_eq!(wrote, shown);
+    }
+
+    #[test]
+    fn the_hosts_yolo_lets_a_request_through_to_every_agent_that_follows_it() {
+        use crate::risk::{save, Autonomy, Definitions};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let mut seq = 0;
+        let mut ask = |h: &mut HostRoom, cook: Option<&str>| {
+            seq += 1;
+            let mut body = serde_json::json!({"text": "are you ready?"});
+            if let Some(cook) = cook {
+                body["cook"] = cook.into();
+            }
+            let out = h.on_frame(send(h, seq, "m1", &format!("c{seq}"), body), &sous, &sam());
+            acks(h, &out).remove(0)
+        };
+        let host_at = |level| {
+            let defs = Definitions {
+                autonomy: Some(level),
+                ..Default::default()
+            };
+            save(d.path(), &defs).unwrap();
+        };
+        host_at(Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("app")), Ack::Held);
+        assert_eq!(ask(&mut h, None), Ack::Held);
+
+        host_at(Autonomy::Yolo);
+        assert!(matches!(ask(&mut h, Some("app")), Ack::Sent { .. }));
+        // The Concierge, which has no level of its own.
+        assert!(matches!(ask(&mut h, None), Ack::Sent { .. }));
+        let by_host = Approval::Yolo { by: "Dan".into() };
+        let entered = gate_entries(d.path());
+        assert!(entered[2..].iter().all(|(_, a, _)| *a == by_host));
+        autonomy(d.path(), "rev", Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("rev")), Ack::Held);
+
+        host_at(Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("app")), Ack::Held);
     }
 
     #[test]
@@ -8370,6 +8418,7 @@ pub(crate) mod tests {
     /// `events` after `Gathered::shrink` from the first.
     fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
         let mut g = Gathered {
+            looked: false,
             events: Some(events),
             snapshots: Vec::new(),
             picks: None,
