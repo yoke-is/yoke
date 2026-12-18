@@ -1009,7 +1009,14 @@ fn rehire(
     match h.hire(&name) {
         Ok(None) => {}
         Ok(Some(problem)) => return Err(stays(problem)),
-        Err(e) => return Err(stays(e.to_string())),
+        Err(e) => {
+            eprintln!("yoke: couldn't confirm the hire of {name}: {e}");
+            return Err(failed(&format!(
+                "the agent {} \"{}\": the swarm didn't confirm the new agent. Yoke checks for it before trying again",
+                self::stays(m),
+                m.from_label
+            )));
+        }
     }
     // Keep enough context to recover if the app exits during the handoff, without copying
     // ticket bodies to another log. The swarm keeps the originals after retirement.
@@ -1572,6 +1579,10 @@ impl Mover for Live<'_> {
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
+        TRIED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(m.project.clone(), m.cook.clone()));
         log_move(self.b.store(), m, how, now_secs())
     }
 
@@ -1627,18 +1638,17 @@ fn log_failed(
     log_move_line(store, m, "failed", at, detail, retry.then_some(tried))
 }
 
-/// The new agent the latest try to move `cook` hired, when that try failed and is to be tried
-/// again.
+/// The new agent a try to move `cook` hired, in the failed tries since its last move or Move
+/// back: a later failure, such as this check's own, doesn't make Yoke forget it.
 fn tried_before(store: &Store, project: &str, cook: &str) -> Result<Option<String>> {
     let text = move_log(store)?;
-    let latest = text
+    Ok(text
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|v| v["project"] == project && v["cook"] == cook && v["how"] != REFUSED);
-    Ok(latest
-        .filter(|v| v["how"] == "failed" && v["retry"] == true)
-        .and_then(|v| v["replacement"].as_str().map(str::to_owned)))
+        .filter(|v| v["project"] == project && v["cook"] == cook && v["how"] != REFUSED)
+        .take_while(|v| v["how"] == "failed")
+        .find_map(|v| v["replacement"].as_str().map(str::to_owned)))
 }
 
 fn lead_cutover_refused(error: &BridgeError) -> bool {
@@ -3620,15 +3630,26 @@ mod tests {
 
     #[test]
     fn a_failed_hire_leaves_the_old_agent_where_it_is() {
-        for says in [
-            Ok(Some("Work isn't signed in any more".to_string())),
-            Err("kitchen refused".to_string()),
+        for (says, why) in [
+            (
+                Ok(Some("Work isn't signed in any more".to_string())),
+                "the new agent couldn't start (Work isn't signed in any more)",
+            ),
+            // The swarm's error may come after the agent started, and isn't shown as is.
+            (
+                Err("ssh: read timed out".to_string()),
+                "the swarm didn't confirm the new agent. Yoke checks for it before trying again.",
+            ),
         ] {
             let h = hands(says);
             let e = rehire(&h, &eng_to_work(), &[], &[])
                 .unwrap_err()
                 .to_string();
-            assert!(e.contains("the agent stays paused"), "{e}");
+            assert!(
+                e.contains(&format!("the agent stays paused on \"Main\": {why}")),
+                "{e}"
+            );
+            assert!(!e.contains("ssh"), "{e}");
             assert_eq!(*h.steps.borrow(), ["hire eng-moved"]);
         }
     }
@@ -3747,6 +3768,11 @@ mod tests {
         assert!(detail.iter().any(|f| f.cook == "api"
             && f.detail
                 .starts_with("A new agent from Yoke's earlier try may be running.")));
+        // That check's own failure, or any later one, keeps the name for the next try.
+        assert_eq!(tried("api").as_deref(), Some("eng-moved"));
+        let store_error = BridgeError::Store("disk full".into());
+        log_failed(&store, &move_of("api"), &store_error, None, NOW + 40).unwrap();
+        assert_eq!(tried("api").as_deref(), Some("eng-moved"));
         // When it isn't, the retry goes ahead.
         let absent = FakeHands {
             earlier: Some("eng-moved"),
