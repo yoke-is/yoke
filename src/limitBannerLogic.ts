@@ -56,10 +56,11 @@ function accountName(a: AccountView): string {
   return a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
 }
 
-/** The banner naming each account whose sign-in check says it is signed out; null when none is. An
+/** The banner naming each account whose sign-in check says it is signed out; null when none is. One
+ * being signed in again in Terminal isn't named: its card says what it waits for. An
  * account Yoke couldn't check isn't named: Settings says so on its card. */
 export function signedOutBanner(accounts: AccountView[]): LimitBanner | null {
-  const out = accounts.filter((a) => a.sign_in === "out");
+  const out = accounts.filter((a) => a.sign_in === "out" && !a.pending);
   if (!out.length) return null;
   const names = out.map(accountName);
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

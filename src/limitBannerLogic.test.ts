@@ -101,6 +101,7 @@ describe("limitBanner", () => {
     expect(signedOutBanner([main, odd])).toBeNull();
     expect(signedOutBanner([main, out, odd])).toEqual({ level: "danger", text: "Claude account “DROdio AmForge” is signed out and needs to sign in again.", key: JSON.stringify(["a"]) });
     expect(signedOutBanner([lab, out])!.text).toBe("Claude account “Lab” and Claude account “DROdio AmForge” are signed out and need to sign in again.");
+    expect(signedOutBanner([{ ...out, pending: true }, odd])).toBeNull();
     expect(signedOutBanner([lab, out])!.key).toBe(JSON.stringify(["a", "b"]));
   });
 

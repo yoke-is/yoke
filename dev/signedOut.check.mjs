@@ -39,6 +39,15 @@ try {
     assert.ok((await card('01jamforge').textContent()).includes('Waiting for the sign-in in Terminal'));
     await page.screenshot({ path: `${out}/3-signing-in${tag}.png` });
   }
+  if (after) {
+    // Over a usage warning the signed-out row keeps its own red.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?accounts&signedout&limit=93`);
+    const row = page.locator('.limit-signed-out');
+    await row.waitFor();
+    await page.locator('.limit-chip').waitFor();
+    assert.equal(await row.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(251, 237, 235)');
+    await page.screenshot({ path: `${out}/4-over-usage${tag}.png`, clip: { x: 0, y: 0, width: 1280, height: 160 } });
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

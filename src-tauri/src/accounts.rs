@@ -437,7 +437,8 @@ fn seen() -> &'static Seen {
     SEEN.get_or_init(Seen::default)
 }
 
-/// [`claude_signed_in`]; with `ask` false, only the last answer, however old, and never a new ask.
+/// [`claude_signed_in`]; with `ask` false, only the last answer, however old, and never a new ask:
+/// with no answer yet, the sign-in is unchecked.
 fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
     if acc.provider != "claude" || acc.keychain {
         return None;
@@ -458,7 +459,8 @@ fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
         }
     }
     if !ask {
-        return None;
+        let path = std::env::var("PATH").unwrap_or_default();
+        return crate::account_signin::resolve("claude", &path).map(|_| SignIn::Unchecked);
     }
     let v = ask_auth_status(acc);
     seen()
@@ -772,6 +774,7 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
     a.accounts.push(acc.clone());
     a.pending = Some(id);
     a.pending_at = Some(now_secs());
+    a.relogin = false;
     write_json(&store.dir().join(FILE), &a)?;
     Ok((acc, cmd))
 }
@@ -811,6 +814,10 @@ pub fn sign_in_again_with(
                 "{} signed in from Add agent: remove it and sign in there again",
                 acc.label
             )));
+        }
+        // Only a Claude folder login is checked, so only its Sign in again could end.
+        if acc.provider != "claude" {
+            return Err(bad(format!("{} isn't a Claude account", acc.label)));
         }
         if let Some(p) = a
             .pending
@@ -1264,6 +1271,34 @@ mod tests {
         let views = check_sign_ins_with(&s, list(&s, &[]).unwrap(), |_| None).unwrap();
         let v = views.iter().find(|v| v.account.id == acc.id).unwrap();
         assert_eq!((v.logged_in, v.sign_in), (true, None));
+    }
+
+    #[test]
+    fn while_stopped_only_an_earlier_answer_counts() {
+        let (_d, s) = store();
+        let mut acc = folder_login(&s, "Work", "w@x.com");
+        acc.id = "stopped-test".into();
+        let last = |at: i64, v| {
+            seen().lock().unwrap().insert(acc.id.clone(), (at, v));
+        };
+        let unasked = claude_signed_in_with(&acc, false);
+        let path = std::env::var("PATH").unwrap_or_default();
+        let installed = crate::account_signin::resolve("claude", &path).is_some();
+        assert_eq!(unasked, installed.then_some(SignIn::Unchecked));
+        last(0, Some(SignIn::In));
+        assert_eq!(claude_signed_in_with(&acc, false), Some(SignIn::In));
+        last(0, Some(SignIn::Out));
+        assert_eq!(claude_signed_in_with(&acc, false), Some(SignIn::Out));
+        forget_sign_in(&acc.id);
+        assert_eq!(claude_signed_in_with(&acc, false), unasked);
+    }
+
+    #[test]
+    fn only_a_claude_folder_login_can_sign_in_again() {
+        let (_d, s) = store();
+        let (codex, _) = add(&s, "codex", "Chat").unwrap();
+        let err = sign_in_again_with(&s, &codex.id, |_| panic!("no Terminal")).unwrap_err();
+        assert!(err.to_string().contains("isn't a Claude account"), "{err}");
     }
 
     #[test]
