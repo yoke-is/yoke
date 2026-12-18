@@ -44,7 +44,7 @@ try {
   await page.waitForSelector("html[data-mock-ready]");
   const row = page.locator("li.agent", { has: more }).first();
   if (!(await row.innerText()).includes("Autonomy:")) await row.locator('button[aria-label="Details for app"]').click();
-  await row.locator(".owner", { hasText: followed }).waitFor();
+  await row.locator(".agent-autonomy", { hasText: followed }).waitFor();
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/autonomy-3-row-follows-settings.png` });
   console.log("row:", followed);
