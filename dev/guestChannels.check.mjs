@@ -67,6 +67,7 @@ try {
   await panel.locator('[data-channel="c-build"]').click();
   await page.getByRole("heading", { name: "Agents in #build" }).waitFor();
   assert.deepEqual(await listed.allTextContents(), ["mock"]);
+  assert.equal(await panel.locator(".channel-row-actions").count(), 0, "changing a channel is the host's");
   assert.match(await page.locator(".composer-wrap [data-placeholder]").first().getAttribute("data-placeholder"), /^Message mock /);
   await box.fill("Is the build green?");
   await box.press("Enter");

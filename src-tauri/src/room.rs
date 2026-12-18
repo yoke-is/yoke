@@ -4153,7 +4153,14 @@ impl HostRoom {
         if first.is_none() || try_all {
             match self.refresh(members) {
                 // The relay has lost the room: nobody is left in it to remove.
-                Err(e) if e == ROOM_GONE => self.room.members.clear(),
+                Err(e) if e == ROOM_GONE => {
+                    let by = self.host_label();
+                    for m in &self.room.members {
+                        self.withdraw_held(&m.id, Some(&by));
+                    }
+                    self.room.members.clear();
+                    self.room.held.clear();
+                }
                 Err(e) => drop(first.get_or_insert(e)),
                 Ok(()) => {}
             }
@@ -4215,9 +4222,7 @@ impl HostRoom {
         let mut out = self.channel_keys(&view);
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
-            // Agent coordination is private to the sending Mac. Older guests
-            // also cannot decode these additive event variants.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -6728,6 +6733,28 @@ pub(crate) mod tests {
         });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
+
+        // A request still waiting when it closes is entered as withdrawn, as a Remove enters it.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let body = serde_json::json!({"text": "hi", "cook": "rev"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        h.shut(&Lost, false).unwrap();
+        let by = Approval::WithdrawnBy {
+            name: "the host".into(),
+        };
+        let link = || "message:c1".to_string();
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                ("request".to_string(), Approval::Pending, link()),
+                ("withdrawal".to_string(), by, link())
+            ]
+        );
+        assert!(h.is_closed() && h.room.held.is_empty());
     }
 
     /// A key-less invite made in `h`, as the host's app makes one: its token.
@@ -9574,7 +9601,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn private_agent_chat_is_not_shared_with_room_guests() {
+    fn private_agent_chat_and_yokes_notices_to_agents_are_not_shared_with_room_guests() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let agent: Event = serde_json::from_value(serde_json::json!({
@@ -9589,7 +9616,13 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
         };
-        let events = vec![agent, human];
+        let notice: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
+            "to":"P", "label":"fern", "cook":"fern", "unwatched":true,
+            "author":{"name":"Yoke","role":"notice"}
+        }))
+        .unwrap();
+        let events = vec![agent, notice, human];
         let frames = h.broadcast(&events);
         assert_eq!(frames.len(), 1);
         let (_, bytes) = h
@@ -9605,7 +9638,7 @@ pub(crate) mod tests {
             matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
         );
         assert!(h.broadcast(&events).is_empty());
-        assert_eq!(h.room.shown, 2);
+        assert_eq!(h.room.shown, 3);
     }
 
     #[test]

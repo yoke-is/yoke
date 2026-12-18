@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
+use yoke_lib::yoked::{self, call, contract, key, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | --version]";
 
@@ -86,6 +86,12 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Under the lock, so two nodes starting at once don't each make a key.
+    yoke_lib::keychain::never_ask();
+    match key::own() {
+        Ok(k) => shared.lock().set_key(k),
+        Err(e) => eprintln!("yoked: {e}; SSH's host check alone says which Mac this is"),
+    }
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {

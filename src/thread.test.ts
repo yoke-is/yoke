@@ -422,6 +422,11 @@ describe("turns", () => {
     const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
   });
+  it("shows Yoke's notice to an agent as Yoke's, answered from the start and no one's own", () => {
+    const yoke: Author = { name: "Yoke", role: "notice" };
+    const [notice] = turns([{ type: "sent", id: "N", at: 1, text: "@fern task-1 (Ship it) is done.", to: "Y", label: "fern", cook: "fern", author: yoke }]);
+    expect([authorName(notice.author), authorPlace(notice.author), notice.answered, isMine(notice, HOST)]).toEqual(["Yoke", "automatic", true, false]);
+  });
   it("shows a reply file recorded twice only once", () => {
     const r = reply("A", 9, true);
     expect(turns([sent("A", 1), r, r])[0].replies).toHaveLength(1);

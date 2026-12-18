@@ -16,7 +16,8 @@ export interface Author {
   /** The room member id the relay authenticated; absent for the host outside a room. */
   id?: string;
   name: string;
-  role: "host" | "guest";
+  /** "notice": Yoke's own line to an agent on a task's Informed list, which wants no reply. */
+  role: "host" | "guest" | "notice";
 }
 
 export const HOST: Author = { name: "", role: "host" };
@@ -111,9 +112,9 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
 }
 
-/** How a message's header names its author's place: the project's owner, or someone invited to it. */
+/** How a message's header names its author's place: the project's owner, someone invited to it, or Yoke itself. */
 export function authorPlace(a: Author): string {
-  return a.role === "host" ? "owner" : "invited";
+  return a.role === "notice" ? "automatic" : a.role === "host" ? "owner" : "invited";
 }
 
 /**
@@ -145,7 +146,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   const byId = new Map<string, Turn>();
   for (const e of events) {
     if (e.type === "sent") {
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;

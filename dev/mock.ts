@@ -68,6 +68,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
+//                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
@@ -191,6 +193,8 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+/** Settings → Macs' pairings, by host, once the page has read or changed one. */
+let mockMachines: Map<string, Record<string, unknown>> | null = null;
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -1628,6 +1632,33 @@ mockIPC(async (cmd, args) => {
       const state = params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
     }
+    // Settings → Macs: each other Mac's pairing with Yoke's node (`?machines=`).
+    case "machine_state": {
+      const flag = params.get("machines");
+      if (!mockMachines && flag && flag !== "unavailable") {
+        const at = { host: "imac", key: "imac-node-key", done: [], started: 0 };
+        mockMachines = new Map([["imac", {
+          pairing: { ...at, state: "pairing", step: "copy" },
+          paired: { ...at, state: "paired", version: "0.1.28" },
+          needs_update: { ...at, state: "needs_update", version: "0.2.0" },
+          key_changed: { ...at, state: "key_changed" },
+          failed: { ...at, state: "failed", step: "agent", reason: "imac didn't answer over SSH" },
+        }[flag] ?? { ...at, state: "unpaired" }]]);
+      }
+      return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
+    }
+    case "machine_pair":
+    case "machine_update": {
+      const host = String(a.host);
+      mockMachines ??= new Map();
+      mockMachines.set(host, { host, key: null, done: [], started: 0, state: "pairing", step: "copy" });
+      setTimeout(() => mockMachines!.set(host, { host, key: "imac-node-key", done: [], started: 0, state: "paired", version: "0.1.28" }), 3000);
+      return null;
+    }
+    case "machine_unpair": {
+      mockMachines?.delete(String(a.host));
+      return { host: a.host, state: "unpaired", key: null, done: [], started: 0 };
+    }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
       const all = load();
@@ -1832,6 +1863,18 @@ mockIPC(async (cmd, args) => {
       const before = c.people ?? null;
       if (people) c.people = [...new Set(people)];
       else delete c.people;
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's set_agents: the agents the channel holds, and those it held before (for Undo).
+    case "channel_agents": {
+      const { channel: id, agents } = args as { channel: string; agents?: string[] };
+      if (id === "general") throw { kind: "invalid", message: "General holds every agent." };
+      if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
+      const c = mockChannels(a.id).channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is gone." };
+      const before = c.agents ?? null;
+      if (agents) c.agents = [...new Set(agents)];
+      else delete c.agents;
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {

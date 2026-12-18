@@ -1121,6 +1121,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
     ("linear_destinations", "load Linear teams and projects"),
+    ("machine_pair", "pair a Mac with Yoke's node"),
+    ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
     ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
@@ -1166,6 +1168,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_agent_sessions",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
+    "channel_agents",
     "channel_people",
     "channel_remove",
     "channels_list",
@@ -1248,6 +1251,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "kitchens_overview",
     "list_kitchens",
     "list_projects",
+    // Reading pairings; Unpair only revokes and removes, and starts nothing.
+    "machine_state",
+    "machine_unpair",
     "notify",
     "project_registry",
     "remove_project",

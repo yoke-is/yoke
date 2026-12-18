@@ -4,7 +4,7 @@
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, guestChannels, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
 
 const views = new Map<string, ChannelsView>();
@@ -24,10 +24,12 @@ const EVERY: Pick = { every: true, picked: [] };
 /** The project whose add form is open, its draft, the agents and people chosen and why the last
  *  add was refused. */
 let adding: { project: string; draft: string; agents: Pick; people: Pick; error?: string } | null = null;
-/** The channel whose people are being changed, the choice and why the last change was refused. */
-let editing: { project: string; channel: string; people: Pick; error?: string } | null = null;
-/** Each project's last change of a channel's people, which Undo sets back. */
-const changed = new Map<string, { channel: string; before: string[] | null }>();
+/** What of a channel can be changed: the agents it holds, or the people it is for. */
+type Part = "agents" | "people";
+/** The channel whose agents or people are being changed, the choice and why the last change was refused. */
+let editing: { project: string; channel: string; part: Part; pick: Pick; error?: string } | null = null;
+/** Each project's last change of a channel's agents or people, which Undo sets back. */
+const changed = new Map<string, { channel: string; part: Part; before: string[] | null }>();
 /** A project's agents (not the Concierge), as the agents panel names them. */
 type Cooks = readonly { name: string; label: string }[];
 /** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
@@ -150,7 +152,7 @@ export function revealChannel(project: string, key: string, jump: object): boole
 /** Show `channel` in the project's chat. */
 export function choose(project: string, channel: string) {
   chosen.set(project, channel);
-  // The People form is for the channel that was on screen.
+  // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
   render();
 }
@@ -191,27 +193,27 @@ async function undo(project: string, channel: string) {
   render();
 }
 
-/** Make `channel` for `people` (everyone when null). `undoing` sets back the last change, which
- *  then has no Undo of its own. */
-async function setPeople(project: string, channel: string, people: string[] | null, undoing = false) {
+/** Make `channel` hold the agents, or be for the people, in `list` (every one when null). `undoing`
+ *  sets back the last change, which then has no Undo of its own. */
+async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false) {
   problems.delete(project);
-  const now = views.get(project)?.channels.find((c) => c.id === channel)?.people ?? null;
+  const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
   const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
   // Nothing to change: no log line, and the last real change keeps its Undo.
-  if (!undoing && same(now, people)) {
+  if (!undoing && same(now, list)) {
     editing = null;
     render();
     return;
   }
   try {
-    const r = await call<{ view: unknown; before?: string[] | null }>("channel_people", { id: project, channel, ...(people ? { people } : {}) });
+    const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     const view = readChannels(r.view);
     if (view) views.set(project, view);
     if (undoing) changed.delete(project);
-    else changed.set(project, { channel, before: r.before ?? null });
+    else changed.set(project, { channel, part, before: r.before ?? null });
     editing = null;
   } catch (e) {
-    const why = (e as UiError | null)?.message ?? "Couldn't change who the channel is for.";
+    const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
     if (editing && !undoing) editing = { ...editing, error: why };
     else problems.set(project, why);
   }
@@ -229,6 +231,9 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   const current = currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const used = new Set(Object.values(view.placed));
+  // Until the project's agents are read, none of a channel's can be said to have left.
+  const status = state.status.get(p.id);
+  const roster = !!status && typeof status === "object" && "agents" in status;
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
@@ -244,19 +249,21 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
     const last = changed.get(p.id);
-    const edit = !invited && c.id === current && c.id !== GENERAL && people.length && editing?.project !== p.id ? button("People", () => {
-      editing = { project: p.id, channel: c.id, people: pickOf(c.people) };
+    const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
+      editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]) };
       if (adding?.project === p.id) adding = null;
       render();
-    }, "link channel-people-edit") : null;
+    }, `link channel-${part}-edit`) : null;
     const actions = [
       undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null,
-      last?.channel === c.id ? button("Undo change", () => void setPeople(p.id, c.id, last.before, true), "link channel-people-undo") : null,
-      edit,
+      last?.channel === c.id ? button("Undo change", () => void setPart(p.id, c.id, last.part, last.before, true), `link channel-${last.part}-undo`) : null,
+      edit("agents", "Agents", roster && (cooks.length > 0 || !!c.agents)),
+      edit("people", "People", people.length > 0),
     ].filter((x) => x !== null);
     // Under the row, so they never squeeze its name.
     const old = channelOldLine(c, people);
-    return h("li", {}, row, old ? h("p", { class: "channel-note channel-old" }, old) : null, actions.length ? h("div", { class: "channel-row-actions" }, ...actions) : null);
+    const gone = roster ? channelGoneLine(c, cooks) : null;
+    return h("li", {}, row, gone ? h("p", { class: "channel-note channel-gone" }, gone) : null, old ? h("p", { class: "channel-note channel-old" }, old) : null, actions.length ? h("div", { class: "channel-row-actions" }, ...actions) : null);
   });
   const open = adding?.project === p.id;
   const form = open ? addForm(p, cooks, people) : null;
@@ -272,13 +279,16 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
     h("ul", {}, ...rows),
     form,
-    editing?.project === p.id ? peopleForm(p, people) : null,
+    editing?.project === p.id ? editForm(p, cooks, people) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
 }
 
+/** One to tick; `gone` for an agent no longer in the project, which only unticking changes. */
+type Item = People[number] & { gone?: boolean };
+
 /** Every one, or only those ticked: a fieldset under `legend`, its boxes classed `each`. */
-function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: People, pick: Pick, note?: string): HTMLElement {
+function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: readonly Item[], pick: Pick, note?: string): HTMLElement {
   const every = h("input", { type: "checkbox", class: everyClass }) as HTMLInputElement;
   every.checked = pick.every;
   every.addEventListener("change", () => {
@@ -291,7 +301,7 @@ function picker(cls: string, legend: string, everyLabel: string, everyClass: str
     box.addEventListener("change", () => {
       pick.picked = box.checked ? [...pick.picked.filter((a) => a !== c.id), c.id] : pick.picked.filter((a) => a !== c.id);
     });
-    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null);
+    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null, c.gone ? h("span", { class: "channel-pick-gone" }, "not in the project") : null);
   });
   const old = picks.length > 0 && items.some((c) => c.old);
   return h("fieldset", { class: cls }, h("legend", {}, legend), h("label", { class: "channel-pick" }, every, everyLabel), ...picks,
@@ -330,19 +340,23 @@ function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
   return form;
 }
 
-/** Change who the channel on screen is for. */
-function peopleForm(p: Project, people: People): HTMLElement | null {
+/** Change which agents the channel on screen holds, or who it is for. */
+function editForm(p: Project, cooks: Cooks, people: People): HTMLElement | null {
   const now = editing;
   if (!now) return null;
-  const name = channelsOf(p.id).channels.find((c) => c.id === now.channel)?.name ?? "this channel";
-  const save = () => void setPeople(p.id, now.channel, chosenOf(now.people));
-  const form = h("form", { class: "channel-form channel-people-form" },
-    picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.people, ONLY_THEM),
-    button("Save", save, "btn primary channel-people-save"),
+  const channel = channelsOf(p.id).channels.find((c) => c.id === now.channel);
+  const name = channel?.name ?? "this channel";
+  const save = () => void setPart(p.id, now.channel, now.part, chosenOf(now.pick));
+  const agents = (): Item[] => [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel?.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
+  const form = h("form", { class: `channel-form channel-${now.part}-form` },
+    now.part === "agents"
+      ? picker("channel-agents-choice", `Agents in ${name}`, "Every agent", "channel-every", "channel-agent", agents(), now.pick)
+      : picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.pick, ONLY_THEM),
+    button("Save", save, `btn primary channel-${now.part}-save`),
     button("Cancel", () => {
       editing = null;
       render();
-    }, "btn channel-people-cancel"),
+    }, `btn channel-${now.part}-cancel`),
     now.error ? h("p", { class: "channel-error", role: "alert" }, now.error) : null);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
