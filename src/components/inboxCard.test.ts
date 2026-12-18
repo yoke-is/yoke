@@ -19,7 +19,11 @@ const chat = vi.hoisted(() => ({
   chat: { sendError: new Map<string, string>() },
 }));
 vi.mock("../chat", () => chat);
-const channels = vi.hoisted(() => ({ channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general") }));
+const channels = vi.hoisted(() => ({
+  channelOfMessage: vi.fn(async (_p: string, _key: string): Promise<string | null> => "general"),
+  forChosenPeople: vi.fn((_p: string, _id: string) => false),
+  choose: vi.fn(),
+}));
 vi.mock("./channelsPanel", () => channels);
 
 const detail: BeadDetail = {
@@ -41,6 +45,9 @@ beforeEach(() => {
   chat.threadTurns.mockReturnValue([]);
   channels.channelOfMessage.mockReset();
   channels.channelOfMessage.mockResolvedValue("general");
+  channels.forChosenPeople.mockReset();
+  channels.forChosenPeople.mockReturnValue(false);
+  channels.choose.mockReset();
 });
 
 it("approves a question in the channel it was asked in, and sends nothing when that can't be read", async () => {
@@ -271,6 +278,70 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
   closeInboxCard();
 });
 
+it("Discuss on a question goes in the channel for chosen people it was asked in, a task's in General, and nothing goes when the channel can't be read", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const item = { project: "p", projectName: "Yoke", key: "q5#1", at: 1, who: "vale", asker: "vale", text: "Offer Acme the secret price?" };
+  const say = async (words: string) => {
+    const el = inboxCardOverlay()!;
+    el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!.value = words;
+    el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  };
+  channels.channelOfMessage.mockResolvedValue("c1");
+  channels.forChosenPeople.mockImplementation((_p, id) => id === "c1");
+  chat.threadTurns.mockReturnValue([
+    { id: "d1", at: 2, text: "Why?", to: "p", label: "AD", answered: true, author: { role: "host", name: "Dana" }, context: encodeCardChat({ card: "ask:p:q5#1", about: "vale asks: Offer Acme the secret price?" }), replies: [] },
+  ]);
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  await say("Why that price?");
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  expect(channels.channelOfMessage).toHaveBeenCalledWith("p", "q5#1");
+  expect(chat.sendToLead.mock.calls[0][3]).toBe("c1");
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
+  expect(chat.sendToLead.mock.calls[1][3]).toBe("c1");
+  // The chat opens on the channel it was posted in.
+  await vi.waitFor(() => expect(app.setView).toHaveBeenCalledWith("chat"));
+  expect(channels.choose).toHaveBeenCalledWith("p", "c1");
+
+  // A channel of chosen agents doesn't hold the lead, and is open to everyone: General.
+  chat.sendToLead.mockClear();
+  channels.channelOfMessage.mockResolvedValue("c2");
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  await say("Why that price?");
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  expect(chat.sendToLead.mock.calls[0][3]).toBe(false);
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(2));
+  expect(chat.sendToLead.mock.calls[1][3]).toBe(false);
+  await vi.waitFor(() => expect(channels.choose).toHaveBeenLastCalledWith("p", "general"));
+
+  chat.sendToLead.mockClear();
+  channels.channelOfMessage.mockResolvedValue(null);
+  openInboxCard({ kind: "ask", item, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  await say("Why that price?");
+  await vi.waitFor(() => expect(inboxCardOverlay()!.querySelector(".card-chat .notice")?.textContent).toBe("Couldn't tell which channel this question is in, so nothing was sent. Try again."));
+  expect(inboxCardOverlay()!.querySelector<HTMLTextAreaElement>(".card-chat textarea")!.value).toBe("Why that price?");
+  buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(inboxCardOverlay()!.querySelector(".card-chat .notice")?.textContent).toBe("Couldn't tell which channel this question is in, so nothing was posted. Try again."));
+  expect(chat.sendToLead).not.toHaveBeenCalled();
+  closeInboxCard();
+
+  // A task isn't said in any channel: General, without reading the channels.
+  channels.channelOfMessage.mockClear();
+  app.call.mockImplementation(async () => detail);
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  buttonNamed(await shown(), "Discuss")!.click();
+  await say("What's left?");
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  expect(chat.sendToLead.mock.calls[0][3]).toBe(false);
+  expect(channels.channelOfMessage).not.toHaveBeenCalled();
+  closeInboxCard();
+});
+
 it("a question asked inside a card's conversation opens that conversation, answered there rather than with Approve", async () => {
   const { encodeCardChat } = await import("../cardChatLogic");
   const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
@@ -308,7 +379,7 @@ it("a message still unanswered can be moved, and a move on its way can't be post
   let finish = (_: boolean) => {};
   chat.sendToLead.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
   move.click();
-  expect(chat.sendToLead).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
   closeInboxCard();
   openInboxCard({ kind: "ask", item: { project: "p", projectName: "Yoke", key: "q9", at: 1, who: "vale", text: "Merge?" }, discuss: vi.fn() });
   buttonNamed(await shown(), "Discuss")!.click();
@@ -333,6 +404,7 @@ it("a move that finishes after its card was closed doesn't pull the person into 
   openInboxCard({ kind: "ask", item, discuss: vi.fn() });
   buttonNamed(await shown(), "Discuss")!.click();
   buttonNamed(inboxCardOverlay()!, "Take it to the main chat")!.click();
+  await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalled());
   closeInboxCard();
   finish(true);
   await new Promise((r) => setTimeout(r, 0));

@@ -798,10 +798,10 @@ async function deliver(p: Project, to: string, text: string, options: { context?
 }
 
 /** Send to the project's lead (its Concierge) always: an @-name in the words or the agent the chat
- *  last asked doesn't route it elsewhere. */
-export function sendToLead(p: Project, text: string, context?: string): Promise<boolean> {
-  // Said from an Inbox card, not in the channel the chat happens to show: General.
-  return sendTo(p, p.id, text, context, undefined, false, [], false, false);
+ *  last asked doesn't route it elsewhere. Said from an Inbox card, not in the channel the chat
+ *  happens to show: in `channel`, the one its question was asked in, or General. */
+export function sendToLead(p: Project, text: string, context?: string, channel: string | false = false): Promise<boolean> {
+  return sendTo(p, p.id, text, context, undefined, false, [], false, channel);
 }
 
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], unwatched = false, inChannel: SaidIn = true): Promise<boolean> {
