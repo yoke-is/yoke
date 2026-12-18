@@ -1611,7 +1611,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ."
+            "The latest \"Reading: \" comment on a bead or its epic wins over its description where they differ, unless a later \"Reading withdrawn\" comment took it back."
         ));
     }
 

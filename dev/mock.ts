@@ -520,6 +520,19 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** The host's answers to one-reading cards, as readings.rs keeps them. */
+const readingAnswers: (Record<string, unknown> & { id: string; bead: string; undone: [string, number] | null; waits: string | null })[] = [];
+const holdReading = (bead: string, on: boolean) => {
+  const b = SAMPLE_BEADS.find((x) => x.id === bead) as { labels: string[] } | undefined;
+  if (b) b.labels = [...b.labels.filter((l) => l !== "one-reading"), ...(on ? ["one-reading"] : [])];
+};
+const settleReadings = () => {
+  for (const x of readingAnswers.filter((r) => r.waits)) {
+    x.waits = null;
+    if (!x.undone) holdReading(x.bead, false);
+  }
+  void emit("readings-changed", "");
+};
 /** Project id → the outside sessions connected to it. */
 const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd): a member by id, the host by name. */
@@ -1410,6 +1423,7 @@ mockIPC(async (cmd, args) => {
       ];
     // `?reopenfails`: Resume can't reopen one kitchen until Retry.
     case "resume_all":
+      setTimeout(settleReadings, 100);
       return (mockStop = {
         ...mockStop,
         stopped: false,
@@ -1996,6 +2010,25 @@ mockIPC(async (cmd, args) => {
     }
     case "jobs_start_over":
       return null;
+    case "readings_list":
+      return readingAnswers;
+    case "reading_answer": {
+      const { card, choice } = args as { card: Record<string, unknown> & { bead: string }; choice: string };
+      const waits = mockStop.stopped ? "notice" : null;
+      readingAnswers.push({ ...card, id: `r${readingAnswers.length + 1}`, choice, by: "Me", at: Date.now(), undone: null, waits });
+      if (!waits) holdReading(card.bead, false);
+      return [...readingAnswers];
+    }
+    case "reading_undo": {
+      const x = readingAnswers.find((r) => r.id === (args as { answer: string }).answer)!;
+      const told = x.waits === null;
+      Object.assign(x, { undone: ["Me", Date.now()], waits: told && mockStop.stopped ? "notice" : null });
+      holdReading(x.bead, true);
+      return [...readingAnswers];
+    }
+    case "reading_retry":
+      settleReadings();
+      return [...readingAnswers];
     case "jobs_set": {
       const { job, after, expect } = args as { job: string; after: MockJob | null; expect: number };
       const log = jobChanges.get(job) ?? [];

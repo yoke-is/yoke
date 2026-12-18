@@ -572,6 +572,13 @@ input, select { font: inherit; color: inherit; }
 .reading-ask.missing p.muted { margin: 0; font-size: 12px; }
 .reading-card .reading-hold { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .reading-card h4.reading-proposal { margin: 10px 0 0; }
+.reading-answers { margin: 8px 0 0; }
+.reading-answers p { margin: 0 0 6px; }
+.reading-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.reading-choice { display: inline-flex; align-items: center; gap: 6px; }
+.reading-choice:disabled { opacity: 0.55; }
+.reading-answers .reading-problem { margin: 6px 0 0; color: var(--bad, #a61b1b); }
+.msg.one-reading:focus { outline: none; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }

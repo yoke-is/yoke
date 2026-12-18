@@ -1120,6 +1120,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("memory_read", "update Memory"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
+    ("reading_retry", "tell the Concierge your answer"),
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
@@ -1160,6 +1161,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
+    "reading_answer",
+    "reading_undo",
+    "readings_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",

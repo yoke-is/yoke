@@ -977,6 +977,28 @@ pub fn with_last_comments(
     Ok(v)
 }
 
+/// Put the one-reading hold on `ids`, or take it off them, as `actor`.
+pub(crate) fn hold(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+    on: bool,
+    actor: &str,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["update"];
+    for id in ids {
+        check_bead_id(id)?;
+        args.push(id);
+    }
+    let flag = if on { "--add-label" } else { "--remove-label" };
+    args.extend([flag, crate::asks::ONE_READING, "--actor", actor]);
+    bd(b, project, &args)?;
+    Ok(())
+}
+
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
 pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8) -> Result<()> {
     check_bead_id(id)?;

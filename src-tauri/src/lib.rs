@@ -75,6 +75,7 @@ pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
+mod readings;
 pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
@@ -303,6 +304,10 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "reading_answer",
+    "reading_retry",
+    "reading_undo",
+    "readings_list",
     "remove_bot_alias",
     "remove_project",
     "rename_bot_alias",
@@ -3371,6 +3376,77 @@ async fn jobs_accept(
             rule_check::accept
         };
         Ok(change(b, &p, &job, &rule, &bead, &host)?)
+    })
+    .await
+}
+
+/// Run `f` at the desk that settles project `id`'s two-ask cards.
+async fn at_readings<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    f: impl FnOnce(&readings::Desk, &Project) -> bridge::Result<T> + Send + 'static,
+) -> R<T> {
+    let (t, s) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let desk = readings::Desk {
+            bridge: b,
+            threads: &t,
+            stopped: &|| s.is_stopped(),
+        };
+        Ok(f(&desk, &project)?)
+    })
+    .await
+}
+
+/// Project `id`'s answers to cards that ask for one reading of two asks, oldest first.
+#[tauri::command]
+async fn readings_list(b: State<'_, Bridge>, id: String) -> R<Vec<readings::View>> {
+    blocking(&b, move |b| Ok(readings::list(b.store().dir(), &id)?)).await
+}
+
+/// Answer `card` as the host. `proposal`: the Concierge's reading as the card shows it.
+#[tauri::command]
+async fn reading_answer(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    card: readings::Card,
+    choice: readings::Choice,
+    proposal: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| {
+        desk.answer(p, card, choice, &proposal)
+    })
+    .await
+}
+
+/// Take back an answer given with `reading_answer`.
+#[tauri::command]
+async fn reading_undo(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    answer: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| desk.undo(p, &answer)).await
+}
+
+/// Go on with the project's answers a step of which failed.
+#[tauri::command]
+async fn reading_retry(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, |desk, p| {
+        desk.settle(Some(&p.id))?;
+        readings::list(desk.bridge.store().dir(), &p.id)
     })
     .await
 }
@@ -7048,6 +7124,13 @@ pub fn run() {
             let app = app.handle().clone();
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
+            let told = app.clone();
+            readings::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                &stop,
+                Arc::new(move || drop(told.emit("readings-changed", ""))),
+            );
             let a = app.clone();
             let c = app.clone();
             joined.start(
@@ -7184,6 +7267,10 @@ pub fn run() {
             project_accountable_set,
             jobs_list,
             jobs_set,
+            readings_list,
+            reading_answer,
+            reading_undo,
+            reading_retry,
             channels_list,
             channel_add,
             channel_people,
