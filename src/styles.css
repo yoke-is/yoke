@@ -435,14 +435,17 @@ input, select { font: inherit; color: inherit; }
    shows while the pointer is on the rail. The current prompt's mark always shows. */
 .rail { position: relative; flex: 0 0 28px; margin-right: var(--rail-gap, 4px); touch-action: none; user-select: none; }
 .rail-line { position: absolute; top: 0; bottom: 0; right: 7px; width: 2px; border-radius: 1px; background: var(--rule); }
-.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: #c9c6bf; transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
+.rail-line i { position: absolute; right: 0; width: var(--len, 4px); height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--mention) 40%, var(--white)); transform: translateY(-50%); pointer-events: none; opacity: 0; transition: opacity 0.15s, background-color 0.1s; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
-.rail-line i.hot { background: var(--faint); }
+/* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
+.rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
 .rail-answers { background: none; pointer-events: none; }
 .rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
+/* Not the gray chip `.mention` gives an @-name in a message's text. */
+.rail-answer.mention { background: none; box-shadow: none; }
 .rail-answer.mention::before { background: var(--mention); }
 .rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
