@@ -237,7 +237,11 @@ pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::spar
 /// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
 /// can't read the ask at all, which its parser's own words would only confuse.
 pub fn memory_refusal(error: String) -> String {
-    if error.starts_with(NOT_AN_ASK) {
+    // Hosts from before Memory was shared answer with this same literal.
+    if error
+        .to_ascii_lowercase()
+        .starts_with(&NOT_AN_ASK.to_ascii_lowercase())
+    {
         return MEMORY_HOST_UPDATE.into();
     }
     error

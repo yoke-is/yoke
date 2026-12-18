@@ -101,12 +101,16 @@ const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a 
 /// What an Owner's Memory ask hears when the host hasn't turned Memory on for the project.
 pub(crate) const MEMORY_OFF: &str = "The host hasn't turned on Memory for this project.";
 
-/// Whether the host ticked `project` for Memory, as its saved settings say.
-fn memory_on(store: &Path, project: &str) -> bool {
-    crate::store::read_json::<crate::store::Config>(&store.join("config.json"))
-        .ok()
-        .flatten()
-        .is_some_and(|c| c.sparkle_projects.iter().any(|p| p == project))
+/// Whether the host ticked `project` for Memory, as its saved settings say. Settings that
+/// can't be read are not taken to mean it's off.
+fn memory_on(store: &Path, project: &str) -> Result<bool, String> {
+    match crate::store::read_json::<crate::store::Config>(&store.join("config.json")) {
+        Ok(config) => Ok(config.is_some_and(|c| c.sparkle_projects.iter().any(|p| p == project))),
+        Err(e) => {
+            eprintln!("yoke: reading settings for an Owner's Memory ask: {e}");
+            Err(MEMORY_UNREADY.into())
+        }
+    }
 }
 
 /// A Library error as a guest may see it. The Library's own messages pass; a file that can't
@@ -2273,7 +2277,7 @@ impl HostRoom {
                     |r| r == RoomRole::Owner,
                     crate::library_room::OWNERS_MEMORY,
                 )?;
-                if !memory_on(&self.store_dir, &self.room.project) {
+                if !memory_on(&self.store_dir, &self.room.project)? {
                     return Err(MEMORY_OFF.into());
                 }
                 let dir = (self.memory_dir)(&self.store_dir).map_err(|e| {
@@ -5983,6 +5987,14 @@ pub(crate) mod tests {
             memory_answer(&mut h, &owner),
             Some(Reply::Refused {
                 error: MEMORY_OFF.into()
+            })
+        );
+        // Settings it can't read don't say Memory is off.
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_UNREADY.into()
             })
         );
     }
