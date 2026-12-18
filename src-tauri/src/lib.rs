@@ -304,6 +304,8 @@ const HOST_ONLY: &[&str] = &[
     "room_link",
     "room_link_revoke",
     "room_move",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
     "room_view",
     "session_connect",
@@ -5318,6 +5320,18 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// The secret links of the room project `id` moved from that still let people in there.
+#[tauri::command]
+async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
+    on_rooms(r, move |r| r.old_links(&id)).await
+}
+
+/// Revoke one of the old room's secret links: nobody joins through it there any more.
+#[tauri::command]
+async fn room_old_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_old_link(&id, &link)).await
+}
+
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
 #[tauri::command]
@@ -6985,6 +6999,8 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_old_link_revoke,
+            room_old_links,
             room_act,
             app_mode,
             choose_host,

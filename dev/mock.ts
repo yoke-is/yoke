@@ -510,6 +510,8 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** A moved project's old secret links on the test server. */
+let oldLinks = [{ id: "old-viewer", role: "viewer", created: Date.UTC(2026, 11, 2) }, { id: "old-collab", role: "collaborator", created: Date.UTC(2026, 11, 9) }];
 /** The mock project's own Accountable person, as `accountable.rs` keeps it. */
 let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
 let projectAccountableVersion = 0;
@@ -1963,10 +1965,16 @@ mockIPC(async (cmd, args) => {
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
       if (!r) throw { kind: "failed", message: "this project has no room" };
-      const moved = { ...r, movable: false };
+      const moved = { ...r, movable: false, moved: true };
       rooms.set(a.id, moved);
       return moved;
     }
+    // The test-server room's secret links, after a move.
+    case "room_old_links":
+      return oldLinks;
+    case "room_old_link_revoke":
+      oldLinks = oldLinks.filter((l) => l.id !== a.link);
+      return null;
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
       return { rooms: ownedRooms, quota: 50 };

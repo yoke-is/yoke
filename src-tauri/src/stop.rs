@@ -1400,6 +1400,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
 ];
 
