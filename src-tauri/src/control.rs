@@ -301,7 +301,7 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Known limits: the first name is kept even when someone else in the room shares it, which the
 /// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
 /// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
-fn handles(name: &str) -> Vec<String> {
+pub(crate) fn handles(name: &str) -> Vec<String> {
     let key = mention_key(name);
     let word = |c: char| {
         c.is_alphanumeric()
