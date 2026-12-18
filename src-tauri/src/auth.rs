@@ -235,15 +235,18 @@ impl Auth {
         }
     }
 
-    /// Sends one Clerk call, again after a short wait when the connection failed before the
+    /// Sends one Clerk call, again after each of `waits` when the connection failed before the
     /// request went out (connect, DNS or the TLS handshake), so Clerk never saw it and a
     /// one-time code is still unspent. On a busy Mac or a slow network a handshake can run
     /// out of time: macOS reports that as `Resource temporarily unavailable (os error 35)`.
+    /// Only a sign-in passes waits: other calls run again at the next ask, and what needs a
+    /// token waits behind the one in progress.
     fn send(
         &self,
+        waits: &[Duration],
         call: impl Fn() -> Result<ureq::Response, Box<ureq::Error>>,
     ) -> Result<ureq::Response, AuthError> {
-        let mut waits = CLERK_RETRY_WAITS.iter();
+        let mut waits = waits.iter();
         loop {
             match call() {
                 Err(e)
@@ -285,10 +288,11 @@ impl Auth {
             ("client_id", self.cfg.client_id.as_str()),
             ("code_verifier", verifier.as_str()),
         ];
-        let tokens = self.token_call(&form)?;
+        let tokens = self.token_call(&CLERK_RETRY_WAITS, &form)?;
         self.person = None;
         self.adopt(tokens)?;
-        self.person()?.ok_or(AuthError::SignedOut)
+        self.read_person(&CLERK_RETRY_WAITS)?
+            .ok_or(AuthError::SignedOut)
     }
 
     /// A current access token, refreshed when it is within five minutes of expiring.
@@ -308,7 +312,7 @@ impl Auth {
             ("refresh_token", refresh.as_str()),
             ("client_id", self.cfg.client_id.as_str()),
         ];
-        match self.token_call(&form) {
+        match self.token_call(&[], &form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
                 // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
@@ -324,6 +328,10 @@ impl Auth {
 
     /// Who is signed in, read once from `/oauth/userinfo`; `None` when signed out.
     pub fn person(&mut self) -> Result<Option<Person>, AuthError> {
+        self.read_person(&[])
+    }
+
+    fn read_person(&mut self, waits: &[Duration]) -> Result<Option<Person>, AuthError> {
         if self.person.is_none() {
             let token = match self.access_token() {
                 Err(AuthError::SignedOut) => return Ok(None),
@@ -339,7 +347,7 @@ impl Auth {
             }
             let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
-                .send(|| {
+                .send(waits, || {
                     self.http
                         .get(&url)
                         .set("Authorization", &format!("Bearer {token}"))
@@ -522,11 +530,17 @@ impl Auth {
         Ok(())
     }
 
-    fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
+    fn token_call(
+        &self,
+        waits: &[Duration],
+        form: &[(&str, &str)],
+    ) -> Result<TokenResponse, AuthError> {
         let url = format!("{}/oauth/token", self.cfg.issuer);
-        self.send(|| self.http.post(&url).send_form(form).map_err(Box::new))?
-            .into_json()
-            .map_err(|_| AuthError::Failed("unreadable token response".into()))
+        self.send(waits, || {
+            self.http.post(&url).send_form(form).map_err(Box::new)
+        })?
+        .into_json()
+        .map_err(|_| AuthError::Failed("unreadable token response".into()))
     }
 
     fn adopt(&mut self, t: TokenResponse) -> Result<String, AuthError> {
@@ -543,7 +557,7 @@ impl Auth {
     }
 }
 
-/// How long to wait before each further try of a Clerk call whose connection failed.
+/// How long a sign-in waits before each further try of a Clerk call whose connection failed.
 const CLERK_RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// A token-endpoint failure as its OAuth `error` code only: the body may echo a token.
@@ -1208,6 +1222,50 @@ pub(crate) mod tests {
             "{err}"
         );
         assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
+    }
+
+    #[test]
+    fn a_sign_in_retries_its_profile_read_too() {
+        let (cfg, port) = unreachable_clerk();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        auth.access = Some(Access {
+            token: "at".into(),
+            renew_at: SystemTime::now() + Duration::from_secs(600),
+        });
+        auth.pause = Box::new(move |_| {
+            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            serve_clerk(l, clerk_ok_answers());
+        });
+        let person = auth.read_person(&CLERK_RETRY_WAITS).unwrap().unwrap();
+        assert_eq!(person.user_id, "user_1");
+    }
+
+    #[test]
+    fn outside_a_sign_in_a_failed_connection_is_tried_once() {
+        let (cfg, _) = unreachable_clerk();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let unreached = |e: AuthError| {
+            let e = e.to_string();
+            assert!(
+                e.contains("couldn't reach Clerk (Connection Failed)"),
+                "{e}"
+            );
+        };
+        unreached(auth.access_token().unwrap_err());
+        assert_eq!(
+            vault.get().unwrap().as_deref(),
+            Some("rt-1"),
+            "still signed in"
+        );
+        // With a token in hand, only the profile read is left to fail.
+        auth.access = Some(Access {
+            token: "at".into(),
+            renew_at: SystemTime::now() + Duration::from_secs(600),
+        });
+        unreached(auth.person().unwrap_err());
     }
 
     #[test]
