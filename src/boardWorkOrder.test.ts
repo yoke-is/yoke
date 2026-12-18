@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
-import { placeInLine, workOrder, type Bead } from "./boardLogic";
+import { inLineOrder, placeInLine, workOrder, type Bead } from "./boardLogic";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [],
@@ -34,13 +34,27 @@ it("numbers claimable tasks as the claim command orders them: priority, then epi
     "p2-undated",
     "p2-in-b",
     "p2-loose-old",
-    // bd ready ignores a blocked label, so the claim command still lines this one up.
-    "marked",
   ]);
   // A task an agent already holds, or one kept from agents, has no place in the line.
   expect(order.has("taken")).toBe(false);
   expect(order.has("kept")).toBe(false);
   expect(order.has("epic-a")).toBe(false);
+  // Marked blocked, it shows in Blocked and outside the claimable count, so it isn't numbered.
+  expect(order.has("marked")).toBe(false);
+});
+
+it("leaves out a task whose epic waits on an open task, as bd's ready list does", () => {
+  const gate = bead("gate");
+  const waiting = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
+  const child = bead("epic-w.1", { parent: "epic-w", priority: 0 });
+  const grandchild = bead("epic-w.1.1", { parent: "epic-w.1", priority: 0 });
+  const order = workOrder([gate, waiting, child, grandchild]);
+  expect([...order.keys()]).toEqual(["gate"]);
+});
+
+it("puts a guest's numbered Backlog cards in their order, the rest after as they were", () => {
+  const order = new Map([["b", 1], ["c", 2]]);
+  expect(inLineOrder([bead("a"), bead("c"), bead("b"), bead("d")], order).map((b) => b.id)).toEqual(["b", "c", "a", "d"]);
 });
 
 it("sorts by the same keys as the claim command's work order", () => {
@@ -62,9 +76,10 @@ it("says a place in line in words", () => {
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
 const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
-const show = async (room: boolean) => {
+const show = async (room: boolean, omitted = 0) => {
   const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? tasks : null));
-  const el = boardView(project as never, call as never, room);
+  const links = { mentions: () => [], show: () => {}, omittedBeads: () => omitted };
+  const el = boardView(project as never, call as never, room, undefined, undefined, links as never);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   return el;
@@ -83,6 +98,15 @@ it("shows a guest each claimable card's place in line, and how the line is order
   const note = el.querySelector('[data-column="backlog"] .lane-order-note')?.textContent ?? "";
   expect(note).toContain("share one line with the host's");
   expect(note).toContain("highest priority first, then by epic order, then the oldest");
+  // The Backlog lane reads top to bottom in that order.
+  const lane = [...el.querySelectorAll('[data-column="backlog"] .card .work-order')].map((p) => p.textContent);
+  expect(lane.slice(0, 3)).toEqual(["Next for an agent", "2nd in line for an agent", "3rd in line for an agent"]);
+});
+
+it("numbers nothing when the host's snapshot left tasks out", async () => {
+  const el = await show(true, 3);
+  expect(el.querySelector(".work-order")).toBeNull();
+  expect(el.querySelector(".lane-order-note")).toBeNull();
 });
 
 it("leaves the host's board as it was", async () => {

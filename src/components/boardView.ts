@@ -68,6 +68,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0),
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 
