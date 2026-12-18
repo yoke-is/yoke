@@ -203,12 +203,46 @@ fn a_reply_reaches_an_attached_client_within_a_second_and_moves_only_after_ack()
 }
 
 #[test]
+fn a_reply_written_in_two_parts_is_one_event_with_the_whole_text() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    c.ask("a1", "attach", json!({"since": 0}));
+
+    // The file exists, empty and then half written, before its writer is done with it.
+    let mut f = fs::File::create(y.join("replies/m2.1.md")).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"done, ").unwrap();
+    f.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"see PR").unwrap();
+    drop(f);
+
+    let ev = body(&c.next(&event));
+    assert_eq!(ev["text"].as_str(), Some("done, see PR"));
+    assert!(c.next_within(&event, Duration::from_millis(600)).is_none());
+    assert_eq!(n.shared.lock().last(), 1);
+}
+
+/// Mark `path` as written a while ago, as a file left before the node started would be.
+fn aged(path: &Path) {
+    let f = fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
 fn a_restart_loses_no_event_and_attach_replays_from_since() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
     fs::write(y.join("replies/a.md"), "a").unwrap();
     fs::write(y.join("replies/b.md"), "b").unwrap();
+    aged(&y.join("replies/a.md"));
+    aged(&y.join("replies/b.md"));
     let mut s = Server::open(y, None).unwrap();
     assert_eq!(s.scan().unwrap(), 2);
     drop(s);
