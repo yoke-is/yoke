@@ -56,6 +56,10 @@ pub struct Bead {
     /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<String>,
+    /// When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`): until then the
+    /// claim command can't take it, though it stays open. bd writes an RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer_until: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -191,6 +195,22 @@ pub fn list_since(
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
+    list_since_within(b, project, known, READ_TIMEOUT)
+}
+
+/// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
+pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout)?
+        .1
+        .unwrap_or_default())
+}
+
+fn list_since_within(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, Option<Vec<Bead>>)> {
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -217,7 +237,12 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_within(
+        b,
+        project,
+        &["list", "--json", "--all", "--limit", "0"],
+        timeout,
+    )?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -796,6 +821,91 @@ pub fn last_comments_in(
         .collect();
     map.insert(project.id.clone(), times);
     out
+}
+
+/// Each project's blocked-task comments read this run, by project id and then task: the comment
+/// count they were read at and the comments. Held in memory on this Mac only.
+type HeldComments = std::collections::HashMap<String, (u64, Vec<Comment>)>;
+static BLOCKED_COMMENTS: std::sync::Mutex<Option<std::collections::HashMap<String, HeldComments>>> =
+    std::sync::Mutex::new(None);
+
+/// The comments of the named tasks, for the Board to draw a blocked task's Unblock note before a
+/// read of the whole task answers. A task is read again only once bd's list counts a different
+/// number of comments on it, so a new comment is seen on the next list; one with none answers
+/// empty without a read. A task whose read failed answers `None`, so the Board asks again; one
+/// bd's list doesn't count comments on (or doesn't list) is left out, since no read would help.
+pub fn blocked_comments(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, Option<Vec<Comment>>>> {
+    let counts: std::collections::HashMap<String, u64> = list(b, project)?
+        .into_iter()
+        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+        .collect();
+    let key = format!(
+        "{}\n{}\n{}",
+        project.id, project.kitchen.host, project.folder
+    );
+    let held = || BLOCKED_COMMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = held()
+        .get_or_insert_default()
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let wanted: Vec<(&String, u64)> = ids
+        .iter()
+        .filter_map(|id| Some((id, *counts.get(id)?)))
+        .filter(|(id, _)| check_bead_id(id).is_ok())
+        .collect();
+    let due: Vec<(&String, u64)> = wanted
+        .iter()
+        .copied()
+        .filter(|(id, count)| *count > 0 && known.get(*id).is_none_or(|(seen, _)| seen != count))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut got = Vec::new();
+        while let Some(&(id, count)) =
+            due.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            if let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
+                .and_then(|out| parse_comments(&out))
+            {
+                got.push((id.clone(), (count, comments)));
+            }
+        }
+        got
+    };
+    // one-shot: at most COMMENT_READS readers, each ending once no task is left to read.
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..COMMENT_READS.min(due.len()))
+            .map(|_| scope.spawn(read))
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_default())
+            .collect()
+    });
+    let mut all = held();
+    let map = all.get_or_insert_default();
+    let mut tasks = map.remove(&key).unwrap_or(known);
+    tasks.extend(read);
+    // Only what the Board still asks about is kept.
+    tasks.retain(|id, _| ids.contains(id));
+    let out = wanted
+        .iter()
+        .map(|(id, count)| {
+            let comments = match tasks.get(*id) {
+                _ if *count == 0 => Some(Vec::new()),
+                Some((seen, comments)) if seen == count => Some(comments.clone()),
+                _ => None,
+            };
+            ((*id).clone(), comments)
+        })
+        .collect();
+    map.insert(key, tasks);
+    Ok(out)
 }
 
 /// The list as a room's snapshot carries it: each in-progress task, not an epic, with
@@ -1430,6 +1540,76 @@ mod tests {
         assert_eq!(reads(), 3);
     }
 
+    #[test]
+    fn blocked_comments_reads_a_task_again_only_once_its_comment_count_changes() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("blocked");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let list = |n: u64| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(
+                    r#"[{{"id":"p-a","status":"blocked","issue_type":"task","comment_count":{n}}},
+                        {{"id":"p-quiet","status":"blocked","issue_type":"task","comment_count":0}}]"#
+                ),
+            )
+            .unwrap()
+        };
+        let comments = |json: &str| std::fs::write(root.join("comments-p-a.json"), json).unwrap();
+        let ids = [
+            "p-a".to_string(),
+            "p-quiet".to_string(),
+            "p-gone".to_string(),
+        ];
+        let reads = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) == Some("comments"))
+                .count()
+        };
+
+        list(1);
+        comments(
+            r#"[{"author":"ops","text":"Unblock:\nThe blocker: x","created_at":"2026-12-18T00:34:06Z"}]"#,
+        );
+        let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got["p-a"].as_ref().unwrap()[0].text,
+            "Unblock:\nThe blocker: x"
+        );
+        assert_eq!(
+            got["p-quiet"],
+            Some(Vec::new()),
+            "no comments: empty, without a read"
+        );
+        assert!(!got.contains_key("p-gone"));
+        assert_eq!(reads(), 1);
+
+        blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 1, "same count: the comments already read stand");
+
+        list(2);
+        comments(
+            r#"[{"author":"ops","text":"Unblock:\nThe blocker: x","created_at":"2026-12-18T00:34:06Z"},
+                {"author":"ops","text":"Unblock:\nThe blocker: y","created_at":"2026-12-18T05:41:18Z"}]"#,
+        );
+        let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got["p-a"].as_ref().unwrap().last().unwrap().text,
+            "Unblock:\nThe blocker: y"
+        );
+        assert_eq!(reads(), 2, "a new comment is read on the next list");
+
+        // A read that fails answers None, apart from a task that wasn't listed.
+        list(3);
+        comments("not json");
+        let got = blocked_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(got.get("p-a"), Some(&None));
+        assert!(!got.contains_key("p-gone"));
+    }
+
     /// As after a relaunch: nothing read this run for project `id` is held in memory.
     fn forget_comment_times(id: &str) {
         if let Some(map) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -2041,6 +2221,13 @@ mod tests {
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
         assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        let deferred =
+            parse_list(r#"[{"id":"d-1","status":"open","defer_until":"2026-12-19T00:00:00Z"}]"#)
+                .unwrap();
+        assert_eq!(
+            deferred[0].defer_until.as_deref(),
+            Some("2026-12-19T00:00:00Z")
+        );
         assert_eq!(beads[0].close_reason, None);
     }
 

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
-import { NOT_CLAIMABLE, buildBoard, claimableNow, type Bead } from "./boardLogic";
+import { NOT_CLAIMABLE, buildBoard, claimableNow, deferredKey, type Bead } from "./boardLogic";
 
 const bead = (id: string, over: Partial<Bead> = {}): Bead => ({
   id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [],
@@ -38,6 +38,21 @@ it("leaves out the same labels as the claim command", () => {
   const rust = readFileSync("src-tauri/src/preamble.rs", "utf8");
   const skips = /const PULL_SKIPS: &str =\s*"([^"]+)";/.exec(rust)?.[1];
   expect(skips?.split(",").sort()).toEqual([...NOT_CLAIMABLE].sort());
+});
+
+it("keeps a task deferred to a later date in Backlog, but not claimable until then", () => {
+  const now = Date.parse("2026-12-18T05:00:00Z");
+  const later = bead("later", { defer_until: "2026-12-19T00:00:00Z" });
+  const due = bead("due", { defer_until: "2026-12-18T04:00:00Z" });
+  const all = new Map([later, due].map((b) => [b.id, b]));
+  expect(buildBoard([later, due], null).columns.backlog.map((b) => b.id)).toEqual(expect.arrayContaining(["later", "due"]));
+  expect(claimableNow(later, all, now)).toBe(false);
+  expect(claimableNow(due, all, now)).toBe(true);
+  // Once a deferral passes, the key that redraws the Board changes.
+  expect(deferredKey([later, due], now)).toBe("later");
+  expect(deferredKey([later, due], Date.parse("2026-12-19T00:00:01Z"))).toBe("");
+  // A date the Board can't read doesn't hide the task: bd decides, and the count says what it can.
+  expect(claimableNow(bead("odd", { defer_until: "soon" }), all, now)).toBe(true);
 });
 
 it("never counts a task held until people agree one reading as claimable", () => {

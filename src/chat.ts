@@ -349,7 +349,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups);
+  const targets = withoutFrontDesks(hostTargets(p, text, recipientText, context, groups));
   const [only] = targets;
   if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
@@ -686,16 +686,20 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
 
 type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
 
+/** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
+ *  desk once, through the Concierge. */
+function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
+  const kitchens = new Set(targets.flatMap(t => (t.kind === "kitchen" ? [t.project] : [])));
+  return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
+}
+
 async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[]): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
-  const kitchens = new Set(recipients.filter(r => r.kind === "kitchen").map(r => r.project));
-  const targets = recipients.filter(r =>
-    r.kind !== "cook" || !kitchens.has(r.project) || agents.frontDesks[r.project] !== r.cook,
-  );
+  const targets = withoutFrontDesks(recipients);
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
   for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;

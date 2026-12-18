@@ -680,8 +680,16 @@ const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  if (last?.type === "reply") return !last.text.startsWith(RECEIPT);
-  return last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  return said && !movedPast(turns(events), id);
+}
+
+/** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
+function movedPast(all: Turn[], id: string): boolean {
+  const i = all.findIndex((t) => t.id === id && !t.posted);
+  if (i < 0) return false;
+  const t = all[i];
+  return all.slice(i + 1).some((later) => later.answered && !later.bot && !later.posted && !later.steered && !later.interrupted && later.to === t.to && (later.cook ?? "") === (t.cook ?? ""));
 }
 
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
@@ -985,8 +993,18 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   const first = runs.findIndex((r) => r.bead);
   if (first < 0) return null;
   const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, start + SNIPPET);
+  const after = at + runs[first].text.length;
+  // Cut between words, so a word at either end (another id, say) is whole or left out.
+  let start = Math.max(0, at - 40);
+  if (start > 0 && flat[start - 1] !== " ") {
+    const space = flat.indexOf(" ", start);
+    start = space >= 0 && space < at ? space + 1 : start;
+  }
+  let end = Math.min(flat.length, start + SNIPPET);
+  if (end < flat.length && flat[end] !== " ") {
+    const space = flat.lastIndexOf(" ", end);
+    end = space >= after ? space : end;
+  }
   const parts: Inline[] = [
     ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
     ...sliceInline(line, start, end),

@@ -1741,8 +1741,9 @@ impl HostRoom {
                 },
             )];
         }
-        // Nothing an invited person sends starts the host's agents until the host approves it.
-        if !m.admitted || !self.room.auto_approve {
+        // Nothing an invited person sends starts the host's agents until the host approves it,
+        // unless the agent asked lets it through.
+        if !m.admitted || !self.goes_ahead(&m.id, held.cook.as_deref()) {
             self.room.held.push(held);
             return vec![self.ack(
                 &id,
@@ -1873,8 +1874,9 @@ impl HostRoom {
                     (Vec::new(), self.links(links).map(Answer::Links))
                 }
                 // A steer is a message to an agent: while those wait for the host's approval, it
-                // is refused rather than let skip the line.
-                OwnerAsk::Steer { .. } if !self.room.auto_approve => {
+                // is refused rather than let skip the line, unless the agent it names would take
+                // that person's message at once (its owner put it at YOLO or lets them through).
+                OwnerAsk::Steer { cook, .. } if !self.goes_ahead(member, Some(cook)) => {
                     (Vec::new(), Err(STEER_HELD.into()))
                 }
                 OwnerAsk::Steer { cook, text } => {
@@ -3345,21 +3347,41 @@ impl HostRoom {
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
-        if !self.room.auto_approve {
-            let ids: Vec<String> = self
-                .room
-                .held
-                .iter()
-                .filter(|h| h.member == member)
-                .map(|h| h.id.clone())
-                .collect();
-            (
-                ids.iter().map(|id| self.ack(id, &Ack::Held)).collect(),
-                Ok(()),
-            )
-        } else {
-            self.release(|h| h.member == member, sous)
+        let ahead: BTreeSet<String> = (self.room.held.iter())
+            .filter(|h| h.member == member && self.goes_ahead(member, h.cook.as_deref()))
+            .map(|h| h.id.clone())
+            .collect();
+        let waiting: Vec<String> = (self.room.held.iter())
+            .filter(|h| h.member == member && !ahead.contains(&h.id))
+            .map(|h| h.id.clone())
+            .collect();
+        let (mut frames, result) =
+            self.release(|h| h.member == member && ahead.contains(&h.id), sous);
+        frames.extend(waiting.iter().map(|id| self.ack(id, &Ack::Held)));
+        (frames, result)
+    }
+
+    /// Whether an admitted member's message to `cook` (the Concierge when None) goes to it
+    /// without the host's Approve: every message does while the room lets them all through, and
+    /// otherwise one to an agent its owner put at YOLO or let this member's requests through.
+    /// The Concierge (`sous`, or no agent named) has no level of its own, so a message to it waits.
+    fn goes_ahead(&self, member: &str, cook: Option<&str>) -> bool {
+        if self.room.auto_approve {
+            return true;
         }
+        let Some(cook) = cook.filter(|c| *c != "sous") else {
+            return false;
+        };
+        let defs = match crate::risk::load(&self.store_dir) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("yoke: reading the Autonomy setting: {e}; asking the host");
+                return false;
+            }
+        };
+        let decided =
+            crate::agent_autonomy::decide(&self.store_dir, &defs, &self.room.project, cook, member);
+        matches!(decided, crate::agent_autonomy::Decision::Go(_))
     }
 
     /// Ticket the held messages of admitted members that `pick` chooses. One
@@ -4483,6 +4505,18 @@ pub(crate) mod tests {
         assert!(!fitted.to_string().contains("Merged in #12"));
     }
 
+    /// A guest's Board counts claimable tasks and shows each one's place in line as the host's
+    /// does, so it needs the date a task is deferred to.
+    #[test]
+    fn room_beads_keep_when_a_task_is_deferred_to() {
+        let list = serde_json::json!([
+            {"id": "a-1", "title": "Later", "status": "open", "defer_until": "2026-12-19T00:00:00Z"},
+        ]);
+        let fitted = fit_beads(&list);
+        assert_eq!(fitted["beads"].as_array().unwrap().len(), 1);
+        assert_eq!(fitted["beads"][0]["defer_until"], "2026-12-19T00:00:00Z");
+    }
+
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
@@ -4885,6 +4919,139 @@ pub(crate) mod tests {
         );
         assert_eq!(sous.to_cook.borrow().len(), 2);
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    /// Put `cook` in project P at `level`, as its owner would from its Autonomy dialog.
+    fn autonomy(dir: &Path, cook: &str, level: crate::risk::Autonomy) {
+        let setting = crate::agent_autonomy::Setting {
+            level: Some(level),
+            approves: Vec::new(),
+        };
+        let defs = crate::risk::Definitions::default();
+        crate::agent_autonomy::set(dir, &defs, "P", cook, setting, "host", true, 0).unwrap();
+    }
+
+    #[test]
+    fn a_request_to_an_agent_at_yolo_goes_ahead_and_one_below_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        autonomy(d.path(), "rev", crate::risk::Autonomy::Senior);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@rev hi", "rev")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // An agent with no level of its own follows the host's, which is never YOLO.
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c3", ask("@ops hi", "ops")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // The Concierge has no level of its own to set.
+        let out = h.on_frame(
+            send(&h, 4, "m1", "c4", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let to_cook: Vec<_> = (sous.to_cook.borrow().iter())
+            .map(|(c, t, _)| (c.clone(), t.clone()))
+            .collect();
+        assert_eq!(to_cook, [("app".to_string(), "@app hi".to_string())]);
+        assert!(sous.sent.borrow().is_empty());
+        let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(held, ["c2", "c3", "c4"]);
+    }
+
+    #[test]
+    fn a_request_from_someone_an_agent_lets_through_goes_ahead_and_others_wait() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let lets = |id: &str| crate::agent_autonomy::Setting {
+            level: None,
+            approves: vec![crate::agent_autonomy::Person {
+                id: id.into(),
+                name: "Sam".into(),
+            }],
+        };
+        let defs = crate::risk::Definitions::default();
+        let set = |cook: &str, s| {
+            crate::agent_autonomy::set(d.path(), &defs, "P", cook, s, "host", false, 0).unwrap()
+        };
+        set("app", lets("m1"));
+        set("rev", lets("someone-else"));
+        // A saved level under the Concierge's name doesn't let a message to it through.
+        autonomy(d.path(), "sous", crate::risk::Autonomy::Yolo);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@rev hi", "rev")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let out = h.on_frame(send(&h, 3, "m1", "c3", ask("hi", "sous")), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // A setting that can't be read lets nothing through.
+        std::fs::write(d.path().join("agent-autonomy.json"), "not json").unwrap();
+        let out = h.on_frame(
+            send(&h, 4, "m1", "c4", ask("@app again", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_message_to_an_agent_at_yolo_goes_on_when_its_sender_is_admitted() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@rev hi", "rev")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(h.room.held.len(), 2, "both wait for Admit");
+        let (out, result) = h.admit("m1", &sous, &sam());
+        result.unwrap();
+        let acked = acks(&h, &out);
+        assert!(
+            acked.iter().any(|a| matches!(a, Ack::Sent { .. })),
+            "{acked:?}"
+        );
+        assert!(acked.contains(&Ack::Held), "{acked:?}");
+        let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(held, ["c2"]);
+        assert_eq!(sous.to_cook.borrow().len(), 1);
     }
 
     #[test]

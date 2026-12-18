@@ -26,6 +26,9 @@ export interface Bead {
   created_by?: string | null;
   /** What the closer wrote when closing it: for shipped work, the pull request or release. */
   close_reason?: string | null;
+  /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`), as an RFC 3339 time.
+   *  The Board redraws on each poll, so a date that passes shows within one. */
+  defer_until?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
@@ -85,13 +88,19 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
- *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
- *  later date, which the Board's tasks don't carry, so such a task still counts here. */
-export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
+ *  open task, carrying none of the labels above and not deferred past `now` (bd's ready list
+ *  hides such a task until then). A task in progress with nobody on it isn't: the claim command
+ *  reads only open ones. A deferral date the Board can't read doesn't hide the task. */
+export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
-    && !ancestorWaits(b, byId);
+    && !ancestorWaits(b, byId) && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+/** The ids of tasks deferred past `now`, as one key: when it changes, a deferral has passed and
+ *  the claimable count needs drawing again, though the tasks themselves didn't change. */
+export function deferredKey(beads: readonly Bead[], now = Date.now()): string {
+  return beads.filter((b) => Date.parse(b.defer_until ?? "") > now).map((b) => b.id).join(" ");
 }
 
 /** Whether an epic above `b` waits on something open (in bd, only another epic can block an
@@ -731,6 +740,25 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
+/** A comment bd took from this window, with how many like it the task listed when it was
+ *  posted: it is bd's own once a read lists more than that. */
+export interface Posted {
+  comment: Comment;
+  before: number;
+}
+
+const sameComment = (a: Comment, b: Comment) => a.author === b.author && a.text.trim() === b.text.trim();
+
+export function posted(comment: Comment, listed: readonly Comment[]): Posted {
+  return { comment, before: listed.filter((c) => sameComment(c, comment)).length };
+}
+
+/** The posted comments a read of the task doesn't list yet: a slow or failed read, or one that
+ *  started before the write, would otherwise take a comment bd already holds off the task. */
+export function unlisted(mine: readonly Posted[], listed: readonly Comment[]): Posted[] {
+  return mine.filter((p) => listed.filter((c) => sameComment(c, p.comment)).length <= p.before);
+}
+
 /** One change of who is Accountable for a task, as the host's app logged it. */
 export interface AccountableChange {
   at: number;
@@ -850,4 +878,15 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
+}
+
+/** Why a change to a task didn't happen, in plain words with the next step, for the toast after
+ *  "Couldn't change task-x: ". A refusal Yoke worded for the person is shown as it is; bd's own
+ *  text (a command name, "database is locked") never is. */
+export function refusalWords(e: { kind: string; message: string }): string {
+  if (e.kind === "refused") return e.message;
+  if (e.kind === "timeout") return "the task list didn't answer in time. Try again in a moment.";
+  if (e.kind === "unreachable") return "couldn't reach the task list. Try again once it's reachable.";
+  if (/\b(locked|busy)\b/i.test(e.message)) return "the task list is busy with another change. Try again in a moment.";
+  return "the task list didn't take it. Try again, and use Report a problem if it keeps happening.";
 }

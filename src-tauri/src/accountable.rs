@@ -394,6 +394,145 @@ impl<'b> Walk<'_, 'b> {
     }
 }
 
+/// Task and epic ids as people write them: `task-760w`, `epic-x2`, `task-760w.1`.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(task|epic)-([0-9A-Za-z]+(?:\.[0-9]+)*)\b").expect("valid"));
+
+/// Whether `text` names a task or epic, so working out who asked for it is worth a look.
+pub fn names_a_bead(text: &str) -> bool {
+    NAMED.is_match(text)
+}
+
+/// The most tasks one ticket says this of; the rest are listed by id in one more line.
+const MAX_ASKED: usize = 20;
+
+/// The person behind `who`, to tell one person from another: the host, a member by room id,
+/// or a name.
+fn identity(who: &Author) -> String {
+    match who.role {
+        Role::Host => "host".into(),
+        _ if !who.id.is_empty() => format!("id:{}", who.id),
+        _ => format!("name:{}", name_key(&who.name)),
+    }
+}
+
+/// For each task or epic `text` names that a person other than `asker` asked for or is
+/// Accountable for, one line saying who asked for it, in which message, and who is
+/// Accountable, for the ticket's preamble. Only facts: who asked is the first message the
+/// bead's description cites that a person wrote; who is Accountable is its own pick, else its
+/// default as the Board works it out. Nothing for an agent's or a scheduled review's message,
+/// nor for a task the asker both asked for and is Accountable for.
+#[allow(clippy::too_many_arguments)]
+pub fn asked_lines<'a>(
+    text: &str,
+    asker: &Author,
+    beads: &[Bead],
+    chosen: &BTreeMap<String, Entry>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Vec<String> {
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    if !matches!(asker.role, Role::Host | Role::Guest) {
+        return Vec::new();
+    }
+    let me = identity(asker);
+    // Who an Accountable person is, as `identity` has it: by room id where a member has it.
+    let whose = |name: &str, id: Option<&str>| match id.filter(|id| !id.is_empty()) {
+        Some(id) => format!("id:{id}"),
+        None if name_key(name) == name_key(host) => "host".into(),
+        None => {
+            let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+            match member_for_identity(eligible, prior_names, name, None) {
+                Some(m) => format!("id:{}", m.id),
+                None => format!("name:{}", name_key(name)),
+            }
+        }
+    };
+    // A guest whose message came without a room id is matched to a member by name.
+    let same = |who: &str| {
+        who == me
+            || (asker.role == Role::Guest && asker.id.is_empty())
+                && (members.iter()).any(|m| {
+                    who == format!("id:{}", m.id) && name_key(&m.name) == name_key(&asker.name)
+                })
+    };
+    let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut seen = Vec::new();
+    let mut lines = Vec::new();
+    let mut more = Vec::new();
+    for m in NAMED.captures_iter(text) {
+        let Some(bead) = beads
+            .iter()
+            .find(|b| b.id.rsplit_once('-').is_some_and(|(_, tail)| tail == &m[2]))
+        else {
+            continue;
+        };
+        if seen.contains(&bead.id) {
+            continue;
+        }
+        seen.push(bead.id.clone());
+        let asked = CITED.captures_iter(&bead.description).find_map(|c| {
+            let by = author(&c[1]).filter(|a| matches!(a.role, Role::Host | Role::Guest))?;
+            Some((by, c[0].to_string()))
+        });
+        let (accountable, who) = match chosen.get(&bead.id) {
+            Some(pick) => (pick.name().to_string(), whose(pick.name(), pick.id())),
+            None => {
+                let (found, _) =
+                    default_for(bead, &by_id, chosen, host, members, prior_names, &author);
+                let who = whose(&found.name, None);
+                (found.name, who)
+            }
+        };
+        let asked_by_other = asked.as_ref().is_some_and(|(by, _)| !same(&identity(by)));
+        if !asked_by_other && same(&who) {
+            continue;
+        }
+        // Written by the bead's own kind, whatever the message called it.
+        let kind = if bead.issue_type == "epic" {
+            "epic"
+        } else {
+            "task"
+        };
+        let shown = format!("{kind}-{}", &m[2]);
+        if lines.len() == MAX_ASKED {
+            more.push(shown);
+            continue;
+        }
+        let accountable = if name_key(&accountable).is_empty() {
+            "no one".to_string()
+        } else {
+            accountable
+        };
+        lines.push(match asked {
+            Some((by, msg)) => {
+                let by = if by.role == Role::Host {
+                    host
+                } else {
+                    &by.name
+                };
+                let by = if name_key(by).is_empty() {
+                    "someone"
+                } else {
+                    by
+                };
+                format!("{shown} was asked for by {by} in {msg}; {accountable} is Accountable.")
+            }
+            None => format!("{accountable} is Accountable for {shown}."),
+        });
+    }
+    if !more.is_empty() {
+        lines.push(format!(
+            "Someone else also asked for or is Accountable for {}; read their beads for who.",
+            more.join(", ")
+        ));
+    }
+    lines
+}
+
 /// One change of who is Accountable for a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -772,6 +911,164 @@ mod tests {
                 member("Dee", RoomRole::Owner, false),
             ],
         )
+    }
+
+    #[test]
+    fn a_ticket_naming_someone_elses_task_says_who_asked_and_who_is_accountable() {
+        let bead = |id: &str, description: &str| -> Bead {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Export", "status": "open", "priority": 2,
+                "issue_type": "task", "description": description,
+            }))
+            .unwrap()
+        };
+        let beads = vec![
+            bead("yoke-ex1", "From msg-01ANA: make the export a CSV."),
+            bead("yoke-ex2", "From msg-01HOST: the export should be a PDF."),
+            bead("yoke-ex2.1", "No message cited."),
+        ];
+        let members = vec![
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+        ];
+        let ana = Author::guest("ana", "Ana");
+        let ben = Author::guest("ben", "Ben");
+        let host = Author {
+            name: "Dan".into(),
+            role: Role::Host,
+            ..Default::default()
+        };
+        let authors = HashMap::from([("01ANA", ana.clone()), ("01HOST", host.clone())]);
+        let none = MemberNames::new();
+        let chosen = BTreeMap::new();
+        let lines = |text: &str, by: &Author| {
+            asked_lines(text, by, &beads, &chosen, "Dan", &members, &none, |id| {
+                authors.get(id)
+            })
+        };
+        // A guest names the host's task, and the host a guest's.
+        assert_eq!(
+            lines("Make task-ex2 a CSV too", &ana),
+            ["task-ex2 was asked for by Dan in msg-01HOST; Dan is Accountable."]
+        );
+        assert_eq!(
+            lines("What about task-ex1?", &host),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // Another guest, and a child task with no cited message, which falls to the host.
+        assert_eq!(
+            lines("task-ex1 and task-ex2.1, and task-ex1 again", &ben),
+            [
+                "task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.",
+                "Dan is Accountable for task-ex2.1."
+            ]
+        );
+        // The same person asked for it and is Accountable: nothing to say.
+        assert!(lines("Change task-ex1 to TSV", &ana).is_empty());
+        assert!(lines("Change task-ex2 and task-ex2.1", &host).is_empty());
+        // A pick of someone else is still said, even to the one who asked.
+        let picked = BTreeMap::from([("yoke-ex1".to_string(), Entry::Name("Ben".into()))]);
+        assert_eq!(
+            asked_lines(
+                "task-ex1",
+                &ana,
+                &beads,
+                &picked,
+                "Dan",
+                &members,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ben is Accountable."]
+        );
+        // Two members called Ana are told apart by the pick's room id.
+        let two = [members.clone(), vec![member("Ana", RoomRole::Owner, true)]].concat();
+        let two = [
+            &two[..2],
+            &[Member {
+                id: "ana2".into(),
+                ..two[2].clone()
+            }],
+        ]
+        .concat();
+        let other_ana = BTreeMap::from([(
+            "yoke-ex1".to_string(),
+            Entry::Person {
+                id: "ana2".into(),
+                name: "Ana".into(),
+            },
+        )]);
+        assert_eq!(
+            asked_lines(
+                "task-ex1",
+                &ana,
+                &beads,
+                &other_ana,
+                "Dan",
+                &two,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // ...and the Ana it is picked by id is the one asking: nothing to say.
+        let her_own = BTreeMap::from([(
+            "yoke-ex1".to_string(),
+            Entry::Person {
+                id: "ana".into(),
+                name: "Ana".into(),
+            },
+        )]);
+        assert!(asked_lines(
+            "task-ex1",
+            &ana,
+            &beads,
+            &her_own,
+            "Dan",
+            &two,
+            &none,
+            |id| { authors.get(id) }
+        )
+        .is_empty());
+        // An epic is written as one, whatever the message called it.
+        let mut epic = bead("yoke-ep1", "From msg-01ANA: exports.");
+        epic.issue_type = "epic".into();
+        assert_eq!(
+            asked_lines(
+                "task-ep1",
+                &host,
+                &[epic],
+                &chosen,
+                "Dan",
+                &members,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["epic-ep1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // At most 20 lines, then one naming the rest.
+        let many: Vec<Bead> = (0..23)
+            .map(|i| bead(&format!("yoke-m{i}"), "From msg-01ANA."))
+            .collect();
+        let text: String = (0..23).map(|i| format!("task-m{i} ")).collect();
+        let said = asked_lines(&text, &host, &many, &chosen, "Dan", &members, &none, |id| {
+            authors.get(id)
+        });
+        assert_eq!(said.len(), 21);
+        assert_eq!(
+            said[20],
+            "Someone else also asked for or is Accountable for task-m20, task-m21, task-m22; read their beads for who."
+        );
+        assert!(!names_a_bead("a subtask-y and a microtask-z"));
+        assert!(names_a_bead("see task-760w.1") && names_a_bead("(epic-x2)"));
+        // An agent's message, and a task the project doesn't have, get nothing.
+        let agent = Author {
+            name: "lark".into(),
+            role: Role::Agent,
+            ..Default::default()
+        };
+        assert!(lines("task-ex1", &agent).is_empty());
+        assert!(lines("task-zz9", &ben).is_empty());
     }
 
     #[test]
