@@ -985,8 +985,18 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   const first = runs.findIndex((r) => r.bead);
   if (first < 0) return null;
   const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, start + SNIPPET);
+  const after = at + runs[first].text.length;
+  // Cut between words, so a word at either end (another id, say) is whole or left out.
+  let start = Math.max(0, at - 40);
+  if (start > 0 && flat[start - 1] !== " ") {
+    const space = flat.indexOf(" ", start);
+    start = space >= 0 && space < at ? space + 1 : start;
+  }
+  let end = Math.min(flat.length, start + SNIPPET);
+  if (end < flat.length && flat[end] !== " ") {
+    const space = flat.lastIndexOf(" ", end);
+    end = space >= after ? space : end;
+  }
   const parts: Inline[] = [
     ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
     ...sliceInline(line, start, end),
