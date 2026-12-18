@@ -8286,15 +8286,20 @@ pub(crate) mod tests {
         h.room.revoked.push("m1".into());
         h.room.returned.push("m2".into());
         // As the room kept for the project's links lists them: it has no members to remove.
-        let read = vec![request("m1"), request("m2"), request("m3")];
-        assert!(read.iter().all(|r| !r.returning));
+        // The project room's relay marks m4 itself; that mark stays.
+        let mut m4 = request("m4");
+        m4.returning = true;
+        let read = vec![request("m1"), request("m2"), request("m3"), m4];
         assert!(h.set_requests(read.clone(), h.answers()));
         let returning: Vec<(&str, bool)> = h
             .requests()
             .iter()
             .map(|r| (r.member.as_str(), r.returning))
             .collect();
-        assert_eq!(returning, [("m1", true), ("m2", true), ("m3", false)]);
+        assert_eq!(
+            returning,
+            [("m1", true), ("m2", true), ("m3", false), ("m4", true)]
+        );
         assert!(
             !h.set_requests(read, h.answers()),
             "the same read again changes nothing"

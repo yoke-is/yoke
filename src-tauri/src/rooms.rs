@@ -1430,15 +1430,17 @@ impl room::Members for JoinRooms {
 }
 
 /// The requests to join Share shows: open or invited ones, from someone not let in yet. The links
-/// room keeps a request its invite answered after the person joined the project's own room.
+/// room keeps a request its invite answered after the person joined the project's own room. One
+/// the host removed is not let in, even while a lost answer leaves them listed as admitted.
 fn shown_requests(h: &HostRoom) -> impl Iterator<Item = &room::JoinRequest> {
     h.requests().iter().filter(|r| {
         r.status != room::JoinStatus::Dismissed
-            && !h
-                .room
-                .members
-                .iter()
-                .any(|m| m.id == r.member && m.admitted)
+            && (h.room.revoked.contains(&r.member)
+                || !h
+                    .room
+                    .members
+                    .iter()
+                    .any(|m| m.id == r.member && m.admitted))
     })
 }
 
@@ -2205,13 +2207,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h =
             HostRoom::new(d.path(), room::new_room("p", NOWHERE, ROOM, "org_1", 0)).unwrap();
-        let read: Vec<room::JoinRequest> = ["user_in", "user_waiting", "user_new"]
+        let read: Vec<room::JoinRequest> = ["user_in", "user_waiting", "user_new", "user_removed"]
             .iter()
             .map(|m| serde_json::from_str(&join_request(m, "s_links", 1)).unwrap())
             .collect();
         let before = h.answers();
         assert!(h.set_requests(read, before));
-        for (id, admitted) in [("user_in", true), ("user_waiting", false)] {
+        // A removal whose answer was lost leaves user_removed listed as admitted.
+        h.room.revoked.push("user_removed".into());
+        for (id, admitted) in [
+            ("user_in", true),
+            ("user_waiting", false),
+            ("user_removed", true),
+        ] {
             h.room.members.push(Member {
                 id: id.into(),
                 admitted,
@@ -2219,7 +2227,7 @@ mod tests {
             });
         }
         let shown: Vec<&str> = shown_requests(&h).map(|r| r.member.as_str()).collect();
-        assert_eq!(shown, ["user_waiting", "user_new"]);
+        assert_eq!(shown, ["user_waiting", "user_new", "user_removed"]);
     }
 
     #[test]
