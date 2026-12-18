@@ -231,6 +231,34 @@ describe("DELETE /api/account", () => {
       }
     });
 
+    it.each(["reply", "join"])("take no %s when the account is deleted while Clerk is asked who it is from", async (route) => {
+      const r = await owned({ claim: false });
+      expect((await r.publish("a")).status).toBe(201);
+      await runInDurableObject(r.stub, (_, state) => {
+        state.storage.sql.exec("INSERT INTO meta (k, v) VALUES ('host_app', '1')");
+        if (route === "join") return;
+        // Let in already, and known from a Clerk answer too old to trust.
+        state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES ('user_guest', 1, 1, 'collaborator')");
+        state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES ('user_guest', 'project:member', 'Guest', 'guest@example.com', 0, ?)", env.CLERK_ISSUER);
+      });
+      const guest = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject("user_guest").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      let asked = 0;
+      vi.mocked(globalThis.fetch).mockImplementation(async () => {
+        asked++;
+        await directory().markDeleted();
+        return Response.json({ id: "user_guest", first_name: "Guest" });
+      });
+      const res = await r.stub.fetch(`${r.at("a")}/${route}`, {
+        method: "POST", headers: { authorization: `Bearer ${guest}` }, body: JSON.stringify({ id: "r".repeat(20), sealed: "A".repeat(40) }),
+      });
+      expect([asked, res.status]).toEqual([1, 404]);
+      const kept = await runInDurableObject(r.stub, (_, state) => state.storage.sql.exec("SELECT (SELECT count(*) FROM join_requests) + (SELECT count(*) FROM frames WHERE frame LIKE '%share-reply%') AS n").one().n);
+      expect(kept, "nothing is kept for the host").toBe(0);
+    });
+
     it("can't be made in a room claimed before the deletion and set up after it", async () => {
       const r = await owned({ init: false });
       expect((await call()).status).toBe(204);
