@@ -49,17 +49,24 @@ async function checks(page, side, errors) {
   // At the narrowest sidebar the top bar still fits: the hint goes, the logo gives way, nothing spills.
   const hint = side.locator('.command-launch kbd');
   const logo = side.locator('.lockup');
-  for (const width of [232, 221, 220, 180, 160]) {
+  // The picture's own proportions, from its viewBox: an SVG without width and height has no portable natural size.
+  const ratio = await logo.evaluate(async (el) => {
+    const svg = new DOMParser().parseFromString(await (await fetch(el.src)).text(), 'image/svg+xml').documentElement;
+    const [, , w, h] = svg.getAttribute('viewBox').trim().split(/[\s,]+/).map(Number);
+    return w / h;
+  });
+  for (const width of [232, 198, 197, 180, 160]) {
     await page.evaluate((w) => document.documentElement.style.setProperty('--side-w', `${w}px`), width);
     await page.waitForFunction((w) => Math.round(document.querySelector('nav.side').getBoundingClientRect().width) === w, width);
-    // The hint shows down to a 221px sidebar and gives way below it, before the logo has to shrink.
-    assert.equal(await hint.isVisible(), width >= 221, `the ⌘K hint at ${width}px`);
-    // Whole means as wide as its picture is at the height it's drawn.
-    const [drawn, whole] = await logo.evaluate((el) => {
+    // The hint shows down to a 198px sidebar and gives way below it, before the logo has to shrink.
+    assert.equal(await hint.isVisible(), width >= 198, `the ⌘K hint at ${width}px`);
+    const [boxW, boxH, objectFit] = await logo.evaluate((el) => {
       const r = el.getBoundingClientRect();
-      return [r.width, (r.height * el.naturalWidth) / el.naturalHeight];
+      return [r.width, r.height, getComputedStyle(el).objectFit];
     });
-    if (width >= 221) assert.ok(Math.abs(drawn - whole) < 1, `the logo is whole at ${width}px (${drawn} of ${whole})`);
+    if (width >= 180) assert.ok(Math.abs(boxW - boxH * ratio) < 1, `the logo is whole at ${width}px (${boxW} of ${boxH * ratio})`);
+    // Narrower, its box gives way; the picture keeps its shape inside it rather than squashing.
+    else assert.ok(Math.abs(boxW - boxH * ratio) < 1 || objectFit === 'contain', `the logo keeps its shape at ${width}px`);
     const fit = await side.locator('.side-top').evaluate((top) => {
       const box = top.getBoundingClientRect();
       return [...top.querySelectorAll('.lockup, .command-launch, .side-toggle')].every((el) => {
