@@ -53,7 +53,7 @@ describe("room controls and the relay", () => {
 
 it("opening existing room controls neither signs in nor creates another room", async () => {
   app.call.mockReset(); auth.signedIn.mockClear();
-  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  app.call.mockResolvedValue({ online: true, members: [], held: [] });
   await prepareInvite({ id: "existing", name: "Yoke" } as any);
   // It reads who has joined since, and nothing more; the invites are read when Share draws.
   expect(app.call.mock.calls).toEqual([["room_view", { id: "existing" }], ["room_act", { id: "existing", act: "refresh" }]]);
@@ -72,7 +72,7 @@ it("shows the sharing-state read error in the invite controls", async () => {
   await prepareInvite(p);
   expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state. Try again.");
   expect(roomFacts(p).textContent).not.toContain("Sharing store is locked");
-  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  app.call.mockResolvedValue({ online: true, members: [], held: [] });
   await prepareInvite(p);
   expect(roomFacts(p).textContent).not.toContain("Could not read");
 });
@@ -84,7 +84,7 @@ it("concurrent invite actions create a missing room only once", async () => {
   const p = { id: "new-concurrent", name: "Yoke" } as any;
   await Promise.all([prepareInvite(p), prepareInvite(p)]);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_create")).toHaveLength(1);
-  finish({ online: true, hold: false, members: [], held: [] });
+  finish({ online: true, members: [], held: [] });
   await Promise.resolve();
 });
 
@@ -107,7 +107,7 @@ describe("member avatars in the project header", () => {
   const p = { id: "avatars", name: "Site" } as Parameters<typeof memberAvatars>[0];
   it("draws nothing without a room, then one circle per admitted member, names on hover", async () => {
     app.call.mockReset();
-    app.call.mockResolvedValueOnce({ online: true, hold: false, held: [], members: [
+    app.call.mockResolvedValueOnce({ online: true, held: [], members: [
       { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Wren Ito", admitted: false }, { id: "c", name: "Priya Nair", admitted: true },
     ] });
     app.state.relayUp = false;
@@ -124,7 +124,7 @@ describe("member avatars in the project header", () => {
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string, { photo }: { photo?: string } = {}) => {
       if (cmd === "person_photo") return photo === "https://img.clerk.com/gone" ? null : `data:${photo}`;
-      if (cmd === "room_view") return { online: true, hold: false, held: [], members: [
+      if (cmd === "room_view") return { online: true, held: [], members: [
         { id: "a", name: "Sam Ortiz", admitted: true, photo: "https://img.clerk.com/sam" }, { id: "b", name: "Wren Ito", admitted: false, photo: "https://img.clerk.com/wren" },
         { id: "c", name: "Priya Nair", admitted: true, photo: "https://img.clerk.com/gone" }, { id: "d", name: "Bo Chen", admitted: true, photo: null },
       ] };
@@ -148,7 +148,7 @@ it("a header read refused while the swarm is being prepared is tried again at th
   app.call.mockReset();
   const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
   app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
   expect(memberAvatars(p)).toBeNull();
   await vi.advanceTimersByTimeAsync(0);
   memberAvatars(p);
@@ -162,7 +162,7 @@ it("a header read that fails leaves Invite people's read alone and tries again l
   app.call.mockReset();
   const p = { id: "failing", name: "Site" } as Parameters<typeof memberAvatars>[0];
   app.call.mockRejectedValueOnce({ kind: "failed", message: "The relay did not answer." });
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
   expect(memberAvatars(p)).toBeNull();
   await vi.advanceTimersByTimeAsync(0);
   expect(memberAvatars(p)).toBeNull();
@@ -179,7 +179,7 @@ it("past five members, one more circle counts the rest and names them", async ()
   app.state.relayUp = true;
   app.call.mockReset();
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: names.map((name, i) => ({ id: `m${i}`, name, admitted: true })) });
+  app.call.mockResolvedValue({ online: true, held: [], members: names.map((name, i) => ({ id: `m${i}`, name, admitted: true })) });
   const p = { id: "seven", name: "Site" } as Parameters<typeof memberAvatars>[0];
   memberAvatars(p);
   const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
@@ -194,20 +194,20 @@ it("the header's read never holds off a room change's read", async () => {
   app.call.mockReset();
   let answer!: (v: unknown) => void;
   app.call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "n", name: "New Person", admitted: true }] });
+  app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "n", name: "New Person", admitted: true }] });
   const p = { id: "racing", name: "Site" } as Parameters<typeof memberAvatars>[0];
   memberAvatars(p);
   // Invite people's read starts while the header's is still out, and is not dropped.
   roomFacts(p);
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(2));
-  answer({ online: true, hold: false, held: [], members: [{ id: "o", name: "Old Read", admitted: true }] });
+  answer({ online: true, held: [], members: [{ id: "o", name: "Old Read", admitted: true }] });
   await vi.waitFor(() => expect(memberAvatars(p)!.textContent).toBe("NP"));
 });
 
 it("someone waiting to join is a card in the host's chat with Admit and Remove, gone once handled", async () => {
   const p = { id: "waiting", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
   const photo = "https://img.clerk.com/waiting";
-  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", photo, admitted, role: "viewer" }] });
+  const room = (admitted: boolean) => ({ online: true, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", photo, admitted, role: "viewer" }] });
   app.call.mockReset();
   app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? "data:waiting" : cmd === "room_act" ? room(true) : room(false)));
   app.state.relayUp = true;
@@ -221,19 +221,29 @@ it("someone waiting to join is a card in the host's chat with Admit and Remove, 
   expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });
 });
 
+it("someone already let in who asks again says so on their card, before Admit", async () => {
+  const p = { id: "asked-again", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? null : { online: true, held: [], members: [{ id: "u2", name: "Wren Ito", admitted: false, role: "collaborator", asked_again: true }] }));
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
+  expect(cards[0].getAttribute("aria-label")).toBe("Wren Ito asked to join again");
+  expect(cards[0].querySelector(".question")?.textContent).toContain("They were in before. Check with them that it's them before you admit them.");
+});
+
 it("a Viewer's card says only the role: a Viewer has no messages to wait", async () => {
   const p = { id: "waiting-viewer", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
   app.call.mockReset();
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
+  app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
-  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them."]);
+  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them, then for your Approve."]);
 });
 
 it("a guest sees no one else's request to join", async () => {
   const p = { id: "waiting-guest", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
   app.call.mockReset();
-  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "u2", name: "Wren Ito", admitted: false }] });
+  app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "u2", name: "Wren Ito", admitted: false }] });
   Object.assign(app.state, { relayUp: true, role: "guest" });
   expect(waitingCards(p)).toEqual([]);
   expect(app.call).not.toHaveBeenCalled();

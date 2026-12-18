@@ -4,6 +4,7 @@ import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import { ALL_AGENTS } from "./groupMentionLogic";
 import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
@@ -25,7 +26,7 @@ export type ChatEvent =
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
-  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
+  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
@@ -35,8 +36,14 @@ export type ChatEvent =
   | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
-  /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number };
+  /** The human cancelled message `id` before it was answered; `deleted` when they deleted it before
+   *  any agent replied, so it isn't shown to anyone. */
+  | { type: "cancelled"; id: string; at: number; deleted?: boolean }
+  /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
+  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
+
+/** Who reacted: a person, as any author, or an agent by its roster name. */
+export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
 
 export interface ReplyPart {
   at: number;
@@ -46,6 +53,15 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
+  key: string;
+  /** A reviewer's edit replaced the words: why, and what the agent first said. */
+  review?: Review;
+}
+
+export interface Review {
+  note: string;
+  original: string;
 }
 
 /** One message from the human and what came back for it. */
@@ -60,6 +76,8 @@ export interface Turn {
   label: string;
   replies: ReplyPart[];
   answered: boolean;
+  /** A front desk handoff has an outcome. The desk is no longer working this turn. */
+  handedOff?: boolean;
   /** Set for a message to a bot (its alias); `to` is then empty. */
   bot?: string;
   /** Set for a message to one of `to`'s cooks (its kitchen name); `label` is how it's shown. */
@@ -71,6 +89,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  deleted?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -97,16 +117,25 @@ export function authorPlace(a: Author): string {
 }
 
 /**
- * The message `mine` waits behind: the earliest unanswered one someone else
- * sent before it (the sous takes tickets in order). Older than a day doesn't count.
+ * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
+ * line (an agent takes its tickets in order): the earliest one someone else sent that agent
+ * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * slow, one that needs no answer (`answerless`, such as a reaction), or one the agent moved past
+ * by answering a later message. A message whose agent isn't known yet (`to` unset, as one still
+ * in the outbox) waits behind nobody Yoke can name.
  */
-export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
-  for (const t of all) {
-    if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
-  }
-  return null;
+export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
+  if (mine.to === undefined) return null;
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
+  return before.find((t, i) =>
+    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
+  ) ?? null;
 }
+
+/** How the front desk's handoff receipt starts: the desk is no longer working the message. */
+const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
 /** After this long with no answer the thread says so and offers "Ask again". */
 export const SLOW_MS = 10 * 60 * 1000;
@@ -133,19 +162,26 @@ export function turns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
-      const reply = { at: e.at, text: e.text, isFinal: true };
+      const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
+      const edit = POSTED_EDIT.exec(e.text);
+      const target = edit && out.find((t) => t.posted && t.id === edit[2]);
+      if (edit && target && applyEdit(target.replies[0], edit[1])) continue;
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
     }
   }
   const seen = new Set<string>();
+  // Messages their sender deleted before any agent replied: shown to no one.
+  const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
-      byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
+      byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
+      if (c && e.deleted) c.deleted = true;
+      if (e.deleted) deleted.add(e.id);
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
@@ -153,17 +189,36 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final });
-    t.answered ||= e.is_final;
+    if (!e.is_final && e.text.startsWith(RECEIPT)) {
+      t.handedOff = true;
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true });
+    } else {
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) });
+      t.answered ||= e.is_final;
+    }
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  for (const t of out) t.replies = withEdits(t.id, t.replies);
+  // Two bot lines can share an event key (same exchange, same ms): number the later ones.
+  for (const t of out) {
+    const count = new Map<string, number>();
+    for (const r of t.replies) {
+      const n = count.get(r.key) ?? 0;
+      count.set(r.key, n + 1);
+      if (n) r.key = `${r.key}#${n}`;
+    }
+  }
   const publications = publishedPages(events);
   for (const turn of out) {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  return out;
+  if (!deleted.size) return out;
+  // A message to several agents goes only once every send of it is deleted: one whose delete
+  // stopped partway still shows, with its other sends open.
+  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
+  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -229,13 +284,93 @@ export function mentionables(projects: Project[], here?: Project): Mentionable[]
   return out;
 }
 
-// A handle ends in a word character, so "@AP." and "@AP," mean AP.
 export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 
-const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
+// A handle is letters (with their marks), digits and underscores in any script, joined by "." or
+// "-". It ends in one of those, so "@AP." and "@AP," mean AP.
+// Zero-width joiners (U+200C, U+200D) belong inside some Persian and Indic names.
+const HANDLE = String.raw`[\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.\u200C\u200D-]*[\p{L}\p{M}\p{N}_])?`;
+const MENTION = new RegExp(String.raw`(^|\s)@(${HANDLE})`, "gu");
+const LEADING_MENTION = new RegExp(String.raw`^\s*@(${HANDLE})([.,:;!?]*(?=\s|$)|[，。：；！？、]+)`, "u");
+
+// Scripts whose letters a handle keeps together. A letter in none of them belongs to "other".
+const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Armenian", "Georgian", "Hebrew", "Arabic", "Thaana", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam", "Sinhala", "Thai", "Lao", "Tibetan", "Myanmar", "Khmer", "Ethiopic", "Hangul", "Hiragana", "Katakana", "Han"]
+  .map((name) => new RegExp(String.raw`\p{scx=${name}}`, "u"));
+const inScript = (script: RegExp | null, c: string) => (script ? script.test(c) : !SCRIPTS.some((r) => r.test(c)));
+/** Letters that belong to no one script, such as the Hawaiian ʻokina: a handle leaves them out
+ *  ("ʻOlina" is @Olina), and a mention reads past them. */
+const SHARED_LETTER = /(?=[\p{Script=Common}\p{Script=Inherited}])\p{L}/u;
+const shared = (c: string) => SHARED_LETTER.test(c) && !SCRIPTS.some((r) => r.test(c));
+
+/** `word` up to where its letters change script, without a trailing "." or "-". Chinese and
+ *  Japanese put no space after a name and Korean adds particles to it, so "@AP帮我看看" is AP,
+ *  "@chefさん" chef and "@AP에게" AP. A "." or "-" may join runs in different scripts
+ *  ("@田中-さくら", "@李-Lei"), as whole-name handles do. */
+function oneScript(word: string): string {
+  return handleIn(word)[0];
+}
+
+/** `oneScript(word)`, then, longest first, the handles it holds that end where a "." or "-" led
+ *  into another script: "@AP-у" (a Russian case ending) can mean AP. */
+function handleIn(word: string): string[] {
+  let script: RegExp | null | undefined;
+  let before: RegExp | null | undefined;
+  let beforeEnd = 0;
+  const cuts: number[] = [];
+  let at = 0;
+  let end = 0;
+  for (const c of word) {
+    if (/\p{L}/u.test(c) && !shared(c)) {
+      if (script === undefined) {
+        script = SCRIPTS.find((r) => r.test(c)) ?? null;
+        if (before !== undefined && before !== script) cuts.push(beforeEnd);
+      } else if (!inScript(script, c)) break;
+    }
+    at += c.length;
+    if (c === "." || c === "-") {
+      if (script !== undefined) [before, beforeEnd] = [script, end];
+      script = undefined;
+    } else end = at;
+  }
+  return [end, ...cuts.reverse()].map((cut) => word.slice(0, cut));
+}
+
+/** `word` cut where its letters change script, the pieces joined by "-", so it reads whole as a
+ *  handle ("あい子" is あい-子). */
+export function scriptRuns(word: string): string {
+  const runs: string[] = [];
+  for (let rest = word; rest; ) {
+    const run = oneScript(rest) || rest;
+    runs.push(run);
+    rest = rest.slice(run.length).replace(/^[.-]+/, "");
+  }
+  return runs.join("-");
+}
+
+const FOLDED: Record<string, string> = { ł: "l", ø: "o", đ: "d", ς: "σ" };
+
+/** What two handles are compared by: case and Latin accents aside, so "@Zoë" and "@zoe" are the
+ *  same handle, as are "@Łukasz" and "@Lukasz". Greek's final sigma is a sigma, so "@ΟΔΥΣ"
+ *  still completes Οδυσσευς. */
+export function mentionKey(handle: string): string {
+  return withoutShared(handle).normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/[łøđς]/g, (c) => FOLDED[c]);
+}
+
+/** `text` without letters that belong to no one script. */
+export function withoutShared(text: string): string {
+  return Array.from(text).filter((c) => !shared(c)).join("");
+}
+
+/** Each @handle written in `text`, where it starts (at its "@") and as written. */
+function mentionsIn(text: string, knows?: (key: string) => boolean): { at: number; handle: string }[] {
+  return Array.from(text.matchAll(MENTION), (m) => {
+    const handles = handleIn(m[2]);
+    return { at: m.index! + m[1].length, handle: (knows && handles.find((h) => knows(mentionKey(h)))) || handles[0] };
+  }).filter((m) => m.handle);
+}
 
 export function leadingMention(text: string): RegExpMatchArray | null {
-  return /^\s*@(\w(?:[\w.-]*\w)?)([.,:;!?]*)(?=\s|$)/.exec(text);
+  return LEADING_MENTION.exec(text);
 }
 
 /**
@@ -246,15 +381,16 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
   const known = mentionables(projects, here);
   const leadMatch = leadingMention(text);
   const lead = leadMatch?.[1].toLowerCase();
-  if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
+  if (!lead || !known.some((k) => mentionKey(k.handle) === mentionKey(lead))) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
     const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
     if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length - leadMatch![2].length).trim() };
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
-  for (const handle of authoredMentions(text)) {
-    const hit = known.find((k) => k.handle.toLowerCase() === handle);
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const handle of authoredMentions(text, (k) => keys.has(k))) {
+    const hit = known.find((k) => mentionKey(k.handle) === handle);
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
@@ -266,10 +402,10 @@ type CooksFor = (project: Project) => readonly Cook[];
 /** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
 export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
   const known: RecipientMention[] = mentionables(projects, here);
-  const seen = new Set(known.map(({ handle }) => handle.toLowerCase()));
+  const seen = new Set(known.map(({ handle }) => mentionKey(handle)));
   for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
     for (const cook of cooksFor(project)) {
-      const key = cook.name.toLowerCase();
+      const key = mentionKey(cook.name);
       if (seen.has(key)) continue;
       seen.add(key);
       known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
@@ -295,15 +431,19 @@ function mentionSource(text: string): string {
   ).join("");
 }
 
-/** The recipient handles written outside code and quoted lines. */
-export function authoredMentions(text: string): string[] {
-  return Array.from(mentionSource(text).matchAll(MENTION), (m) => m[2].toLowerCase());
+/** The recipient handles written outside code and quoted lines, as `mentionKey`s. Where a
+ *  mention could mean more than one handle, `knows` picks the longest it knows. */
+export function authoredMentions(text: string, knows?: (key: string) => boolean): string[] {
+  return mentionsIn(mentionSource(text), knows).map((m) => mentionKey(m.handle));
 }
 
-/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
-export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
-  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
-  const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
+/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat.
+ *  `allAgents`: the group handles that still reach every agent here (see groupMentionLogic.ts);
+ *  one a person answers to is theirs. With no @-mention, a message that speaks to one of `here`'s
+ *  agents by plain name (`addressedCook`), or answers `answering` (`answeredCook`), goes to that agent. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor, allAgents: readonly string[] = ALL_AGENTS, answering?: string): Target[] {
+  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [mentionKey(m.handle), m]));
+  const lead = mentionKey(leadingMention(text)?.[1] ?? "");
   const first = known.get(lead);
   if (!first || (first.cook && first.project !== here.id)) {
     // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
@@ -312,16 +452,73 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   const targets: Target[] = [];
   const seen = new Set<string>();
-  for (const handle of authoredMentions(text)) {
+  // @all and @all-agents, unless an agent or a person answers to that name, reach this project's Concierge and each of its agents.
+  const everyAgent: RecipientMention[] = [{ handle: "", project: here.id, label: chiefLabel(here) }, ...(cooksFor?.(here) ?? []).map((c) => ({ handle: c.name, project: here.id, label: c.label, cook: c.name }))];
+  for (const handle of authoredMentions(text, (k) => known.has(k) || allAgents.includes(k))) {
     const recipient = known.get(handle);
-    if (!recipient) continue;
-    const { project, cook, label } = recipient;
-    const key = JSON.stringify([project, cook]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+    const reached = recipient ? [recipient] : allAgents.includes(handle) ? everyAgent : [];
+    for (const { project, cook, label } of reached) {
+      const key = JSON.stringify([project, cook]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+    }
   }
-  return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+  if (targets.length) return targets;
+  const local = cooksFor?.(here) ?? [];
+  const named = addressedCook(text, local) ?? local.find((c) => mentionKey(c.name) === mentionKey(answering ?? ""));
+  return named
+    ? [{ kind: "cook", project: here.id, cook: named.name, label: named.label, body: text }]
+    : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
+}
+
+const GREETING_WORD = String.raw`(?:hey|hi|hello|ok|okay|so|thanks|thank you)`;
+// Words that turn a leading name into a request without a comma: "otter can you…", "otter please…".
+const ASKING = String.raw`(?:(?:can|could|would|will) you|please|pls)`;
+
+/**
+ * The project's own agent that `text` speaks to by plain name, with no "@": one it opens with
+ * ("otter, can you…", "Hey otter: …", "otter can you…") or closes on after a comma ("…, otter?").
+ * A name in passing ("ask otter about it", "otter's PR") addresses no one. Code and quoted lines
+ * don't count, as with @-mentions.
+ */
+export function addressedCook(text: string, cooks: readonly Cook[]): Cook | undefined {
+  const prose = mentionSource(text).replace(/\0+/g, " ");
+  for (const cook of cooks) {
+    for (const said of new Set([cook.name, cook.label])) {
+      if (!said || /\s/.test(said)) continue;
+      const name = said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const opens = new RegExp(String.raw`^\s*(?:${GREETING_WORD}[,!]?\s+)?${name}(?:\s*[,:!—–]|\s+-\s|\s+${ASKING}\b)`, "iu");
+      const closes = new RegExp(String.raw`,\s*${name}\s*[?.!]*\s*$`, "iu");
+      if (opens.test(prose) || closes.test(prose)) return cook;
+    }
+  }
+  return undefined;
+}
+
+/** How long an agent's question keeps catching the next message: past it, the person has likely moved on. */
+export const ANSWER_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The cook in `here` whose message `viewer`'s next message answers: the one a chosen Reply quotes,
+ * else the one whose final reply, ending in a question asked in the last `ANSWER_WINDOW_MS`, is the
+ * newest thing in the thread and answers a message `viewer` sent it.
+ */
+export function answeredCook(thread: Turn[], here: string, viewer: Author, reply: { id: string; source: string } | null | undefined, now: number): string | undefined {
+  if (reply) {
+    const quoted = thread.find((t) => t.id === reply.id);
+    if (quoted?.cook && quoted.to === here && !reply.source.startsWith("message|")) return quoted.cook;
+  }
+  let last: Turn | undefined;
+  let lastSeen = -Infinity;
+  for (const t of thread) {
+    const seen = t.replies.reduce((at, r) => Math.max(at, r.at), t.at);
+    if (seen >= lastSeen) [last, lastSeen] = [t, seen];
+  }
+  if (!last?.cook || last.to !== here || !isMine(last, viewer)) return undefined;
+  const final = [...last.replies].reverse().find((r) => r.isFinal && !r.note);
+  if (!final || now - final.at > ANSWER_WINDOW_MS) return undefined;
+  return /\?[\s*_)"'”’]*$/.test(stripMarkers(final.text)) ? last.cook : undefined;
 }
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */
@@ -345,25 +542,25 @@ export function cookMentionables(project: string, cooks: Cook[]): Mentionable[] 
 
 /** The "@partial" word the caret is in, if any. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([\w.-]*)$/.exec(mentionSource(text).slice(0, caret));
+  const m = /(^|\s)@([\p{L}\p{M}\p{N}_.\u200C\u200D-]*)$/u.exec(mentionSource(text).slice(0, caret));
   return m ? { start: caret - m[2].length - 1, query: m[2] } : null;
 }
 
 export function completions(query: string, known: Mentionable[]): Mentionable[] {
-  const q = query.toLowerCase();
-  return known.filter((k) => k.handle.toLowerCase().startsWith(q));
+  const q = mentionKey(query);
+  return known.filter((k) => mentionKey(k.handle).startsWith(q));
 }
 
 /** Text split into plain runs and known @-mentions, for display. */
 export function splitMentions(text: string, known: Mentionable[]): { text: string; mention: boolean }[] {
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  for (const m of mentionSource(text).matchAll(MENTION)) {
-    if (!known.some((k) => k.handle.toLowerCase() === m[2].toLowerCase())) continue;
-    const start = m.index! + m[1].length;
-    if (start > last) out.push({ text: text.slice(last, start), mention: false });
-    out.push({ text: `@${m[2]}`, mention: true });
-    last = start + m[2].length + 1;
+  const keys = new Set(known.map((k) => mentionKey(k.handle)));
+  for (const { at, handle } of mentionsIn(mentionSource(text), (k) => keys.has(k))) {
+    if (!keys.has(mentionKey(handle))) continue;
+    if (at > last) out.push({ text: text.slice(last, at), mention: false });
+    out.push({ text: `@${handle}`, mention: true });
+    last = at + handle.length + 1;
   }
   if (last < text.length) out.push({ text: text.slice(last), mention: false });
   return out;
@@ -388,6 +585,7 @@ export function eventKey(e: ChatEvent): string {
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
+  if (e.type === "reaction") return `reaction|${e.id}`;
   return `sent|${e.id}`;
 }
 
@@ -405,8 +603,10 @@ export const isQuiet = (text: string) => { const markers = leadingMarkers(text).
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
-const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
-  .split(/\r?\n/).some(line => line.trim() === marker);
+/** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
+const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+  .split(/\r?\n/).map(line => line.trim());
+const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
 /** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
 function leadingMarkers(text: string): { markers: string[]; rest: string } {
@@ -422,6 +622,42 @@ function leadingMarkers(text: string): { markers: string[]; rest: string } {
 }
 
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
+const EDIT = /^_Reviewer edit: ([^\n]*)_\n\n([\s\S]*)$/;
+/** The edit of a posted message comes as its own post, naming the one it checked last. */
+const POSTED_EDIT = /^([\s\S]*)\n\nReply check for msg-(\S+)\.$/;
+/** A follow-up names the reply file it checked last: a message can have several replies waiting. */
+const REVIEWS = /\n\n<!-- yoke:reviews (\S+) -->$/;
+/** An edit made before the reply was shown arrives in one text with the original after it. */
+const EDITED = /^([\s\S]*?)\n\n_Reviewer edit: ([^\n]*)_\n\n\*\*Original reply\*\*\n\n([\s\S]*?)(\n\n_Your checklist couldn't be updated\._)?$/;
+
+/** Puts a follow-up edit's words in place of `reply`, which was shown before review. Its markers
+ *  (quiet, urgent, needs an answer) are the reviewer's verdict, so they come along. */
+function applyEdit(reply: ReplyPart | undefined, followUp: string): boolean {
+  const { markers, rest } = leadingMarkers(followUp);
+  const edit = EDIT.exec(rest);
+  if (!reply || reply.review || !edit || reviewNotice(reply.text) !== "Shown before review.") return false;
+  reply.review = { note: edit[1], original: stripMarkers(reply.text) };
+  reply.text = markers.map((m) => `${m}\n`).join("") + edit[2];
+  return true;
+}
+
+/** Each reviewer edit shown in place of the reply of `turn` it names. An edit that names none
+ *  (recorded before follow-ups named their reply) stays a line of its own. */
+function withEdits(turn: string, replies: ReplyPart[]): ReplyPart[] {
+  const kept: ReplyPart[] = [];
+  for (const r of replies) {
+    const edited = EDITED.exec(leadingMarkers(r.text).rest);
+    if (edited) {
+      const { markers } = leadingMarkers(r.text);
+      kept.push({ ...r, text: markers.map((m) => `${m}\n`).join("") + edited[1] + (edited[4] ?? ""), review: { note: edited[2], original: edited[3] } });
+      continue;
+    }
+    const named = REVIEWS.exec(r.text);
+    const target = named ? replies.find((k) => k.key === `reply|${turn}|${named[1]}`) : undefined;
+    if (!named || !target || !applyEdit(target, r.text.slice(0, named.index))) kept.push(r);
+  }
+  return kept;
+}
 /** Reply review notices are metadata, including in saved quotes. */
 const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|$)\s*/;
 export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
@@ -439,19 +675,27 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
+/** Whether its agent is known to be on message `id`: the latest word on it (read as
+ *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
+ *  that the agent picked it up. */
+export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  return said && !movedPast(turns(events), id);
+}
+
+/** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
+function movedPast(all: Turn[], id: string): boolean {
+  const i = all.findIndex((t) => t.id === id && !t.posted);
+  if (i < 0) return false;
+  const t = all[i];
+  return all.slice(i + 1).some((later) => later.answered && !later.bot && !later.posted && !later.steered && !later.interrupted && later.to === t.to && (later.cook ?? "") === (t.cook ?? ""));
+}
+
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
   return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
-}
-
-/** The agent message `id` went to, or CONCIERGE. */
-function sentTo(events: ChatEvent[], id: string): string {
-  for (const e of events) {
-    if (e.id === id && e.type === "sent") return e.cook ?? CONCIERGE;
-    if (e.id === id && e.type === "agent_chat") return e.to.name;
-  }
-  return CONCIERGE;
 }
 
 /**
@@ -461,33 +705,79 @@ function sentTo(events: ChatEvent[], id: string): string {
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
- * up, or the viewer writes to its agent again.
+ * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
+  const resolved = new Set<string>();
+  const recipients = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
+    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
+  }
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+    // The host's own post into the agents' thread is the host writing, to the agent it went to.
+    if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
       wrote = true;
-      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      answeredAgents.add(e.to.name);
+      continue;
+    }
+    if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      wrote = true;
+      if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
       continue;
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     const about = yokeLineOn(e);
-    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
-    if (open && "text" in e && needsAnswer(e.text) && !moot()) asks.push(e);
+    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
+    const asker = finalWordBy(recipients, e);
+    const asked = "text" in e && needsAnswer(e.text);
+    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${e.id}`))) asks.push(e);
+    if (asker !== undefined && "text" in e) {
+      for (const line of markerLines(e.text)) {
+        const id = RESOLVED.exec(line)?.[1];
+        if (id) resolved.add(`${asker}\0${id}`);
+      }
+    }
     if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
 }
 
-/** Stands for the project's Concierge in askersWaiting and sentTo. */
+/** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
+ *  still in the thread, so its agent is known), a post or a bot's reply, or an agent's line in agent
+ *  chat (to the same recipient). `recipients` maps each message id to the agent it went to. Yoke's
+ *  own notes, progress notes and room conversation are no one's. */
+function finalWordBy(recipients: ReadonlyMap<string, string>, e: ChatEvent): string | undefined {
+  if (!("text" in e) || isRoomConversation(e.text)) return undefined;
+  if (e.type === "reply") {
+    const agent = recipients.get(e.id);
+    return e.is_final && agent !== undefined ? `agent|${agent}` : undefined;
+  }
+  if (e.type === "posted") return `agent|${CONCIERGE}`;
+  if (e.type === "bot") return e.role === "bot" ? `bot|${e.alias}` : undefined;
+  if (e.type === "agent_chat") {
+    const yokes = yokeLineOn(e) !== undefined || (!e.file && e.from.name === YOKE);
+    return yokes || e.is_final === false || e.activity ? undefined : `chat|${e.from.name}|${e.to.name}`;
+  }
+  return undefined;
+}
+
+/** An agent's mark that its question `msg-<id>` no longer waits on anyone. */
+const RESOLVED = /^<!-- yoke:resolved msg-(\S+) -->$/;
+
+/** The name Yoke's own notes in agent chat go by. */
+const YOKE = "Yoke";
+
+/** Stands for the project's Concierge in askersWaiting and waitingAsks. */
 export const CONCIERGE = "";
 
 /**
@@ -703,8 +993,18 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   const first = runs.findIndex((r) => r.bead);
   if (first < 0) return null;
   const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, start + SNIPPET);
+  const after = at + runs[first].text.length;
+  // Cut between words, so a word at either end (another id, say) is whole or left out.
+  let start = Math.max(0, at - 40);
+  if (start > 0 && flat[start - 1] !== " ") {
+    const space = flat.indexOf(" ", start);
+    start = space >= 0 && space < at ? space + 1 : start;
+  }
+  let end = Math.min(flat.length, start + SNIPPET);
+  if (end < flat.length && flat[end] !== " ") {
+    const space = flat.lastIndexOf(" ", end);
+    end = space >= after ? space : end;
+  }
   const parts: Inline[] = [
     ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
     ...sliceInline(line, start, end),
@@ -729,4 +1029,15 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
     });
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/** Whether `viewer` may delete the message drawn for `group` (one turn, or one per agent it went
+ *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
+ *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
+export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
+  // Sends an earlier delete already took are done: the rest may still be deleted.
+  return group.some((t) => !t.deleted) && group.every((t) =>
+    viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
+    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
+    && !t.replies.some((r) => !r.note));
 }

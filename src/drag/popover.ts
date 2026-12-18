@@ -35,7 +35,7 @@ export interface Popover {
 }
 
 /** `onClosed` runs once, however it closes. */
-export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>): Popover {
+export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
   const openedAt = Date.now();
   const thread = h("div", { class: "yk-pop-thread" });
@@ -44,10 +44,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const failed = h("p", { class: "muted", hidden: "" });
   const el = h(
     "div",
-    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${prepareOpening ? "screenshot" : "selection"}` },
+    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    h("p", { class: "muted", role: "status" }, prepareOpening ? "The screenshot is included with the opening question." : block.includes(SECRET_MARKER)
+    h("p", { class: "muted", role: "status" }, prepareOpening ? `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.` : block.includes(SECRET_MARKER)
       ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
       : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,
@@ -119,6 +119,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
+      thread: () => p.id,
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
@@ -169,7 +170,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text)),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id),
       ),
     );
@@ -193,15 +194,18 @@ function place(el: HTMLElement, sel: Rect) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const w = Math.min(WIDTH, vw - 2 * GAP);
+  const top = Math.max(0, Math.min(sel.top, vh));
+  const bottom = Math.max(0, Math.min(sel.bottom, vh));
   el.style.width = `${w}px`;
   el.style.left = `${Math.max(GAP, Math.min(sel.left, vw - w - GAP))}px`;
-  const below = vh - sel.bottom - GAP;
-  const above = sel.top - GAP;
+  const below = vh - bottom - GAP;
+  const above = top - GAP;
   if (below >= 260 || below >= above) {
-    el.style.top = `${Math.min(sel.bottom + GAP, vh - 200)}px`;
-    el.style.maxHeight = `${vh - Math.min(sel.bottom + GAP, vh - 200) - GAP}px`;
+    const y = Math.min(bottom + GAP, vh - 200);
+    el.style.top = `${y}px`;
+    el.style.maxHeight = `${vh - y - GAP}px`;
   } else {
-    el.style.bottom = `${vh - sel.top + GAP}px`;
+    el.style.bottom = `${vh - top + GAP}px`;
     el.style.maxHeight = `${above - GAP}px`;
   }
 }

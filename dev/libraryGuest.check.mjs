@@ -24,7 +24,7 @@ try {
     await page.locator('.lib-preview.image img').waitFor();
     if (access === 'viewer') {
       assert.equal(await page.locator('.lib-adders').count(), 0, 'a Viewer adds nothing');
-      await page.locator('.lib-guest', { hasText: 'As a Viewer you can look at and open items.' }).waitFor();
+      assert.equal(await page.locator('.lib-guest').textContent(), "Kept on the project owner's Mac.");
       await page.screenshot({ path: `${out}/guest-viewer.png` });
     } else if (owner) {
       await page.getByRole('button', { name: 'Edit Launch checklist' }).click();

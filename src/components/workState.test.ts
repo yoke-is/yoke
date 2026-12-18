@@ -27,7 +27,7 @@ describe("an ask's work state", () => {
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1" })]);
       expect(line()?.textContent).toBe("Assigned to eng1");
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "in_progress" })]);
-      expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Working: eng1", "var(--ok, #2f9e5b)"]);
+      expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Working: eng1", "var(--ok, #2a8f52)"]);
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", labels: ["needs-you"] })]);
       expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Blocked, needs you", "var(--bad, #a61b1b)"]);
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "closed" })]);

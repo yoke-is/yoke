@@ -12,6 +12,7 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
+import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
@@ -117,6 +118,16 @@ export function installDragToChat(): void {
       });
       popover = pop;
     };
+  }, (text, origin) => {
+    const project = selectedProject();
+    // Words from one message of the project's thread, not from the composer or a board.
+    if (!project || state.view !== "chat" || !origin?.closest(".msg[data-msg]")) return null;
+    // Loaded when used: the composer brings the whole chat with it.
+    return () => {
+      void import("../components/composer").then(({ replyQuoting }) => {
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text);
+      }, (e) => console.warn("quote reply: the composer didn't load", e));
+    };
   });
 
   const drawn = (r: Rect) => {
@@ -139,7 +150,9 @@ export function installDragToChat(): void {
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
     const items = collect(sel);
-    const block = contextBlock(selectionFor(items, items.length ? "" : visibleText(sel)), where());
+    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    const location = where();
+    const block = picked.length ? contextBlock(picked, location) : null;
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -156,16 +169,20 @@ export function installDragToChat(): void {
     try {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(picture, "Yoke selection.png", () => {
+      const name = "Yoke selection.png";
+      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
-        document.body.append(outline);
-        const pop = openPopover(current, sel, block, () => {
+        const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
+        if (block === null && !attachment) return;
+        if (rect.left < window.innerWidth && rect.top < window.innerHeight) document.body.append(outline);
+        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;
-        });
+        }, attachment);
         popover = pop;
-      }));
+      }, block === null));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {

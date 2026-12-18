@@ -1,4 +1,5 @@
-import { call, render, state } from "../app";
+import "../deploy.css";
+import { call, render, selectedProject, setMode, state } from "../app";
 import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
@@ -10,37 +11,65 @@ import { directory, roleLabel, type DirMember, type Person, type PersonAgent } f
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
-import { openAgent } from "./directoryOpen";
-import { ownProjects } from "../role";
+import { openAgent, openPerson } from "./directoryOpen";
+import { shippingSection } from "./shippingStats";
+import { featuresIn, isGuestIn } from "../role";
+import type { Project, UiError } from "../logic";
 
-/** Each project's room members, read when the directory opens; a project without a room has none. */
+/** Each project's room members, read when the directory opens on it; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
+/** Why the host's app couldn't list a joined project's people, by project. */
+const failed = new Map<string, string>();
 let hostName: string | null = null;
+/** The project whose room was read last, so picking another reads that one's. */
+let readFor: string | null = null;
 let reading = false;
 
 async function readPeople() {
   if (reading) return;
   reading = true;
-  const projects = ownProjects();
+  const shown = shownProject();
+  readFor = shown?.id ?? null;
   try {
-    const [host, ...rooms] = await Promise.all([
-      call<string>("host_name").catch(() => ""),
-      ...projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
-    ]);
-    hostName = typeof host === "string" ? host : "";
-    projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
+    if (shown && isGuestIn(shown.id)) {
+      // An Owner's Yoke asks the host's app for the room's people, as Share does.
+      hostName = state.joined?.host?.name.trim() ?? "";
+      try {
+        const list = await call<DirMember[]>("guest_members", { id: shown.id, act: "list" });
+        members.set(shown.id, Array.isArray(list) ? list : []);
+        failed.delete(shown.id);
+      } catch (e) {
+        members.delete(shown.id);
+        failed.set(shown.id, (e as UiError).message ?? String(e));
+      }
+    } else {
+      const [host, room] = await Promise.all([
+        call<string>("host_name").catch(() => ""),
+        shown ? call<{ members?: DirMember[] } | null>("room_view", { id: shown.id }).catch(() => null) : null,
+      ]);
+      hostName = typeof host === "string" ? host : "";
+      if (shown) members.set(shown.id, Array.isArray(room?.members) ? room.members : []);
+    }
   } finally {
     reading = false;
   }
   render();
 }
 
-/** Who the directory lists now, from the projects' status and the rooms last read. */
+/** The project People lists: the selected one, when the viewer's role there includes People. */
+function shownProject(): Project | null {
+  const p = selectedProject();
+  return p && featuresIn(p.id).people ? p : null;
+}
+
+/** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
+  const shown = shownProject();
+  const v = shown && isGuestIn(shown.id) ? state.joined : null;
   return directory(
     hostName ?? "",
     signedInPerson()?.user_id ?? null,
-    ownProjects().map((p) => {
+    (shown ? [shown] : []).map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
       const tickets = agentsState.briefs.get(p.id)?.tickets;
@@ -52,6 +81,7 @@ export function currentDirectory(): Person[] {
       const local = p.kitchen.host === "local";
       return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local, remote: isRemoteAgent(p), mac: local ? "this Mac" : p.kitchen.host };
     }),
+    v ? { member: v.member, hostId: v.host_id ?? null, hostPhoto: v.host?.photo ?? null } : undefined,
   );
 }
 
@@ -72,34 +102,95 @@ function agentLine(a: PersonAgent): HTMLElement {
   return h("li", {}, row);
 }
 
-function personCard(p: Person): HTMLElement {
+/** Their face, name and Here or Away; on People the name opens their page. */
+function personHeading(p: Person, project: string | null): HTMLElement {
   const here = p.you && availability.value ? (availability.value.mode === "here" ? "Here" : "Away") : null;
-  return h(
-    "section",
-    { class: "dir-person", "aria-label": p.name },
-    h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
+  let name: HTMLElement | string = p.name;
+  if (project) {
+    name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
+    name.setAttribute("title", `About ${p.name}`);
+  }
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+}
+
+/** What People says of a person: their roles, then their agents and what each is on. */
+function personFacts(p: Person): HTMLElement[] {
+  return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in any of your projects' rooms; their agents are in your projects."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in this project's room; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
-  );
+  ];
 }
 
-/** Who to ask and what they can do: each person, their roles, and their agents under them. */
-export function directoryView(): HTMLElement {
-  if (hostName === null) void readPeople();
-  const people = currentDirectory();
+function personCard(p: Person, project: string): HTMLElement {
+  return h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, project), ...personFacts(p));
+}
+
+/** One person's page: what People shows of them, then what they shipped in this project. Shipped
+ *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
+function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
+  const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
   return h(
     "main",
-    { class: "form-view directory" },
-    h("p", { class: "muted dir-lead" }, "Everyone in your projects and what they can do, with each agent under the person it belongs to."),
-    ...people.map(personCard),
+    { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p)),
+    // A Mac's account isn't a person anyone makes Accountable.
+    p.mac ? null : shared
+      ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
+      : shippingSection(project, p.name),
   );
 }
 
-/** Read the rooms again next time the directory opens: someone may have joined. */
+/** Why the room's people couldn't be read for `project`, with Try again; null when they could. */
+function unread(project: string): HTMLElement | null {
+  const why = failed.get(project);
+  if (why === undefined) return null;
+  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+    failed.delete(project);
+    leaveDirectory();
+    render();
+  }, "link"));
+}
+
+/** Who to ask in the selected project and what they can do: each person, their role there, and
+ *  their agents in it under them. */
+export function directoryView(): HTMLElement {
+  if (hostName === null || readFor !== (shownProject()?.id ?? null)) void readPeople();
+  const p = selectedProject();
+  if (!p) return h("main", { class: "form-view directory", "aria-label": "People" }, h("p", { class: "muted" }, "Add a project to see who's in it."));
+  if (!shownProject())
+    return h("main", { class: "form-view directory", "aria-label": `People in ${p.name}` }, h("p", { class: "muted" }, `People lists the projects you run. ${p.name} is run from the project owner's Mac.`));
+  const people = currentDirectory();
+  const key = state.mode.kind === "people" ? state.mode.person : undefined;
+  if (key !== undefined) {
+    const person = people.find((x) => x.key === key);
+    if (person) return personPage(p, person, people);
+    // Still reading the room, couldn't read it, or they left it.
+    return h("main", { class: "form-view directory person-page", "aria-label": `People in ${p.name}` },
+      unread(p.id) ?? h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),
+      h("p", {}, button("All people", () => setMode({ kind: "people" }), "btn")));
+  }
+  return h(
+    "main",
+    { class: "form-view directory", "aria-label": `People in ${p.name}` },
+    // Without the room's list only the host and their agents show: say so rather than look complete.
+    unread(p.id),
+    ...people.map((x) => personCard(x, p.id)),
+  );
+}
+
+/** The name of the person whose page People shows, for the breadcrumb; null on the list. */
+export function shownPerson(): string | null {
+  const key = state.mode.kind === "people" ? state.mode.person : undefined;
+  if (key === undefined || !shownProject()) return null;
+  return currentDirectory().find((x) => x.key === key)?.name ?? null;
+}
+
+/** Read the room again next time the directory opens: someone may have joined. */
 export function leaveDirectory() {
   hostName = null;
+  readFor = null;
 }

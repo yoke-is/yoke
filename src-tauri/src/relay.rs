@@ -16,8 +16,11 @@ use tungstenite::Message;
 pub const PRODUCTION_RELAY: &str = "https://yoke.is";
 /// Yoke's staging relay. Rooms made on it stay on it, whatever the default later becomes.
 pub const STAGING_RELAY: &str = "https://relay-staging.yoke.is";
-/// Staging until the relay is reviewed for yoke.is; `YOKE_RELAY` overrides.
-pub const DEFAULT_RELAY: &str = STAGING_RELAY;
+/// Where new rooms, sign-in, credits and the account go; `YOKE_RELAY` overrides. A room made
+/// earlier on staging stays there until the host moves it (`Rooms::move_room`). Release builds
+/// sign in with the live Clerk instance that production serves (the `YOKE_CLERK_*` repository
+/// variables).
+pub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;
 const TICK: Duration = Duration::from_secs(4);
 /// The most one round may spend making oversize images smaller for the room.
 const SHRINK_FOR: Duration = Duration::from_secs(2);
@@ -32,6 +35,10 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
 const PRESENCE_EVERY: Duration = Duration::from_secs(5);
+/// How often the host's app reads the requests to join, while the room is connected.
+const JOIN_REQUESTS_EVERY: Duration = Duration::from_secs(60);
+/// The longest one read of the requests to join may hold up the room's connection.
+const JOIN_REQUESTS_WAIT: Duration = Duration::from_secs(5);
 /// No frame and no pong for this long: the connection is taken as dead.
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 
@@ -402,10 +409,10 @@ impl Api {
         Api::at(&room.relay, &room.room, token)
     }
 
-    /// The room `room` on `relay`, for a project this Mac no longer has a room record of.
+    /// The routes of room `room` on `relay`.
     pub fn at(relay: &str, room: &str, token: Token) -> Api {
         Api {
-            url: format!("{relay}/api/rooms/{room}"),
+            url: format!("{}/api/rooms/{room}", relay.trim_end_matches('/')),
             token,
         }
     }
@@ -731,6 +738,57 @@ impl Members for Api {
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         Api::invite(self, role)
     }
+    fn join_requests(&self) -> Result<Vec<crate::room::JoinRequest>, String> {
+        #[derive(serde::Deserialize)]
+        struct List {
+            requests: Vec<crate::room::JoinRequest>,
+        }
+        // Read from the room's connection loop: a short wait, so pings and presence keep going.
+        let r = ureq::AgentBuilder::new()
+            .timeout(JOIN_REQUESTS_WAIT)
+            .build()
+            .get(&format!("{}/join-requests", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .call();
+        // A relay from before requests to join has none to list.
+        if let Err(ureq::Error::Status(404 | 405, _)) = r {
+            return Ok(Vec::new());
+        }
+        let r: List = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(r.requests)
+    }
+    fn set_join_request(
+        &self,
+        member: &str,
+        status: crate::room::JoinStatus,
+    ) -> Result<(), String> {
+        let member = member_segment(member)?;
+        let r = agent()
+            .request("PATCH", &format!("{}/join-requests/{member}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "status": status }));
+        match r {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(404, resp)) => {
+                let code = resp
+                    .into_json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(str::to_string));
+                Err(match code.as_deref() {
+                    Some("no_request") => crate::room::NO_REQUEST,
+                    _ => crate::room::NO_JOIN_REQUESTS,
+                }
+                .into())
+            }
+            Err(ureq::Error::Status(429, _)) => {
+                Err("50 requests to join are already waiting: answer some first.".into())
+            }
+            Err(e) => Err(identity(e)),
+        }
+    }
 }
 
 pub fn socket_url(room: &Room) -> String {
@@ -847,7 +905,90 @@ pub fn run(
     }
 }
 
+/// Read the requests to join, without the room locked, and tell the window when that changed what
+/// it shows. A failed read keeps the last one.
+pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, changed: &dyn Fn()) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let before = lock().answers();
+    match members.join_requests() {
+        Ok(list) => {
+            if lock().set_requests(list, before) {
+                changed();
+            }
+        }
+        Err(e) => eprintln!("yoke: reading the requests to join: {e}"),
+    }
+}
+
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
+
+/// The `since` a one-shot connection asks with, so the relay replays nothing: the largest
+/// integer it reads as exact.
+const REPLAY_NOTHING: u64 = (1 << 53) - 1;
+/// The longest a one-shot connection waits for the relay's hello, or its pong.
+const POST_WAIT: Duration = Duration::from_secs(15);
+
+/// Send `frames` to room `room` on `relay`, as its host, over one short connection; Ok once a
+/// pong says the relay took them all. A frame the relay refuses ends it with the relay's code.
+pub fn post_frames(relay: &str, room: &str, token: &Token, frames: &[Frame]) -> Result<(), String> {
+    let token = token()?;
+    let base = relay
+        .trim_end_matches('/')
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let mut ws = connect(&format!("{base}/api/rooms/{room}/ws"))?;
+    let auth = serde_json::json!({"type": "auth", "token": token, "since": REPLAY_NOTHING});
+    ws.send(Message::text(auth.to_string()))
+        .map_err(|e| e.to_string())?;
+    let wait = |ws: &mut Socket, done: &dyn Fn(&Message) -> bool| -> Result<(), String> {
+        let until = Instant::now() + POST_WAIT;
+        while Instant::now() < until {
+            match ws.read() {
+                Ok(Message::Close(c)) => {
+                    return Err(format!(
+                        "the relay closed the connection ({})",
+                        c.map_or(0, |c| u16::from(c.code))
+                    ))
+                }
+                Ok(m) if done(&m) => return Ok(()),
+                Ok(Message::Text(t)) => {
+                    if let Ok(f) = serde_json::from_str::<Frame>(&t) {
+                        if f.kind == "error" {
+                            return Err(format!(
+                                "the relay refused a frame ({})",
+                                f.error.unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("no answer from the relay".into())
+    };
+    let hello = |m: &Message| match m {
+        Message::Text(t) => serde_json::from_str::<Frame>(t).is_ok_and(|f| f.kind == "hello"),
+        _ => false,
+    };
+    wait(&mut ws, &hello)?;
+    for f in frames {
+        ws.send(Message::text(
+            serde_json::to_string(f).expect("serializable"),
+        ))
+        .map_err(|e| e.to_string())?;
+    }
+    ws.send(Message::Ping(Default::default()))
+        .map_err(|e| e.to_string())?;
+    wait(&mut ws, &|m| matches!(m, Message::Pong(_)))?;
+    let _ = ws.close(None);
+    Ok(())
+}
 
 pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad relay address: {e}"))?;
@@ -935,6 +1076,7 @@ fn session(
     let mut present = Instant::now();
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
+    let mut polled = Instant::now() - JOIN_REQUESTS_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -953,6 +1095,10 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
+        if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
+            polled = Instant::now();
+            poll_requests(room, members, changed);
+        }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
             lock().forget_snapshots();
@@ -960,7 +1106,7 @@ fn session(
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
-            let mut found = crate::room::gather(sous, snap);
+            let mut found = crate::room::gather(sous, snap, &|beads| lock().due(beads));
             let deadline = Instant::now() + SHRINK_FOR;
             // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
             let from = lock().shown();
@@ -1018,13 +1164,15 @@ fn session(
                             changed();
                         }
                         Ok(f) if f.kind == "member" => {
-                            lock().on_frame(f, sous, members);
+                            // Someone a live link lets in hears about the messages it released.
+                            let replies = lock().on_frame(f, sous, members);
                             changed();
+                            out.add(replies);
                         }
                         Ok(f) => {
                             // An ask for the room key has no answer before Admit, but whoever sent
                             // it now waits for one.
-                            let sent = f.kind == "send";
+                            let sent = f.kind == "send" || f.kind == crate::dm::KIND;
                             let replies = lock().on_frame(f, sous, members);
                             if sent || !replies.is_empty() {
                                 changed();
@@ -1101,6 +1249,82 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn answering_a_request_to_join_says_why_the_relay_refused() {
+        use crate::room::JoinStatus;
+        let (base, rx) = reply_each(vec![
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".into(),
+            json_reply("404 Not Found", r#"{"error":"no_request"}"#),
+            json_reply("404 Not Found", "{}"),
+            json_reply("429 Too Many Requests", r#"{"error":"requests_full"}"#),
+            json_reply("404 Not Found", "{}"),
+        ]);
+        let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::with_token(&room, token);
+        api.set_join_request("user_a", JoinStatus::Dismissed)
+            .unwrap();
+        assert_eq!(
+            rx.recv().unwrap(),
+            "PATCH /api/rooms/r1/join-requests/user_a HTTP/1.1"
+        );
+        let refused = |s| api.set_join_request("user_a", s).unwrap_err();
+        assert_eq!(refused(JoinStatus::Open), crate::room::NO_REQUEST);
+        assert_eq!(refused(JoinStatus::Open), crate::room::NO_JOIN_REQUESTS);
+        assert!(refused(JoinStatus::Open).contains("50 requests"));
+        // A relay from before requests to join lists none.
+        assert_eq!(api.join_requests(), Ok(Vec::new()));
+        assert!(api
+            .set_join_request("not a user", JoinStatus::Open)
+            .is_err());
+    }
+
+    #[test]
+    fn the_poll_reads_requests_to_join_and_tells_the_window_only_when_they_changed() {
+        use crate::room::tests::{request, Asking};
+        struct Down;
+        impl Members for Down {
+            fn list(&self) -> Result<Vec<Member>, String> {
+                Ok(Vec::new())
+            }
+            fn admit(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn revoke(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn drop_invite(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn invite(&self, _: crate::room::RoomRole) -> Result<(String, String), String> {
+                Err("down".into())
+            }
+            fn join_requests(&self) -> Result<Vec<crate::room::JoinRequest>, String> {
+                Err("down".into())
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let room = Mutex::new(host_room(d.path()));
+        let told = std::cell::Cell::new(0);
+        let changed = || told.set(told.get() + 1);
+        let relay = Asking {
+            requests: vec![request("user_a")],
+            ..Default::default()
+        };
+        poll_requests(&room, &relay, &changed);
+        assert_eq!(told.get(), 1);
+        assert_eq!(room.lock().unwrap().requests()[0].member, "user_a");
+        poll_requests(&room, &relay, &changed);
+        assert_eq!(told.get(), 1, "the same list again");
+        // A failed read keeps what the host last saw.
+        poll_requests(&room, &Down, &changed);
+        assert_eq!(told.get(), 1);
+        assert_eq!(room.lock().unwrap().requests().len(), 1);
+        poll_requests(&room, &Asking::default(), &changed);
+        assert_eq!(told.get(), 2);
+        assert!(room.lock().unwrap().requests().is_empty());
+    }
 
     #[test]
     fn a_secret_link_is_kept_only_when_the_relay_made_a_reusable_one_of_the_role() {
@@ -1580,11 +1804,27 @@ mod tests {
                 .unwrap();
         }
         ws.flush().unwrap();
+        // An ack that never comes fails the test instead of hanging it.
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
-            if let Ok(Message::Text(t)) = ws.read() {
-                got.push(serde_json::from_str(&t).unwrap());
+            match ws.read() {
+                Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) && Instant::now() < deadline => {}
+                Err(e) => panic!("{acks_wanted} acks wanted, got {got:?}: {e}"),
             }
+            assert!(
+                Instant::now() < deadline,
+                "{acks_wanted} acks wanted, got {got:?}"
+            );
         }
         got
     }
@@ -1942,6 +2182,71 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_guest_let_in_by_the_hosts_link_hears_their_message_went() {
+        use crate::room::tests::FakeLinks;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let member = |seq: u64, admitted: bool| {
+            serde_json::from_value::<Frame>(serde_json::json!({
+                "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
+                "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+            }))
+            .unwrap()
+        };
+        // Waiting for Admit when they send; then the relay lets them in by the live link.
+        let frames = [
+            member(100, false),
+            send(&h, 101, "m1", "c1", serde_json::json!({"text": "hi"})),
+            member(102, true),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let served = s.spawn(|| {
+                // Stopped even when the stand-in fails, so the host loop ends too.
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&l, "host-1", 0, &frames, 2)
+                }));
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &relay,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            served
+                .join()
+                .unwrap()
+                .unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        let h = room.lock().unwrap();
+        assert_eq!(
+            acks(&h, &got),
+            [
+                Ack::Waiting,
+                Ack::Sent {
+                    message: "T0".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn a_chat_message_is_answered_while_a_big_library_item_is_going_out() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{is_library, Ask};
@@ -2123,5 +2428,91 @@ mod tests {
                 serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true})
             );
         }
+    }
+
+    /// A relay stand-in for one short connection: answers the auth with hello, then each text
+    /// frame with `refuse` when given, and keeps what it got until the client closes.
+    fn one_shot_relay(refuse: Option<&'static str>) -> (String, mpsc::Receiver<Vec<Frame>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (tcp, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            let auth: serde_json::Value =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(
+                auth["since"].as_u64(),
+                Some(REPLAY_NOTHING),
+                "nothing replayed"
+            );
+            ws.send(Message::text(r#"{"v":1,"type":"hello","seq":5}"#))
+                .unwrap();
+            let mut got = Vec::new();
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        got.push(serde_json::from_str::<Frame>(&t).unwrap());
+                        if let Some(code) = refuse {
+                            let e = serde_json::json!({"v": 1, "type": "error", "error": code});
+                            ws.send(Message::text(e.to_string())).unwrap();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(got);
+        });
+        (base, rx)
+    }
+
+    fn notice(to: &str) -> Frame {
+        Frame {
+            v: 1,
+            kind: "dm".into(),
+            to: Some(to.into()),
+            body: Some("sealed".into()),
+            ..Frame::default()
+        }
+    }
+
+    #[test]
+    fn a_one_shot_post_sends_every_frame_and_returns_once_the_relay_has_them() {
+        let (base, got) = one_shot_relay(None);
+        let frames = [notice("user_a"), notice("user_b")];
+        post_frames(
+            &base,
+            "0123456789abcdef0123456789abcdef",
+            &tokens(),
+            &frames,
+        )
+        .unwrap();
+        let got = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(got, frames);
+    }
+
+    #[test]
+    fn a_one_shot_post_the_relay_refuses_says_so() {
+        let (base, _got) = one_shot_relay(Some("bad_dm"));
+        let e = post_frames(
+            &base,
+            "0123456789abcdef0123456789abcdef",
+            &tokens(),
+            &[notice("user_a")],
+        )
+        .unwrap_err();
+        assert!(e.contains("bad_dm"), "{e}");
+    }
+
+    #[test]
+    fn a_one_shot_post_with_no_sign_in_sends_nothing() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let none: Token = std::sync::Arc::new(|| Err("not signed in".into()));
+        let room = "0123456789abcdef0123456789abcdef";
+        assert!(post_frames(&base, room, &none, &[notice("user_a")]).is_err());
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err(), "no connection was made");
     }
 }

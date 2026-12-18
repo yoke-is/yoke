@@ -18,5 +18,14 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 
 .web-mac-banner a { color: inherit; text-decoration: underline; }
 .web-start-notice { margin: 0; padding: .7rem 1rem; text-align: center; }
+.web-join-return { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding: .6rem 1rem; background: var(--side); border-bottom: 1px solid var(--line); }
+.web-join-return p { margin: 0; }
 .web-room-list { display: grid; gap: .5rem; padding: 0; list-style: none; }
 .vc-modes { display: none; }
+
+/* Touch screens: the signed-out page's buttons and links are 44px targets. */
+@media (pointer: coarse) {
+  .web-welcome .btn, .web-welcome > button.link { min-width: 44px; min-height: 44px; }
+  .web-mac-banner .banner-close { width: 44px; height: 44px; }
+  .web-mac-banner a { display: inline-block; padding-block: 12px; margin-block: -12px; }
+}

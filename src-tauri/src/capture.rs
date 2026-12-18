@@ -76,7 +76,7 @@ const THUMB_PX: u32 = 160;
 const THUMB_MAX: usize = 256 << 10;
 /// Files sips draws a picture of: images, and a PDF's first page.
 const PICTURED_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp", "pdf",
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "avif", "tif", "tiff", "bmp", "pdf",
 ];
 
 /// A small PNG of `file` (a PDF's first page) as a data URL when macOS's sips can read it; None otherwise.
@@ -87,6 +87,36 @@ fn thumbnail(file: &Path) -> Option<String> {
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
+}
+
+/// A Library card's image or first PDF page, drawn locally. Even across windows, only one
+/// automatic preview runs at a time.
+pub(crate) fn library_preview(
+    source: fs::File,
+    ext: &str,
+    give_up: &dyn Fn() -> bool,
+) -> Option<String> {
+    static RENDERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let ext = ext.to_ascii_lowercase();
+    if !PICTURED_EXTS.contains(&ext.as_str()) || give_up() {
+        return None;
+    }
+    let _rendering = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
+    if give_up() {
+        return None;
+    }
+    // The saved file can have an arbitrary suffix. Give sips a private, correctly named copy
+    // of the already opened file so it can't follow a replaced Library entry.
+    let dir = tempfile::tempdir_in(private_dir("yoke-thumbs").ok()?).ok()?;
+    let path = dir.path().join(format!("source.{ext}"));
+    let mut input = fs::File::create(&path).ok()?;
+    let limit = crate::library::MAX_BYTES as u64;
+    let copied = io::copy(&mut source.take(limit + 1), &mut input).ok()?;
+    drop(input);
+    if !(1..=limit).contains(&copied) {
+        return None;
+    }
+    image_in(&path, dir.path(), 640, 2 << 20, "png", give_up)
 }
 
 /// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
@@ -131,11 +161,17 @@ fn image_in(
         },
         give_up,
     );
-    let bytes = fs::read(&out).ok();
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&out)
+        .and_then(|file| file.take(max_bytes as u64 + 1).read_to_end(&mut bytes));
     let _ = fs::remove_file(&out);
-    let bytes = bytes.filter(|b| {
-        ran.is_ok_and(|r| r.is_some_and(|r| r.success())) && !b.is_empty() && b.len() <= max_bytes
-    })?;
+    if read.is_err()
+        || !ran.is_ok_and(|r| r.is_some_and(|r| r.success()))
+        || bytes.is_empty()
+        || bytes.len() > max_bytes
+    {
+        return None;
+    }
     Some(format!(
         "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)

@@ -117,6 +117,7 @@ fn sample() -> Vec<Event> {
         out.push(Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.clone(),
             at,
             text: (*said).to_string(),
@@ -131,6 +132,7 @@ fn sample() -> Vec<Event> {
             at: at + 60_000,
             file: format!("reply-{i}.md"),
             seq: None,
+            from: None,
             is_final: true,
             text: (*answer).to_string(),
         });

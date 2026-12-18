@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the three roles, most access first", () => {
@@ -46,6 +46,12 @@ describe("share logic", () => {
     });
     it("says what became of each person", () => {
       expect([personOutcome({ admitted: true }), personOutcome({ admitted: false })]).toEqual(["In the project", "Waiting for Admit"]);
+    });
+    it("says when someone already let in is asking to join again", () => {
+      expect(personOutcome({ admitted: false, asked_again: true })).toBe("Asked to join again");
+      expect(waitingTitle({ name: "Ada", asked_again: true })).toBe("Ada asked to join again");
+      expect(waitingTitle({ name: "Ada" })).toBe("Ada is waiting to join");
+      expect(ASKED_AGAIN_CHECK).toBe("They were in before. Check with them that it's them before you admit them.");
     });
   });
 });

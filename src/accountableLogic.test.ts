@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountableFor, accountablePeople, defaultLabel } from "./accountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks } from "./accountableLogic";
 
 const people = accountablePeople("DROdio", [
   { name: "Ana", admitted: true, role: "owner" },
@@ -94,8 +94,82 @@ describe("accountableFor", () => {
     expect(accountableFor(a, new Map([["a", a], ["b", b]]), {}, people, "DROdio").name).toBe("DROdio");
   });
 
+  it("a task with no other default falls back to the project's Accountable person, while they may be", () => {
+    const t = { id: "t", created_by: "cl-106" };
+    const e = { id: "e", created_by: "cl-106" };
+    const inE = { id: "in-e", parent: "e", created_by: "Ben" };
+    const byId = new Map([["t", t], ["e", e], ["in-e", inE]]);
+    const members = [{ id: "a1", name: "Ana", admitted: true, role: "owner" }, { id: "b1", name: "Ben", admitted: true }];
+    const identity = { members, hostId: "h1" };
+    const picked = { [PROJECT]: { id: "a1", name: "Ana" } };
+    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ana", id: "a1", from: "project" });
+    // A guest's board, without the members, matches the pick by name.
+    expect(accountableFor(t, byId, { [PROJECT]: "Ana" }, people, "DROdio")).toEqual({ name: "Ana", from: "project" });
+    // An epic that only has the project's default leaves its task to its own creator.
+    expect(accountableFor(inE, byId, picked, people, "DROdio", undefined, identity)).toEqual({ name: "Ben", id: "b1", from: "creator" });
+    // The host picked, or a pick who is a Viewer now: the host, as before.
+    expect(accountableFor(t, byId, { [PROJECT]: "DROdio" }, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+    const viewer = { members: [{ ...members[0], role: "viewer" }, members[1]], hostId: "h1" };
+    expect(accountableFor(t, byId, picked, people, "DROdio", undefined, viewer)).toEqual({ name: "DROdio", id: "h1", from: "host" });
+  });
+
   it("the default's label says where it comes from", () => {
     expect(defaultLabel({ name: "Ana", from: "epic" })).toBe("Ana (from the epic)");
+    expect(defaultLabel({ name: "Ana", from: "project" })).toBe("Ana (Accountable for the project)");
     expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project owner)");
+  });
+});
+
+describe("sentDefaults", () => {
+  it("keeps the host's defaults it can show and leaves out the rest", () => {
+    expect(sentDefaults({
+      a: { name: "Ana", from: "message" },
+      b: { name: "Dan", from: "host" },
+      c: { name: "Ana", from: "somewhere" },
+      d: { name: " ", from: "epic" },
+      e: "Ana",
+      f: null,
+    })).toEqual({ a: { name: "Ana", from: "message" }, b: { name: "Dan", from: "host" } });
+    for (const sent of [undefined, null, [], "x"]) expect(sentDefaults(sent)).toEqual({});
+  });
+});
+
+describe("two people who share a name", () => {
+  const members = [
+    { id: "s1", name: "Sam", admitted: true, role: "owner" },
+    { id: "s2", name: "Sam", admitted: true },
+    { id: "v", name: "Vi", admitted: true, role: "viewer" },
+    { id: "w", name: "Wes", admitted: false },
+  ];
+  const choices = accountableChoices("DROdio", members);
+  const sam = (id: string) => ({ id, name: "Sam" });
+
+  it("are two choices, each by id, after the host by name", () => {
+    expect(choices).toEqual(["DROdio", sam("s1"), sam("s2")]);
+  });
+
+  it("each picked by id is the one Accountable, and shows as that option", () => {
+    const task = { id: "t", created_by: "fern" };
+    const identity = { members, hostId: "h" };
+    for (const id of ["s1", "s2"]) {
+      const chosen = { t: sam(id) };
+      expect(accountableFor(task, new Map(), chosen, accountablePeople("DROdio", members), "DROdio", undefined, identity)).toEqual({ ...sam(id), from: "chosen" });
+      expect(chosenOption(chosen.t, choices, "DROdio")).toEqual(sam(id));
+    }
+  });
+
+  it("a pick by their shared name, from before ids, shows as that name; the host's as the host", () => {
+    expect(chosenOption("sam", choices, "DROdio")).toBe("Sam");
+    expect(chosenOption("drodio", choices, "DROdio")).toBe("DROdio");
+    expect(chosenOption(sam("gone"), choices, "DROdio")).toBeUndefined();
+    expect(chosenOption("", choices, "DROdio")).toBeUndefined();
+  });
+
+  it("reach a guest as the host's Mac sends them, by id, or by name from a host before ids", () => {
+    expect(sentChoices(["DROdio", sam("s1"), { id: "", name: "x" }, 4], ["ignored"])).toEqual(["DROdio", sam("s1")]);
+    expect(sentChoices(undefined, ["DROdio", "Sam"])).toEqual(["DROdio", "Sam"]);
+    expect(sentPicks({ a: "Sam", b: "DROdio", c: 3 }, { a: "s2", b: 5 })).toEqual({ a: sam("s2"), b: "DROdio" });
+    expect(sentPicks({ a: "Sam" }, undefined)).toEqual({ a: "Sam" });
+    expect(sentPicks(null, {})).toEqual({});
   });
 });

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
 import type { ChatEvent } from "./thread";
+import type { TextBox } from "./voice/textBox";
 
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
@@ -27,6 +28,13 @@ const reply = (id: string, text: string): ChatEvent => ({ type: "reply", id, at:
 
 let joined = false;
 let opened: string | null = null;
+/** Each project's Concierge is stopped at a numbered choice on its screen. */
+let asking = false;
+const busy = (worker: string) => {
+  const st = agents(worker);
+  st.agents[0].state = "busy";
+  return st;
+};
 /** This Mac's projects listed before "Harbor". */
 const more: unknown[] = [];
 /** Every command the window asked for, with what it named. */
@@ -62,7 +70,8 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "list_projects": return [...more, own, ...(joined ? [shared] : [])];
     // As the backend's report does, it lists only this Mac's own projects.
     case "ensure_project_swarms": return { projects: [...more, own], ready: [...more, own], failed: [], blocked: [], message: null };
-    case "kitchen_status": return agents(id === ROOM ? "comet" : "gull");
+    case "kitchen_status": return (asking ? busy : agents)(id === ROOM ? "comet" : "gull");
+    case "agent_prompts": return asking ? [{ id: `ask-${id}`, project: id, agent: "sous", question: "Do you want to proceed?", options: ["Yes", "No"] }] : [];
     case "has_beads": return true;
     case "chat_history": return [...threads[id]];
     case "chat_poll":
@@ -80,12 +89,16 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
 }
 
 const root = () => document.getElementById("app")!;
-const texts = (selector: string) => [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim());
-const buttons = (within: string) => [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)];
+/** The projects sit in the sidebar's dropdown: open it before reading them. */
+const projectsOpen = (selector: string) => {
+  if (selector.includes(".projects") && !root().querySelector(".project-menu")) root().querySelector<HTMLButtonElement>(".project-switch")?.click();
+};
+const texts = (selector: string) => (projectsOpen(selector), [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim()));
+const buttons = (within: string) => (projectsOpen(within), [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)]);
 const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!.trim() === name || b.getAttribute("aria-label") === name);
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
-const row = (name: string) => [...root().querySelectorAll<HTMLElement>(".projects > li")].find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
@@ -100,7 +113,7 @@ async function openLink(link: string) {
 /** Types in the message box and presses Send. */
 async function say(words: string) {
   const before = sent().length;
-  const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
   box.value = words;
   box.dispatchEvent(new Event("input", { bubbles: true }));
   root().querySelector<HTMLButtonElement>(".composer-wrap .vc-send")!.click();
@@ -132,9 +145,9 @@ afterAll(() => quiet.forEach((q) => q.mockRestore()));
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agent");
-  press('[role="dialog"][aria-label="Add agent"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agent"]')!;
+  press(".app-bar", "Add agents");
+  press('[role="dialog"][aria-label="Add agents"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
     await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
@@ -154,7 +167,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agent"]', "Close");
+    press('[role="dialog"][aria-label="Add agents"]', "Close");
   }
 });
 
@@ -178,14 +191,17 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(row("Rocket").querySelector('[aria-label="Remove Rocket"]')).toBeNull();
   });
 
-  it("is a guest in the shared project: who wrote what, and none of the host's controls", async () => {
+  it("keeps joined Owner controls separate from its own projects' tools", async () => {
     await open("Rocket");
     expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
-    for (const control of ["Invite people", "Add agent", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    // Enabled: the host's app adds an Owner's agent on the host's Mac.
+    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
+    for (const control of ["Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
   });
 
@@ -194,7 +210,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agent", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
   });
 
@@ -255,9 +271,14 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await open("Harbor");
     await openLink(LINK);
     await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
-    expect(document.querySelector(".toast")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
+    document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
-    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("Leave Rocket before joining another project."));
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
+    await vi.waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
+    // Its own invite again drops the other one: no Leave offer is left behind.
+    await openLink(LINK);
+    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
   });
 
   it("has both projects at the next launch", async () => {
@@ -272,6 +293,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await vi.waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
@@ -311,5 +333,89 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
       more.pop();
       await app.loadProjects();
     }
+  });
+});
+
+describe("a Mac that hosts a project, joined to someone else's as a Viewer", () => {
+  beforeAll(async () => {
+    Object.assign(room, { access: "viewer" });
+    joined = true;
+    asking = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { access: "owner" });
+    asking = false;
+  });
+
+  it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
+    expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, false]);
+    await (await import("./agentPrompts")).readPrompts(shared, busy("comet") as never);
+    expect(asked.some((a) => a.cmd === "agent_prompts" && a.args.id === ROOM)).toBe(false);
+    expect(root().querySelector(".agent-prompt")).toBeNull();
+  });
+
+  it("still writes, steers, attaches and answers prompts in its own project", async () => {
+    await open("Harbor");
+    const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
+    expect(box.disabled).toBe(false);
+    expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
+    for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
+    await (await import("./agentPrompts")).readPrompts(own, busy("gull") as never);
+    await vi.waitFor(() => expect(texts(".agent-prompt .question")).toEqual(["Do you want to proceed?"]));
+    expect(await say("Still writing here")).toMatchObject({ id: "own", to: "own" });
+  });
+
+  it("counts words left in its own message box while the shared project is open", async () => {
+    const { hasComposerDrafts } = await import("./components/composer");
+    await open("Harbor");
+    const box = () => root().querySelector<TextBox>(".composer-wrap .vc-text")!;
+    box().value = "half a thought";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    await open("Rocket");
+    expect(hasComposerDrafts()).toBe(true);
+    await open("Harbor");
+    expect(box().value).toBe("half a thought");
+    box().value = "";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    expect(hasComposerDrafts()).toBe(false);
+  });
+});
+
+describe("a Mac that hosts a project, removed from someone else's", () => {
+  beforeAll(async () => {
+    Object.assign(room, { removed: true });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { removed: false });
+  });
+
+  it("can leave from the notice on the Board and from the sidebar, and has no message box", async () => {
+    const app = await import("./app");
+    await open("Rocket");
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    app.setView("board");
+    await vi.waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    expect(has("main.board .banner", "Leave project")).toBe(true);
+    expect(has(".projects", "Leave Rocket")).toBe(true);
+    expect(has(".projects", "Leave Harbor")).toBe(false);
+  });
+
+  it("leaves in one press of the notice's Leave and can then join another project", async () => {
+    press("main .banner", "Leave project");
+    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
+    (await import("./app")).setView("chat");
+    await openLink(OTHER_LINK);
+    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });

@@ -67,10 +67,12 @@ rm -f "$t"; exit 1
 /// Leave `message`, a request, for the session it is to.
 pub(crate) fn leave_request(b: &KitchenBridge, project: &Project, message: &Message) -> Result<()> {
     let reply_file = format!("~/.yoke/replies/{}.md", message.id);
-    let context = message.request_context(&format!(
-        "To answer, write Markdown to {reply_file}.tmp on this Mac, then rename it to {reply_file}. \
-         Yoke returns it to the sending project's chat."
-    ));
+    let how = format!("To answer, write Markdown to {reply_file}.tmp on this Mac, then rename it to {reply_file}.");
+    let context = message.thread_context(&how).unwrap_or_else(|| {
+        message.request_context(&format!(
+            "{how} Yoke returns it to the sending project's chat."
+        ))
+    });
     let mut file = file(message, &context)?;
     file["reply_file"] = json!(reply_file);
     write(b, project, &message.to.name, &message.id, LEAVE, &file)
@@ -90,6 +92,36 @@ pub(crate) fn leave_answer(
     file["request"] = json!(words);
     file["is_final"] = json!(is_final);
     write(b, project, &message.to.name, &message.id, LEAVE, &file)
+}
+
+/// Tell `session` that its request, the outbox file `outbox_file` saying `words` (none when it
+/// couldn't be read), went nowhere, and `why`: it can't see the note the chat has instead.
+pub(crate) fn leave_refusal(
+    b: &KitchenBridge,
+    project: &Project,
+    session: &str,
+    (outbox_file, words): (&str, Option<&str>),
+    why: &str,
+) -> Result<()> {
+    // The same refusal of the same request is one file, however often the outbox is read again;
+    // a later request in a file of the same name is another.
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(
+        format!(
+            "{}\n{outbox_file}\n{why}\n{}",
+            project.id,
+            words.unwrap_or("")
+        )
+        .as_bytes(),
+    );
+    let id = format!("refused{}", &format!("{digest:x}")[..40]);
+    let file = json!({
+        "type": "refused", "id": id, "at": crate::chat::now_ms(),
+        "outbox_file": outbox_file, "request": words, "text": why,
+        "context": "From Yoke, about your own request: it was not sent, or not delivered, so no \
+            answer will come. Read why, then submit a new request file if it still matters.",
+    });
+    write(b, project, session, &id, LEAVE, &file)
 }
 
 /// Take back request `id`, or tell the session that has taken it with `notice`.

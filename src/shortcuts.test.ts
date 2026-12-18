@@ -37,6 +37,8 @@ vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report"
 vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("account") }));
 vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
+const settingsMod = vi.hoisted(() => ({ focusSettingsSearch: vi.fn(() => true) }));
+vi.mock("./settings", () => settingsMod);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -102,8 +104,15 @@ it("swallows a held key's repeats only when its first press acted", () => {
   expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
   expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(true);
   app.state.role = "guest";
-  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(false);
-  expect(press("KeyN", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(press("Comma", { metaKey: true, repeat: true }).defaultPrevented).toBe(false);
+});
+
+it("opens Add project with ⌘N on a Mac that only joined a project", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
 });
 
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
@@ -474,4 +483,21 @@ it("doesn't move the screen behind an open dialog or menu with ⌘←", () => {
     popup.remove();
   }
   expect(nav.goBack).not.toHaveBeenCalled();
+});
+
+it("⌘F goes to Settings' search only while Settings is open and nothing is over it", () => {
+  dispose = installShortcuts();
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+  app.state.mode = { kind: "settings" };
+  const d = document.createElement("dialog");
+  d.setAttribute("open", "");
+  document.body.append(d);
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(false);
+  expect(settingsMod.focusSettingsSearch).not.toHaveBeenCalled();
+  d.remove();
+  now += 1_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
 });
