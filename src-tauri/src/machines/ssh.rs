@@ -121,7 +121,8 @@ impl Remote for Ssh {
             "{}rm -f \"$d/handoff\" \"$d/.handoff.tmp\" \"$d/handoff.err\"\n",
             prelude()
         );
-        self.sh(host, "removing the handoff file", &script).map(drop)
+        self.sh(host, "removing the handoff file", &script)
+            .map(drop)
     }
 
     fn load_agent(&self, host: &str, plist: &str) -> Result<(), String> {
@@ -234,7 +235,10 @@ mod tests {
         ssh.install("imac", &binary, &sha(&binary)).unwrap();
         let at = home.path().join(".yoke/yoked/bin/yoked");
         assert_eq!(fs::read(&at).unwrap(), binary);
-        assert_eq!(fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
         let e = ssh.install("imac", b"other", &sha(&binary)).unwrap_err();
         assert!(e.contains("SHA-256 didn't match"), "{e}");
         assert_eq!(fs::read(&at).unwrap(), binary, "the good copy stays");
@@ -252,8 +256,15 @@ mod tests {
         ssh.write_handoff("imac", body).unwrap();
         let f = home.path().join(".yoke/yoked/handoff");
         assert_eq!(fs::read_to_string(&f).unwrap(), body);
-        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
-        fs::write(home.path().join(".yoke/yoked/handoff.err"), "Log in on imac\n").unwrap();
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::write(
+            home.path().join(".yoke/yoked/handoff.err"),
+            "Log in on imac\n",
+        )
+        .unwrap();
         assert_eq!(
             ssh.handoff_err("imac").unwrap().as_deref(),
             Some("Log in on imac")
@@ -290,8 +301,14 @@ mod tests {
         ssh.restart_agent("imac").unwrap();
         ssh.unload_agent("imac").unwrap();
         assert!(!at.exists());
-        let uid = String::from_utf8(std::process::Command::new("id").arg("-u").output().unwrap().stdout)
-            .unwrap();
+        let uid = String::from_utf8(
+            std::process::Command::new("id")
+                .arg("-u")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
         let uid = uid.trim();
         let calls = fs::read_to_string(log).unwrap();
         assert_eq!(
@@ -321,8 +338,12 @@ mod tests {
 
     #[test]
     fn a_failed_script_says_what_it_was_doing_in_the_apps_words() {
-        let ssh = Ssh::new(Box::new(|_, _, _| Ok((255, String::new(), "ssh: no route".into()))));
-        let other = Ssh::new(Box::new(|_, _, _| Ok((1, String::new(), "rm: denied".into()))));
+        let ssh = Ssh::new(Box::new(|_, _, _| {
+            Ok((255, String::new(), "ssh: no route".into()))
+        }));
+        let other = Ssh::new(Box::new(|_, _, _| {
+            Ok((1, String::new(), "rm: denied".into()))
+        }));
         assert_eq!(
             other.remove_binary("imac").unwrap_err(),
             "removing Yoke's server on imac didn't work (exit 1)"

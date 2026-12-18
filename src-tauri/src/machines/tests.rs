@@ -270,6 +270,7 @@ fn with_no_welcome_the_row_names_handoff_err_and_after_the_deadline_all_is_undon
     w.lock().unwrap().handoff_err = Some("Log in on imac to finish pairing".into());
     let e = ends(&w);
     let seen = Arc::new(Mutex::new(None));
+    // one-shot: a thread that watches the row while the test pairs
     std::thread::scope(|s| {
         let path = dir.path().to_path_buf();
         let seen = seen.clone();
@@ -365,7 +366,13 @@ fn an_older_welcome_reinstalls_and_a_new_welcome_follows() {
     let tail = &all[all.iter().position(|c| c == "load_agent").unwrap()..];
     assert_eq!(
         tail,
-        ["load_agent", "welcome", "install", "restart_agent", "welcome"]
+        [
+            "load_agent",
+            "welcome",
+            "install",
+            "restart_agent",
+            "welcome"
+        ]
     );
 }
 
@@ -467,10 +474,7 @@ fn a_pairing_interrupted_by_quitting_is_undone_at_the_next_start() {
     rows.put(&m).unwrap();
     let w = world(vec![]);
     settle_interrupted(&ends(&w), dir.path());
-    assert_eq!(
-        calls(&w),
-        ["remove_binary", "revoke_token", "key_delete"]
-    );
+    assert_eq!(calls(&w), ["remove_binary", "revoke_token", "key_delete"]);
     assert_eq!(
         rows.get("imac").state,
         State::Failed {

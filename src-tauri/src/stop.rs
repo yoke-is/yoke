@@ -1118,6 +1118,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
+    ("machine_pair", "pair a Mac with Yoke's server"),
+    ("machine_update", "update Yoke's server on a Mac"),
     ("memory_read", "update Memory"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
@@ -1241,6 +1243,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "kitchens_overview",
     "list_kitchens",
     "list_projects",
+    // Reading pairings; Unpair only revokes and removes, and starts nothing.
+    "machine_state",
+    "machine_unpair",
     "notify",
     "remove_project",
     "rename_project",

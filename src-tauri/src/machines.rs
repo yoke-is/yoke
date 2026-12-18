@@ -222,6 +222,9 @@ impl<'a> Machines<'a> {
     }
 
     fn put(&self, m: &Machine) -> Result<(), String> {
+        // Pairings of two Macs at once each rewrite the whole file.
+        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.all();
         if m.state == State::Unpaired && m.done.is_empty() {
             all.remove(&m.host);
@@ -248,6 +251,52 @@ impl<'a> Machines<'a> {
             .open(self.dir.join(LOG_FILE))
             .and_then(|mut f| writeln!(f, "{line}"));
     }
+}
+
+/// The Macs being paired or updated by a thread of this app now.
+static BUSY: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Held while a thread pairs or updates `host`; `None` when one already does.
+pub struct Busy(String);
+
+impl Busy {
+    pub fn take(host: &str) -> Option<Busy> {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        busy.insert(host.to_string())
+            .then(|| Busy(host.to_string()))
+    }
+
+    pub fn held(host: &str) -> bool {
+        BUSY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(host)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// The ends pairing uses in the app: SSH through the bridge. The relay's machine rooms and the
+/// bundled `yoked` aren't in this build yet, so until they are, pairing says so and starts nothing.
+pub fn app_ends(bridge: std::sync::Arc<crate::bridge::KitchenBridge>) -> Result<Ends, String> {
+    let _remote = over_ssh(bridge);
+    Err("Keeping agents connected isn't in this version of Yoke yet.".into())
+}
+
+/// `Remote` through the bridge's SSH connection to each Mac.
+pub fn over_ssh(bridge: std::sync::Arc<crate::bridge::KitchenBridge>) -> ssh::Ssh {
+    ssh::Ssh::new(Box::new(move |host, script, timeout| {
+        let out = bridge
+            .ssh(host, script, timeout)
+            .map_err(|e| e.to_string())?;
+        Ok((out.code.unwrap_or(-1), out.stdout, out.stderr))
+    }))
 }
 
 fn now_secs() -> u64 {
@@ -571,8 +620,7 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
                 return Err("Everything was stopped".to_string());
             }
             if let Ok(Some(w)) = ends.yoked.welcome(host, &key, &room) {
-                if w.protocol == ends.yoked.protocol()
-                    && !older(&w.version, &ends.yoked.version())
+                if w.protocol == ends.yoked.protocol() && !older(&w.version, &ends.yoked.version())
                 {
                     return Ok(w.version);
                 }
@@ -633,10 +681,14 @@ pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
     Ok(m)
 }
 
-/// Pairings that were under way when Yoke quit: undo them and mark them failed.
+/// Pairings that no thread of this app is running (Yoke quit while they were under way): undo
+/// them and mark them failed.
 pub fn settle_interrupted(ends: &Ends, dir: &Path) {
     let rows = Machines::new(dir);
     for (_, mut m) in rows.all() {
+        let Some(_busy) = Busy::take(&m.host) else {
+            continue;
+        };
         if let State::Pairing { step: s, .. } = m.state {
             fail(ends, &rows, &mut m, s, "Yoke quit while pairing".into());
         } else if matches!(m.state, State::Failed { .. }) && !m.done.is_empty() {
