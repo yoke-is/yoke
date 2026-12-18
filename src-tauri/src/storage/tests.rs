@@ -335,3 +335,35 @@ fn every_environment_round_trips_cloud_providers_without_keys() {
         assert_eq!(serde_json::to_value(plan).unwrap(), raw);
     }
 }
+
+#[test]
+fn live_stop_refuses_remote_work_without_a_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = std::sync::Arc::new(crate::stop::Stop::load(dir.path()));
+    assert!(running_with(dir.path(), Some(&stop)).is_ok());
+    stop.stop("test");
+    let missing = dir.path().join("no-marker");
+    assert!(running_with(&missing, Some(&stop)).is_err());
+}
+
+#[test]
+fn previous_memory_destination_cannot_mutate_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().into());
+    let p = project(&store, Setup::default());
+    store
+        .with_memory(&p.id, Memories::Beads, || {
+            change_memory(
+                &store,
+                &p.id,
+                serde_json::from_str(r#"{"provider":"markdown"}"#).unwrap(),
+            )
+        })
+        .unwrap();
+    assert!(store
+        .with_memory::<()>(&p.id, Memories::Beads, || panic!("stale provider"))
+        .is_err());
+    store
+        .with_memory(&p.id, Memories::Markdown, || Ok(()))
+        .unwrap();
+}

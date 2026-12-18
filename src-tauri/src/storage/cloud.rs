@@ -87,6 +87,24 @@ pub(super) fn list(dir: &Path, id: &str, c: &Credentials) -> Result<Nodes> {
         }
     }
 }
+// Saved and restored local records can contain a Yoke attribution trailer.
+// A hosted record only carries the key, priority and memory text.
+fn hosted_body(body: &str) -> &str {
+    crate::said::split(body).0
+}
+
+#[test]
+fn hosted_payload_excludes_local_authorship() {
+    let credit = crate::said::Said {
+        by: "Dana".into(),
+        at: 60000,
+        message: Some("m1".into()),
+    };
+    let body = format!("[P2] Exact text{}", credit.trailer());
+    assert_eq!(hosted_body(&body), "[P2] Exact text");
+    assert_eq!(hosted_body("ordinary (words)"), "ordinary (words)");
+}
+
 pub(super) fn write(
     dir: &Path,
     id: &str,
@@ -100,6 +118,7 @@ pub(super) fn write(
     if existing.is_some() && restore {
         return Err(refused("This memory was saved again. Edit it instead."));
     }
+    let body = body.map(hosted_body);
     let content = body.map(|value| format!("Yoke · {key}\n{value}"));
     let response=match (existing,content) {
         (Some((uid,_)),None)=>request(dir,c,"DELETE",&format!("/{uid}"))?.call(),

@@ -672,10 +672,13 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
 async fn change_memory_provider(
     b: State<'_, Bridge>,
     id: String,
+    provider: storage::Memories,
     choice: storage::MemoryChoice,
 ) -> R<()> {
     blocking(&b, move |b| {
-        Ok(storage::change_memory(b.store(), &id, choice)?)
+        Ok(b.store().with_memory(&id, provider, || {
+            storage::change_memory(b.store(), &id, choice)
+        })?)
     })
     .await
 }
@@ -4890,51 +4893,58 @@ async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMe
 async fn memory_save(
     b: State<'_, Bridge>,
     id: String,
+    provider: storage::Memories,
     key: String,
     text: String,
     priority: Option<u8>,
 ) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::remember(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &text,
-            priority,
-            &actor,
-            chat::now_ms(),
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::remember(
+                b,
+                &b.store().get_project(&id)?,
+                &key,
+                &text,
+                priority,
+                &actor,
+                chat::now_ms(),
+            )
+        })?)
     })
     .await
 }
 
 /// Delete a saved memory under the host's name, returning it as it was for Undo.
 #[tauri::command]
-async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+async fn memory_forget(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    key: String,
+) -> R<beads::SavedMemory> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::forget(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+        })?)
     })
     .await
 }
 
 /// Undo a delete: put the memory back as it was, unless its key was saved again since.
 #[tauri::command]
-async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+async fn memory_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    memory: beads::SavedMemory,
+) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::restore(
-            b,
-            &b.store().get_project(&id)?,
-            &memory,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+        })?)
     })
     .await
 }
@@ -7053,6 +7063,7 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
@@ -7255,15 +7266,15 @@ pub fn run() {
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
-            if host {
-                local_web::start(
-                    app.handle().clone(),
-                    Arc::clone(&b),
-                    Arc::clone(app.state::<Arc<guest::Guest>>().inner()),
-                    Arc::clone(app.state::<Arc<Threads>>().inner()),
-                    Arc::clone(&stop),
-                );
-            }
+            // A first launch can become a host without restarting. The listener
+            // checks host mode, Stop and the opt-in file before binding.
+            local_web::start(
+                app.handle().clone(),
+                Arc::clone(&b),
+                Arc::clone(app.state::<Arc<guest::Guest>>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&stop),
+            );
             let held = Arc::clone(&stop);
             updater::spawn_checks(
                 app.handle().clone(),

@@ -23,11 +23,22 @@ use crate::store::Project;
 
 pub const LOG: &str = "readings.jsonl";
 
+// The answer log and the one-reading label are specific to Beads. Do not
+// interpret entries from that log against a different task destination.
+fn require_beads(bridge: &KitchenBridge, project: &Project) -> Result<()> {
+    if bridge.store().storage(&project.id)?.tasks != crate::storage::Tasks::Beads {
+        return Err(BridgeError::Refused(
+            "Resolve the conflicting requests in this project's task tracker.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Held across an answer, an Undo and `settle`, so no step of one answer runs twice or beside
 /// another answer's.
 static WORKING: Mutex<()> = Mutex::new(());
 
-fn working() -> MutexGuard<'static, ()> {
+pub(crate) fn working() -> MutexGuard<'static, ()> {
     WORKING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -248,6 +259,7 @@ impl Desk<'_> {
         proposal: &str,
     ) -> Result<Vec<View>> {
         let _working = working();
+        require_beads(self.bridge, project)?;
         let dir = self.dir();
         let refused = |why: &str| Err(BridgeError::Refused(why.into()));
         for earlier in load(dir)? {
@@ -316,6 +328,7 @@ impl Desk<'_> {
     /// withdrawn, and the Concierge is told to hold the work, if it was told of the answer.
     pub fn undo(&self, project: &Project, id: &str) -> Result<Vec<View>> {
         let _working = working();
+        require_beads(self.bridge, project)?;
         let dir = self.dir();
         let found = load(dir)?
             .into_iter()
@@ -356,6 +369,9 @@ impl Desk<'_> {
             let Ok(project) = self.bridge.store().get_project(&answer.project) else {
                 continue;
             };
+            if require_beads(self.bridge, &project).is_err() {
+                continue;
+            }
             let answer = self.advance(&project, answer, true)?;
             if answer.unfinished() {
                 behind.insert((answer.project, answer.card.bead));

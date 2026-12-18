@@ -231,7 +231,22 @@ fn credentials(dir: &Path, id: &str) -> Result<Credentials> {
     serde_json::from_slice(&bytes).map_err(|_| refused(KEYCHAIN))
 }
 
+// There is one Stop for this application. It takes effect even when its
+// marker cannot be persisted. Standalone tools also check the disk marker.
+static STOP: std::sync::OnceLock<std::sync::Weak<crate::stop::Stop>> = std::sync::OnceLock::new();
+pub(crate) fn watch_stop(stop: &std::sync::Arc<crate::stop::Stop>) {
+    let _ = STOP.set(std::sync::Arc::downgrade(stop));
+}
+
 fn running(dir: &Path) -> Result<()> {
+    let live = STOP.get().and_then(std::sync::Weak::upgrade);
+    running_with(dir, live.as_deref())
+}
+
+fn running_with(dir: &Path, stop: Option<&crate::stop::Stop>) -> Result<()> {
+    if stop.is_some_and(crate::stop::Stop::is_stopped) {
+        return Err(refused("Storage is paused. Resume Yoke to reconnect."));
+    }
     match std::fs::metadata(dir.join(crate::stop::FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err(refused("Storage is paused. Resume Yoke to reconnect.")),
@@ -267,6 +282,7 @@ pub(crate) struct Brief {
     pub registry: String,
     pub tasks: Option<String>,
     pub memories: Option<String>,
+    pub hosted_memory: bool,
 }
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
@@ -321,6 +337,7 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
         )),
     };
     Ok(Brief {
+        hosted_memory: plan.memories == Memories::MemoryCloud,
         tasks,
         memories,
         registry: registry.instructions(crate::registry::saved_room(store.dir(), id).as_deref()),

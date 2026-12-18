@@ -137,6 +137,8 @@ pub(crate) fn switch(
     id: &str,
     checked: Option<(String, Destination)>,
 ) -> Result<Tasks> {
+    // Do not change the destination between an answer's comment and label edit.
+    let _reading = crate::readings::working();
     let (from, to) = if checked.is_some() {
         (Tasks::Beads, Tasks::Linear)
     } else {

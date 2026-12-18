@@ -1,11 +1,11 @@
 import { browserGuest } from "../platform";
-import { call, loadProjects } from "../app";
+import { call } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { closeX } from "./closeX";
 
-export function memoryStorage(p: Project, refresh: () => void) {
+export function memoryStorage(p: Project, change: (apply: () => Promise<void>) => Promise<void>) {
   if (browserGuest || isGuestIn(p.id)) return null;
   const current = p.storage?.memories ?? "beads";
   const label = { beads: "Beads", markdown: "Markdown", postgres: "Postgres", memorystack: "Self-hosted MemoryStack", memorycloud: "Memory Stack" }[current];
@@ -20,11 +20,9 @@ export function memoryStorage(p: Project, refresh: () => void) {
       confirm.disabled = key.disabled = source.disabled = true;
       status.textContent = "Checking project storage…";
       try {
-        await call("change_memory_provider", {id:p.id,choice});
+        await change(() => call<void>("change_memory_provider", {id:p.id,provider:current,choice}));
         key.value = "";
         modal.close();
-        await loadProjects();
-        refresh();
       } catch (e) {
         status.textContent = (e as UiError).message || "Couldn’t update project memory.";
       } finally {
@@ -34,7 +32,7 @@ export function memoryStorage(p: Project, refresh: () => void) {
     const source = h("select", { "aria-label":"Local memory storage" }, h("option", {value:"beads"}, "Beads"), h("option", {value:"markdown"}, "Markdown"));
     modal.append(closeX(() => modal.close()), h("h2", {}, `Memory for ${p.name}`),
       h("p", {}, cloud ? "Disconnect Memory Stack and reopen local memories. The hosted records stay in place." :
-        "New saved memories go to a dedicated project on memory-stack.com. Existing memories stay in place. Your API key stays in macOS Keychain."),
+        "Memory Stack receives the key, text and priority in a dedicated project on memory-stack.com. Existing memories stay in place. Your API key stays in macOS Keychain."),
       cloud ? source : h("label", {}, "Memory Stack API key", key),
       h("p", {}, `Memory Stack project · yoke-${p.id}`),
       h("div", { class:"registry-actions" }, confirm, button("Open Memory Stack", () => {

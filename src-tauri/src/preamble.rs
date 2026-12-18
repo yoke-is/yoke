@@ -791,12 +791,22 @@ pub fn render_with_risks(
   Use task- and epic- display ids in replies. For a human blocker, add
   needs-you and an Unblock comment. Remove needs-you when resolved.
   Never auto-claim work for someone else.
+  If requests conflict, stop at the next safe point and ask the people
+  involved to settle them in the selected tracker. Do not start or resume
+  work under a one-reading hold until they resolve it.
 ",
                 inline(rules)
             )
         })
         .unwrap_or_default();
     let memory_storage = match &project.storage.memories {
+        Some(rules) if project.storage.hosted_memory => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key and the requested text only. Omit attribution, timestamps and message IDs.
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
         Some(rules) => format!(
             "- When asked to remember something, use your own authorized access.
   {} Use a lowercase key. End the text with this attribution exactly: {said}

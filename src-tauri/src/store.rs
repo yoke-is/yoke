@@ -283,6 +283,8 @@ pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
+    /// Only memory mutations for the same project wait for a slow provider.
+    memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
 }
 
 impl Store {
@@ -290,6 +292,7 @@ impl Store {
         Store {
             dir,
             lock: Mutex::new(()),
+            memory_writes: Default::default(),
         }
     }
 
@@ -451,6 +454,30 @@ impl Store {
             .load_projects_file()?
             .and_then(|f| f.storage.get(id).copied())
             .unwrap_or_default())
+    }
+
+    /// Hold from the first read through the last write, including provider changes.
+    /// Never hold the projects file lock across a provider request.
+    pub(crate) fn with_memory<T>(
+        &self,
+        id: &str,
+        expected: crate::storage::Memories,
+        work: impl FnOnce() -> crate::bridge::Result<T>,
+    ) -> crate::bridge::Result<T> {
+        let lock = self
+            .memory_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.storage(id)?.memories != expected {
+            return Err(crate::bridge::BridgeError::Refused(
+                "Memory storage changed. Reopen the project before editing.".into(),
+            ));
+        }
+        work()
     }
 
     pub(crate) fn change_storage(
