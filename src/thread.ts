@@ -203,7 +203,11 @@ export function turns(events: ChatEvent[]): Turn[] {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  return deleted.size ? out.filter((t) => !deleted.has(t.id)) : out;
+  if (!deleted.size) return out;
+  // A message to several agents goes only once every send of it is deleted: one whose delete
+  // stopped partway still shows, with its other sends open.
+  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
+  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {

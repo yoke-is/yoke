@@ -36,8 +36,22 @@ try {
   await items.locator('button.delete-message').click();
   await page.locator('main.chat .msg.me', { hasText: text }).waitFor({ state: 'detached' });
   await page.screenshot({ path: `${out}/after-delete.png` });
+  // With replies on, the mock's agent sends a progress note after 2 s: Delete is no longer shown.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+  const asked = 'Check the release notes.';
+  await box.fill(asked);
+  await box.press('Enter');
+  const answered = page.locator('main.chat .msg.me', { hasText: asked }).last();
+  await answered.waitFor();
+  await page.locator('main.chat .msg.progress').last().waitFor({ timeout: 15000 });
+  await answered.hover();
+  await answered.locator('.msg-menu > summary').last().click();
+  await answered.locator('.msg-menu[open] .items button.item').first().waitFor();
+  assert.equal(await answered.locator('.msg-menu[open] button.delete-message').isVisible(), false, 'Delete is hidden once an agent replied');
   assert.deepEqual(errors, []);
-  console.log('ok: Delete sits below Add to Library and removes the message');
+  console.log('ok: Delete sits below Add to Library, removes the message, and is gone once an agent replied');
 } finally {
   await browser.close();
 }

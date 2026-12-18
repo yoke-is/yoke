@@ -1343,7 +1343,7 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        self.cancel_one(bridge, thread, message, false)?;
+        self.cancel_one(bridge, thread, message, None)?;
         Ok(self.history(thread)?)
     }
 
@@ -1366,27 +1366,19 @@ impl Threads {
                 "no such message in this thread".into(),
             ));
         };
-        let sends: Vec<&str> = match group {
+        let sends: Vec<String> = match group {
             Some(g) => (events.iter())
                 .filter_map(|e| match e {
                     Event::Sent { id, group_id, .. } if group_id.as_deref() == Some(g) => {
-                        Some(id.as_str())
+                        Some(id.clone())
                     }
                     _ => None,
                 })
                 .collect(),
-            None => vec![message],
+            None => vec![message.to_string()],
         };
-        let replied = events.iter().any(|e| match e {
-            Event::Reply { id, text, .. } => {
-                sends.contains(&id.as_str()) && !text.starts_with(front_desk::RECEIPT)
-            }
-            _ => false,
-        });
-        if replied {
-            return Err(BridgeError::Invalid(
-                "an agent has already replied to that message".into(),
-            ));
+        if replied(&events, &sends) {
+            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
         // Each send is checked again under its own lock; this keeps a group from being half
         // deleted when one of its sends is already answered or cancelled.
@@ -1396,26 +1388,32 @@ impl Threads {
                 "that message is already answered or cancelled".into(),
             ));
         }
+        // A send that fails leaves the ones before it cancelled: the window and Memory hide a
+        // message only once every send of it is deleted, so the rest still shows, open.
         for send in &sends {
-            self.cancel_one(bridge, thread, send, true)?;
+            self.cancel_one(bridge, thread, send, Some(&sends))?;
         }
         Ok(self.history(thread)?)
     }
 
-    /// Cancel one send, `message`, after checking it is the host's and still open; `deleted`
-    /// records that the host deleted it.
+    /// Cancel one send, `message`, after checking it is the host's and still open. With
+    /// `deleting`, the sends of the message the host is deleting: none may have a reply, checked
+    /// again under this send's lock, and the line records that it was deleted.
     fn cancel_one(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
-        deleted: bool,
+        deleting: Option<&[String]>,
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
             .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
         let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
+        if deleting.is_some_and(|sends| replied(&events, sends)) {
+            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
+        }
         let Some((to, text, at, role, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
@@ -1466,7 +1464,7 @@ impl Threads {
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
-            deleted,
+            deleted: deleting.is_some(),
         };
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -2093,6 +2091,19 @@ fn file_of(e: &Event) -> Option<String> {
         } => Some(file.clone()),
         _ => None,
     }
+}
+
+const ALREADY_REPLIED: &str = "an agent has already replied to that message";
+
+/// Whether an agent has replied to any of `sends`: a progress note counts, the front desk's
+/// receipt that it passed the message on doesn't.
+fn replied(events: &[Event], sends: &[String]) -> bool {
+    events.iter().any(|e| match e {
+        Event::Reply { id, text, .. } => {
+            sends.contains(id) && !text.starts_with(front_desk::RECEIPT)
+        }
+        _ => false,
+    })
 }
 
 /// (message id, target project id) of messages with no final reply, sent
@@ -4381,6 +4392,16 @@ exit 5
         t.cancel(&rig.bridge, &p.id, &cancelled).unwrap();
         assert!(t.delete(&rig.bridge, &p.id, &cancelled).is_err());
         assert!(t.delete(&rig.bridge, &p.id, "01NOPE").is_err());
+        // A reply that lands after delete's first look is still seen under the send's lock.
+        let late = send("Tidy the docs");
+        t.append(&p.id, &[reply(&late, "Looking.".into())]).unwrap();
+        let before = rig.calls().len();
+        let err = (t.cancel_one(&rig.bridge, &p.id, &late, Some(std::slice::from_ref(&late))))
+            .unwrap_err();
+        assert!(err.to_string().contains("already replied"), "{err}");
+        assert_eq!(rig.calls().len(), before);
+        assert!(!(t.load(&p.id).unwrap().iter())
+            .any(|e| matches!(e, Event::Cancelled { id, .. } if *id == late)));
     }
 
     #[test]

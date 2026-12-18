@@ -343,6 +343,9 @@ describe("turns", () => {
       { type: "cancelled", id: "d", at: 4 },
     ];
     expect(turns(events).map((t) => [t.id, !!t.cancelled])).toEqual([["c", false], ["d", true]]);
+    // A delete that stopped after one send of a group leaves the message showing, the rest open.
+    const partway = events.filter((e) => !(e.type === "cancelled" && e.id === "b"));
+    expect(turns(partway).map((t) => [t.id, !!t.cancelled])).toEqual([["a", true], ["b", false], ["c", false], ["d", true]]);
   });
 
   it("lets the owner delete their own message only while no agent has replied to any send of it", () => {
