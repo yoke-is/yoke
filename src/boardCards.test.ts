@@ -187,7 +187,7 @@ describe("priority and size on a card", () => {
     await vi.waitFor(() => expect(el.querySelector(".card .prio")).not.toBeNull());
     el.querySelector<HTMLElement>(".card .prio")!.click();
     el.querySelectorAll<HTMLElement>(".prio-menu button")[4].click();
-    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: bd update: locked"));
+    await vi.waitFor(() => expect(el.querySelector(".board-flash")?.textContent).toBe("Couldn't change a's priority: the task list is busy with another change. Try again in a moment."));
     expect(el.querySelector(".card .prio")!.textContent).toBe("P2");
   });
 });
@@ -299,11 +299,10 @@ describe("an epic in a lane", () => {
     return el;
   };
 
-  it("sits in the lane its tasks put it in, as a card its tasks move and a drag can't", async () => {
+  it("sits in the lane its tasks put it in, as a card its tasks move", async () => {
     const el = await draw([epic, kid("e-1.1", { labels: ["blocked"] }), kid("e-1.2", { status: "in_progress", assignee: "eng1" })]);
     const card = el.querySelector<HTMLElement>('.lane .epic-card[data-bead-id="e-1"]')!;
     expect(card.closest<HTMLElement>(".lane")!.dataset.column).toBe("blocked");
-    expect(card.hasAttribute("data-drag")).toBe(false);
     expect(el.querySelector('.lane .card[data-bead-id="e-1.2"]')!.hasAttribute("data-drag")).toBe(true);
     expect(card.querySelector(".line")!.textContent).toBe("0 of 2 done, 1 blocked");
     // Held only by a task, the epic itself has no reason line; the line counts the held task.

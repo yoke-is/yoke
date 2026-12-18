@@ -10,8 +10,9 @@
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
 //! when that's a person, then whoever wrote the chat message it was filed
-//! from, then the host's: the board works that out for the page, and
-//! `person_for` for which of a room's members to tell.
+//! from, then the project's own Accountable person (kept under `PROJECT`)
+//! while they may be, then the host's: the board works that out for the
+//! page, and `person_for` for which of a room's members to tell.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -234,6 +235,10 @@ pub fn person_for<'a>(
         person(name, None)
             .or_else(|| (!name_key(name).is_empty() && shared()).then_some(Person::Unknown))
     });
+    let project = || {
+        let pick = chosen.get(PROJECT)?;
+        person(pick.name(), pick.id())
+    };
     let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
@@ -251,7 +256,7 @@ pub fn person_for<'a>(
             })
         })
     });
-    match accountable {
+    match accountable.or_else(project) {
         Some(Person::Member(m)) => Some(m),
         _ => None,
     }
@@ -266,6 +271,8 @@ pub enum Source {
     Epic,
     Creator,
     Message,
+    /// The project's own Accountable person, picked in its details.
+    Project,
     Host,
 }
 
@@ -305,6 +312,10 @@ pub fn default_for<'a>(
             person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
         }
     };
+    // The host picked by name is the host's own default, not a pick.
+    let project = (chosen.get(PROJECT))
+        .filter(|p| p.id().is_some() || name_key(p.name()) != name_key(host))
+        .and_then(|p| person(p.name(), p.id()));
     let walk = Walk {
         top: &bead.id,
         by_id,
@@ -313,6 +324,7 @@ pub fn default_for<'a>(
         person: &person,
         asked: &asked,
         owner: &owner,
+        project,
     };
     let mut cites = false;
     let found = walk.of(bead, &mut Vec::new(), &mut cites);
@@ -328,6 +340,7 @@ struct Walk<'w, 'b> {
     person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
     asked: &'w dyn Fn(&str) -> Option<String>,
     owner: &'w dyn Fn() -> String,
+    project: Option<String>,
 }
 
 impl<'b> Walk<'_, 'b> {
@@ -357,8 +370,9 @@ impl<'b> Walk<'_, 'b> {
         let epic = (t.parent.as_deref()).and_then(|id| self.by_id.get(id).copied());
         if let Some(epic) = epic.filter(|e| !seen.contains(&e.id.as_str())) {
             let up = self.of(epic, seen, cites);
-            // An epic that only falls back to the host leaves the task its own creator or message.
-            if up.from != Source::Host {
+            // An epic that only falls back to the project's default leaves the task its own creator
+            // or message.
+            if !matches!(up.from, Source::Project | Source::Host) {
                 return at(up.name, Source::Epic);
             }
         }
@@ -373,8 +387,150 @@ impl<'b> Walk<'_, 'b> {
                 return at(name, Source::Message);
             }
         }
-        at((self.owner)(), Source::Host)
+        match &self.project {
+            Some(name) => at(name.clone(), Source::Project),
+            None => at((self.owner)(), Source::Host),
+        }
     }
+}
+
+/// Task and epic ids as people write them: `task-760w`, `epic-x2`, `task-760w.1`.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(task|epic)-([0-9A-Za-z]+(?:\.[0-9]+)*)\b").expect("valid"));
+
+/// Whether `text` names a task or epic, so working out who asked for it is worth a look.
+pub fn names_a_bead(text: &str) -> bool {
+    NAMED.is_match(text)
+}
+
+/// The most tasks one ticket says this of; the rest are listed by id in one more line.
+const MAX_ASKED: usize = 20;
+
+/// The person behind `who`, to tell one person from another: the host, a member by room id,
+/// or a name.
+fn identity(who: &Author) -> String {
+    match who.role {
+        Role::Host => "host".into(),
+        _ if !who.id.is_empty() => format!("id:{}", who.id),
+        _ => format!("name:{}", name_key(&who.name)),
+    }
+}
+
+/// For each task or epic `text` names that a person other than `asker` asked for or is
+/// Accountable for, one line saying who asked for it, in which message, and who is
+/// Accountable, for the ticket's preamble. Only facts: who asked is the first message the
+/// bead's description cites that a person wrote; who is Accountable is its own pick, else its
+/// default as the Board works it out. Nothing for an agent's or a scheduled review's message,
+/// nor for a task the asker both asked for and is Accountable for.
+#[allow(clippy::too_many_arguments)]
+pub fn asked_lines<'a>(
+    text: &str,
+    asker: &Author,
+    beads: &[Bead],
+    chosen: &BTreeMap<String, Entry>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Vec<String> {
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    if !matches!(asker.role, Role::Host | Role::Guest) {
+        return Vec::new();
+    }
+    let me = identity(asker);
+    // Who an Accountable person is, as `identity` has it: by room id where a member has it.
+    let whose = |name: &str, id: Option<&str>| match id.filter(|id| !id.is_empty()) {
+        Some(id) => format!("id:{id}"),
+        None if name_key(name) == name_key(host) => "host".into(),
+        None => {
+            let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+            match member_for_identity(eligible, prior_names, name, None) {
+                Some(m) => format!("id:{}", m.id),
+                None => format!("name:{}", name_key(name)),
+            }
+        }
+    };
+    // A guest whose message came without a room id is matched to a member by name.
+    let same = |who: &str| {
+        who == me
+            || (asker.role == Role::Guest && asker.id.is_empty())
+                && (members.iter()).any(|m| {
+                    who == format!("id:{}", m.id) && name_key(&m.name) == name_key(&asker.name)
+                })
+    };
+    let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let mut seen = Vec::new();
+    let mut lines = Vec::new();
+    let mut more = Vec::new();
+    for m in NAMED.captures_iter(text) {
+        let Some(bead) = beads
+            .iter()
+            .find(|b| b.id.rsplit_once('-').is_some_and(|(_, tail)| tail == &m[2]))
+        else {
+            continue;
+        };
+        if seen.contains(&bead.id) {
+            continue;
+        }
+        seen.push(bead.id.clone());
+        let asked = CITED.captures_iter(&bead.description).find_map(|c| {
+            let by = author(&c[1]).filter(|a| matches!(a.role, Role::Host | Role::Guest))?;
+            Some((by, c[0].to_string()))
+        });
+        let (accountable, who) = match chosen.get(&bead.id) {
+            Some(pick) => (pick.name().to_string(), whose(pick.name(), pick.id())),
+            None => {
+                let (found, _) =
+                    default_for(bead, &by_id, chosen, host, members, prior_names, &author);
+                let who = whose(&found.name, None);
+                (found.name, who)
+            }
+        };
+        let asked_by_other = asked.as_ref().is_some_and(|(by, _)| !same(&identity(by)));
+        if !asked_by_other && same(&who) {
+            continue;
+        }
+        // Written by the bead's own kind, whatever the message called it.
+        let kind = if bead.issue_type == "epic" {
+            "epic"
+        } else {
+            "task"
+        };
+        let shown = format!("{kind}-{}", &m[2]);
+        if lines.len() == MAX_ASKED {
+            more.push(shown);
+            continue;
+        }
+        let accountable = if name_key(&accountable).is_empty() {
+            "no one".to_string()
+        } else {
+            accountable
+        };
+        lines.push(match asked {
+            Some((by, msg)) => {
+                let by = if by.role == Role::Host {
+                    host
+                } else {
+                    &by.name
+                };
+                let by = if name_key(by).is_empty() {
+                    "someone"
+                } else {
+                    by
+                };
+                format!("{shown} was asked for by {by} in {msg}; {accountable} is Accountable.")
+            }
+            None => format!("{accountable} is Accountable for {shown}."),
+        });
+    }
+    if !more.is_empty() {
+        lines.push(format!(
+            "Someone else also asked for or is Accountable for {}; read their beads for who.",
+            more.join(", ")
+        ));
+    }
+    lines
 }
 
 /// One change of who is Accountable for a task.
@@ -758,6 +914,164 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_naming_someone_elses_task_says_who_asked_and_who_is_accountable() {
+        let bead = |id: &str, description: &str| -> Bead {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Export", "status": "open", "priority": 2,
+                "issue_type": "task", "description": description,
+            }))
+            .unwrap()
+        };
+        let beads = vec![
+            bead("yoke-ex1", "From msg-01ANA: make the export a CSV."),
+            bead("yoke-ex2", "From msg-01HOST: the export should be a PDF."),
+            bead("yoke-ex2.1", "No message cited."),
+        ];
+        let members = vec![
+            member("Ana", RoomRole::Owner, true),
+            member("Ben", RoomRole::Collaborator, true),
+        ];
+        let ana = Author::guest("ana", "Ana");
+        let ben = Author::guest("ben", "Ben");
+        let host = Author {
+            name: "Dan".into(),
+            role: Role::Host,
+            ..Default::default()
+        };
+        let authors = HashMap::from([("01ANA", ana.clone()), ("01HOST", host.clone())]);
+        let none = MemberNames::new();
+        let chosen = BTreeMap::new();
+        let lines = |text: &str, by: &Author| {
+            asked_lines(text, by, &beads, &chosen, "Dan", &members, &none, |id| {
+                authors.get(id)
+            })
+        };
+        // A guest names the host's task, and the host a guest's.
+        assert_eq!(
+            lines("Make task-ex2 a CSV too", &ana),
+            ["task-ex2 was asked for by Dan in msg-01HOST; Dan is Accountable."]
+        );
+        assert_eq!(
+            lines("What about task-ex1?", &host),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // Another guest, and a child task with no cited message, which falls to the host.
+        assert_eq!(
+            lines("task-ex1 and task-ex2.1, and task-ex1 again", &ben),
+            [
+                "task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.",
+                "Dan is Accountable for task-ex2.1."
+            ]
+        );
+        // The same person asked for it and is Accountable: nothing to say.
+        assert!(lines("Change task-ex1 to TSV", &ana).is_empty());
+        assert!(lines("Change task-ex2 and task-ex2.1", &host).is_empty());
+        // A pick of someone else is still said, even to the one who asked.
+        let picked = BTreeMap::from([("yoke-ex1".to_string(), Entry::Name("Ben".into()))]);
+        assert_eq!(
+            asked_lines(
+                "task-ex1",
+                &ana,
+                &beads,
+                &picked,
+                "Dan",
+                &members,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ben is Accountable."]
+        );
+        // Two members called Ana are told apart by the pick's room id.
+        let two = [members.clone(), vec![member("Ana", RoomRole::Owner, true)]].concat();
+        let two = [
+            &two[..2],
+            &[Member {
+                id: "ana2".into(),
+                ..two[2].clone()
+            }],
+        ]
+        .concat();
+        let other_ana = BTreeMap::from([(
+            "yoke-ex1".to_string(),
+            Entry::Person {
+                id: "ana2".into(),
+                name: "Ana".into(),
+            },
+        )]);
+        assert_eq!(
+            asked_lines(
+                "task-ex1",
+                &ana,
+                &beads,
+                &other_ana,
+                "Dan",
+                &two,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // ...and the Ana it is picked by id is the one asking: nothing to say.
+        let her_own = BTreeMap::from([(
+            "yoke-ex1".to_string(),
+            Entry::Person {
+                id: "ana".into(),
+                name: "Ana".into(),
+            },
+        )]);
+        assert!(asked_lines(
+            "task-ex1",
+            &ana,
+            &beads,
+            &her_own,
+            "Dan",
+            &two,
+            &none,
+            |id| { authors.get(id) }
+        )
+        .is_empty());
+        // An epic is written as one, whatever the message called it.
+        let mut epic = bead("yoke-ep1", "From msg-01ANA: exports.");
+        epic.issue_type = "epic".into();
+        assert_eq!(
+            asked_lines(
+                "task-ep1",
+                &host,
+                &[epic],
+                &chosen,
+                "Dan",
+                &members,
+                &none,
+                |id| { authors.get(id) }
+            ),
+            ["epic-ep1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
+        );
+        // At most 20 lines, then one naming the rest.
+        let many: Vec<Bead> = (0..23)
+            .map(|i| bead(&format!("yoke-m{i}"), "From msg-01ANA."))
+            .collect();
+        let text: String = (0..23).map(|i| format!("task-m{i} ")).collect();
+        let said = asked_lines(&text, &host, &many, &chosen, "Dan", &members, &none, |id| {
+            authors.get(id)
+        });
+        assert_eq!(said.len(), 21);
+        assert_eq!(
+            said[20],
+            "Someone else also asked for or is Accountable for task-m20, task-m21, task-m22; read their beads for who."
+        );
+        assert!(!names_a_bead("a subtask-y and a microtask-z"));
+        assert!(names_a_bead("see task-760w.1") && names_a_bead("(epic-x2)"));
+        // An agent's message, and a task the project doesn't have, get nothing.
+        let agent = Author {
+            name: "lark".into(),
+            role: Role::Agent,
+            ..Default::default()
+        };
+        assert!(lines("task-ex1", &agent).is_empty());
+        assert!(lines("task-zz9", &ben).is_empty());
+    }
+
+    #[test]
     fn who_is_accountable_is_who_the_board_says() {
         let shared: serde_json::Value =
             serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
@@ -789,12 +1103,27 @@ mod tests {
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
         let none = MemberNames::new();
         let author = |id: &str| authors.get(id);
-        let of = |b| {
-            person_for(b, &by_id, &chosen, &host, &members, &none, author)
-                .map_or("Dan", |m| m.name.as_str())
-        };
-        let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
-        assert_eq!(serde_json::json!(found), shared["accountable"]);
+        // As the host left it, then with a project's own Accountable person to fall back to.
+        for (chosen, expected) in with_project(&shared, chosen, "accountable") {
+            let of = |b| {
+                person_for(b, &by_id, &chosen, &host, &members, &none, author)
+                    .map_or("Dan", |m| m.name.as_str())
+            };
+            let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
+            assert_eq!(serde_json::json!(found), expected);
+        }
+    }
+
+    /// The fixture's picks with what they should come to, then the same with its project's pick.
+    fn with_project(
+        shared: &serde_json::Value,
+        chosen: BTreeMap<String, Entry>,
+        key: &str,
+    ) -> [(BTreeMap<String, Entry>, serde_json::Value); 2] {
+        let case = &shared["with_project"];
+        let mut with = chosen.clone();
+        with.insert(PROJECT.into(), case["project"].as_str().unwrap().into());
+        [(chosen, shared[key].clone()), (with, case[key].clone())]
     }
 
     #[test]
@@ -828,16 +1157,19 @@ mod tests {
             .collect();
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
         let none = MemberNames::new();
-        let found: BTreeMap<_, _> = tasks
-            .iter()
-            .filter_map(|b| {
-                let (d, cites) = default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
-                    authors.get(id)
-                });
-                cites.then(|| (b.id.clone(), d))
-            })
-            .collect();
-        assert_eq!(serde_json::json!(found), shared["defaults"]);
+        for (chosen, expected) in with_project(&shared, chosen, "defaults") {
+            let found: BTreeMap<_, _> = tasks
+                .iter()
+                .filter_map(|b| {
+                    let (d, cites) =
+                        default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
+                            authors.get(id)
+                        });
+                    cites.then(|| (b.id.clone(), d))
+                })
+                .collect();
+            assert_eq!(serde_json::json!(found), expected);
+        }
     }
 
     #[test]
@@ -1208,6 +1540,64 @@ mod tests {
         .unwrap();
         assert!(!now().chosen);
         assert_eq!(project_version(dir, "P").unwrap(), 2);
+    }
+
+    #[test]
+    fn a_task_with_no_other_default_falls_back_to_the_projects_accountable_person() {
+        let tasks: Vec<Bead> = serde_json::from_value(serde_json::json!([
+            {"id": "t", "created_by": "fern"},
+            {"id": "e", "issue_type": "epic", "created_by": "fern"},
+            {"id": "in-e", "parent": "e", "created_by": "Ben"},
+        ]))
+        .unwrap();
+        let by_id: HashMap<&str, &Bead> = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let none = MemberNames::new();
+        let ana = Member {
+            id: "a1".into(),
+            ..member("Ana", RoomRole::Owner, true)
+        };
+        let ben = member("Ben", RoomRole::Collaborator, true);
+        let project = |pick: Entry| BTreeMap::from([(PROJECT.to_string(), pick)]);
+        let by_id_pick = || Entry::Person {
+            id: "a1".into(),
+            name: "Ana".into(),
+        };
+        let default = |chosen: &BTreeMap<String, Entry>, members: &[Member], id: &str| {
+            let d = default_for(by_id[id], &by_id, chosen, "Dan", members, &none, |_| None).0;
+            (d.name, d.from)
+        };
+        let members = [ana.clone(), ben.clone()];
+        let picked = project(by_id_pick());
+        assert_eq!(
+            default(&picked, &members, "t"),
+            ("Ana".into(), Source::Project)
+        );
+        let told = person_for(by_id["t"], &by_id, &picked, "Dan", &members, &none, |_| {
+            None
+        });
+        assert_eq!(told.map(|m| m.id.as_str()), Some("a1"));
+        // An epic that only has the project's default leaves its task to its own creator.
+        assert_eq!(
+            default(&picked, &members, "in-e"),
+            ("Ben".into(), Source::Creator)
+        );
+        // No pick, the host picked by name, or a pick who is a Viewer now: the host, as before.
+        let viewer = [
+            Member {
+                role: RoomRole::Viewer,
+                ..ana
+            },
+            ben,
+        ];
+        for (chosen, members) in [
+            (BTreeMap::new(), &members),
+            (project("Dan".into()), &members),
+            (picked.clone(), &viewer),
+        ] {
+            assert_eq!(default(&chosen, members, "t"), ("Dan".into(), Source::Host));
+            let told = person_for(by_id["t"], &by_id, &chosen, "Dan", members, &none, |_| None);
+            assert!(told.is_none());
+        }
     }
 
     #[test]

@@ -17,10 +17,11 @@ interface JoinWindow extends Pick<EventTarget, "addEventListener" | "removeEvent
   document: Pick<EventTarget, "addEventListener"> & {
     hidden: boolean;
     hasFocus(): boolean;
-    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null } | null;
+    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null; after(node: unknown): void } | null;
   };
   setTimeout(fn: () => void, delay: number): number;
   clearTimeout(id: number): void;
+  navigator?: { userAgent?: string; maxTouchPoints?: number };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
@@ -42,19 +43,35 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
   var mac = d.getElementById("mac")!;
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // The deployed web app must be ready on the relay named in the invitation. It can't yet
-  // ask for a room key, so a single-use invite, which carries none, opens in the Mac app.
-  var app = relay === webRelay && /(^|&)k=[^&]+/.test(frag) ? webApp : "";
+  // The deployed web app must be ready on the relay named in the invitation. It opens both
+  // kinds of invite: one with the room key, and a single-use one, whose token it uses to ask
+  // the host's app for the key.
+  var app = relay === webRelay ? webApp : "";
   var open = d.getElementById("open")!;
+  // A single-use invite works once. Opened in the browser on a Mac, it would be spent there
+  // instead of in Yoke for Mac, so on a Mac that stays the main button, with the download under
+  // it for someone who doesn't have it yet. iPadOS Safari reports a Mac too, but a Mac has no
+  // touch points.
+  var nav = w.navigator;
+  var onMac = !!nav && /Macintosh/.test(nav.userAgent || "") && !((nav.maxTouchPoints || 0) > 0);
+  var macFirst = !app || (onMac && !/(^|&)k=[^&]+/.test(frag));
   open.hidden = !app;
-  download.hidden = !!app;
-  if (!app) mac.className = "button";
+  download.hidden = !macFirst;
+  if (macFirst) mac.className = "button";
+  if (app && macFirst) {
+    open.className = "mac";
+    // The smaller link goes under the main button, as it does everywhere else on the page.
+    mac.after(open);
+  }
   var status = d.getElementById("mac-status")!;
   var launchCheck = 0;
   function setFallback(show: boolean) {
-    var help = app ? "Join in your browser." : "Download it, then open this invite again.";
-    status.textContent = show ? "Yoke for Mac didn’t open? " + help : "";
-    if (!app) {
+    // The Mac app may have opened and taken a single-use invite: then the browser can't use it.
+    var help = !macFirst ? "Yoke for Mac didn’t open? Join in your browser."
+      : app ? "If Yoke for Mac didn’t open, download it and open this invite again, or join in your browser."
+      : "Yoke for Mac didn’t open? Download it, then open this invite again.";
+    status.textContent = show ? help : "";
+    if (macFirst) {
       mac.className = show ? "mac" : "button";
       download.className = show ? "button" : "mac";
     }

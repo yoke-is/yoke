@@ -919,9 +919,7 @@ impl Control {
                 found.extend(
                     beads
                         .iter()
-                        .filter(|b| {
-                            b.status != "closed" && b.labels.iter().any(|l| l == asks::NEEDS_YOU)
-                        })
+                        .filter(|b| b.status != "closed" && asks::waits_on_person(&b.labels))
                         .map(|b| asks::task_ask(&p.id, &b.id, &b.title)),
                 );
                 let v = serde_json::to_value(beads).unwrap_or_default();
@@ -1129,6 +1127,10 @@ pub mod api {
             ureq::Error::Status(403, _) => {
                 "the relay refused: you're not in that organization".into()
             }
+            // The relay answered, but the phones' room on it failed: not a sign-in problem.
+            ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
+                "the relay can't open your phone pairing right now. Try again in a minute.".into()
+            }
             ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
             ureq::Error::Status(c, _) => format!("the relay answered {c}"),
             ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
@@ -1316,7 +1318,7 @@ impl Host for AppHost {
         self.tell(
             &p,
             &format!(
-                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}; they answer with `bd comment {bead}`, which shows on the card.",
+                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}. Ask them to reply in a comment on that task in the project’s tracker.",
                 self.title(&p, bead)
             ),
         )
@@ -1375,6 +1377,17 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
+    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
+    /// working there; pairing again moves them, since the phone holds the relay from the code.
+    pub test_server: bool,
+}
+
+/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
+/// live one (`base`), so pairing again moves it there.
+fn on_test_server(relay: &str, base: &str) -> bool {
+    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
+    norm(relay) == norm(crate::relay::STAGING_RELAY)
+        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
 }
 
 /// This Mac's control room, kept connected on its own thread once it exists.
@@ -1531,6 +1544,7 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
+                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1541,6 +1555,7 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
+                    test_server: false,
                 });
             }
         };
@@ -1550,6 +1565,7 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
+            test_server: on_test_server(&relay, &crate::relay::base()),
             devices,
             error,
         })
@@ -1807,6 +1823,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
+        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
+        assert!(on_test_server(staging, live));
+        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
+        // An app pointed at the test server pairs there on purpose.
+        assert!(!on_test_server(staging, staging));
+        assert!(!on_test_server(live, live));
+        assert!(!on_test_server("http://127.0.0.1:8787", live));
+        // Pairing again would go to a relay of the person's own, not the live server.
+        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
+    }
+
+    #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, host) = (control(d.path()), Fake::new());
@@ -2032,6 +2061,36 @@ mod tests {
         });
         assert_eq!(open(&ctl.lock().unwrap(), &answer)["n"], 7);
         assert!(took < TICK / 2, "answered on arrival: {took:?}");
+    }
+
+    #[test]
+    fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
+        let listed = |header: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            let relay = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (tcp, _) = l.accept().unwrap();
+                let mut lines = std::io::BufReader::new(&tcp).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(
+                    &tcp,
+                    "HTTP/1.1 503 Service Unavailable\r\n{header}content-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+                asked
+            });
+            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let got = api::devices(&base, "r1", &token).unwrap_err();
+            assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
+            got
+        };
+        assert_eq!(
+            listed("x-yoke-error: room_unavailable\r\n"),
+            "the relay can't open your phone pairing right now. Try again in a minute."
+        );
+        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
     }
 
     #[test]
@@ -3420,6 +3479,24 @@ mod tests {
             "zoe dorde lodz soren οδυσ"
         );
         assert_eq!(mention_key("प्रिया"), "प्रिया");
+    }
+
+    #[test]
+    fn a_task_held_for_one_reading_waits_on_the_person_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-6", "title": "Export format", "status": "in_progress", "labels": ["one-reading"]},
+            {"id": "yoke-5", "title": "Settled", "status": "closed", "labels": ["one-reading"]}
+        ]);
+        let out = c.tick(&h);
+        let asks: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["ask"]["bead"], "yoke-6");
     }
 
     #[test]

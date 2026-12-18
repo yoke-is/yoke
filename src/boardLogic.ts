@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
   depends_on_id: string;
@@ -26,8 +27,14 @@ export interface Bead {
   created_by?: string | null;
   /** What the closer wrote when closing it: for shipped work, the pull request or release. */
   close_reason?: string | null;
+  /** When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`), as an RFC 3339 time.
+   *  The Board redraws on each poll, so a date that passes shows within one. */
+  defer_until?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
+  /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
+   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
+  last_comment?: string | null;
 }
 
 export interface Comment {
@@ -75,17 +82,84 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 }
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
- *  step, an access the agents lack, or work whose merge waits on the host. The claim command's
- *  own list is `PULL_SKIPS` in src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high"];
+ *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
+ *  wait for one agreed reading, or a hold that puts the task in Blocked (`BLOCK_LABELS`, which
+ *  `bd ready` doesn't weigh). The claim command's own list is `PULL_SKIPS` in
+ *  src-tauri/src/preamble.rs; a test keeps the two the same. */
+export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
- *  open task and carrying none of the labels above. A task in progress with nobody on it isn't:
- *  the claim command reads only open ones. bd's own readiness also weighs a task deferred to a
- *  later date, which the Board's tasks don't carry, so such a task still counts here. */
-export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
+ *  open task, carrying none of the labels above, under nothing held for one reading and not
+ *  deferred past `now` (bd's ready list hides such a task until then). A task in progress with
+ *  nobody on it isn't: the claim command reads only open ones. A deferral date the Board can't
+ *  read doesn't hide the task. */
+export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now()): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
-    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
+    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
+    && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
+    && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+/** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
+ *  people's asks wait for one agreed reading, and the label may sit on the parent alone, so its
+ *  tasks wait with it. */
+function heldForOneReading(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (up.labels.includes("one-reading")) return true;
+    seen.add(up.id);
+  }
+  return false;
+}
+
+/** The ids of tasks deferred past `now`, as one key: when it changes, a deferral has passed and
+ *  the claimable count needs drawing again, though the tasks themselves didn't change. */
+export function deferredKey(beads: readonly Bead[], now = Date.now()): string {
+  return beads.filter((b) => Date.parse(b.defer_until ?? "") > now).map((b) => b.id).join(" ");
+}
+
+/** Whether an epic above `b` waits on something open (in bd, only another epic can block an
+ *  epic): bd's ready list then leaves `b` out too. */
+function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (openBlockers(up, byId).length > 0) return true;
+    seen.add(up.id);
+  }
+  return false;
+}
+
+/** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
+ *  epics (a task outside an open epic after every epic's), then oldest first. */
+export function workOrder(all: Bead[]): Map<string, number> {
+  const byId = new Map(all.map((b) => [b.id, b]));
+  // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
+  // and leaves it out of the claimable count; the places number what the count counts.
+  const epicAt = new Map(epicRankOrder(all).map((id, i) => [id, i]));
+  const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
+  // jq compares strings by code point, so a missing date ("~") sorts after every real one.
+  const age = (b: Bead) => b.created_at ?? "~";
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+    || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
+  return new Map(line.map((b, i) => [b.id, i + 1]));
+}
+
+/** `lane` with the numbered tasks in their order, in the slots numbered tasks already held: the
+ *  others, kept from agents or waiting, stay where their priority put them. */
+export function inLineOrder(lane: Bead[], order: ReadonlyMap<string, number>): Bead[] {
+  const placed = lane.filter((b) => order.has(b.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  let next = 0;
+  return lane.map((b) => (order.has(b.id) ? placed[next++] : b));
+}
+
+/** How a card says its place in that line. */
+export function placeInLine(n: number): string {
+  if (n === 1) return "Next for an agent";
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix} in line for an agent`;
 }
 
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
@@ -98,6 +172,9 @@ export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string |
 export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
   if (!needsYou(b)) return heldWhy(b, byId);
   const blockers = openBlockers(b, byId);
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU)) {
+    return blockers.length ? `${ONE_READING_WHY}; waiting on ${blockers.join(", ")}` : ONE_READING_WHY;
+  }
   return blockers.length ? `Needs you; waiting on ${blockers.join(", ")}` : "Needs you";
 }
 
@@ -135,11 +212,23 @@ const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[
 export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
-export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
+export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true, reading?: { card: boolean }): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
+  // A task that also needs its person for something else keeps that ask's own note and Approve.
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
+    return {
+      blocked, why, blockers, approve: false,
+      blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
+      // Without the thread it says neither that the card is there nor that it isn't.
+      proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
+        : reading.card ? "The Concierge's card in the chat shows both asks and its proposed reading." : "The agent's question couldn't be read.",
+      how: reading === undefined ? "Answer it in the project's chat."
+        : reading.card ? "Answer the card in the chat." : "Ask the Concierge to post both asks and its proposed reading again.",
+    };
+  }
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -200,9 +289,10 @@ export interface BeadMark {
   words: string;
 }
 
-/** It's open and labelled needs-you: waiting on its person. */
+/** It's open and waits on a person: labelled needs-you, or one-reading (two people's asks that
+ *  wait for one agreed reading). */
 export function needsYou(b: Bead): boolean {
-  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+  return b.status !== "closed" && (b.labels.includes(NEEDS_YOU) || b.labels.includes(ONE_READING));
 }
 
 /**
@@ -405,14 +495,15 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
 
 /** The label for a bead only its project's person can move: a login, a token, a decision. */
 export const NEEDS_YOU = "needs-you";
+/** Why a task held for one reading is in Blocked. */
+export const ONE_READING_WHY = "Two people's asks need one reading";
 
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
   const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
-  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
-  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou };
+  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -435,7 +526,7 @@ export function priorityLabel(p: number | null): string | null {
   return known ? `P${known.p} ${known.name}` : null;
 }
 
-const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M: "up to a week", L: "up to a month", XL: "up to a quarter" };
+export const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M: "up to a week", L: "up to a month", XL: "up to a quarter" };
 
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {
@@ -596,9 +687,73 @@ export function moveComment(to: Column, actor: string, reason = ""): string {
   return `Moved to ${columnTitle(to)} by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}`;
 }
 
+/** What dropping an epic card on a lane does. Its tasks decide Blocked and Done, so it moves
+ *  only between Backlog and In progress: forward asks for its work to start, back stops it. */
+export type EpicDrop =
+  | { kind: "none" }
+  | { kind: "refuse"; why: string }
+  /** `tasks`: how many of its tasks wait in Backlog. */
+  | { kind: "start"; tasks: number }
+  /** Back to Backlog before any task started: the recorded start is taken back. */
+  | { kind: "withdraw" }
+  | { kind: "stop"; tasks: Bead[]; after: Column };
+
+export function epicDrop(epic: Bead, to: Column, all: Bead[], byId: Map<string, Bead>): EpicDrop {
+  const from = epicColumn(epic, all, byId);
+  const started = epic.status === "in_progress";
+  if (from === to) return to === "backlog" && started ? { kind: "withdraw" } : { kind: "none" };
+  if (to === "blocked" || to === "done") return { kind: "refuse", why: `its tasks decide when it's ${columnTitle(to)}` };
+  if (from === "blocked" || from === "done") return { kind: "refuse", why: `its tasks hold it in ${columnTitle(from)}` };
+  const kids = all.filter((k) => k.parent === epic.id && !isEpic(k));
+  if (to === "in_progress") {
+    if (started) return { kind: "refuse", why: "it's already marked started, and it shows In progress once one of its tasks starts" };
+    return { kind: "start", tasks: kids.filter((k) => columnOf(k, byId) === "backlog").length };
+  }
+  const tasks = kids.filter((k) => columnOf(k, byId) === "in_progress");
+  if (!tasks.length) return { kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" };
+  // Where it ends up once they stop; the stop also takes back the epic's own start.
+  const stopped = new Set(tasks.map((t) => t.id));
+  const rest = all.map((b) => (stopped.has(b.id) || b.id === epic.id ? { ...b, status: "open" } : b));
+  const after = epicColumn({ ...epic, status: "open" }, rest, new Map(rest.map((b) => [b.id, b])));
+  return { kind: "stop", tasks, after };
+}
+
+/** Whether two lists name the same tasks, in any order. */
+export function sameTasks(a: Bead[], b: Bead[]): boolean {
+  const ids = new Set(a.map((t) => t.id));
+  return a.length === b.length && b.every((t) => ids.has(t.id));
+}
+
+const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+const holder = (b: Bead) => (b.assignee?.trim() ? ` (${b.assignee.trim()})` : "");
+
+/** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
+export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
+  const one = tasks.length === 1;
+  const names = listed(tasks.map((t) => `${beadLabel(t.id, false)} “${t.title || t.id}”${holder(t)}`));
+  const stays = after === "backlog" ? "" : ` The epic stays ${columnTitle(after)}, since some of its tasks are done.`;
+  return `Move ${beadLabel(epic.id, true)} back to Backlog? This stops work on ${tasks.length} ${one ? "task" : "tasks"}: ${names}. ${one ? "It goes" : "They go"} back to Backlog, and the Concierge tells ${one ? "its agent" : "their agents"} to stop.${stays}`;
+}
+
+/** The Concierge's ticket when an epic is dragged to In progress. */
+export function epicStartTicket(epic: Bead, tasks: number): string {
+  return `Moved ${name(epic)} to In progress on the board. Start its work: ${tasks ? "pick up its tasks in Backlog." : "none of its tasks waits in Backlog, so plan what comes next."}`;
+}
+
+/** The Concierge's ticket when a start is taken back before any task started. */
+export function epicWithdrawTicket(epic: Bead): string {
+  return `Moved ${name(epic)} back to Backlog on the board before any of its tasks started. Don't start its work.`;
+}
+
+/** The Concierge's ticket when an epic is dragged back to Backlog, naming the tasks it stopped. */
+export function epicStopTicket(epic: Bead, tasks: Bead[]): string {
+  const one = tasks.length === 1;
+  return `Moved ${name(epic)} back to Backlog on the board. Stop all work on it: ${listed(tasks.map((t) => `${name(t)}${holder(t)}`))} ${one ? "is" : "are"} back in Backlog. Tell ${one ? "its agent" : "their agents"} to stop.`;
+}
+
 /** The Concierge's ticket for a comment posted on a card. */
 export function commentTicket(b: Bead, actor: string, text: string): string {
-  return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}; they answer with \`bd comment ${b.id}\`, which shows on the card.`;
+  return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}. Ask them to reply in a comment on that task in the project’s tracker.`;
 }
 
 /** A human-facing label; bd calls and stored bead identities keep the canonical id. */
@@ -615,6 +770,25 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
     return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
   };
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
+}
+
+/** A comment bd took from this window, with how many like it the task listed when it was
+ *  posted: it is bd's own once a read lists more than that. */
+export interface Posted {
+  comment: Comment;
+  before: number;
+}
+
+const sameComment = (a: Comment, b: Comment) => a.author === b.author && a.text.trim() === b.text.trim();
+
+export function posted(comment: Comment, listed: readonly Comment[]): Posted {
+  return { comment, before: listed.filter((c) => sameComment(c, comment)).length };
+}
+
+/** The posted comments a read of the task doesn't list yet: a slow or failed read, or one that
+ *  started before the write, would otherwise take a comment bd already holds off the task. */
+export function unlisted(mine: readonly Posted[], listed: readonly Comment[]): Posted[] {
+  return mine.filter((p) => listed.filter((c) => sameComment(c, p.comment)).length <= p.before);
 }
 
 /** One change of who is Accountable for a task, as the host's app logged it. */
@@ -736,4 +910,15 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];
+}
+
+/** Why a change to a task didn't happen, in plain words with the next step, for the toast after
+ *  "Couldn't change task-x: ". A refusal Yoke worded for the person is shown as it is; bd's own
+ *  text (a command name, "database is locked") never is. */
+export function refusalWords(e: { kind: string; message: string }): string {
+  if (e.kind === "refused") return e.message;
+  if (e.kind === "timeout") return "the task list didn't answer in time. Try again in a moment.";
+  if (e.kind === "unreachable") return "couldn't reach the task list. Try again once it's reachable.";
+  if (/\b(locked|busy)\b/i.test(e.message)) return "the task list is busy with another change. Try again in a moment.";
+  return "the task list didn't take it. Try again, and use Report a problem if it keeps happening.";
 }

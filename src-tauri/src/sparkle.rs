@@ -198,6 +198,19 @@ pub struct Moment {
     pub library_item: Option<String>,
 }
 
+impl Moment {
+    /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
+    /// (`turns`), also once the line has scrolled out of the thread.
+    pub fn is_from(&self, message: &str) -> bool {
+        self.message.as_deref() == Some(message)
+            || (self.turn_ids.iter()).any(|t| {
+                t.split_once('-')
+                    .and_then(|(_, rest)| rest.strip_prefix(message))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSpeaker {
     pub key: String,
@@ -310,6 +323,15 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     let mut sent_groups = HashSet::new();
     // (turn id, speaker key, text, time, message, human)
     let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
+    // A message its sender deleted before any agent replied isn't the project's to remember.
+    let deleted: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     for e in events {
         match e {
             Event::Sent {
@@ -321,6 +343,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 group_id,
                 ..
             } => {
+                if deleted.contains(id.as_str()) {
+                    continue;
+                }
                 if let Some(c) = cook {
                     cooks.insert(id, c);
                 }
@@ -2059,6 +2084,7 @@ mod tests {
             project: "p".into(),
             mac: None,
             session: false,
+            person: false,
         };
         Event::AgentChat {
             id: id.into(),
@@ -2315,6 +2341,24 @@ mod tests {
     }
 
     #[test]
+    fn a_message_its_sender_deleted_is_not_remembered_but_a_cancelled_one_is() {
+        let cancel = |id: &str, deleted| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted,
+        };
+        let events = vec![
+            sent("m1", 1_000, "Keep this", Author::default(), None),
+            sent("m2", 2_000, "Delete this", Author::default(), None),
+            cancel("m1", false),
+            cancel("m2", true),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
     fn turns_credit_people_and_agents_and_skip_progress_notes() {
         let events = vec![
             sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
@@ -2337,6 +2381,7 @@ mod tests {
             Event::Cancelled {
                 id: "m2".into(),
                 at: 7_000,
+                deleted: false,
             },
         ];
         let (t, times) = turns(&events, "Marcus Webb");

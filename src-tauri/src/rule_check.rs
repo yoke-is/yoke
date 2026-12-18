@@ -240,12 +240,25 @@ pub fn blocking_labels(dir: &Path, project: &str) -> Vec<String> {
 
 /// Each agent in `project`'s swarm with its role; none when the swarm doesn't answer.
 pub fn roles(b: &KitchenBridge, project: &Project) -> Roles {
+    roles_of(
+        b,
+        project,
+        b.status(project).map(|s| s.agents).unwrap_or_default(),
+    )
+}
+
+/// `agents`, by their swarm names and the names the person gave them.
+pub fn roles_of(
+    b: &KitchenBridge,
+    project: &Project,
+    agents: Vec<crate::bridge::AgentState>,
+) -> Roles {
     let names = crate::agents::load_aliases(b.store())
         .ok()
         .and_then(|mut a| a.projects.remove(&project.id))
         .unwrap_or_default();
     let mut roles = Roles::new();
-    for a in b.status(project).map(|s| s.agents).unwrap_or_default() {
+    for a in agents {
         if let Some(alias) = names.get(&a.name) {
             roles.insert(alias.clone(), (a.name.clone(), a.role.clone()));
         }
@@ -356,17 +369,30 @@ pub fn unaccept(
 
 /// `project`'s jobs as its tasks stand now.
 pub fn read(b: &KitchenBridge, project: &Project) -> Result<BTreeMap<String, JobStatus>> {
+    read_with(b, project, None, || roles(b, project))
+}
+
+/// [`read`], with the roles from `roles` when a job is on, and `beads` when they were just read.
+pub fn read_with(
+    b: &KitchenBridge,
+    project: &Project,
+    beads: Option<Vec<crate::beads::Bead>>,
+    roles: impl FnOnce() -> Roles,
+) -> Result<BTreeMap<String, JobStatus>> {
     let dir = b.store().dir();
     let jobs = jobs::for_ticket(dir, &project.id).map_err(BridgeError::Refused)?;
     if jobs.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let beads = crate::beads::list(b, project)?;
+    let beads = match beads {
+        Some(beads) => beads,
+        None => crate::beads::list(b, project)?,
+    };
     let noted = jobs::records(dir, &project.id)?;
     Ok(statuses(
         &jobs,
         &beads,
-        &roles(b, project),
+        &roles(),
         &noted,
         crate::chat::now_ms(),
     ))
@@ -562,6 +588,44 @@ mod tests {
             std::fs::write(rig.dir.path().join("show.json"), task.to_string()).unwrap();
             std::fs::write(rig.dir.path().join("list.json"), task.to_string()).unwrap();
             (rig, p)
+        }
+
+        #[test]
+        fn the_room_carries_the_hosts_view_of_each_jobs_rules_to_its_members() {
+            use crate::room::Sous;
+            let (rig, p) = rig(false, "oak");
+            let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+            let sous = crate::room::AppSous {
+                bridge: &rig.bridge,
+                threads: &threads,
+                project: p.id.clone(),
+                tickets: Default::default(),
+                read: Default::default(),
+                shared: None,
+            };
+            // As the room gathers them: the tasks, then the agents, which use the tasks just read.
+            sous.beads().unwrap();
+            let v = sous.agents(&Default::default()).unwrap();
+            let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
+            assert_eq!(lists, 1, "the tasks were read again: {:?}", rig.calls());
+            let status = &v["job_status"]["marketing"];
+            assert_eq!(status["to_review"], 1, "{v}");
+            assert_eq!(status["rules"][0]["breaks"][0]["bead"], "p-1");
+            assert_eq!(v["jobs"]["jobs"]["marketing"]["on"], true);
+
+            // A later read of the tasks that fails leaves none behind: the rules are judged
+            // against the tasks as they are now (none open), not the earlier ones.
+            sous.beads().unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let p2 = rig.bridge.store().get_project(&p.id).unwrap();
+            std::fs::remove_dir_all(&p2.folder).unwrap();
+            assert!(
+                sous.beads().is_err(),
+                "the tasks can't be read without the folder"
+            );
+            std::fs::create_dir_all(&p2.folder).unwrap();
+            let v = sous.agents(&Default::default()).unwrap();
+            assert_eq!(v["job_status"]["marketing"]["to_review"], 0, "{v}");
         }
 
         fn updates(rig: &Rig) -> usize {

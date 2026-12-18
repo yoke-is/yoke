@@ -1046,6 +1046,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     (
+        "pull_request_stage",
+        "read where a pull request has shipped",
+    ),
+    (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
     ),
@@ -1054,6 +1058,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_paste_image", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
     ("agent_type", "send to an agent"),
     ("auth_photo", "load your photo"),
     ("autoscale_undo", "undo the latest staffing change"),
@@ -1089,6 +1094,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("pdf_pages", "show a PDF's pages"),
     // Draws a card thumbnail with sips.
     ("account_add", "sign in an account"),
+    ("account_sign_in_again", "sign in an account"),
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("account_signin_start", "sign in an account"),
@@ -1098,9 +1104,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_plan", "read which agents can move"),
     ("agent_retire", "retire an agent"),
     ("bd_init", "set up beads"),
+    ("change_memory_provider", "change memory storage"),
+    ("change_task_tracker", "change task trackers"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
     ("guest_link", "invite someone"),
@@ -1111,9 +1120,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
+    ("linear_destinations", "load Linear teams and projects"),
     ("memory_read", "update Memory"),
+    ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
+    ("reading_retry", "tell the Concierge your answer"),
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
@@ -1123,8 +1135,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_link", "invite someone"),
     ("room_move", "move a shared project"),
     ("screenshot_take", "take a screenshot"),
+    ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
+    ("setup_open", "add a project"),
+    ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
     ("tts_preview", "preview a voice"),
@@ -1146,6 +1161,18 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
+    "agent_sessions",
+    "set_agent_sessions",
+    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    "channel_add",
+    "channel_people",
+    "channel_remove",
+    "channels_list",
+    // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
+    "reading_answer",
+    "reading_undo",
+    "readings_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
@@ -1157,7 +1184,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_forget",
     "dm_unforget",
     "hands_list",
-    "hands_seen",
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
@@ -1223,6 +1249,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_kitchens",
     "list_projects",
     "notify",
+    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
@@ -1248,7 +1275,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bead_activity",
+    "bead_blocked_comments",
+    "bead_comments",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
@@ -1266,6 +1296,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable",
     "project_accountable_set",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1276,6 +1307,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_meter_on",
+    "account_pending_done",
     "account_remove",
     "account_rename",
     "account_signin_cancel",
@@ -1375,7 +1407,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_access",
     "screenshot_open_settings",
     "screenshot_request_access",
-    "setup_open",
     "sketch_draft",
     "take_join_link",
     "take_shared_item_link",
@@ -1399,6 +1430,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
 ];
 

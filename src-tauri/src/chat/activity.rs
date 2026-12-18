@@ -172,6 +172,41 @@ impl Threads {
         stopped: &dyn Fn() -> bool,
     ) {
         self.capture_activity(bridge, thread, stopped, true);
+        // Independent of delivery and of the lock that serializes local appends.
+        let key = format!("archive:{thread}");
+        if stopped()
+            || !self
+                .audit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone())
+        {
+            return;
+        }
+        let _guard = Capturing {
+            set: &self.audit,
+            thread: key.clone(),
+        };
+        let result = crate::storage::archive(bridge.store(), thread, stopped);
+        let mut errors = self
+            .activity_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => {
+                errors.remove(&key);
+            }
+            Err(error) => {
+                let why = match error {
+                    BridgeError::Refused(text) => text,
+                    _ => "Check this Mac’s storage.".into(),
+                };
+                errors.insert(
+                    key,
+                    format!("Chat archive behind. The log is on this Mac. {why} Yoke will retry."),
+                );
+            }
+        }
     }
 
     /// The project's latest activity failure, keyed for a poll's errors.
@@ -180,9 +215,14 @@ impl Threads {
             .activity_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        errors
-            .get(thread)
-            .map(|why| (activity_key(thread), why.clone()))
+        let messages = [errors.get(thread), errors.get(&format!("archive:{thread}"))];
+        let why = messages
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!why.is_empty()).then(|| (activity_key(thread), why))
     }
 
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
@@ -361,6 +401,7 @@ impl Threads {
             project: project.id.clone(),
             mac: None,
             session: false,
+            person: false,
         };
         let source_lifecycle = snapshot.lifecycle.is_some()
             || previous

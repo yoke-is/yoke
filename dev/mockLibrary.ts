@@ -66,8 +66,23 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
+type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null };
+
+/** The saved-file extensions the core opens (`OPENS` in src-tauri/src/library.rs). */
+const OPENS = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "txt", "md", "csv", "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov", "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages"]);
+const opens = (file?: string) => !!file && OPENS.has(/\.([^./]+)$/.exec(file)?.[1].toLowerCase() ?? "");
+
+/** An item as the core gives it to the window, with whether Open works on it. */
+const shown = (i: LibraryItem, guest: boolean): LibraryItem => ({ ...i, opens: !guest && opens(i.file) });
+
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null }): unknown {
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
+  const out = answer(cmd, a, opts);
+  if (!["library_list", "library_add", "library_add_attachment", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, !!opts.guest)) : shown(out as LibraryItem, !!opts.guest);
+}
+
+function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
@@ -122,7 +137,11 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
     case "library_download": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
-      return cmd === "library_open" ? null : s.item.title;
+      if (cmd === "library_open" && !opens(s.item.file)) throw { kind: "invalid", message: "This file can only be downloaded." };
+      if (cmd === "library_open") return null;
+      // The core names the copy by its title, with the saved file's extension when the title lacks it.
+      const ext = /\.[^./]+$/.exec(s.item.file)?.[0] ?? ".bin";
+      return s.item.title.toLowerCase().endsWith(ext.toLowerCase()) ? s.item.title : `${s.item.title}${ext}`;
     }
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);

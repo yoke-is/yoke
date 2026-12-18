@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closing, dayKey, level, shippedBy, shippedWork, weeksEnding } from "./shippingStatsLogic";
+import { closing, dayKey, level, shippedBy, shippedWork, weeksEnding, sessionsByDay } from "./shippingStatsLogic";
 
 const task = (id: string, close_reason: string | null, closed_at: string | null = "2026-12-14T10:00:00", extra = {}) =>
   ({ id, status: "closed", issue_type: "task", closed_at, close_reason, ...extra });
@@ -137,5 +137,20 @@ describe("level", () => {
     expect(level(5, 8)).toBe(3);
     expect(level(8, 8)).toBe(4);
     expect(level(1, 1)).toBe(4);
+  });
+});
+
+describe("sessionsByDay", () => {
+  it("counts each session on the local day it started, within the days shown", () => {
+    const at = (y: number, m: number, d: number, h: number) => new Date(y, m, d, h).toISOString();
+    const got = sessionsByDay([
+      [at(2026, 11, 14, 9), 4],
+      [at(2026, 11, 14, 23), 1],
+      [at(2026, 11, 15, 0), 2],
+      [at(2025, 0, 1, 9), 3],
+      ["not a time", 1],
+    ], ["2026-12-14", "2026-12-15"]);
+    expect([...got.days]).toEqual([["2026-12-14", 2], ["2026-12-15", 1]]);
+    expect(got.total).toBe(3);
   });
 });

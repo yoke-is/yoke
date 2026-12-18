@@ -1,0 +1,305 @@
+// The chat's Channels panel: General, which every project starts with, the channels the host
+// added, and + to add one. The host's: an invited person sees the thread they can read.
+import { call, render } from "../app";
+import { button, h } from "../dom";
+import type { Project, UiError } from "../logic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+
+const views = new Map<string, ChannelsView>();
+const chosen = new Map<string, string>();
+const loading = new Set<string>();
+/** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
+const asked = new Map<string, number>();
+const RETRY_MS = 30_000;
+/** The channel the host added last in each project, which Undo removes while nothing was sent in it. */
+const added = new Map<string, string>();
+/** A choice of every one, or only those ticked: the ticks are kept while every one is chosen. */
+interface Pick {
+  every: boolean;
+  picked: string[];
+}
+const EVERY: Pick = { every: true, picked: [] };
+/** The project whose add form is open, its draft, the agents and people chosen and why the last
+ *  add was refused. */
+let adding: { project: string; draft: string; agents: Pick; people: Pick; error?: string } | null = null;
+/** The channel whose people are being changed, the choice and why the last change was refused. */
+let editing: { project: string; channel: string; people: Pick; error?: string } | null = null;
+/** Each project's last change of a channel's people, which Undo sets back. */
+const changed = new Map<string, { channel: string; before: string[] | null }>();
+/** A project's agents (not the Concierge), as the agents panel names them. */
+type Cooks = readonly { name: string; label: string }[];
+/** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
+ *  a private channel. */
+type People = readonly { id: string; label: string; old?: boolean }[];
+
+const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
+const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
+/** Why the last Undo in a project was refused. */
+const problems = new Map<string, string>();
+
+/** The project's channels; General alone until they are read. */
+export function channelsOf(project: string): ChannelsView {
+  const view = views.get(project);
+  if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
+  return view ?? ONLY_GENERAL;
+}
+
+async function loadChannels(project: string) {
+  loading.add(project);
+  asked.set(project, Date.now());
+  try {
+    const view = readChannels(await call<unknown>("channels_list", { id: project }));
+    if (view) views.set(project, view);
+  } catch {
+    // General alone, as before channels; the next draw asks again.
+  } finally {
+    loading.delete(project);
+  }
+  // Drawn either way: a jump waiting for the read goes on now.
+  render();
+}
+
+/** The channel on screen in the project's chat. */
+export function currentChannel(project: string): string {
+  // What was read already: a send doesn't start a read.
+  return shownChannel(views.get(project) ?? ONLY_GENERAL, chosen.get(project));
+}
+
+/** The messages the chat shows for the channel on screen. */
+export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
+  const view = channelsOf(project);
+  return inChannel(turns, view, shownChannel(view, chosen.get(project)));
+}
+
+/** Record where a message just sent went, so the chat shows it there before the next read. */
+export function placeSent(project: string, message: string, channel: string) {
+  if (channel === GENERAL) return;
+  const view = views.get(project);
+  if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
+  // Not read yet: the backend has it, so read it now rather than show the message in General.
+  else if (!loading.has(project)) void loadChannels(project);
+}
+
+/** A send in `channel` started: Undo, which works only on an empty channel, goes. */
+export function sendingIn(project: string, channel: string) {
+  if (added.get(project) === channel) added.delete(project);
+}
+
+/** The jump already revealed, so a jump opens its channel once and the person can then leave it. */
+let revealed: object | null = null;
+
+/** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
+ *  a jump to it from elsewhere (the Inbox, a mention). False while the channels are being read:
+ *  until then every message looks to be in General, so the jump waits for the read's render. A
+ *  failed read doesn't hold it: the message shows in General. */
+export function revealChannel(project: string, key: string, jump: object): boolean {
+  if (revealed === jump) return true;
+  if (!views.has(project)) {
+    channelsOf(project);
+    if (loading.has(project)) return false;
+  }
+  revealed = jump;
+  chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
+  return true;
+}
+
+/** Show `channel` in the project's chat. */
+export function choose(project: string, channel: string) {
+  chosen.set(project, channel);
+  // The People form is for the channel that was on screen.
+  if (editing?.project === project && editing.channel !== channel) editing = null;
+  render();
+}
+
+async function add(project: string) {
+  if (!adding) return;
+  const name = cleanChannelName(adding.draft);
+  if (!name) {
+    adding = { ...adding, error: "Give the channel a name." };
+    render();
+    return;
+  }
+  const form = adding;
+  try {
+    const agents = chosenOf(form.agents);
+    const people = chosenOf(form.people);
+    const r = await call<{ channel: Channel; view: unknown }>("channel_add", { id: project, name, ...(agents ? { agents } : {}), ...(people ? { people } : {}) });
+    const view = readChannels(r.view);
+    if (view) views.set(project, view);
+    added.set(project, r.channel.id);
+    chosen.set(project, r.channel.id);
+    adding = null;
+  } catch (e) {
+    adding = { ...form, error: (e as UiError | null)?.message ?? "Couldn't add the channel." };
+  }
+  render();
+}
+
+async function undo(project: string, channel: string) {
+  problems.delete(project);
+  try {
+    const view = readChannels(await call<unknown>("channel_remove", { id: project, channel }));
+    if (view) views.set(project, view);
+    added.delete(project);
+  } catch (e) {
+    problems.set(project, (e as UiError | null)?.message ?? "Couldn't remove the channel.");
+  }
+  render();
+}
+
+/** Make `channel` for `people` (everyone when null). `undoing` sets back the last change, which
+ *  then has no Undo of its own. */
+async function setPeople(project: string, channel: string, people: string[] | null, undoing = false) {
+  problems.delete(project);
+  const now = views.get(project)?.channels.find((c) => c.id === channel)?.people ?? null;
+  const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
+  // Nothing to change: no log line, and the last real change keeps its Undo.
+  if (!undoing && same(now, people)) {
+    editing = null;
+    render();
+    return;
+  }
+  try {
+    const r = await call<{ view: unknown; before?: string[] | null }>("channel_people", { id: project, channel, ...(people ? { people } : {}) });
+    const view = readChannels(r.view);
+    if (view) views.set(project, view);
+    if (undoing) changed.delete(project);
+    else changed.set(project, { channel, before: r.before ?? null });
+    editing = null;
+  } catch (e) {
+    const why = (e as UiError | null)?.message ?? "Couldn't change who the channel is for.";
+    if (editing && !undoing) editing = { ...editing, error: why };
+    else problems.set(project, why);
+  }
+  render();
+}
+
+/** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
+ *  mark each channel that holds one, so none of them is out of sight. `cooks` are the agents a
+ *  channel can hold, and `people` those admitted to the project's room, whom it can be for. */
+export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = []): HTMLElement {
+  const view = channelsOf(p.id);
+  const current = currentChannel(p.id);
+  const counts = waitingByChannel(turns, view, waiting);
+  const used = new Set(Object.values(view.placed));
+  const rows = view.channels.map((c) => {
+    const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
+    const only = channelAgentsLine(c, cooks);
+    const whom = channelPeopleLine(c, people);
+    const row = button(
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null],
+      () => choose(p.id, c.id),
+      c.id === current ? "channel-row current" : "channel-row",
+    );
+    row.dataset.channel = c.id;
+    const titles = [whom ? `Meant for ${whom.full}. ${ONLY_THEM}` : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
+    if (titles.length) row.title = titles.join(" ");
+    if (c.id === current) row.setAttribute("aria-current", "true");
+    const undoable = added.get(p.id) === c.id && !used.has(c.id);
+    const last = changed.get(p.id);
+    const edit = c.id === current && c.id !== GENERAL && people.length && editing?.project !== p.id ? button("People", () => {
+      editing = { project: p.id, channel: c.id, people: pickOf(c.people) };
+      if (adding?.project === p.id) adding = null;
+      render();
+    }, "link channel-people-edit") : null;
+    const actions = [
+      undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null,
+      last?.channel === c.id ? button("Undo change", () => void setPeople(p.id, c.id, last.before, true), "link channel-people-undo") : null,
+      edit,
+    ].filter((x) => x !== null);
+    // Under the row, so they never squeeze its name.
+    const old = channelOldLine(c, people);
+    return h("li", {}, row, old ? h("p", { class: "channel-note channel-old" }, old) : null, actions.length ? h("div", { class: "channel-row-actions" }, ...actions) : null);
+  });
+  const open = adding?.project === p.id;
+  const form = open ? addForm(p, cooks, people) : null;
+  const plus = button("+", () => {
+    adding = open ? null : { project: p.id, draft: "", agents: { ...EVERY }, people: { ...EVERY } };
+    if (editing?.project === p.id) editing = null;
+    render();
+  }, "channel-add");
+  plus.title = "Add a channel";
+  plus.setAttribute("aria-label", "Add a channel");
+  plus.setAttribute("aria-expanded", String(open));
+  return h("nav", { class: "channels", "aria-label": "Channels" },
+    h("div", { class: "channels-head" }, h("span", {}, "Channels"), plus),
+    h("ul", {}, ...rows),
+    form,
+    editing?.project === p.id ? peopleForm(p, people) : null,
+    problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
+  );
+}
+
+/** Every one, or only those ticked: a fieldset under `legend`, its boxes classed `each`. */
+function picker(cls: string, legend: string, everyLabel: string, everyClass: string, each: string, items: People, pick: Pick, note?: string): HTMLElement {
+  const every = h("input", { type: "checkbox", class: everyClass }) as HTMLInputElement;
+  every.checked = pick.every;
+  every.addEventListener("change", () => {
+    pick.every = every.checked;
+    render();
+  });
+  const picks = pick.every ? [] : items.map((c) => {
+    const box = h("input", { type: "checkbox", class: each, value: c.id }) as HTMLInputElement;
+    box.checked = pick.picked.includes(c.id);
+    box.addEventListener("change", () => {
+      pick.picked = box.checked ? [...pick.picked.filter((a) => a !== c.id), c.id] : pick.picked.filter((a) => a !== c.id);
+    });
+    return h("label", { class: "channel-pick" }, box, c.label, c.old ? h("span", { class: "channel-old" }, "needs newest Yoke") : null);
+  });
+  const old = picks.length > 0 && items.some((c) => c.old);
+  return h("fieldset", { class: cls }, h("legend", {}, legend), h("label", { class: "channel-pick" }, every, everyLabel), ...picks,
+    note ? h("p", { class: "channel-note" }, note) : null,
+    old ? h("p", { class: "channel-note channel-old" }, OLD_YOKE) : null);
+}
+
+/** Said beside every choice of people: the room seals such a channel for its people alone. */
+const ONLY_THEM = "From now on, only you and the people chosen can read what's said here.";
+
+const OLD_YOKE = "Anyone marked “needs newest Yoke” can't read this channel until they open this project in the newest Yoke for Mac.";
+
+function addForm(p: Project, cooks: Cooks, people: People): HTMLElement {
+  const input = h("input", { type: "text", class: "channel-input", placeholder: "Channel name", maxlength: "40", "aria-label": "Channel name" }) as HTMLInputElement;
+  input.value = adding?.draft ?? "";
+  input.addEventListener("input", () => {
+    if (adding) adding.draft = input.value;
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      adding = null;
+      render();
+    }
+  });
+  const agents = adding && cooks.length ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", cooks.map((c) => ({ id: c.name, label: c.label })), adding.agents) : null;
+  const whom = adding && people.length ? picker("channel-people-choice", "People in it", "Everyone in the project", "channel-everyone", "channel-person", people, adding.people, ONLY_THEM) : null;
+  const form = h("form", { class: "channel-form" }, input, agents, whom, button("Add", () => void add(p.id), "btn primary"),
+    adding?.error ? h("p", { class: "channel-error", role: "alert" }, adding.error) : null);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void add(p.id);
+  });
+  queueMicrotask(() => {
+    if (input.isConnected && document.activeElement?.tagName !== "INPUT") input.focus();
+  });
+  return form;
+}
+
+/** Change who the channel on screen is for. */
+function peopleForm(p: Project, people: People): HTMLElement | null {
+  const now = editing;
+  if (!now) return null;
+  const name = channelsOf(p.id).channels.find((c) => c.id === now.channel)?.name ?? "this channel";
+  const save = () => void setPeople(p.id, now.channel, chosenOf(now.people));
+  const form = h("form", { class: "channel-form channel-people-form" },
+    picker("channel-people-choice", `People in ${name}`, "Everyone in the project", "channel-everyone", "channel-person", people, now.people, ONLY_THEM),
+    button("Save", save, "btn primary channel-people-save"),
+    button("Cancel", () => {
+      editing = null;
+      render();
+    }, "btn channel-people-cancel"),
+    now.error ? h("p", { class: "channel-error", role: "alert" }, now.error) : null);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    save();
+  });
+  return form;
+}

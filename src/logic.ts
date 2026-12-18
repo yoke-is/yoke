@@ -7,6 +7,8 @@ export interface KitchenRef {
 }
 
 export interface Project {
+  storage?: import("./registryLogic").Registry["storage"];
+  task_tracker?: "beads" | "linear" | "postgres";
   id: string;
   name: string;
   folder: string;
@@ -98,6 +100,12 @@ export function isRemoteAgent(p: Project): boolean {
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
+}
+
+/** A project's name, and where its swarm runs when another project has the same name, so two
+ *  of them can be told apart: "Yoke · yoke on this Mac". */
+export function projectLabel(p: Project, all: readonly Project[]): string {
+  return all.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} · ${kitchenLabel(p)}` : p.name;
 }
 
 /** Sous first, then busy agents, then the rest; alphabetical within each. */

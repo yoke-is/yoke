@@ -147,6 +147,16 @@ export class Directory extends DurableObject<MailEnv> {
     return true;
   }
 
+  /** Set when this person deletes their account. Their rooms check it before serving or taking a
+   * shared item, so it holds in rooms this directory doesn't list. */
+  async markDeleted(): Promise<void> {
+    await this.ctx.storage.put("account_deleted", true);
+  }
+
+  async accountDeleted(): Promise<boolean> {
+    return (await this.ctx.storage.get("account_deleted")) === true;
+  }
+
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
   }
@@ -188,9 +198,14 @@ export class Mailbox extends DurableObject<MailEnv> {
   }
 
   // A probe for a Mac that was never enrolled must not create storage. A removed Mac has no owner.
+  // Asking the table itself, not sqlite_master, reads one row instead of the whole schema.
   private meta(k: string): string | undefined {
-    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length) return undefined;
-    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+    try {
+      return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+    } catch (e) {
+      if (e instanceof Error && /no such table/i.test(e.message)) return undefined;
+      throw e;
+    }
   }
 
   async init(owner: string, mac: string, signPub: string): Promise<boolean> {

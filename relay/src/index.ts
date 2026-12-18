@@ -126,6 +126,21 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/** `request` answered by room `id`'s Durable Object. One that fails inside answers
+ * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
+ * the error itself stays in the Worker's log. */
+async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  try {
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+  } catch (e) {
+    console.error("room failed:", e);
+    // The code in a header too: a websocket client reads the headers, and may stop before the body.
+    const res = json({ error: "room_unavailable" }, 503);
+    res.headers.set("x-yoke-error", "room_unavailable");
+    return res;
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { origin, pathname, search } = new URL(request.url);
@@ -160,7 +175,7 @@ const handler = {
       if (request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
       const url = new URL(request.url);
       url.pathname = "/";
-      return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
+      return toRoom(env, d[1], new Request(url, request));
     }
 
     if (pathname === "/api/orgs/own") return request.method === "POST" ? ownOrgFor(request, env) : json({ error: "method_not_allowed" }, 405);
@@ -191,7 +206,7 @@ const handler = {
       }
       const url = new URL(request.url);
       url.pathname = m[2];
-      return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
+      return toRoom(env, m[1], new Request(url, request));
     }
 
     if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {

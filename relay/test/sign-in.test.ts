@@ -49,6 +49,16 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
   });
+  it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
+    const html = await signInPage(config).text();
+    const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
+    const px = (decls: string, prop: string) => Number(new RegExp(`(?:^|;)${prop}:(\\d+(?:\\.\\d+)?)px`).exec(decls)?.[1] ?? NaN);
+    // iPhone Safari zooms the page when a field under 16px takes focus.
+    for (const selector of ['input', '.team']) expect(px(rule(selector), 'font-size'), selector).toBeGreaterThanOrEqual(16);
+    const link = rule('.switch');
+    expect(link).toContain('display:block');
+    expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);
