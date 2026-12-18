@@ -2796,10 +2796,12 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
-    /// The people let in whose Yoke has said it can read private channels.
-    pub fn channel_readers(&self) -> Vec<String> {
+    /// The people let in whose Yoke has said it can read private channels; `None` until the relay
+    /// is known to carry both that and those channels, as silence says nothing before.
+    pub fn channel_readers(&self) -> Option<Vec<String>> {
         let all = self.room.channel_readers.iter();
-        all.filter(|m| self.let_in(m)).cloned().collect()
+        (self.dm_relay && self.channel_relay)
+            .then(|| all.filter(|m| self.let_in(m)).cloned().collect())
     }
 
     /// This Mac's copy of the project's direct messages.
@@ -4121,8 +4123,9 @@ impl HostRoom {
         for m in gone {
             self.room.channel_told.remove(&m);
         }
-        let members = &self.room.members;
-        (self.room.channel_readers).retain(|m| members.iter().any(|x| &x.id == m));
+        let mut readers = std::mem::take(&mut self.room.channel_readers);
+        readers.retain(|m| self.let_in(m));
+        self.room.channel_readers = readers;
         out
     }
 

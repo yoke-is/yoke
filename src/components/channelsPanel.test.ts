@@ -153,11 +153,14 @@ describe("the Channels panel", () => {
     everyone.checked = false;
     everyone.dispatchEvent(new Event("change"));
     drawWith(true);
-    expect(marked()).toEqual(["Cyneeds update"]);
-    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they update Yoke and open this project");
+    expect(marked()).toEqual(["Cyneeds newest Yoke"]);
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in it");
     drawWith(false);
     expect(document.querySelector(".channel-old")).toBeNull();
+    // The form is the module's, so it is closed for the next test.
     document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(false);
+    expect(document.querySelector(".channel-form")).toBeNull();
   });
 
   it("makes a channel for chosen people, changes them, and Undo sets the earlier list back", async () => {

@@ -66,8 +66,8 @@ export interface RoomView {
   /** It was moved here from Yoke's test server, whose secret links may still let people in. */
   moved?: boolean;
   members: Member[];
-  /** The members whose Yoke has said it can read private channels. */
-  channel_readers?: string[];
+  /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
+  channel_readers?: string[] | null;
   held: Held[];
   requests?: JoinRequest[];
 }

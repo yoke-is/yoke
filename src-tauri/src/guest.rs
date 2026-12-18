@@ -33,6 +33,8 @@ pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
 /// How long before a guest tells the host again that its Yoke reads private channels: the relay
 /// keeps a `dm` a day, so one said to a host that was away longer is lost.
 const READS_RESEND_MS: u64 = 6 * 60 * 60 * 1000;
+/// A connection that ends this soon after it was said may have lost it, so it is said again.
+const READS_SURE_MS: u64 = 10_000;
 /// How many private channels' frames a guest keeps unopened for keys handed later, and their
 /// most bytes in all: they are saved with the room at every frame.
 const SEALED_KEPT: usize = 50;
@@ -1055,6 +1057,9 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        if now_ms().abs_diff(self.j.reads_said) < READS_SURE_MS {
+            self.j.reads_said = 0;
+        }
         self.dm_relay = false;
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
@@ -3843,7 +3848,14 @@ pub(crate) mod tests {
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
         let members = role(RoomRole::Viewer);
         let sous = FakeSous::default();
-        assert!(h.channel_readers().is_empty(), "as with an older Yoke");
+        assert_eq!(h.channel_readers(), None, "a relay without channels");
+        let hello = Frame {
+            dm: Some(true),
+            channels: Some(true),
+            ..host_hello_as("host-1")
+        };
+        h.on_frame(hello, &sous, &members);
+        assert_eq!(h.channel_readers(), Some(vec![]), "as with an older Yoke");
         let mut seq = 0;
         g.j.reads_said = 0;
         let said = dms_out(&mut g);
@@ -3852,9 +3864,16 @@ pub(crate) mod tests {
         for f in relayed(said, "m1", &mut seq) {
             assert!(h.on_frame(f, &sous, &members).is_empty());
         }
-        assert_eq!(h.channel_readers(), ["m1"]);
+        assert_eq!(h.channel_readers(), Some(vec!["m1".into()]));
 
-        // Not again on each reconnect, so it doesn't crowd the relay's copies of direct messages.
+        // A connection that drops at once may have lost it.
+        g.disconnected();
+        assert!(dms_out(&mut g).is_empty(), "not while offline");
+        g.hello(true, Some("host-1"), Some(RoomRole::Viewer));
+        g.set_dm_relay(true);
+        assert_eq!(dms_out(&mut g).len(), 1);
+        // Else not on each reconnect, so it doesn't crowd the relay's copies of direct messages.
+        g.j.reads_said -= READS_SURE_MS;
         g.disconnected();
         g.hello(true, Some("host-1"), Some(RoomRole::Viewer));
         g.set_dm_relay(true);
@@ -3866,9 +3885,11 @@ pub(crate) mod tests {
         g.hello(true, Some("host-1"), None);
         assert_eq!(dms_out(&mut g).len(), 1);
 
-        // Someone removed is no longer named.
+        // Someone removed is forgotten, so let in again on an older Yoke they aren't named.
         h.room.revoked.push("m1".into());
-        assert!(h.channel_readers().is_empty());
+        h.broadcast(&[]);
+        h.room.revoked.clear();
+        assert_eq!(h.channel_readers(), Some(vec![]));
     }
 
     #[test]

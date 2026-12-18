@@ -92,7 +92,7 @@ export function channelOldLine(c: Channel, people: readonly { id: string; label:
   const names = people.filter((p) => p.old && c.people?.includes(p.id)).map((p) => p.label);
   if (!names.length) return null;
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `${who} can't read this until they update Yoke and open this project.`;
+  return `${who} can't read this until they open this project in the newest Yoke for Mac.`;
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */

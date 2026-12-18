@@ -197,8 +197,8 @@ pub struct RoomView {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
     /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
-    /// hasn't opened the project since it was updated.
-    pub channel_readers: Vec<String>,
+    /// hasn't opened the project since it was updated. None while the relay can't carry it.
+    pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,

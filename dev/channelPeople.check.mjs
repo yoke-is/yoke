@@ -42,14 +42,14 @@ try {
   await panel.getByRole("button", { name: "Add a channel" }).click();
   await panel.getByRole("textbox", { name: "Channel name" }).fill("budget");
   await panel.locator(".channel-everyone").uncheck();
-  await panel.locator(".channel-pick", { hasText: "Priya Nair" }).getByText("needs update").waitFor();
+  await panel.locator(".channel-pick", { hasText: "Priya Nair" }).getByText("needs newest Yoke").waitFor();
   assert.equal(await panel.locator(".channel-pick .channel-old").count(), 1);
   await panel.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").check();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-old-choice.png` });
   await panel.getByRole("button", { name: "Add", exact: true }).click();
-  await panel.getByText("Priya Nair can't read this until they update Yoke and open this project.").waitFor();
+  await panel.getByText("Priya Nair can't read this until they open this project in the newest Yoke for Mac.").waitFor();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-old-row.png` });
-  console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back; Priya is marked as needing an update.");
+  console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back; Priya is marked as needing the newest Yoke.");
 } finally {
   await browser.close();
 }
