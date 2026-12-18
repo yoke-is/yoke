@@ -696,8 +696,8 @@ function build(): Built {
     menuFor = p.id;
     const data = menuDataFor(p, () => {
       // Draw again with what the read brought while the same mention is being typed, even if
-      // nothing matched before it came.
-      if (built === b && current === p && openAt === at.start) suggest(rowKey(rows[selected]));
+      // nothing matched before it came. By id: reading the project list again replaces the object.
+      if (built === b && current?.id === p.id && openAt === at.start) suggest(rowKey(rows[selected]));
     });
     const groups = menuGroups(choicesFor(at.query, !text.value.slice(0, at.start).trim(), data), opened);
     rows = menuRows(groups);

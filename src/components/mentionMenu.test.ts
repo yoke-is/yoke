@@ -168,6 +168,23 @@ describe("the composer's @ menu", () => {
     expect(reads()).toBe(before + 2);
   });
 
+  it("shows what a read brings when the project list is read again meanwhile", async () => {
+    const usual = app.call.getMockImplementation()!;
+    const { type, groups } = await load();
+    const { composer } = await import("./composer");
+    let answer = () => {};
+    app.call.mockImplementation((cmd, a) => cmd === "library_list" ? new Promise((r) => { answer = () => r(library); }) : usual(cmd, a));
+    try {
+      await type("@");
+      expect(groups()).not.toContain("Library");
+      // The same project, as a fresh read of the list gives it.
+      composer({ ...p } as never);
+      answer();
+      await flush();
+      expect(groups()).toContain("Library");
+    } finally { app.call.mockImplementation(usual); }
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");
