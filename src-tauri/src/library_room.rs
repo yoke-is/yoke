@@ -239,8 +239,8 @@ pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::spar
 pub fn memory_refusal(error: String) -> String {
     // Hosts from before Memory was shared answer with this same literal.
     if error
-        .to_ascii_lowercase()
-        .starts_with(&NOT_AN_ASK.to_ascii_lowercase())
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
     {
         return MEMORY_HOST_UPDATE.into();
     }
@@ -766,6 +766,18 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn an_older_hosts_refusal_reads_as_needing_an_update_however_it_is_cased() {
+        for error in [
+            format!("{NOT_AN_ASK}: unknown variant `memory`."),
+            format!("{}: unknown variant.", NOT_AN_ASK.to_ascii_uppercase()),
+        ] {
+            assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
+        }
+        assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
+        assert_eq!(memory_refusal("é".into()), "é");
     }
 
     #[test]
