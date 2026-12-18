@@ -32,6 +32,8 @@ describe("showing a message from a card", () => {
       showInChat("p", "m1#0");
       expect(app.setView).toHaveBeenCalledWith("chat");
       draw();
+      // The jump waits for the project's channels to be read.
+      for (let i = 0; i < 5; i++) await Promise.resolve();
       const el = draw();
       await Promise.resolve();
       expect(seen).toEqual(["m1#0"]);
@@ -75,6 +77,31 @@ describe("showing a message from a card", () => {
     } finally {
       document.body.replaceChildren();
       vi.useRealTimers();
+    }
+  });
+
+  it("holds a jump until the project's channels are read, then opens the message's channel", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, showInChat } = await import("./chatView");
+    const q = { ...p, id: "q" };
+    app.state.projects = [p, q];
+    chat.threads.set("q", [
+      { type: "sent", id: "m1", at: 1, text: "hello all", to: "q", label: "AD" },
+      { type: "sent", id: "m2", at: 2, text: "launch on Friday", to: "q", label: "AD" },
+    ] as never);
+    let answer: (v: unknown) => void = () => {};
+    app.call.mockImplementation(((cmd: string) => cmd === "channels_list" ? new Promise((r) => { answer = r; }) : Promise.resolve(null)) as never);
+    try {
+      showInChat("q", "m2");
+      // Unread, every message looks to be in General: the jump isn't spent on it.
+      expect(chatView(q as never).querySelector(".shown")).toBeNull();
+      answer({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { m2: "c-launch" } });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      const view = chatView(q as never);
+      expect(view.querySelector('[data-msg="m2"].shown')).not.toBeNull();
+      expect(view.querySelector('[data-msg="m1"]')).toBeNull();
+    } finally {
+      app.call.mockImplementation(async () => null);
     }
   });
 

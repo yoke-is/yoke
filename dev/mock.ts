@@ -534,6 +534,23 @@ type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: s
 const jobs = new Map<string, MockJob>();
 const jobChanges = new Map<string, MockJob[]>();
 const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
+/** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
+type MockChannel = { id: string; name: string; at: number };
+const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
+const mockChannels = (project: string) => {
+  let saved = channelStore.get(project);
+  if (!saved) channelStore.set(project, saved = { channels: [], placed: {} });
+  return saved;
+};
+const channelsView = (project: string) => {
+  const saved = mockChannels(project);
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed } };
+};
+const placeInChannel = (project: string, message: string, channel: string | undefined) => {
+  if (!channel || channel === "general") return;
+  const saved = mockChannels(project);
+  if (saved.channels.some((c) => c.id === channel)) saved.placed[message] = channel;
+};
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -1591,6 +1608,7 @@ mockIPC(async (cmd, args) => {
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
+      if (!guestIn(a.id) && a.channel && a.channel !== "general" && !mockChannels(a.id).channels.some((c) => c.id === a.channel)) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
@@ -1612,6 +1630,7 @@ mockIPC(async (cmd, args) => {
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
+        placeInChannel(a.id, s.id, a.channel);
         return s;
       }
       // In a joined project the host's app records it as Sam's.
@@ -1622,7 +1641,30 @@ mockIPC(async (cmd, args) => {
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
+      placeInChannel(a.id, e.id, a.channel);
       return e;
+    }
+    // As channels.rs: General first, then the channels the host added; the host's alone.
+    case "channels_list":
+      return channelsView(a.id);
+    case "channel_add": {
+      const name = String((args as { name: string }).name ?? "").trim().replace(/^#+/, "").split(/\s+/).filter(Boolean).join(" ");
+      if (!name) throw { kind: "invalid", message: "Give the channel a name." };
+      if (name.length > 40) throw { kind: "invalid", message: "A channel's name can be at most 40 characters." };
+      const saved = mockChannels(a.id);
+      if (name.toLowerCase() === "general" || saved.channels.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw { kind: "invalid", message: `There's already a channel named ${name}.` };
+      const channel = { id: `01CHAN${Date.now()}${saved.channels.length}`, name, at: Date.now() };
+      saved.channels.push(channel);
+      return { channel, view: channelsView(a.id) };
+    }
+    case "channel_remove": {
+      const saved = mockChannels(a.id);
+      const id = (args as { channel: string }).channel;
+      const c = saved.channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is already gone." };
+      if (Object.values(saved.placed).includes(id)) throw { kind: "invalid", message: `Messages were sent in ${c.name}, so it stays.` };
+      saved.channels = saved.channels.filter((x) => x !== c);
+      return channelsView(a.id);
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
