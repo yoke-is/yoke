@@ -448,10 +448,20 @@ it("shows every pull request a merge approval names, and offers Approve only onc
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · open"));
   // Two named: Approve doesn't claim to merge one of them.
   expect(buttonNamed(await shown(), "Approve")).toBeDefined();
+  expect([...(await shown()).querySelectorAll("button")].some((b) => b.textContent?.startsWith("Approve merge"))).toBe(false);
   // The next card opened starts without it.
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
   expect((await shown()).textContent).not.toContain("Pull request");
   expect(buttonNamed(await shown(), "Approve")).toBeDefined();
+});
+
+it("reads no more than five pull requests for one card, and then offers no Approve", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging #1, #2, #3, #4, #5 and #6.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge them" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });

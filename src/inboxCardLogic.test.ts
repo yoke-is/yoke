@@ -161,4 +161,7 @@ it("lists every pull request a merge approval names, once, only when it asks abo
   expect(mergePrs(card("PR #5 was merged earlier; approve the release."))).toBeNull();
   expect(mergePrs(card("Approve queueing #12 in the merge queue."))).toBeNull();
   expect(mergePrs(card("Approve; the merge request for #12 is open."))).toBeNull();
+  expect(mergePrs(card("Approve the release; merge window opens Monday, see #12."))).toBeNull();
+  expect(mergePrs(card("Approve release, PR #12 is mergeable."))).toBeNull();
+  expect(mergePrs(card("Approve the merger announcement, see #12."))).toBeNull();
 });

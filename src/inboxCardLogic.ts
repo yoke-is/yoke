@@ -114,7 +114,7 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
 
 /** "merge", "merges" or "merging" as a verb: not "merged" (that one is done), nor the merge queue,
  *  a merge commit, a merge request and the like. */
-const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|requests?|train|strategy)\b)/i;
+const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base|requests?|train|window|strategy|settings|rules)\b)/i;
 
 /** Every pull request a merge approval names, in what it needs from the person, the recommendation
  *  and why it waits, each once, when the card asks about merging; null when it doesn't, or names

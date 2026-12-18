@@ -34,7 +34,9 @@ type MergeCheck =
   | { status: "unchecked"; number: number; repo: string | null }
   | { status: "stopped"; number: number; repo: string | null }
   | { status: "missing"; number: number; repo: string | null };
-let merge: MergeCheck[] | null = null;
+/** `many` when it names more than this many: too many to read from GitHub for one card. */
+let merge: MergeCheck[] | "many" | null = null;
+const MAX_CHECKED = 5;
 /** The open card whose approval is being sent; one at a time, whichever card is open meanwhile. */
 let posting: number | null = null;
 let done = "";
@@ -109,10 +111,14 @@ export function openInboxCard(source: CardSource) {
 
 /** Ask GitHub, through the task's own project, about each pull request its approval names. */
 function checkMerge(projectId: string, prs: { repo: string | null; number: number }[], at: number) {
+  if (prs.length > MAX_CHECKED) {
+    merge = "many";
+    return;
+  }
   merge = prs.map((pr) => ({ status: "checking", number: pr.number, repo: pr.repo }));
   prs.forEach((pr, i) => {
     const settle = (check: MergeCheck) => {
-      if (at !== opening || !merge) return;
+      if (at !== opening || !Array.isArray(merge)) return;
       merge = merge.map((c, j) => (j === i ? check : c));
       render();
     };
@@ -128,8 +134,9 @@ function checkMerge(projectId: string, prs: { repo: string | null; number: numbe
 
 /** What the card says of each pull request its approval names, and whether Approve may be offered:
  *  only once each is confirmed in this project, and, when it names just one, while that one is open. */
-function mergeLines(checks: MergeCheck[] | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
+function mergeLines(checks: MergeCheck[] | "many" | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
   if (!checks) return { lines: [], approvable: true, only: null };
+  if (checks === "many") return { lines: [part("Pull requests it names", `More than ${MAX_CHECKED}, too many to check here. Discuss it before approving.`)], approvable: false, only: null };
   const one = checks.length === 1;
   const said = checks.map((c) => {
     const named = c.repo ? `${c.repo} #${c.number}` : `#${c.number}`;
@@ -137,7 +144,8 @@ function mergeLines(checks: MergeCheck[] | null): { lines: HTMLElement[]; approv
       case "checking":
         return { text: `${named} · checking on GitHub…`, ok: false };
       case "confirmed":
-        // A merged or closed one has nothing left to approve.
+        // A merged or closed one has nothing left to approve. Of several, the words don't say which
+        // is the one to merge, so each one's state is shown for the person to weigh.
         return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
