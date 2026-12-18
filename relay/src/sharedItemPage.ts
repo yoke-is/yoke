@@ -75,7 +75,7 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .details dd{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:0}
 .status{display:inline-flex;align-items:center;gap:6px;font-weight:500}
 .status::before{content:"";width:8px;height:8px;border-radius:2px;background:var(--dot)}
-.risk{padding:1px 5px;border:1px solid #b05e00;border-radius:4px;font-size:.8rem;font-weight:600}
+.risk{padding:1px 5px;border:1px solid #7c3aed;border-radius:4px;background:#fff;font-size:.8rem;font-weight:600}
 .label{padding:2px 7px;border-radius:5px;font-size:.8rem;background:#f1efe9}
 .lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem;margin-top:1.25rem}
 .lanes section{display:flex;flex-direction:column;align-items:flex-start;gap:.4rem}

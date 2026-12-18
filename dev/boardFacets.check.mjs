@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+// Run: python3 scripts/check-ui.py -- node dev/boardFacets.check.mjs
+// Risk is one purple pill with the level's name on a card, in the task panel and in the Filter row,
+// and the Filter row's Size, Priority and Risk menus narrow the lanes.
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+const out = process.env.BOARD_SHOTS ?? mkdtempSync(join(tmpdir(), 'board-facets-'));
+mkdirSync(out, { recursive: true });
+const tag = process.env.SHOT_TAG ?? 'after';
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  const card = page.locator('.card[data-bead="yoke-7k2.6"]');
+  await card.waitFor();
+  const look = (sel) => page.locator(sel).first().evaluate((el) => {
+    const c = getComputedStyle(el);
+    return { text: el.textContent, border: c.borderTopColor, background: c.backgroundColor };
+  });
+  const onCard = await look('.card[data-bead="yoke-7k2.6"] .risk-pill');
+  console.log({ onCard });
+  assert.equal(onCard.text, 'Medium');
+  assert.equal(onCard.border, 'rgb(124, 58, 237)');
+  await card.screenshot({ path: `${out}/card-${tag}.png` });
+
+  const all = await page.locator('.lanes .card[data-bead]').count();
+  await page.locator('.board-facets select[name="facet-risk"]').selectOption('medium');
+  const kept = await page.locator('.lanes .card[data-bead]').count();
+  const inFilter = await look('.board-facets .facet-chip[data-facet="risk"] .risk-pill');
+  console.log({ all, kept, inFilter });
+  assert(kept < all, 'the risk filter narrows the lanes');
+  assert.deepEqual(inFilter, onCard, 'the Filter row shows the same pill as the card');
+  await page.locator('.board-facets select[name="facet-size"]').selectOption('M');
+  await page.screenshot({ path: `${out}/board-filter-${tag}.png` });
+  await page.locator('.board-facets').screenshot({ path: `${out}/filter-row-${tag}.png` });
+
+  await page.locator('.board-facets button.clear').click();
+  await card.locator('button.t').click();
+  const drawer = page.locator('.drawer');
+  await drawer.locator('.risk-pill').waitFor();
+  const inPanel = await look('.drawer .risk-pill');
+  console.log({ inPanel });
+  assert.deepEqual(inPanel, onCard, 'the task panel shows the same pill as the card');
+  await drawer.screenshot({ path: `${out}/task-panel-${tag}.png` });
+  console.log(`shots in ${out}`);
+} finally { await browser.close(); }
