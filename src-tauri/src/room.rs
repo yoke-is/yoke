@@ -2399,7 +2399,12 @@ impl HostRoom {
                     eprintln!("yoke: an Owner's Memory ask found no Memory folder: {e}");
                     MEMORY_UNREADY.to_string()
                 })?;
-                let moments = crate::library_room::memory_for_guest(&dir, &self.room.project);
+                let hidden = self.hidden_from(member).map_err(|e| {
+                    eprintln!("yoke: an Owner's Memory ask: the channels can't be read: {e}");
+                    MEMORY_UNREADY.to_string()
+                })?;
+                let project = &self.room.project;
+                let moments = crate::library_room::memory_for_guest(&dir, project, &hidden);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
             Ask::List {} => Ok((
@@ -3825,11 +3830,28 @@ impl HostRoom {
         out
     }
 
-    /// The key a private channel's messages are sealed with now: its newest.
+    /// The messages `member` can't read: those in private channels they aren't in, and those
+    /// withheld from the room.
+    fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
+        let view = crate::channels::view(&self.store_dir, &self.room.project)?;
+        let closed = |id: &String| {
+            let people =
+                (view.channels.iter().find(|c| &c.id == id)).and_then(|c| c.people.as_ref());
+            people.is_some_and(|p| !p.iter().any(|x| x == member))
+        };
+        let placed = (view.placed.iter()).filter(|(_, channel)| closed(channel));
+        let withheld = crate::channels::withheld(&self.room.project);
+        Ok((placed.map(|(message, _)| message.clone()))
+            .chain(self.room.withheld.iter().cloned())
+            .chain(withheld)
+            .collect())
+    }
+
+    /// The key a private channel's messages are sealed with now: its newest. Always at epoch 0: a
+    /// Yoke without private channels reads a higher one as a newer room key it lacks.
     fn channel_key(&self, channel: &str) -> Option<RoomKey> {
         let keys = &self.room.channel_keys.get(channel)?.keys;
-        let key = RoomKey::decode(keys.last()?)?;
-        Some(key.at(keys.len() as u64 - 1))
+        RoomKey::decode(keys.last()?)
     }
 
     /// Keep each private channel's keys in step with its people, and hand each member let in
@@ -6461,6 +6483,67 @@ pub(crate) mod tests {
         let owner = as_role(&mut h, RoomRole::Owner);
         h.room.revoked.push("m1".into());
         assert_eq!(memory_answer(&mut h, &owner), None);
+    }
+
+    #[test]
+    fn an_owner_gets_no_memory_from_a_private_channel_they_arent_in() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let add = |name: &str, people: Option<&str>| {
+            let people = people.map(|p| vec![p.to_string()]);
+            crate::channels::add(dir.path(), &project, name, None, people, "Dan")
+                .unwrap()
+                .0
+                .id
+        };
+        let (theirs, sams, open) = (
+            add("Theirs", Some("m2")),
+            add("Sam's", Some("m1")),
+            add("Open", None),
+        );
+        for (message, channel) in [("s2", &theirs), ("s3", &sams), ("s4", &open)] {
+            crate::channels::place(dir.path(), &project, message, channel).unwrap();
+        }
+        h.room.withheld.insert("s5".into());
+        let find = |id: &str, message: Option<&str>, turns: &[&str]| {
+            serde_json::json!({
+                "id": id, "kind": "decision", "title": null, "text": id,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1,
+                "turn_ids": turns, "message": message,
+            })
+        };
+        let cache = serde_json::json!({"turn_ids": [], "moments": [
+            find("general", Some("s1"), &["sent-s1"]),
+            find("theirs", Some("s2"), &["sent-s2"]),
+            find("theirs-untraced", None, &["reply-s2-a.md"]),
+            find("general-then-theirs", Some("s1"), &["sent-s1", "steered-s2"]),
+            find("sams", Some("s3"), &["sent-s3"]),
+            find("open", Some("s4"), &["sent-s4"]),
+            find("withheld", Some("s5"), &["sent-s5"]),
+            find("another-id", Some("s22"), &["sent-s22"]),
+        ]});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        let got: Vec<_> = moments.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(got, ["general", "sams", "open", "another-id"]);
+
+        // Without knowing which messages are private, no finds go.
+        let channels = dir.path().join("channels").join(format!("{project}.json"));
+        std::fs::write(channels, "not json").unwrap();
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_UNREADY.into()
+            })
+        );
     }
 
     #[test]

@@ -1433,22 +1433,16 @@ impl GuestRoom {
     /// Read a private channel's event with the key handed for it, if this person holds one that
     /// opens it. True when it is done with: read, or not a sealed event at all.
     fn open_channel(&mut self, body: &str) -> bool {
-        let Ok(epoch) = crate::seal::epoch_of(body) else {
+        if crate::seal::epoch_of(body).is_err() {
             return true;
-        };
+        }
+        let room = &self.j.room;
         for (channel, keys) in &self.j.channel_keys {
-            let Some(key) = usize::try_from(epoch)
-                .ok()
-                .and_then(|e| keys.get(e))
-                .and_then(|k| RoomKey::decode(k))
-            else {
-                continue;
-            };
-            let room = &self.j.room;
-            let Ok((id, plain)) =
-                key.at(epoch)
-                    .open(Sender::Host, crate::room::CHANNEL, room, body)
-            else {
+            // The newest first: the older ones open what was said before someone was removed.
+            let opened = (keys.iter().rev())
+                .filter_map(|k| RoomKey::decode(k))
+                .find_map(|k| k.open(Sender::Host, crate::room::CHANNEL, room, body).ok());
+            let Some((id, plain)) = opened else {
                 continue;
             };
             let n = id.strip_prefix('e').and_then(|n| n.parse::<u64>().ok());
@@ -8836,7 +8830,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
         crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
         let mut events = vec![said("s1", "before")];
-        h.broadcast(&events);
+        let first = h.broadcast(&events);
         // Sam is still on the channel's list, but no longer let in to the project.
         h.room.revoked.push("m1".into());
         events.push(said("s2", "after"));
@@ -8846,7 +8840,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             "nothing more for Sam"
         );
         let later = out.iter().find(|f| f.kind == crate::room::CHANNEL).unwrap();
-        assert_eq!(crate::seal::epoch_of(later.body.as_deref().unwrap()), Ok(1));
+        // A Yoke without private channels takes a higher epoch for a newer room key it lacks.
+        assert_eq!(crate::seal::epoch_of(later.body.as_deref().unwrap()), Ok(0));
         let to_bo = out.iter().find(|f| f.to.as_deref() == Some("m2")).unwrap();
         let bo = crate::dm::open(
             &g.key,
@@ -8857,7 +8852,20 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             to_bo.body.as_deref().unwrap(),
         )
         .unwrap();
-        assert!(matches!(bo, crate::dm::Sealed::Channels { keys, .. } if keys[&plans].len() == 2));
+        let crate::dm::Sealed::Channels { keys, .. } = bo else {
+            panic!("{bo:?}")
+        };
+        assert_eq!(keys[&plans].len(), 2);
+
+        // With both keys Bo reads what was said under each.
+        let mut as_bo = g;
+        as_bo.j.channel_keys = keys;
+        for f in first.iter().chain(&out) {
+            if f.kind == crate::room::CHANNEL {
+                assert!(as_bo.open_channel(f.body.as_deref().unwrap()));
+            }
+        }
+        assert_eq!(texts(&as_bo), ["before", "after"]);
     }
 
     #[test]

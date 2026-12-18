@@ -104,6 +104,12 @@ pub fn take_withheld(project: &str) -> std::collections::BTreeSet<String> {
     held.remove(project).unwrap_or_default()
 }
 
+/// The messages of `project` withheld and not yet taken into the room's file.
+pub fn withheld(project: &str) -> std::collections::BTreeSet<String> {
+    let held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.get(project).cloned().unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,

@@ -215,8 +215,13 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 
 /// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
 /// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
-/// item a find came from, which stays on the host's Mac. Reading sends nothing to Sparkle.
-pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::sparkle::Moment> {
+/// item a find came from, which stays on the host's Mac. One that came even in part from a
+/// message in `hidden` is left out. Reading sends nothing to Sparkle.
+pub fn memory_for_guest(
+    dir: &std::path::Path,
+    project: &str,
+    hidden: &std::collections::BTreeSet<String>,
+) -> Vec<crate::sparkle::Moment> {
     // A cache that is missing or can't be read gives no finds, as it does for the host.
     let (moments, feedback) = match crate::sparkle::cached(dir, project) {
         crate::sparkle::MemoryState::Ready {
@@ -227,6 +232,7 @@ pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::spar
     moments
         .into_iter()
         .filter(|m| !feedback.iter().any(|f| f.moment == m.id))
+        .filter(|m| !hidden.iter().any(|h| m.is_from(h)))
         .map(|mut m| {
             m.library_item = None;
             m
