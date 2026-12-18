@@ -63,11 +63,11 @@ const server = createServer(async (input, output) => {
 });
 
 // Fixed mock message ids and nonces are only for this synthetic room and key.
-function hostFrame(type, seq, value) {
+function hostFrame(type, seq, value, under = key) {
   const id = `e${seq}`;
   const nonce = Buffer.alloc(24, seq);
   const aad = Buffer.from(`yoke-room-v2\0host\0${type}\0${room}\0${id}`);
-  const encrypted = xchacha20poly1305(key, nonce, aad).encrypt(Buffer.from(JSON.stringify(value)));
+  const encrypted = xchacha20poly1305(under, nonce, aad).encrypt(Buffer.from(JSON.stringify(value)));
   return { type, seq, from: 'smoke-host', body: `${id}.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
 }
 
@@ -97,9 +97,9 @@ function heartbeat() {
   return { type: 'presence', from: 'smoke-host', body: `host.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
 }
 
-async function mockNetwork(context, board = [bead, epic], access = 'viewer', agents) {
+async function mockNetwork(context, board = [bead, epic], access = 'viewer', agents, more = []) {
   const unexpected = [];
-  const calls = { grants: [], redeem: 0, socket: 0 };
+  const calls = { grants: [], redeem: 0, socket: 0, sent: [] };
   const cors = {
     'access-control-allow-origin': origin,
     'access-control-allow-headers': 'authorization, content-type',
@@ -140,13 +140,14 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
   await context.routeWebSocket(`${relay.replace(/^http/, 'ws')}/api/rooms/${room}/ws`, (socket) => {
     socket.onMessage((message) => {
       const sent = JSON.parse(String(message));
+      calls.sent.push(sent);
       const reply = libraryReply(sent);
       if (reply) socket.send(JSON.stringify(reply));
       if (sent.type !== 'auth') return;
       calls.socket++;
-      const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access };
+      const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access, dm: true };
       const event = { type: 'posted', id: 'smoke-message', at: Date.now(), file: 'welcome.md', text: 'Welcome to the project, Sam.' };
-      for (const frame of [hello, heartbeat(), hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board }), ...(agents ? [hostFrame('agents', 3, agents), hostFrame('event', 4, { ...event, id: 'smoke-ref', text: `Start from lib-${libraryItem.id}` })] : [])]) {
+      for (const frame of [hello, heartbeat(), hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board }), ...(agents ? [hostFrame('agents', 3, agents), hostFrame('event', 4, { ...event, id: 'smoke-ref', text: `Start from lib-${libraryItem.id}` })] : []), ...more]) {
         socket.send(JSON.stringify(frame));
       }
     });
@@ -229,6 +230,73 @@ async function checkMentionMenu(browser, viewport) {
     await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-library.png` });
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
+  } finally {
+    await context.close();
+  }
+}
+
+// What a guest's frame says, opened as the host would.
+function guestSaid(frame) {
+  const [id, , sealed] = frame.body.split('.');
+  const raw = Buffer.from(sealed, 'base64url');
+  const aad = Buffer.from(`yoke-room-v2\0guest\0${frame.type}\0${room}\0${id}`);
+  return JSON.parse(Buffer.from(xchacha20poly1305(key, raw.subarray(0, 24), aad).decrypt(raw.subarray(24))));
+}
+
+async function checkChannels(browser, viewport) {
+  const phone = viewport.width < 600;
+  const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone });
+  try {
+    const plansKey = Buffer.alloc(32, 5), hiringKey = Buffer.alloc(32, 6);
+    const sent = (id, text, channel) => ({ type: 'sent', id, at: Date.now(), text, to: 'P', label: 'Concierge', author: { role: 'host', name: 'Margo' }, ...(channel ? { channel } : {}) });
+    const { calls, unexpected } = await mockNetwork(context, [bead, epic], 'collaborator', { chief: 'AD', host: { name: 'Margo' }, agents: [{ name: 'sous', role: 'sous', state: 'idle' }, { name: 'marble', role: 'eng', state: 'idle' }] }, [
+      hostFrame('event', 5, sent('in-launch', 'Launch is Thursday.', 'c-launch')),
+      hostFrame('channel', 6, sent('in-plans', 'Let us settle the icon.'), plansKey),
+      hostFrame('channel', 7, sent('in-hiring', 'Candidates for the support role.'), hiringKey),
+      hostFrame('dm', 8, { kind: 'channels', from: 'smoke-host', to: member, keys: { 'c-plans': [plansKey.toString('base64url')] }, shared: {
+        channels: [{ id: 'c-launch', name: 'launch', at: 1 }, { id: 'c-plans', name: 'plans', at: 2, people: [member, 'bo'] }], names: { [member]: person.name, bo: 'Bo' } } }),
+    ]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin);
+    await page.getByLabel(/invite link/i).waitFor();
+    await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
+    await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
+    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
+    const thread = page.locator('main.chat .thread'), list = page.getByRole('navigation', { name: 'Channels' });
+    const shot = name => page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-channels-${name}.png` });
+    await thread.getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    await list.locator('[data-channel="c-plans"]').waitFor();
+    assert.deepEqual(await list.locator('.channel-name').allTextContents(), ['General', 'launch', 'plans']);
+    assert.equal(await list.locator('.channel-add').count(), 0);
+    for (const text of ['Launch is Thursday.', 'Let us settle the icon.']) assert.equal(await thread.getByText(text).count(), 0, `General doesn't show "${text}"`);
+    await shot('general');
+    if (phone) for (const row of await list.locator('.channel-row').all()) assert.ok((await row.boundingBox()).height >= 44, 'a channel is a 44px tap target');
+    await list.locator('[data-channel="c-plans"]').click();
+    await thread.getByText('Let us settle the icon.').waitFor();
+    assert.equal(await thread.getByText('Launch is Thursday.').count(), 0);
+    await shot('private');
+    await list.locator('[data-channel="c-launch"]').click();
+    await thread.getByText('Launch is Thursday.').waitFor();
+    const box = page.getByRole('textbox', { name: 'Message', exact: true });
+    await box.fill('The pricing page is ready to check.');
+    await box.press('Enter');
+    await thread.getByText('The pricing page is ready to check.').waitFor();
+    await shot('sent');
+    const said = calls.sent.filter(f => f.type === 'send').map(guestSaid);
+    assert.deepEqual(said.map(({ text, channel }) => ({ text, channel })), [{ text: 'The pricing page is ready to check.', channel: 'c-launch' }]);
+    await list.locator('[data-channel="general"]').click();
+    await thread.getByText('The pricing page is ready to check.').waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('support role').count(), 0, 'a channel they are not in never shows');
+    const reads = calls.sent.filter(f => f.type === 'dm').map(f => ({ to: f.to, ...guestSaid(f) }));
+    assert.deepEqual(reads, [{ to: 'smoke-host', kind: 'reads', from: member }]);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing runs off the window');
+    assert.deepEqual(errors, []);
+    assert.deepEqual(unexpected, []);
+    console.log(`web ${viewport.width}: channels listed, a private one opened, and a message sent in launch says so.`);
   } finally {
     await context.close();
   }
@@ -348,7 +416,7 @@ try {
 
       await openCanvas(page, `/assets/${panel[0]}`, styles ? `/assets/${styles}` : null);
       await shot('canvas');
-      assert.deepEqual(network.calls, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1 });
+      assert.deepEqual({ ...network.calls, sent: undefined }, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1, sent: undefined });
 
       const sharedTab = await context.newPage();
       sharedTab.on('pageerror', error => errors.push(error.message));
@@ -419,6 +487,7 @@ try {
   }
   await checkMissingTask(browser);
   for (const [width, height] of [[1280, 800], [390, 844]]) await checkMentionMenu(browser, { width, height });
+  for (const [width, height] of [[1280, 800], [390, 844]]) await checkChannels(browser, { width, height });
 } finally {
   await browser?.close();
   server.close();
