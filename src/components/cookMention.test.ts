@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
@@ -85,18 +86,27 @@ describe("@ a cook", () => {
       m.chat.threads.set("p", [line("h1", "host"), line("g1", "guest")] as never);
       return m.draw();
     };
-    const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
+    const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const asCollaborator = await open();
-    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask one agent");
+    expect(asCollaborator.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
+    // An Owner isn't offered a steer either: the host's app holds every request from them for Approve.
+    const joined = (app.state as { joined?: object }).joined!;
+    Object.assign(app.state, { joined: { ...joined, access: "owner" } });
+    try {
+      expect((await open()).querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask one agent");
+    } finally {
+      Object.assign(app.state, { joined });
+    }
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
-    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1"]);
+    // Then the groups, and the room's people, here only the guest themself.
+    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke", "codex-1", "claude-1", "all", "all-people", "all-agents", "Sam"]);
   });
 
   it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {
@@ -104,7 +114,7 @@ describe("@ a cook", () => {
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     let el = m.draw();
     expect(el.querySelector(".working")!.textContent).toMatch(/^Waiting for Builder, who is busy, /);
-    expect(el.querySelector(".bubble .mention")!.textContent).toBe("@codex-1");
+    expect(el.querySelector(".bubble :is(.mention, .agent-pill)")!.textContent).toBe("@codex-1");
     m.chat.threads.set("p", [
       { type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
       { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Fixed in yoke-42." },
@@ -128,7 +138,7 @@ describe("@ a cook", () => {
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
     document.body.append(wrap);
-    const text = wrap.querySelector("textarea")!;
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
     const press = (words: string, init: KeyboardEventInit) => {
       text.value = words;
       text.dispatchEvent(new Event("input"));
@@ -146,7 +156,7 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
-  it("lets an Owner guest steer through the host, and no other guest", async () => {
+  it("lets no guest steer: an Owner is told the host approves their requests first", async () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
@@ -155,8 +165,9 @@ describe("@ a cook", () => {
     Object.assign(app.state, { joined: { access: "owner" } });
     vi.resetModules();
     m = await load();
-    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
-    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
+    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
+    expect(m.chat.sendError.get("p")).toMatch(/^The host approves each request to their agents first/);
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
@@ -261,19 +272,18 @@ describe("@ a cook", () => {
     expect(el.querySelectorAll(".working button").length).toBe(0);
   });
 
-  // "Go on" is a steer: it shows to whoever the host lets steer, and to no one else.
+  // "Go on" is a steer: it shows to the host and an admitted Owner, and to no one else.
   it.each([
-    ["the host", null, true],
-    ["an Owner", "owner", true],
-    ["a Collaborator", "collaborator", null],
-    ["a Viewer", "viewer", false],
-  ] as const)("offers the way back after an interrupt to %s only if they may steer", async (_, access, offered) => {
-    const { steerRefusal } = await import("../steerLogic");
-    const steers = offered ?? typeof steerRefusal("guest", { kind: "cook", project: "p", cook: "codex-1", label: "Builder", body: "go on" }, undefined, access!) !== "string";
+    ["the host", null, true, true],
+    ["an Owner", "owner", true, true],
+    ["an Owner not let in yet", "owner", false, false],
+    ["a Collaborator", "collaborator", true, false],
+    ["a Viewer", "viewer", true, false],
+  ] as const)("offers the way back after an interrupt to %s only if they may steer", async (_, access, admitted, steers) => {
     app.state.status = new Map([["p", idle("codex-1")]]);
     if (access) {
       app.state.role = "guest";
-      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access } });
+      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted, access } });
     }
     const m = await load();
     if (access) m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
@@ -327,7 +337,7 @@ describe("@ a cook", () => {
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
     document.body.append(wrap);
-    const text = wrap.querySelector("textarea")!;
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
     text.value = "@c";
     text.selectionStart = text.selectionEnd = 2;
     text.dispatchEvent(new Event("input"));
@@ -341,5 +351,149 @@ describe("@ a cook", () => {
     text.selectionStart = text.selectionEnd = 6;
     text.dispatchEvent(new Event("input"));
     expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual(rows);
+  });
+
+  it("sends to a cook spoken to by plain name, or answered after its question, and not one named in passing", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    for (const text of ["Builder, fix the flaky test", "codex-1 can you rerun CI", "Is CI green yet, builder?"]) {
+      await m.sendMessage(p as never, text);
+      expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text, cook: "codex-1" });
+    }
+    await m.sendMessage(p as never, "ask Builder how it's going");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask Builder how it's going" });
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    await m.sendMessage(p as never, "main");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "main", cook: "codex-1" });
+    // A question asked long ago no longer catches the next message.
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 3_600_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 3_500_000, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+      { type: "sent", id: "q2", at: now - 2, text: "status?", to: "p", label: "AD", author: { name: "", role: "host" } },
+      { type: "reply", id: "q2", at: now - 1, file: "q2.md", seq: null, is_final: true, text: "All green." },
+    ]);
+    await m.sendMessage(p as never, "release it");
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "release it" });
+    // A chosen Reply to the cook's message reaches the cook, whatever came after it.
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "q1", source: "reply|q1|q1.md", from: "Builder", text: "Which branch should I use?" });
+    await m.sendMessage(p as never, "main, please", context);
+    expect(call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "main, please", cook: "codex-1" }));
+  });
+
+  it("names the agent a draft will reach before it is sent, as the send then reaches it", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector<TextBox>(".vc-text")!;
+    const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+    const draft = (words: string) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      return to.hidden ? null : to.textContent;
+    };
+    // The Concierge, Yoke's default, isn't named.
+    expect(draft("")).toBeNull();
+    expect(draft("ask Builder how it's going")).toBeNull();
+    expect(draft("@AD what's next?")).toBeNull();
+    // An agent spoken to by name, or @-mentioned, is; so are several.
+    expect(draft("Builder, fix the flaky test")).toBe("Goes to Builder");
+    expect(draft("@codex-1 @claude-1 pair on this")).toBe("Goes to Builder and claude-1");
+    // A bare @name is refused on send, so it names no one yet.
+    expect(draft("@codex-1")).toBeNull();
+    expect(draft("@codex-1 ")).toBeNull();
+    // Each named draft is sent where the line said.
+    for (const words of ["Builder, fix the flaky test", "ask Builder how it's going"]) {
+      const named = draft(words);
+      await m.sendMessage(p as never, words);
+      const sent = call.mock.calls.filter(([c]) => c === "chat_send").at(-1)![1] as { cook?: string };
+      expect(sent.cook ?? null).toBe(named ? "codex-1" : null);
+    }
+    // An answer to the question an agent just asked goes to that agent, and the line says so.
+    const now = Date.now();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+      { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+    ]);
+    expect(draft("main")).toBe("Goes to Builder");
+    // Help keeps the message, whoever it names.
+    expect(draft("@help how do I add an agent?")).toBeNull();
+  });
+
+  it("lets the line go once the agent's question is too old to catch the draft", async () => {
+    vi.useFakeTimers({ now: 1_000_000_000 });
+    try {
+      const m = await load();
+      const { ANSWER_WINDOW_MS } = await import("../thread");
+      const now = Date.now();
+      m.chat.threads.set("p", [
+        { type: "sent", id: "q1", at: now - 2, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", author: { name: "", role: "host" } },
+        { type: "reply", id: "q1", at: now - 1, file: "q1.md", seq: null, is_final: true, text: "Which branch should I use?" },
+      ]);
+      const { composer } = await import("./composer");
+      const wrap = composer(p as never);
+      document.body.append(wrap);
+      const text = wrap.querySelector<TextBox>(".vc-text")!;
+      const to = wrap.querySelector<HTMLElement>(".composer-to")!;
+      text.value = "main";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+      // No typing and no redraw: the line still follows the send's choice.
+      vi.advanceTimersByTime(ANSWER_WINDOW_MS + 60_000);
+      expect(to.hidden).toBe(true);
+      // The voice composer empties the box after a send without an input event: the line still goes.
+      text.value = "Builder, fix it";
+      text.dispatchEvent(new Event("input"));
+      expect(to.hidden).toBe(false);
+      text.value = "";
+      vi.advanceTimersByTime(20_000);
+      expect(to.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the agent a bare @name reaches once a task is attached, and the send goes there", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer, referTo } = await import("./composer");
+    document.body.replaceChildren(composer(p as never));
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    // The task goes after the name, so the agent has something to act on.
+    referTo(p as never, "yoke-7k2");
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+    // So does a long paste, which waits beside the box rather than in it.
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    const long = Array.from({ length: 30 }, (_, i) => `Log line ${i + 1}: the test timed out.`).join("\n");
+    Object.defineProperty(paste, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? long : "") } });
+    text.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+  });
+
+  it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { draftRecipients } = m;
+    expect(draftRecipients(p as never, "@codex-1 fix the flaky test")).toEqual(["Builder"]);
+    expect(draftRecipients(p as never, "@codex-1")).toEqual([]);
+    expect(draftRecipients(p as never, "what's next?")).toEqual([]);
   });
 });

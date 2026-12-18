@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Link } from "lucide";
+import { Check, Link } from "lucide";
 import { expect, it, vi } from "vitest";
 import { maskUrl } from "./icons";
 
@@ -20,6 +20,9 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(secretLinkButton("another-project", read)).toBeNull();
   const control = secretLinkButton("project", read)!;
   expect(control.getAttribute("aria-label")).toBe("Secret link");
+  expect([control.title, control.dataset.tip]).toEqual(["Secret link", undefined]);
+  const styled = secretLinkButton("project", read, "secret-link-button", "styled")!;
+  expect([styled.getAttribute("aria-label"), styled.title, styled.dataset.tip]).toEqual(["Secret link", "", "Secret link"]);
   expect(document.documentElement.style.getPropertyValue("--secret-link-icon")).toBe(maskUrl(Link));
   expect(read).not.toHaveBeenCalled();
 
@@ -42,4 +45,37 @@ it("opens only the selected item when its host publisher is available", async ()
   control.click();
   expect(read).toHaveBeenCalledOnce();
   expect(open).toHaveBeenCalledExactlyOnceWith({ ...item, text: "Selected task\n\n[Image: Sketch]", project: "project" }, control);
+});
+
+it("shows a green check for a few seconds once the publisher copied the link", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state } = await import("../app");
+    state.role = "host";
+    state.joined!.room = "joined";
+    const { registerSecretItemPublisher, secretLinkButton } = await import("./secretLinkButton");
+    const { LINK_COPIED_MS } = await import("./copyButton");
+    const copied: boolean[] = [];
+    registerSecretItemPublisher({ canShare: () => true, open: () => Promise.resolve(copied.shift() ?? false) });
+    const control = secretLinkButton("project", () => ({ kind: "message", id: "m", title: "M", text: "M" }), "secret-link-button", "styled")!;
+    expect(document.documentElement.style.getPropertyValue("--secret-link-copied-icon")).toBe(maskUrl(Check));
+
+    copied.push(false);
+    control.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(control.classList.contains("copied")).toBe(false);
+
+    copied.push(true);
+    control.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(control.classList.contains("copied")).toBe(true);
+    expect([control.getAttribute("aria-label"), control.dataset.tip]).toEqual(["Link copied", "Link copied"]);
+    await vi.advanceTimersByTimeAsync(LINK_COPIED_MS - 1);
+    expect(control.classList.contains("copied")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(control.classList.contains("copied")).toBe(false);
+    expect([control.getAttribute("aria-label"), control.dataset.tip]).toEqual(["Secret link", "Secret link"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

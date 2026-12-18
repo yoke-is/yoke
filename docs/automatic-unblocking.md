@@ -4,7 +4,7 @@ The Concierge reviews tasks explicitly marked blocked or needing a person. Plain
 
 ## Backlog sweeps
 
-Turn on the backlog sweep in **Settings → Idle agents** and enable **Keep improving this project** for each project you want swept. Every 15 minutes, Yoke can ask that project's existing Concierge to check blocked work, tasks marked `needs-you`, and dependencies against current evidence such as merged pull requests and closed tasks.
+Turn on the backlog sweep in **Settings → Idle agents** and enable **Keep improving this project** for each project you want swept. Every 15 minutes, Yoke can ask that project's existing Concierge to check blocked work, tasks marked `needs-you`, and dependencies against current evidence such as merged pull requests and closed tasks. When nothing has changed since the last sweep it sent (the blocked tasks, the ready work it could hand out, and Autonomy), Yoke waits longer before asking again: 30 minutes, then doubling up to four hours, so evidence outside the tracker, such as a merged pull request, is still rechecked. A change makes the project eligible at the next 15-minute check, and the wait carries over a restart.
 
 The Concierge records verified changes and their evidence as comments on the task in the Board. It clarifies outstanding requests for a person and leaves live prerequisites in place. When ready work is available, it can claim a task atomically for an existing project cook who is idle with nothing queued, then ticket that cook. The sweep uses the current Autonomy settings, pauses under Stop or when AI Enabled is off, and does not hire agents.
 
@@ -18,7 +18,7 @@ After verifying a permitted choice, the Concierge records it on the task and pos
 
 The post explains the choice and what changed. **Change decision** drafts a correction with a link to that message. It preserves existing draft text; the person edits and sends it. Changing Autonomy controls future reviews.
 
-A dependency that is still open stays a dependency. The Concierge removes an obsolete `needs-you` label only after verifying that no human decision remains. It does not describe a suggestion or unfinished attempt as an unblock.
+A dependency that is still open stays a dependency. The Concierge removes an obsolete `needs-you` label only after verifying that no human decision remains. It judges each `needs-you` task afresh by whether it still needs something only the person can do (spending money, a sign-in, a device in their hands, acting as them with outside people, or work the Autonomy policy says to ask about), rather than restating its last request. It does not describe a suggestion or unfinished attempt as an unblock.
 
 Ordinary reviews check for changed work each minute, with a five-minute minimum between changed-work reviews. Unchanged requests back off from one hour to eight hours. A policy change takes effect on the next check and replaces stale pending review requests.
 

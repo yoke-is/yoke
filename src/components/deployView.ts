@@ -1,5 +1,5 @@
 import "../deploy.css";
-import { call, lastBuildView, render, setView } from "../app";
+import { call, render, setView } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
 import { button, h } from "../dom";
@@ -11,6 +11,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -115,8 +116,9 @@ type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sendi
 export const NOTE_POLL_MS = 20_000;
 export const NOTE_POLL_TRIES = 30;
 
-/** After the request is sent, read the project again until its note is there, so the answer shows
- *  in the tab without a Refresh. Quiet: a failed read just waits for the next one. */
+/** After the request is sent, read the note until it is there, so the answer shows in the tab
+ *  without a Refresh. Only the note: the rest of the tab's reads (GitHub's among them) aren't
+ *  repeated for it. Quiet: a failed read just waits for the next one. */
 function watchNote(p: Project, state: Loaded) {
   clearInterval(state.watching);
   let tries = 0;
@@ -126,10 +128,12 @@ function watchNote(p: Project, state: Loaded) {
     if (stop.state?.stopped || ++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
     if (reading) return;
     reading = true;
-    void call<DeployDiscovery>("deploy_inspect", { id: p.id }).then((v) => {
-      if (!v.instructions) return;
+    void call<string | null>("deploy_note_read", { id: p.id }).then((note) => {
+      if (!note || !state.value) return;
       clearInterval(state.watching);
-      state.value = v;
+      // A note that couldn't be read, or was too long, when the tab opened is there now.
+      const warnings = state.value.warnings.filter((w) => !w.startsWith("The deployment note "));
+      state.value = { ...state.value, instructions: note, needs_instructions: false, warnings };
       state.sent = false;
       render();
     }, () => {}).finally(() => (reading = false));
@@ -228,6 +232,7 @@ async function refresh(p: Project, state: Loaded) {
   reloadPreview(p);
   reloadCi(p);
   reloadAsk(p, () => void refresh(p, state));
+  reloadShipping(p);
   state.loading = true;
   state.error = undefined;
   render();
@@ -255,8 +260,6 @@ export function deployView(p: Project): HTMLElement {
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
-  const projectLink = button(p.name, () => setView(lastBuildView()));
-  projectLink.title = p.name;
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
@@ -280,12 +283,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("header", { class: "deploy-title" },
       h("div", { class: "deploy-title-row" },
-        h("nav", { class: "deploy-breadcrumb", "aria-label": "Breadcrumb" },
-          projectLink,
-          h("span", { "aria-hidden": "true" }, "›"),
-          h("span", { "aria-current": "page" }, "Deploy")),
+        h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
         retry),
-      h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
       showAsk ? ask : null,
       value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
       state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
@@ -307,5 +306,6 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
       h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id))) : null,
+    shippingSection(p),
   );
 }

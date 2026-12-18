@@ -5,12 +5,16 @@ import { listen } from "@tauri-apps/api/event";
 import { call, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
+import { mentionsAny } from "./peopleMentionLogic";
+import type { Project } from "./logic";
 import { authorName, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
   who: string;
   text: string;
+  /** Someone else's message that @-mentions the viewer. */
+  mentionsYou?: boolean;
 }
 
 export interface Banner {
@@ -20,14 +24,15 @@ export interface Banner {
 }
 
 /** Another person's message, what the Concierge posted unasked, and each answer to one of the
- *  viewer's own (not progress notes, not room conversation). */
-export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge"): Item[] {
+ *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
+ *  viewer. */
+export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
   events = events.filter(e => !(["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && isQuiet(e.text)));
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "" } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text }));
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "" } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...(mentionsAny(t.text, me) ? { mentionsYou: true } : {}) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = mine.get(e.id);
@@ -59,10 +64,11 @@ export class Attention {
   /**
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
-   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`.
+   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
+   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last.
    */
-  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string }): Banner | null {
-    const items = itemsIn(events, viewer, o.concierge);
+  observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
+    const items = itemsIn(events, viewer, o.concierge, o.me);
     const seen = this.seen.get(thread);
     if (!seen) {
       this.seen.set(thread, new Set(items.map((i) => i.key)));
@@ -74,7 +80,13 @@ export class Attention {
     const unread = this.unread.get(thread) ?? new Set<string>();
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
-    if (o.inFront || o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
+    if (o.inFront) return null;
+    const mention = fresh.filter((i) => i.mentionsYou).at(-1);
+    if (mention) {
+      this.bannerAt.set(thread, o.now);
+      return { thread, title: `${mention.who} mentioned you`, body: firstLine(mention.text) };
+    }
+    if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
     const last = fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
@@ -112,23 +124,46 @@ function showBadge() {
   void call("set_badge", { count: n || null }).catch(() => {});
 }
 
+let ownHandles: (p: Project) => string[] = () => [];
+/** How to find the handles that @-mention the viewer in a project: the chat, which knows them,
+ *  says when it loads. */
+export function mentionHandlesFrom(f: (p: Project) => string[]) {
+  ownHandles = f;
+}
+
 /** A thread's events, after any load or poll. */
 export function noteThread(thread: string, events: ChatEvent[], viewer: Author) {
   const project = state.projects.find((p) => p.id === thread);
   const concierge = project ? conciergeName(project) : undefined;
-  const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge });
+  const me = project ? ownHandles(project) : [];
+  const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
   if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
 
+/** Task news told only by banner while Yoke was in the background, said again once it's in front. */
+const unsaid: string[] = [];
+
 /** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
- *  the background, a notice in the window while it's in front. */
+ *  the background, a notice in the window while it's in front. A banner may be off or missed, and a
+ *  guest has no Inbox to find the news in later, so it is said in the window too when they're back. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
-  showNotice(`${title}: ${body}`);
+  if (inFront()) return say(`${title}: ${body}`);
+  unsaid.push(`${title}: ${body}`);
+  void call("notify", { thread, title, body }).catch(() => {});
+}
+
+function say(line: string) {
+  showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line);
+}
+
+/** Yoke is in front again: say what only a banner told meanwhile, each once, all on one line. */
+function sayUnsaid() {
+  if (!unsaid.length || !inFront()) return;
+  say([...new Set(unsaid.splice(0))].join(" "));
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
@@ -146,8 +181,12 @@ export function watchBanners(threads: () => Iterable<string>) {
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);
     noteSeen(threads());
+    sayUnsaid();
   });
-  const back = () => noteSeen(threads());
+  const back = () => {
+    noteSeen(threads());
+    sayUnsaid();
+  };
   window.addEventListener("focus", back);
   document.addEventListener("visibilitychange", back);
 }

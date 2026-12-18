@@ -142,3 +142,31 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(asked).toEqual([]);
   });
 });
+
+describe("the Mac app's own OAuth client", () => {
+  const MAC = "yoke-mac-test";
+  const signed = async (claims: Record<string, unknown>) =>
+    new SignJWT(claims).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject("user_mac1").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await mainKey());
+
+  it("is accepted in client_id, azp or aud when the relay names it, alongside the shared client", async () => {
+    const withMac = { ...settings, CLERK_MAC_AUDIENCE: MAC } as Env;
+    for (const claims of [{ client_id: MAC }, { azp: MAC }, { client_id: MAC, azp: MAC, aud: MAC }])
+      expect(await verifyToken(await signed(claims), withMac)).toMatchObject({ user: "user_mac1" });
+    expect(await verifyToken(await mainToken("user_main5"), withMac)).toMatchObject({ user: "user_main5" });
+  });
+
+  it("is refused while the relay doesn't name it, and can't be mixed with another client", async () => {
+    expect(await verifyToken(await signed({ client_id: MAC }), settings)).toBeNull();
+    const withMac = { ...settings, CLERK_MAC_AUDIENCE: MAC } as Env;
+    expect(await verifyToken(await signed({ client_id: MAC, azp: env.CLERK_AUDIENCE }), withMac)).toBeNull();
+    expect(await verifyToken(await signed({ client_id: MAC, aud: "someone-else" }), withMac)).toBeNull();
+    expect(await verifyToken(await signed({ client_id: [MAC] }), withMac)).toBeNull();
+  });
+
+  it("belongs to its own instance: the second instance takes only its own Mac client", async () => {
+    const both = { ...settings, CLERK_MAC_AUDIENCE: MAC, CLERK_ALT_MAC_AUDIENCE: "yoke-mac-next" } as Env;
+    expect(await verifyToken(await altToken("user_next5", "yoke-mac-next"), both)).toMatchObject({ user: "user_next5" });
+    expect(await verifyToken(await altToken("user_next5", MAC), both)).toBeNull();
+  });
+});

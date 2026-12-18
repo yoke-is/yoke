@@ -20,11 +20,11 @@ const focused = (page) => page.evaluate(() => {
 const scenes = [
   // [name, how it opens, the dialog's name, how it closes, where focus should be after]
   ['toolbar-invite', (p) => p.locator('.bar-acts button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.bar-acts button:has-text("Invite people")'],
-  ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agent' }).click(), /^Add agent$/, 'close', '.bar-acts button:has-text("Add agent")'],
+  ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'close', '.bar-acts button:has-text("Add agents")'],
   ['start-invite', (p) => p.locator('.chat-start button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.chat-start button:has-text("Invite people")'],
-  ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agent' }).click(), /^Add agent$/, 'scrim', '.chat-start button:has-text("Add agent")'],
-  ['keyboard-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agent' }).focus(); await p.keyboard.press('Enter'); }, /^Add agent$/, 'Escape', '.bar-acts button:has-text("Add agent")'],
-  ['shortcut-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.keyboard.press(`${mod}+Shift+KeyI`); }, /^Share the .+ project$/, 'Escape', '.composer-wrap textarea'],
+  ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'scrim', '.chat-start button:has-text("Add agents")'],
+  ['keyboard-composer', async (p) => { await p.locator('.composer-wrap .vc-text').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agents' }).focus(); await p.keyboard.press('Enter'); }, /^Add agents$/, 'Escape', '.bar-acts button:has-text("Add agents")'],
+  ['shortcut-composer', async (p) => { await p.locator('.composer-wrap .vc-text').first().focus(); await p.keyboard.press(`${mod}+Shift+KeyI`); }, /^Share the .+ project$/, 'Escape', '.composer-wrap .vc-text'],
   ['board-responsible', async (p) => {
     await p.evaluate(async () => (await import('/src/app.ts')).setView('board'));
     await p.locator('.board-view [data-bead="yoke-7k2.6"]').click();
@@ -38,13 +38,13 @@ const scenes = [
     }
   }, /^Share the .+ project$/, 'Escape', '.drawer .assignee-pick'],
   ['palette-invite', async (p) => {
-    await p.locator('.composer-wrap textarea').first().focus();
+    await p.locator('.composer-wrap .vc-text').first().focus();
     await p.keyboard.press(`${mod}+k`);
     const input = p.locator('.command-palette [role="combobox"]');
     await input.waitFor();
     await input.fill('Invite people');
     await p.keyboard.press('Enter');
-  }, /^Share the .+ project$/, 'Escape', '.composer-wrap textarea'],
+  }, /^Share the .+ project$/, 'Escape', '.composer-wrap .vc-text'],
 ];
 
 const browser = await engine.launch({ headless: true });
@@ -58,7 +58,7 @@ try {
     for (const [k, v] of Object.entries({ relay: 'up', signedin: '1', silent: '1', update: 'none' })) url.searchParams.set(k, v);
     await page.goto(url.href);
     await page.locator('html[data-mock-ready]').waitFor();
-    await page.locator('.composer-wrap textarea').first().waitFor();
+    await page.locator('.composer-wrap .vc-text').first().waitFor();
     await openIt(page);
     const dialog = page.getByRole('dialog', { name: title });
     await dialog.waitFor();

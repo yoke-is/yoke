@@ -4,7 +4,13 @@ export function peoplePicker(input: HTMLInputElement | null): HTMLElement | null
   return input?.closest<HTMLElement>(".task-people-picker") ?? null;
 }
 
+/** The full label of each person picked, as its pill's tooltip gives it: the pill shows the name alone. */
 export function selectedPeople(picker: Element | null): string[] {
+  return [...(picker?.querySelectorAll<HTMLElement>(".arci-chip") ?? [])].map((pill) => pill.dataset.label!.trim());
+}
+
+/** The name each picked person's pill shows. */
+export function shownPeople(picker: Element | null): string[] {
   return [...(picker?.querySelectorAll(".arci-chip .arci-person") ?? [])].map((person) => person.textContent!.trim());
 }
 

@@ -258,13 +258,15 @@ describe("terminal drawer", () => {
     expect(document.querySelector(".term-tab.on")!.textContent).toContain("(ended)");
   });
 
-  it("keeps ⌘ inside the drawer, so holding it there is never Push to talk", async () => {
+  it("keeps ⌘ and the talk key inside the drawer, so holding them there is never Push to talk", async () => {
     td.toggleTerminal(here as never);
     await flush();
     const heard = vi.fn();
     window.addEventListener("keydown", heard);
     try {
       document.querySelector(".term-body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", bubbles: true }));
+      // Fn, the default talk key, as the window replays it from the Mac (Fn← is Home in a shell).
+      document.querySelector(".term-body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Fn", code: "Fn", bubbles: true }));
       document.querySelector(".term-body")!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
       expect(heard.mock.calls.map(([e]) => e.key)).toEqual(["a"]);
     } finally {

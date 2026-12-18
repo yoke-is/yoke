@@ -18,8 +18,10 @@ import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
+import { blogSettingsSection } from "./blogSettings";
 import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
+import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
@@ -84,6 +86,9 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
+/** The yoke.is docs section on who answers for agent work and what YOLO means. */
+const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
+
 const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
@@ -94,6 +99,12 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -138,6 +149,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
   };
   const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
@@ -181,6 +193,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
     search.dispose();
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
@@ -230,7 +243,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
+  const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
+  const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
@@ -325,6 +340,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
+  const docsNote = h("span", { "aria-live": "polite" });
+  const docsLink = btn("Who answers for your agents", () => {
+    docsNote.textContent = "";
+    void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
+  }, "link");
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
@@ -339,6 +359,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -576,6 +597,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       capacity,
       autoscaleSection(call),
       yourVoice,
+      pushToTalk,
       h(
         "section",
         {},
@@ -601,6 +623,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       knightwatch,
       onePassword,
+      blogs,
       orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
@@ -611,7 +634,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -649,7 +672,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
         h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
         h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),

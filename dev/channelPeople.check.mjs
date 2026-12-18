@@ -1,0 +1,39 @@
+// A channel for chosen people: + offers everyone in the project or only those ticked, the row
+// says who it is for, People changes it and Undo sets the earlier list back.
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&members=3&relay=up`);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  const panel = page.getByRole("navigation", { name: "Channels" });
+  await panel.locator(".channel-row").first().waitFor();
+
+  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("textbox", { name: "Channel name" }).fill("plans");
+  const note = panel.locator(".channel-note");
+  assert.equal(await note.textContent(), "Everyone invited to the project can still read every channel for now.");
+  await panel.locator(".channel-everyone").uncheck();
+  await panel.locator(".channel-pick", { hasText: "Sam Ortiz" }).locator(".channel-person").check();
+  await panel.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").check();
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-choice.png` });
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  const row = panel.locator(".channel-row.current");
+  await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
+  assert.equal(await row.getAttribute("title"), "Meant for you, Sam Ortiz and Priya Nair. Everyone invited to the project can still read every channel for now.");
+
+  await panel.locator(".channel-people-edit").click();
+  const form = panel.locator(".channel-people-form");
+  await form.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").uncheck();
+  await form.locator(".channel-people-save").click();
+  await row.locator(".channel-people").filter({ hasText: "for you + 1" }).waitFor();
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-changed.png` });
+  await panel.locator(".channel-people-undo").click();
+  await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
+  await panel.locator(".channel-people-undo").waitFor({ state: "detached" });
+  console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back.");
+} finally {
+  await browser.close();
+}

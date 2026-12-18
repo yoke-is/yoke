@@ -103,6 +103,9 @@ export interface ControllerOptions {
   prefs?: Prefs;
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
+  /** The id of the thread a send goes to now, which the voice log names on the line of a
+   *  countdown or push-to-talk release that sends, so the message can be found after. */
+  thread?: () => string | undefined;
 }
 
 const MODE_KEY = "yoke.voice.mode";
@@ -231,8 +234,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -659,7 +662,7 @@ export class VoiceController {
     const before = this.timer.phase;
     const d = evaluate(this.timer, now);
     this.timer = d.state;
-    if (d.action === "fire") this.log("countdown-fire");
+    if (d.action === "fire") this.log("countdown-fire", {}, this.o.thread?.());
     else if (before === "counting" && d.state.phase !== "counting") {
       // Ended by the timer itself (stale after a sleep), not by the user: no cancel line.
       if (d.action === "stale") this.log("countdown-stale");
@@ -915,7 +918,7 @@ export class VoiceController {
     // "yeah" said to someone else. Words that thin stay in the box for Send; a hold that heard
     // nothing still sends a typed draft.
     const heard = hold?.heard ?? "";
-    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt });
+    if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt }, this.o.thread?.());
     if (heard.trim() && tooShortToAutoSend(heard)) {
       this.log("ptt-held-short");
       return;
@@ -998,8 +1001,8 @@ export class VoiceController {
   }
 
   /** Timeline line for the voice log: an event name and counts, never transcript text. */
-  private log(kind: LogEvent, data: LogData = {}): void {
-    this.o.backend.log?.(kind, data);
+  private log(kind: LogEvent, data: LogData = {}, thread?: string): void {
+    this.o.backend.log?.(kind, data, thread);
   }
 
   /** Returns whether the countdown view changed. */

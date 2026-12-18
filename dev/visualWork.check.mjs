@@ -1,8 +1,10 @@
+// Headless check of visual work (live preview, Stop, sketches, task media) in Chromium and WebKit.
+// Run it through dev/previewChecks.sh, which records the Rust preview fixture it needs (docs/visual-work.md).
 import {chromium,webkit} from 'playwright-core';
 import {readFile,mkdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
-assert.ok(process.env.PREVIEW_ORIGIN,'PREVIEW_ORIGIN must name the owned local mock server');
-assert.ok(process.env.PREVIEW_FIXTURE,'PREVIEW_FIXTURE must name the Rust protocol-response fixture');
+assert.ok(process.env.PREVIEW_ORIGIN,'PREVIEW_ORIGIN must name the owned local mock server: run this through dev/previewChecks.sh (docs/visual-work.md)');
+assert.ok(process.env.PREVIEW_FIXTURE,'PREVIEW_FIXTURE must name the Rust protocol-response fixture: run this through dev/previewChecks.sh (docs/visual-work.md)');
 const wrapper=JSON.parse(await readFile(process.env.PREVIEW_FIXTURE,'utf8'));
 const out=process.env.SCREENSHOT_DIR||'/private/tmp/visual-work';await mkdir(out,{recursive:true});
 for (const engine of ['chromium','webkit']) {
@@ -81,11 +83,12 @@ try{
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
- await page.locator('.composer-wrap textarea').fill('re: yoke-7k2.6 Please use this sketch.');
+ await page.locator('.composer-wrap .vc-text').fill('re: yoke-7k2.6 Please use this sketch.');
  await page.locator('.composer-wrap .vc-send').click();
  const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));
- await sent.locator('.message-image').waitFor();
+ // A sent picture shows as a tile in the message's attachment strip.
+ await sent.locator('.attach-image img.attach-thumb').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
  await page.getByRole('button',{name:/^Board(?:,|$)/}).click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();

@@ -3,6 +3,8 @@ name: Changelog health
 # Daily: fails if a commit on main older than 2 hours is in neither yoke.is/changelog nor its skip
 # list, so a changelog that stopped updating (an expired token, an outage) shows up as a red run rather
 # than going quiet. Makes no model call. Off, green, until changelog sync has both of its secrets.
+# A red run opens one issue here (or adds to the open one), so it reaches whoever watches the repo,
+# and the next green run closes it.
 on:
   schedule:
     - cron: "17 16 * * *"
@@ -10,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   check:
@@ -38,3 +41,17 @@ jobs:
         env:
           CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
         run: node scripts/changelog/build-changelog.mjs --check
+      - name: Tell someone it is red
+        if: failure() && steps.secrets.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci/changelog-health-notice.sh red
+      - name: Close the issue once it passes
+        if: success() && steps.secrets.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci/changelog-health-notice.sh green

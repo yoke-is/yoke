@@ -16,6 +16,7 @@ try {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
       const result = await original(cmd, args, options);
       if (cmd === 'chat_send' && result?.type === 'sent') {
+        window.__reviewed = { thread: args.id, sent: result, record: original };
         await original('chat_record', { id: args.id, event: {
           type: 'reply', id: result.id, at: result.at + 1, file: `${result.id}.md`,
           seq: null, is_final: true, text: `_Shown before review._\n\n${text}`,
@@ -33,4 +34,20 @@ try {
   assert.equal(await message.locator('.reply-body').innerText(), replyText);
   await page.screenshot({ path: join(out, 'reply-before-review.png') });
   console.log(`Reply and review badge are visible: ${join(out, 'reply-before-review.png')}`);
+  const edited = 'The launch notes are drafted; legal still has to approve them.';
+  await page.evaluate((text) => {
+    const { thread, sent, record } = window.__reviewed;
+    return record('chat_record', { id: thread, event: {
+      type: 'reply', id: sent.id, at: sent.at + 2, file: 'review-check.md',
+      seq: null, is_final: true, text: `_Reviewer edit: legal hasn't approved them yet_\n\n${text}\n\n<!-- yoke:reviews ${sent.id}.md -->`,
+    } });
+  }, edited);
+  const reviewed = page.locator('.thread .msg', { hasText: edited });
+  const pill = reviewed.getByText('Reviewed', { exact: true });
+  await pill.waitFor({ timeout: 15000 });
+  assert.equal(await reviewed.locator('.reply-body').innerText(), edited);
+  assert.equal(await page.locator('.thread .msg', { hasText: replyText }).count(), 0);
+  assert.equal(await pill.getAttribute('title'), `Reviewer’s note: legal hasn't approved them yet\n\nOriginal reply:\n${replyText}`);
+  await reviewed.screenshot({ path: join(out, 'reply-reviewed.png') });
+  console.log(`Reviewer's edit replaced the reply, marked Reviewed: ${join(out, 'reply-reviewed.png')}`);
 } finally { await browser.close(); }

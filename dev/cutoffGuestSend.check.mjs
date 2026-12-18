@@ -17,7 +17,7 @@ try {
   for (const [k, v] of [['mode', 'guest'], ['cutoff', '1'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor();
-  const box = page.locator('.composer-wrap textarea').first();
+  const box = page.locator('.composer-wrap .vc-text').first();
   await box.waitFor();
   const text = `Cut-off send ${Date.now()}`;
   await box.fill(text);

@@ -64,6 +64,12 @@ export function currentShares(): Shares {
 
 /** The badge after a project's name, or null with fewer than two projects to split agents between
  *  and on the one this Mac joined, whose agents aren't its to split. */
+/** The project's share of agents as the badge words it, or null where no badge shows. */
+export function shareLabel(id: string): string | null {
+  if (!projects().some((x) => x.id === id) || projects().length < 2) return null;
+  return `${badgeText(currentShares()[id] ?? 0)} of agents`;
+}
+
 export function allocationBadge(id: string): HTMLElement | null {
   const p = projects().find((x) => x.id === id);
   if (!p || projects().length < 2) return null;
