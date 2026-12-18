@@ -66,8 +66,8 @@ const measure = () => {
     .map((el) => `${name(el)} ${getComputedStyle(el).fontSize}`);
   const offscreen = controls.filter((el) => {
     const r = el.getBoundingClientRect();
-    // Skip links and other visually-hidden controls are moved off screen on purpose.
-    const hiddenOnPurpose = getComputedStyle(el).position !== 'static' && (r.right <= 0 || r.width <= 1);
+    // Skip links and 1px visually-hidden controls are off screen on purpose.
+    const hiddenOnPurpose = (r.width <= 1 && r.height <= 1) || el.getAttribute('aria-hidden') === 'true' || /skip/i.test(`${el.className} ${el.textContent}`);
     return (r.left >= vw || r.right <= 0) && !clipped(el) && !hiddenOnPurpose;
   }).map(name);
   const meta = document.querySelector('meta[name=viewport]')?.content ?? null;
@@ -78,7 +78,7 @@ const measure = () => {
     overflow: overflow.slice(0, 12), overflowCount: overflow.length,
     tinyText: tiny.slice(0, 12), tinyTextCount: tiny.length,
     smallTaps: smallTaps.slice(0, 20), smallTapCount: smallTaps.length, controlCount: controls.length,
-    zoomInputs: zoomInputs.slice(0, 12), offscreen: offscreen.slice(0, 12),
+    zoomInputs: zoomInputs.slice(0, 12), zoomInputCount: zoomInputs.length, offscreen: offscreen.slice(0, 12),
   };
 };
 
@@ -91,21 +91,23 @@ for (const p of pages) {
   if (p.url.includes('$MOCK') && !process.env.YOKE_MOCK_URL) throw Error(`${p.name} uses $MOCK: run this through scripts/check-ui.py`);
 }
 
+const resolved = (p) => p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? '');
 const results = [];
 const audit = async (browser, engineName, p, viewport) => {
-  // isMobile makes the page honour <meta name=viewport>, as a phone does; without one it lays out at 980px.
-  const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
-    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
-  const page = await ctx.newPage();
   const errors = [];
-  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message.slice(0, 200)));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 200)); });
-  page.on('requestfailed', (r) => errors.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure()?.errorText ?? '')));
-  const tag = `${slug(p.name)}-${engineName}-${viewport.width}`;
-  const url = p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? '');
-  const result = { tag, url, status: null };
+  const result = { tag: `${slug(p.name)}-${engineName}-${viewport.width}`, url: resolved(p), status: null };
   results.push(result);
+  const tag = result.tag;
+  let ctx;
   try {
+    // isMobile makes the page honour <meta name=viewport>, as a phone does; without one it lays out at 980px.
+    ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errors.push('pageerror: ' + e.message.slice(0, 200)));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 200)); });
+    page.on('requestfailed', (r) => errors.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure()?.errorText ?? '')));
+    const url = result.url;
     const resp = await page.goto(url, { waitUntil: 'load', timeout: 30000 });
     result.status = resp?.status() ?? null;
     if (p.wait) await page.locator(p.wait).first().waitFor({ state: 'visible', timeout: 15000 }).catch((e) => errors.push('wait: ' + e.message.split('\n')[0]));
@@ -126,7 +128,7 @@ const audit = async (browser, engineName, p, viewport) => {
     result.failed = e.message.split('\n')[0];
   } finally {
     result.errors = errors.slice(0, 10);
-    await ctx.close();
+    await ctx?.close().catch(() => {});
   }
 };
 
@@ -138,11 +140,15 @@ try {
     try {
       browser = await engines[engineName].launch({ headless: true });
     } catch (e) {
-      for (const p of todo) results.push({ tag: `${slug(p.name)}-${engineName}`, url: p.url, failed: `${engineName} did not start: ${e.message.split('\n')[0]}` });
+      for (const p of todo) for (const viewport of viewports) results.push({ tag: `${slug(p.name)}-${engineName}-${viewport.width}`, url: resolved(p), failed: `${engineName} did not start: ${e.message.split('\n')[0]}` });
       continue;
     }
     try {
-      for (const p of todo) for (const viewport of viewports) await audit(browser, engineName, p, viewport);
+      for (const p of todo) for (const viewport of viewports) {
+        // A browser that crashed fails every page after it; start it again for the next one.
+        if (!browser.isConnected()) browser = await engines[engineName].launch({ headless: true });
+        await audit(browser, engineName, p, viewport);
+      }
     } finally {
       await browser.close();
     }
@@ -151,7 +157,7 @@ try {
   await writeFile(`${out}/results.json`, JSON.stringify(results, null, 2));
 }
 for (const r of results) {
-  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputs?.length} errors=${r.errors?.length}${r.failed ? ' FAILED ' + r.failed : ''}`);
+  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputCount} errors=${r.errors?.length}${r.failed ? ' FAILED ' + r.failed : ''}`);
 }
 // A page that didn't load is a failed audit, not a clean one.
-if (results.some((r) => r.failed || !(r.status >= 200 && r.status < 400))) process.exitCode = 1;
+if (results.some((r) => r.failed || (typeof r.status === 'number' && !(r.status >= 200 && r.status < 400)))) process.exitCode = 1;
