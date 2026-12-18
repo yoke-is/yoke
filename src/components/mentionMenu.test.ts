@@ -185,6 +185,29 @@ describe("the composer's @ menu", () => {
     } finally { app.call.mockImplementation(usual); }
   });
 
+  it("stays open through a redraw, which blurs the box and focuses it again, and closes when focus leaves", async () => {
+    const { box, type } = await load();
+    const hidden = () => document.querySelector<HTMLElement>(".mentions")!.hidden;
+    box.focus();
+    await type("@");
+    expect(hidden()).toBe(false);
+    // What Chrome does when a draw moves the focused box and keepingFocus gives focus back.
+    box.blur();
+    box.focus();
+    await flush();
+    expect(hidden()).toBe(false);
+    box.blur();
+    await flush();
+    expect(hidden()).toBe(true);
+    // Another window or tab took over: the box is still the page's focused element.
+    box.focus();
+    await type("@r");
+    expect(hidden()).toBe(false);
+    box.dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(hidden()).toBe(true);
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");

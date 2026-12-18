@@ -808,8 +808,11 @@ function build(): Built {
     if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
-    hide();
     steerNext = false;
+    // The window lost focus, not the box.
+    if (document.activeElement === text) hide();
+    // Chrome also blurs the box when a draw moves it. keepingFocus has focused it again once that's done.
+    else queueMicrotask(() => document.activeElement !== text && hide());
   });
   // The Send button queues, whatever ⌥↩ was pressed before it.
   vc.el.addEventListener("click", (e) => {

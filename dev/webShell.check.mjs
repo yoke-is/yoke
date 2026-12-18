@@ -199,6 +199,12 @@ async function checkMentionMenu(browser, viewport) {
     await text.pressSequentially('@');
     const titles = page.locator('.mentions .mention-group-title');
     await titles.filter({ hasText: 'Library' }).waitFor();
+    // Crossing the phone width draws the window again, which takes the message box out and puts it back.
+    for (const width of [viewport.width < 600 ? 1280 : 390, viewport.width]) {
+      await page.setViewportSize({ ...viewport, width });
+      await page.locator(width < 600 ? '.window.compact-guest' : '.window:not(.compact-guest)').waitFor();
+      assert.ok(await page.locator('.mentions').isVisible(), 'the menu stays open through a redraw');
+    }
     const groups = await titles.allTextContents();
     console.log(`web ${viewport.width} groups for @:`, JSON.stringify(groups));
     assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks', 'Library']);
