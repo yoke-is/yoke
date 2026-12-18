@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/forgetProject.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -12,7 +13,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const openProjects = () => openProjectMenu(page);
   await openProjects();
   const trash = page.locator('nav.side .projects li > .trash').first();
   await trash.waitFor({ state: 'attached' });

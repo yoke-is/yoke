@@ -11,7 +11,7 @@ describe("what the closed project dropdown hides", () => {
       p("c", { light: { color: "amber", why: "slow" }, mentions: 1 }),
       p("d", { light: null }),
     ], "a");
-    expect(h).toEqual({ needYou: [{ name: "B", why: "2 blocked tasks" }], unread: 3, mentions: 1 });
+    expect(h).toEqual({ needYou: [{ id: "b", name: "B", why: "2 blocked tasks" }], unread: 3, mentions: 1 });
     expect(hiddenText(h)).toBe("B needs you: 2 blocked tasks. 1 message mentions you in other projects. 3 new in other projects' chats");
   });
 

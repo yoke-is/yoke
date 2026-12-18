@@ -2,6 +2,7 @@
 //   python3 scripts/check-ui.py -- node dev/library.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 // A fake microphone, granted without a prompt, so Record audio makes a real recording.
@@ -98,7 +99,7 @@ try {
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1200);
-  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const openProjects = () => openProjectMenu(page);
   await openProjects();
   await side.locator('button.proj', { hasText: 'Site' }).click();
   await page.waitForTimeout(500);

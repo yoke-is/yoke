@@ -5,6 +5,7 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -50,7 +51,7 @@ try {
 
   // Another project's log is one click on its row and one on its panel's button.
   await page.keyboard.press('Escape');
-  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const openProjects = () => openProjectMenu(page);
   await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Relay' }) }).click();
   await page.locator('aside.panel > .panel-head', { hasText: 'Agents in Relay' }).getByRole('button', { name: /^Agent-to-agent chat log/ }).click();

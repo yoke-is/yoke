@@ -20,6 +20,10 @@ try {
   assert.equal(await side.locator('ul.projects').count(), 0, 'no project list while closed');
   const current = () => trigger.locator('.name-text').innerText();
   const first = await current();
+  // Closed, another project that needs you stays in sight with why (the mock's Site has a blocked agent).
+  const need = side.locator('.switch-needs .switch-need');
+  await need.first().waitFor();
+  assert.match(await need.first().innerText(), /needs you: /);
   await page.screenshot({ path: `${out}/1-closed.png`, clip: { x: 0, y: 0, width: 320, height: 420 } });
 
   // Open: every project, the current one ticked, then New project.

@@ -12,7 +12,7 @@ export interface MenuProject {
 
 export interface Hidden {
   /** Other projects whose light is red: the person must act there. */
-  needYou: { name: string; why: string }[];
+  needYou: { id: string; name: string; why: string }[];
   unread: number;
   mentions: number;
 }
@@ -21,7 +21,7 @@ export interface Hidden {
 export function hiddenAttention(projects: MenuProject[], selected: string | null): Hidden {
   const others = projects.filter((p) => p.id !== selected);
   return {
-    needYou: others.filter((p) => p.light?.color === "red").map((p) => ({ name: p.name, why: p.light!.why })),
+    needYou: others.filter((p) => p.light?.color === "red").map((p) => ({ id: p.id, name: p.name, why: p.light!.why })),
     unread: others.reduce((n, p) => n + p.unread, 0),
     mentions: others.reduce((n, p) => n + p.mentions, 0),
   };

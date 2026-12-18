@@ -15,7 +15,8 @@ vi.mock("./inboxView", () => ({
   hasAgentTalk: (p: string) => inbox.talk.has(p),
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
 }));
-vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
+const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
@@ -28,6 +29,10 @@ beforeEach(() => {
   inbox.badge = 0;
   inbox.unread = 0;
   app.select.mockReset();
+  lights.clear();
+  app.state.selected = "q";
+  app.state.mode = { kind: "view" };
+  setProjectMenu(false);
   setProjectMenu(true);
 });
 
@@ -132,6 +137,36 @@ it("closes the dropdown on Escape inside it, but not on an Escape that answers s
   dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(sidebar().querySelector(".project-menu")).not.toBeNull();
   document.body.querySelector(".project-menu .proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  document.body.replaceChildren();
+});
+
+it("keeps another project that needs you in sight, with why, while the dropdown is closed", () => {
+  lights.set("p", { color: "red", why: "2 blocked tasks" });
+  setProjectMenu(false);
+  const need = sidebar().querySelector<HTMLButtonElement>(".switch-needs .switch-need")!;
+  expect(need.textContent).toBe("YYoke needs you: 2 blocked tasks");
+  need.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  // The open one's own light is on its button, not listed again.
+  lights.set("q", { color: "red", why: "a question" });
+  expect([...sidebar().querySelectorAll(".switch-need")].map((b) => b.textContent)).toEqual(["YYoke needs you: 2 blocked tasks"]);
+  setProjectMenu(true);
+  expect(sidebar().querySelector(".switch-needs")).toBeNull();
+});
+
+it("closes the dropdown when a shortcut moves to another project or page, or the keyboard leaves it", async () => {
+  expect(sidebar().querySelector(".project-menu")).not.toBeNull();
+  app.state.selected = "p";
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  app.state.mode = { kind: "add" };
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  document.body.replaceChildren(sidebar());
+  const outside = document.body.appendChild(document.createElement("button"));
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+  await new Promise((r) => setTimeout(r));
   expect(sidebar().querySelector(".project-menu")).toBeNull();
   document.body.replaceChildren();
 });

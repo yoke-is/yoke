@@ -26,10 +26,14 @@ type Navigate = (go: () => void) => void;
 /** Whether the project dropdown is open; it closes on a pick, a click elsewhere or Escape. */
 let menuOpen = false;
 let menuListening = false;
+/** The project and page the menu opened on: moving to another (a pick, a shortcut) closes it. */
+let openedOn = "";
+const where = () => `${state.selected}|${state.mode.kind}`;
 
 export function setProjectMenu(open: boolean): void {
   if (menuOpen === open) return;
   menuOpen = open;
+  openedOn = where();
   render();
 }
 
@@ -41,14 +45,24 @@ function listenForMenuClose(): void {
   const kept = (t: EventTarget | null) => inMenu(t) || (t instanceof Element && !!t.closest("dialog"));
   // A press elsewhere closes the menu once its click is done, and what the click does by default
   // (a submit button sends its form): closing sooner draws the page again and loses that click.
+  const close = () => setTimeout(() => {
+    if (state.mode.kind !== "rename") setProjectMenu(false);
+  });
   let pressedOutside = false;
-  document.addEventListener("pointerdown", (ev) => (pressedOutside = menuOpen && !kept(ev.target)), true);
+  let pressing = false;
+  document.addEventListener("pointerdown", (ev) => {
+    pressing = true;
+    pressedOutside = menuOpen && !kept(ev.target);
+  }, true);
+  document.addEventListener("pointerup", () => (pressing = false), true);
   document.addEventListener("click", () => {
     if (!pressedOutside) return;
     pressedOutside = false;
-    setTimeout(() => {
-      if (state.mode.kind !== "rename") setProjectMenu(false);
-    });
+    close();
+  }, true);
+  // Tabbing out of the menu closes it too; a press is left to the click above.
+  document.addEventListener("focusout", (ev) => {
+    if (menuOpen && !pressing && inMenu(ev.target) && ev.relatedTarget instanceof Element && !kept(ev.relatedTarget)) close();
   });
   // Escape closes it from inside the menu, not when it answers a dialog or a field elsewhere.
   document.addEventListener("keydown", (ev) => {
@@ -63,6 +77,7 @@ function listenForMenuClose(): void {
  *  A `drawer` (a narrow guest window's) never folds. */
 export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void, drawer = false): HTMLElement {
   const rail = !drawer && sideCollapsed();
+  if (rail || (menuOpen && state.mode.kind !== "rename" && where() !== openedOn)) menuOpen = false;
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -88,7 +103,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
       const dot = unread || mentioned ? h("span", { class: mentioned ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
       const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
-        menuOpen = false;
+        setProjectMenu(false);
         if (browserGuest) void openBrowserRoom(p.id);
         else {
           // People follows the picked project, as Library and Memory do.
@@ -169,7 +184,6 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const marks = h(
     "span",
     { class: "switch-marks" },
-    hidden.needYou.length ? h("span", { class: "switch-needs-you", "aria-label": `${hidden.needYou.length} other ${hidden.needYou.length === 1 ? "project needs" : "projects need"} you` }, String(hidden.needYou.length)) : null,
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );
@@ -183,7 +197,9 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     ],
     () => {
       setProjectMenu(!open);
-      if (!open) queueMicrotask(() => document.querySelector<HTMLElement>('nav.side .project-menu .proj[aria-current="true"], nav.side .project-menu .proj, nav.side .project-menu .new-project')?.focus());
+      const menu = document.querySelector("nav.side .project-menu");
+      const to = menu ? (menu.querySelector('.proj[aria-current="true"]') ?? menu.querySelector(".proj, .new-project")) : document.querySelector("nav.side .project-switch");
+      (to as HTMLElement | null)?.focus();
     },
     "project-switch",
   );
@@ -193,7 +209,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   if (light) trigger.querySelector(".mono")!.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
   const make = withContext(
     withShortcut(button([icon(Plus), h("span", {}, "New project")], () => navigate(() => {
-      menuOpen = false;
+      setProjectMenu(false);
       // A guest's goes to setting up this Mac to host, which leaves the joined project as it is.
       setMode({ kind: "add" });
     }), "new-project"), "new-project"),
@@ -202,7 +218,11 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const menu = open
     ? h("div", { class: "project-menu", role: "group", "aria-label": "Projects" }, h("span", { class: "menu-label" }, "Projects"), list, h("hr", {}), make)
     : null;
-  return h("div", { class: "project-switcher" }, trigger, menu);
+  // Another project that needs the person stays in sight, with why, while the menu is closed.
+  const needYou = open || !hidden.needYou.length
+    ? null
+    : h("ul", { class: "switch-needs" }, ...hidden.needYou.map((x) => h("li", {}, button([h("span", { class: "mono red", "aria-hidden": "true" }, initial(x.name)), h("span", {}, `${x.name} needs you: ${x.why}`)], () => navigate(() => select(x.id)), "switch-need"))));
+  return h("div", { class: "project-switcher" }, trigger, menu, needYou);
 }
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */

@@ -4,6 +4,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
@@ -30,7 +31,7 @@ try {
     core.invoke = (cmd, args, options) => (window.__asked.push([cmd, JSON.stringify(args ?? {})]), invoke(cmd, args, options));
   });
   const side = page.getByRole('navigation', { name: 'Projects' });
-  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const openProjects = () => openProjectMenu(page);
   const names = async () => (await openProjects(), side.locator('.projects .name').allTextContents());
   const title = (name) => page.locator('.app-bar h1', { hasText: name }).waitFor();
   const open = async (name) => {

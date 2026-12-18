@@ -4,6 +4,7 @@
 //   python3 scripts/check-ui.py -- node dev/mentionRows.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
@@ -23,7 +24,7 @@ try {
     probe.remove();
     return c;
   });
-  const openProjects = async () => { if (!(await page.locator('nav.side .project-menu').count())) await page.locator('nav.side .project-switch').click(); };
+  const openProjects = () => openProjectMenu(page);
   await openProjects();
   const row = page.locator('ul.projects .proj').first();
   const rowState = async () => (await openProjects(), row.evaluate((r) => ({ blue: r.classList.contains('mentioned'), badge: r.querySelector('.mention-badge')?.textContent ?? null, name: getComputedStyle(r.querySelector('.name-text')).color })));
