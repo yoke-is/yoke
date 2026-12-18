@@ -33,7 +33,23 @@ try {
   await panel.locator(".channel-people-undo").click();
   await row.locator(".channel-people").filter({ hasText: "for you + 2" }).waitFor();
   await panel.locator(".channel-people-undo").waitFor({ state: "detached" });
-  console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back.");
+  assert.equal(await panel.locator(".channel-old").count(), 0, "everyone here can read it");
+
+  // Priya's Yoke is too old to read a private channel: said before one is made, and on it after.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&members=3&relay=up&oldyoke`);
+  await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  await panel.locator(".channel-row").first().waitFor();
+  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("textbox", { name: "Channel name" }).fill("budget");
+  await panel.locator(".channel-everyone").uncheck();
+  await panel.locator(".channel-pick", { hasText: "Priya Nair" }).getByText("needs update").waitFor();
+  assert.equal(await panel.locator(".channel-pick .channel-old").count(), 1);
+  await panel.locator(".channel-pick", { hasText: "Priya Nair" }).locator(".channel-person").check();
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-old-choice.png` });
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await panel.getByText("Priya Nair can't read this until they update Yoke and open this project.").waitFor();
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-old-row.png` });
+  console.log("Channel people: plans made for Sam and Priya, changed to Sam alone, and Undo set both back; Priya is marked as needing an update.");
 } finally {
   await browser.close();
 }

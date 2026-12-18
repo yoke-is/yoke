@@ -142,6 +142,24 @@ describe("the Channels panel", () => {
     expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
   });
 
+  it("says who needs to update before a private channel is made, and on one that has them", () => {
+    const drawWith = (old: boolean) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy", old }]));
+    const marked = () => [...document.querySelectorAll(".channel-pick")].filter((l) => l.querySelector(".channel-old")).map((l) => l.textContent);
+    drawWith(true);
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(true);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith(true);
+    expect(marked()).toEqual(["Cyneeds update"]);
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they update Yoke and open this project");
+    drawWith(false);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+  });
+
   it("makes a channel for chosen people, changes them, and Undo sets the earlier list back", async () => {
     const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
     const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], people));

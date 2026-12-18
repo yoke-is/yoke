@@ -389,6 +389,9 @@ pub struct Room {
     /// What each member was last handed of those keys, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
+    /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    channel_readers: BTreeSet<String>,
     /// Messages sent in a private channel that couldn't be placed there, by id: none of their
     /// events is shared (`channels::withhold`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -2793,6 +2796,12 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// The people let in whose Yoke has said it can read private channels.
+    pub fn channel_readers(&self) -> Vec<String> {
+        let all = self.room.channel_readers.iter();
+        all.filter(|m| self.let_in(m)).cloned().collect()
+    }
+
     /// This Mac's copy of the project's direct messages.
     pub fn dms(&self) -> crate::dm::Store {
         crate::dm::Store::new(&self.store_dir, &self.room.project)
@@ -2886,6 +2895,12 @@ impl HostRoom {
             Ok(dm::Sealed::Receipt { of, .. }) => {
                 if let Err(e) = store.delivered(&me, from, &of) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
+                }
+                Vec::new()
+            }
+            Ok(dm::Sealed::Reads { .. }) => {
+                if self.room.channel_readers.insert(from.into()) {
+                    self.persist();
                 }
                 Vec::new()
             }
@@ -4106,6 +4121,8 @@ impl HostRoom {
         for m in gone {
             self.room.channel_told.remove(&m);
         }
+        let members = &self.room.members;
+        (self.room.channel_readers).retain(|m| members.iter().any(|x| &x.id == m));
         out
     }
 
@@ -4938,6 +4955,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
+        channel_readers: BTreeSet::new(),
         withheld: BTreeSet::new(),
     }
 }
