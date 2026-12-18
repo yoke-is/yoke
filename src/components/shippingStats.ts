@@ -6,7 +6,7 @@ import { accountableFor, accountablePeople, type Member } from "../accountableLo
 import type { ArciEntry } from "../arciPeople";
 import { readBeadsAnswer, type Bead, type BeadsAnswer } from "../boardLogic";
 import type { Project, UiError } from "../logic";
-import { dayKey, level, shippedBy, weeksEnding, type PersonShipped } from "./shippingStatsLogic";
+import { dayKey, level, sessionsByDay, shippedBy, weeksEnding, type AgentSession, type PersonShipped } from "./shippingStatsLogic";
 
 /** A year of weeks, as GitHub's contribution graph shows. */
 export const WEEKS = 53;
@@ -17,11 +17,19 @@ export interface ShippingData {
   members: Member[];
   chosen: Record<string, ArciEntry>;
 }
-type Loaded = { value?: ShippingData; error?: boolean; request: number };
+/** `sessions`: the host's own agent sessions in the project's folder; null while Settings has them
+ *  off. Read apart from the tasks, as the first read of a Mac's agent history can take a while. */
+type Loaded = { value?: ShippingData; error?: boolean; request: number; sessions?: AgentSession[] | null };
 const projects = new Map<string, Loaded>();
 
 async function load(p: Project, state: Loaded) {
   const request = ++state.request;
+  void call<AgentSession[] | null>("agent_sessions", { id: p.id }).then((sessions) => {
+    // Dropped while the swarm is still being prepared: the app's own redraw reads both again.
+    if (request !== state.request || projects.get(p.id) !== state) return;
+    state.sessions = Array.isArray(sessions) ? sessions : null;
+    render();
+  }, () => {});
   try {
     const [answer, host, room, chosen] = await Promise.all([
       call<BeadsAnswer>("beads_list", { id: p.id, known: "" }),
@@ -47,6 +55,13 @@ async function load(p: Project, state: Loaded) {
   render();
 }
 
+/** Read every chart's agent sessions again, as turning them on or off in Settings asks. */
+export function reloadAgentSessions() {
+  for (const state of projects.values()) state.sessions = undefined;
+  projects.clear();
+  render();
+}
+
 /** Read the project's tasks again, as the Deploy tab's Refresh does. */
 export function reloadShipping(p: Project) {
   const state = projects.get(p.id);
@@ -64,25 +79,28 @@ export function shippingSection(p: Project, only?: string): HTMLElement | null {
     const first = state;
     queueMicrotask(() => void load(p, first));
   }
-  return shippingView(p.id, state.value, !!state.error, new Date(), only);
+  return shippingView(p.id, state.value, !!state.error, new Date(), only, state.sessions);
 }
 
 const shipped = (n: number) => `${n} shipped`;
 const QUIET = "closed without naming a merge";
-const tally = (p: PersonShipped) => `${shipped(p.total)} in the last year${p.closedTotal ? `, and ${p.closedTotal} more ${QUIET}` : ""}`;
+const sessionCount = (n: number) => `${n} agent session${n === 1 ? "" : "s"} from this Mac`;
+const tally = (p: PersonShipped, sessions = 0) => `${shipped(p.total)} in the last year${p.closedTotal ? `, and ${p.closedTotal} more ${QUIET}` : ""}${sessions ? `; ${sessionCount(sessions)}` : ""}`;
 const longDay = (key: string) => {
   const [y, m, d] = key.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 };
 
-/** One person's year: a column a week, a square a day, shaded by how much shipped that day. */
-function graph(person: PersonShipped, weeks: string[][], today: string): HTMLElement {
+/** One person's year: a column a week, a square a day, shaded by how much shipped that day. With
+ *  `sessions`, a ring on each day the person's agent sessions started. */
+function graph(person: PersonShipped, weeks: string[][], today: string, sessions?: { days: Map<string, number>; total: number }): HTMLElement {
   const cells = weeks.flat().map((day) => {
     if (day > today) return h("span", { class: "ship-day ship-future", "aria-hidden": "true" });
     const n = person.days.get(day) ?? 0;
     const quiet = person.closed.get(day) ?? 0;
-    const what = `${n ? shipped(n) : "Nothing shipped"}${quiet ? `; ${quiet} ${QUIET}` : ""}`;
-    return h("span", { class: `ship-day ship-l${level(n, person.busiest)}${quiet && !n ? " ship-closed" : ""}`, title: `${what} on ${longDay(day)}`, "data-day": day, "data-count": String(n), ...(quiet ? { "data-closed": String(quiet) } : {}) });
+    const ran = sessions?.days.get(day) ?? 0;
+    const what = `${n ? shipped(n) : "Nothing shipped"}${quiet ? `; ${quiet} ${QUIET}` : ""}${ran ? `; ${sessionCount(ran)}` : ""}`;
+    return h("span", { class: `ship-day ship-l${level(n, person.busiest)}${quiet && !n ? " ship-closed" : ""}${ran ? " ship-sessions" : ""}`, title: `${what} on ${longDay(day)}`, "data-day": day, "data-count": String(n), ...(quiet ? { "data-closed": String(quiet) } : {}), ...(ran ? { "data-sessions": String(ran) } : {}) });
   });
   const months = weeks.map((w, i) => {
     const first = w.find((d) => d.endsWith("-01"));
@@ -91,12 +109,12 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
   });
   return h("div", { class: "ship-graph", style: `--weeks: ${weeks.length}` },
     h("div", { class: "ship-months", "aria-hidden": "true" }, ...months),
-    h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${tally(person)}` }, ...cells));
+    h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${tally(person, sessions?.total)}` }, ...cells));
 }
 
 /** Kept apart from loading so each state renders without a backend. With `only`, that person's
  *  row alone, listed even when they shipped nothing. */
-export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date(), only?: string): HTMLElement {
+export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date(), only?: string, sessions?: readonly AgentSession[] | null): HTMLElement {
   const label = only === undefined ? "Shipped by person" : `Shipped by ${only}`;
   const head = [
     h("h3", {}, only === undefined ? "Shipped by person" : "Shipped"),
@@ -116,13 +134,17 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   const all = shippedBy(value.beads, (b) => accountableFor(b, byId, value.chosen, people, value.host, author).name, weeks.flat(), only === undefined ? people : [...people, only]);
   const rows = only === undefined ? all : all.filter((r) => r.name.trim().toLowerCase() === only.trim().toLowerCase());
   const today = dayKey(now);
+  // Sessions read from this Mac's agent history are the host's own, so only the host's row has them.
+  const mine = sessions ? sessionsByDay(sessions, weeks.flat()) : undefined;
+  const ran = (r: PersonShipped) => (r.name === value.host ? mine : undefined);
   const legend = h("div", { class: "ship-legend", "aria-hidden": "true" }, "Less",
     ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More",
-    h("span", { class: "ship-day ship-l0 ship-closed ship-legend-gap" }), "Closed without naming a merge");
+    h("span", { class: "ship-day ship-l0 ship-closed ship-legend-gap" }), "Closed without naming a merge",
+    ...(rows.some((r) => ran(r)?.total) ? [h("span", { class: "ship-day ship-l0 ship-sessions ship-legend-gap" }), "Agent sessions on this Mac (yours and your agents')"] : []));
   return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head, stale,
-    rows.some((r) => r.total || r.closedTotal) ? null : h("p", {}, "Nothing shipped in the last year yet."),
+    rows.some((r) => r.total || r.closedTotal || ran(r)?.total) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
-      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, tally(r))),
-      graph(r, weeks, today)))),
+      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, tally(r, ran(r)?.total))),
+      graph(r, weeks, today, ran(r))))),
     legend);
 }

@@ -1,3 +1,4 @@
+import { projectStorage } from "./projectStorage";
 import { open } from "@tauri-apps/plugin-dialog";
 import { addProject, setMode } from "../app";
 import { controlContext, withContext } from "../context";
@@ -8,10 +9,11 @@ export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
   const folder = h("input", { name: "folder", placeholder: "/path/to/project" });
   const host = h("input", { name: "host", value: "local", placeholder: "local or ssh host" });
+  const storage = projectStorage();
   const swarmInfo = h(
     "p",
     { class: "muted" },
-    "This project gets its own swarm: lead agent, agents, beads and thread.",
+    "This project gets its own swarm and chat thread.",
   );
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
@@ -19,7 +21,7 @@ export function addForm(): HTMLElement {
   // Preparing the swarm can take a while and can't be stopped: show it, keep the form as it was
   // sent, and don't add the same project twice.
   const busy = (on: boolean) => {
-    submit.disabled = cancel.disabled = on;
+    storage.element.disabled = submit.disabled = cancel.disabled = on;
     submit.textContent = on ? "Adding…" : "Add project";
     for (const field of [name, folder, host]) field.readOnly = on;
     pick.disabled = on || isRemote(host.value);
@@ -52,6 +54,7 @@ export function addForm(): HTMLElement {
       h("label", {}, "Host", host),
       h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
       swarmInfo,
+      storage.element,
       errors,
       h(
         "div",
@@ -69,8 +72,11 @@ export function addForm(): HTMLElement {
       folder: folder.value,
       host: host.value.trim() || "local",
       kitchen: "",
+      storage: storage.value(),
     };
     const errs = validateNewProject(f);
+    const issue = storage.error();
+    if (issue) errs.push(issue);
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));
     if (errs.length || submit.disabled) return;
     busy(true);

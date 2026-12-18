@@ -1,4 +1,7 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
+import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
@@ -15,7 +18,8 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
-import { channelTurns, channelsPanel, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, choose as openChannel, revealChannel } from "./channelsPanel";
+import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -23,7 +27,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -58,7 +62,7 @@ import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom } from "../attention";
 import { promptCards } from "./promptCard";
-import { waitingCards } from "../room";
+import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
 import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
@@ -66,7 +70,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openAudit, openDialog, openJobs } from "./dialogs";
+import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -79,7 +83,8 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { browserGuest } from "../platform";
+import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -370,7 +375,7 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p)) : null, s.el, rail.el);
+  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -451,7 +456,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     viewerIn(p.id),
     roleIn(p.id),
@@ -463,8 +468,10 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
+    isGuestIn(p.id) ? null : channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
+    readingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
@@ -838,9 +845,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // The Concierge's word that two people's asks need one reading: both asks show above its
+    // proposal. Only for this project's own work, whose asks are in this thread.
+    const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : []) : null;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
@@ -852,10 +862,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
           share: messageSecretLink(p, replyKey, who, () => display),
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
+      reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
+    if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
@@ -915,6 +927,20 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   return f;
 }
 
+/** What the chat knows of a project's beads, for a one-reading card. */
+function readingFacts(project: string): BeadFacts {
+  const marks = chat.beadMarks.get(project);
+  const columns = chat.beadColumns.get(project);
+  const owners = chat.beadOwners.get(project);
+  return {
+    ids: chat.beadIds.get(project) ?? new Set(),
+    epic: (id) => marks?.get(id)?.epic,
+    held: chat.beadHeld.get(project) ?? new Set(),
+    column: (id) => columns?.get(id),
+    owner: (id) => owners?.get(id),
+  };
+}
+
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
 function steeredNote(p: Project, t: Turn): HTMLElement {
   if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`);
@@ -963,7 +989,10 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
  *  work, which a "go on" would be typed into. */
 function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, grouped: boolean): HTMLElement {
   const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
-  const back = roleIn(p.id) === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // "Go on" is a steer: the host's, or an admitted Owner's, which the host's app takes when the agent
+  // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
+  const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
+  const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
   const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
@@ -990,7 +1019,10 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
+    const events = chat.threads.get(p.id) ?? [];
+    const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -1001,13 +1033,15 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // but it did pick it up.
   const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
   const confirmed = sous?.state === "busy" && picked;
+  // Yoke cut the ticket short: the lead may have started on it.
+  const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
   // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = !picked && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   const lead = confirmed
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked
+      : !sous || doubted || picked || unsure
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? `Waiting for ${name}, who is busy`
@@ -1032,9 +1066,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
-  // A guest has no Library to open, so a reference stays text for them.
-  if (!isGuestIn(p.id)) return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
-  return beadRunsOnly(p, text);
+  return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
@@ -1042,11 +1074,24 @@ function beadRunsOnly(p: Project, text: string): (Node | string)[] {
   return splitMemoryKeys(text, (key) => !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
+/** `text` with each of the project's channels named in it as a pill that shows that channel. A
+ *  guest has no channels to open, so a name stays text for them. */
+function channelRuns(p: Project, text: string): (Node | string)[] {
+  if (isGuestIn(p.id) || !text.includes("#")) return [text];
+  return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
+    if (!channel) return t;
+    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    pill.title = "Show this channel";
+    return pill;
+  });
+}
+
 /** Decorate only prose left over after task, memory and message references. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  return runs.flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+  return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
@@ -1125,8 +1170,10 @@ export function tickClocks() {
 
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
-  const label = beadsLabel(p.folder, beads);
-  const canInit = beads === false && !!p.folder;
+  const linear = p.task_tracker === "linear";
+  const postgres = p.task_tracker === "postgres";
+  const label = linear ? "Linear" : postgres ? "Postgres" : `Beads · ${beadsLabel(p.folder, beads)}`;
+  const canInit = !linear && !postgres && beads === false && !!p.folder;
   const content = withContext(
     h(
       "dl",
@@ -1135,13 +1182,15 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
-      h("dt", {}, "Beads"),
+      h("dt", {}, "Tasks"),
       h(
         "dd",
         {},
         label,
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
+        postgres ? null : " · ",
+        postgres ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"),
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),

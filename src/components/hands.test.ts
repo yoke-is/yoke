@@ -158,11 +158,12 @@ it("says how long a task closed on the Board takes to leave the list, only when 
   });
 });
 
-it("names the tasks that an unhandled item stands for, per project", async () => {
+it("names the tasks that an active item stands for, per project, handled ones too", async () => {
   const hands = await import("./hands");
-  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/yoke-human" }, { ...item, id: "two", source: "task/p/yoke-done", done: true }, { ...item, id: "three", project: "q", source: "task/q/yoke-other" }]));
+  app.call.mockResolvedValue(snap([{ ...item, source: "task/p/yoke-human" }, { ...item, id: "two", source: "task/p/yoke-done", done: true }, { ...item, id: "old", source: "task/p/yoke-old", active: false }, { ...item, id: "three", project: "q", source: "task/q/yoke-other" }]));
   await hands.refreshHands(true);
-  expect([[...hands.handsTaskIds("p")], [...hands.handsTaskIds("q")]]).toEqual([["yoke-human"], ["yoke-other"]]);
+  // A handled item's task stays out of the Needs you rows; a superseded item's doesn't.
+  expect([[...hands.handsTaskIds("p")].sort(), [...hands.handsTaskIds("q")]]).toEqual([["yoke-done", "yoke-human"], ["yoke-other"]]);
 });
 it("gives each item its task's priority, lists P0 first and handled last, and keeps only what the Inbox filter keeps", async () => {
   const hands = await import("./hands");

@@ -117,6 +117,9 @@ pub struct Config {
     /// Allow proactive reviews for projects with Keep improving enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backlog_sweep: bool,
+    /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_agent_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
@@ -243,8 +246,22 @@ struct ActionsFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    // The provider change and its log entry are one atomic projects.json write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tracker_changes: BTreeMap<String, Vec<TrackerChange>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    storage: BTreeMap<String, crate::storage::Plan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repo_history: BTreeMap<String, Vec<crate::registry::Change>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preview_cleanup: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackerChange {
+    at: u64,
+    from: crate::storage::Tasks,
+    to: crate::storage::Tasks,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -266,6 +283,8 @@ pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
+    /// Only memory mutations for the same project wait for a slow provider.
+    memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
 }
 
 impl Store {
@@ -273,6 +292,7 @@ impl Store {
         Store {
             dir,
             lock: Mutex::new(()),
+            memory_writes: Default::default(),
         }
     }
 
@@ -422,10 +442,159 @@ impl Store {
         folder: &str,
         kitchen: KitchenRef,
     ) -> io::Result<Project> {
+        self.add_with_storage(new_id(), name, folder, kitchen, Default::default())
+    }
+
+    pub(crate) fn storage_plans(&self) -> io::Result<BTreeMap<String, crate::storage::Plan>> {
+        Ok(self.load_projects_file()?.unwrap_or_default().storage)
+    }
+
+    pub(crate) fn storage(&self, id: &str) -> io::Result<crate::storage::Plan> {
+        Ok(self
+            .load_projects_file()?
+            .and_then(|f| f.storage.get(id).copied())
+            .unwrap_or_default())
+    }
+
+    fn memory_lock(&self, id: &str) -> std::sync::Arc<Mutex<()>> {
+        self.memory_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Hold from the first read through the last write, including provider changes.
+    /// Never hold the projects file lock across a provider request.
+    pub(crate) fn with_memory<T>(
+        &self,
+        id: &str,
+        expected: crate::storage::Memories,
+        work: impl FnOnce() -> crate::bridge::Result<T>,
+    ) -> crate::bridge::Result<T> {
+        let lock = self.memory_lock(id);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A missing plan defaults to Beads only while the project still exists.
+        self.get_project(id)?;
+        if self.storage(id)?.memories != expected {
+            return Err(crate::bridge::BridgeError::Refused(
+                "Memory storage changed. Reopen the project before editing.".into(),
+            ));
+        }
+        work()
+    }
+
+    pub(crate) fn change_storage(
+        &self,
+        id: &str,
+        select: impl FnOnce(crate::storage::Plan) -> crate::bridge::Result<crate::storage::Plan>,
+        apply: impl FnOnce(
+            crate::storage::Plan,
+            &dyn Fn() -> io::Result<()>,
+        ) -> crate::bridge::Result<()>,
+    ) -> crate::bridge::Result<()> {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let project = file
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found(id))?;
+        let old = file.storage.get(id).copied().unwrap_or_default();
+        let plan = select(old)?;
+        let (from, to) = (old.tasks, plan.tasks);
+        if project.improving && to != crate::storage::Tasks::Beads {
+            return Err(crate::bridge::BridgeError::Refused(
+                "Turn off Keep improving before changing trackers. Its schedule needs Beads."
+                    .into(),
+            ));
+        }
+        if plan == Default::default() {
+            file.storage.remove(id);
+        } else {
+            file.storage.insert(id.to_owned(), plan);
+        }
+        if from != to {
+            file.tracker_changes
+                .entry(id.to_owned())
+                .or_default()
+                .push(TrackerChange {
+                    at: crate::chat::now_ms(),
+                    from,
+                    to,
+                });
+        }
+        apply(old, &|| self.save_projects_file(&file))
+    }
+
+    // The change log, current list and undo target are one atomic write.
+    pub(crate) fn registry(
+        &self,
+        id: &str,
+        edit: Option<crate::registry::Edit>,
+    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
+        use crate::registry::{repositories, Change, Registry};
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id));
+        }
+        let history = file.repo_history.entry(id.to_owned()).or_default();
+        let mut current = match history.last() {
+            Some(c) => repositories(&c.repositories)?,
+            None => Vec::new(),
+        };
+        let mut changed = false;
+        if let Some(edit) = edit {
+            if edit.revision != history.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The repository list changed. Reopen the registry and try again.",
+                ));
+            }
+            let next = repositories(&edit.repositories)?;
+            if next != current {
+                current = next;
+                history.push(Change {
+                    at: crate::chat::now_ms(),
+                    repositories: current.clone(),
+                });
+                changed = true;
+            }
+        }
+        let revision = history.len();
+        let previous = match revision {
+            0 => None,
+            1 => Some(Vec::new()),
+            n => Some(repositories(&history[n - 2].repositories)?),
+        };
+        if changed {
+            self.save_projects_file(&file)?;
+        }
+        Ok((
+            Registry {
+                project_id: id.into(),
+                repositories: current,
+                storage: file.storage.get(id).copied().unwrap_or_default(),
+                revision,
+            },
+            previous,
+        ))
+    }
+
+    pub(crate) fn add_with_storage(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
-            id: new_id(),
+            id,
             name: name.trim().to_string(),
             folder: folder.to_string(),
             kitchen,
@@ -435,6 +604,9 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
+        if plan != Default::default() {
+            file.storage.insert(p.id.clone(), plan);
+        }
         file.projects.push(p.clone());
         self.save_projects_file(&file)?;
         Ok(p)
@@ -489,6 +661,13 @@ impl Store {
 
     /// Turn Keep improving on or off for the project.
     pub fn set_improving(&self, id: &str, on: bool) -> io::Result<Project> {
+        // The improver schedule runs bd ready. Don't announce a working
+        // schedule to the Concierge if it would check the wrong tracker.
+        if on && self.storage(id)?.tasks != crate::storage::Tasks::Beads {
+            return Err(io::Error::other(
+                "Keep improving requires Beads for tasks in this project.",
+            ));
+        }
         self.modify_project(id, |p| p.improving = on)
     }
 
@@ -503,6 +682,10 @@ impl Store {
     }
 
     fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
+        // Take these in the same order as a provider change. A write in progress
+        // must finish before its plan and Keychain entry go away.
+        let memory = self.memory_lock(id);
+        let _memory = memory.lock().unwrap_or_else(|e| e.into_inner());
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let project = file
@@ -514,7 +697,15 @@ impl Store {
             file.preview_cleanup.insert(id.into(), relay.into());
         }
         file.projects.retain(|p| p.id != id);
-        self.save_projects_file(&file)
+        file.tracker_changes.remove(id);
+        file.repo_history.remove(id);
+        let plan = file.storage.remove(id);
+        self.save_projects_file(&file)?;
+        drop(_g);
+        if plan.is_some_and(|p| p.remote()) {
+            crate::storage::disconnect(id);
+        }
+        Ok(())
     }
 
     pub fn pending_preview_cleanup(&self) -> io::Result<BTreeMap<String, String>> {
@@ -925,6 +1116,25 @@ mod tests {
         assert!(reopened.get_project(&a.id).unwrap().improving);
         assert!(!s.set_improving(&a.id, false).unwrap().improving);
         assert!(s.set_improving("nope", true).is_err());
+    }
+
+    #[test]
+    fn keep_improving_cannot_schedule_beads_on_another_tracker() {
+        use crate::storage::{Plan, Tasks};
+        let (_dir, s) = store();
+        for tasks in [Tasks::Linear, Tasks::Postgres] {
+            let plan = Plan {
+                tasks,
+                ..Plan::default()
+            };
+            let p = s
+                .add_with_storage(new_id(), "Alpha", "/tmp/a", local("a"), plan)
+                .unwrap();
+            let error = s.set_improving(&p.id, true).unwrap_err();
+            assert!(error.to_string().contains("requires Beads"));
+            assert!(!s.get_project(&p.id).unwrap().improving);
+            assert!(!s.set_improving(&p.id, false).unwrap().improving);
+        }
     }
 
     #[test]

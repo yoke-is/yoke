@@ -126,6 +126,10 @@ describe("guest banner", () => {
     expect(message()).toBe("The host stopped sharing this project. Leave it to join another.");
     expect(leave()).toBe(true);
   });
+  it("tells a guest the project isn't letting in so, without saying the host removed them", () => {
+    app.state.joined = view({ not_let_in: true, connected: false });
+    expect(guestBanner()?.textContent).toBe("This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another.");
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });
@@ -439,21 +443,58 @@ describe("an invite link Yoke was opened with", () => {
     ]);
   });
 
-  it("says how to get back in when the joined project the link opens no longer lets this guest in", async () => {
+  it("offers to rejoin the joined project the link opens when it no longer lets this guest in", async () => {
     const { takeJoinLink } = await import("./guest");
     const room = "0123456789abcdef0123456789abcdef";
-    for (const over of [{ removed: true }, { deleted: true }, { left_org: true }]) {
+    const link = `yoke://join/studio/owner/${room}#i=secret&w=token`;
+    const open = async (over: object) => {
       Object.assign(app.state, { role: "host", joined: view({ room, ...over }), projects: [{ id: room, name: "Studio" }] });
       document.querySelector(".toast")?.remove();
+      document.querySelector("dialog")?.remove();
       app.select.mockClear();
       app.call.mockReset();
-      app.call.mockResolvedValue(undefined);
-      app.call.mockResolvedValueOnce(`yoke://join/studio/owner/${room}#k=key&i=secret`);
+      app.call.mockImplementation(async (cmd: string) => (cmd === "take_join_link" ? link : cmd === "guest_join" ? view({ room }) : undefined));
       await takeJoinLink();
       expect(app.select).toHaveBeenCalledWith(room);
-      const said = document.querySelector(".toast")?.textContent ?? "";
-      expect(said).toContain("Studio no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.");
-      expect(said).not.toContain("Yoke opened it");
+      return document.querySelector("dialog");
+    };
+    const joins = () => app.call.mock.calls.filter(([cmd]) => cmd === "guest_join");
+    for (const over of [{ removed: true, revoked: true }, { removed: true, left_org: true }, { not_let_in: true }, { other_account: true }]) {
+      const ask = (await open(over))!;
+      expect(ask.textContent).toContain("Rejoin Studio?");
+      expect(joins()).toEqual([]);
+      [...ask.querySelectorAll("button")].find((b) => b.textContent === "Rejoin")!.click();
+      await vi.waitFor(() => expect(app.state.joined).toEqual(view({ room })));
+      expect(joins()).toEqual([["guest_join", expect.objectContaining({ link })]]);
+      await new Promise((r) => setTimeout(r));
+    }
+    // An invite that no longer works says why, and the project stays as it was.
+    const ask = (await open({ not_let_in: true }))!;
+    app.call.mockImplementation(async () => Promise.reject({ message: "This invite was already used." }));
+    [...ask.querySelectorAll("button")].find((b) => b.textContent === "Rejoin")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("This invite was already used."));
+    expect(app.state.joined).toMatchObject({ not_let_in: true });
+    // A room that is gone takes no invite.
+    expect(await open({ removed: true, deleted: true })).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("Studio no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.");
+  });
+
+  it("in the browser, says how to get back in to a project that no longer lets this guest in", async () => {
+    platform.browser = true;
+    try {
+      const { takeJoinLink } = await import("./guest");
+      const room = "0123456789abcdef0123456789abcdef";
+      for (const [fragment, said] of [["k=key&i=secret", "To come back, leave it from the top of its chat, then open this link again."], ["i=secret&w=token", "Studio no longer lets you in."]]) {
+        Object.assign(app.state, { role: "host", joined: view({ room, removed: true }), projects: [{ id: room, name: "Studio" }] });
+        app.call.mockReset();
+        app.call.mockResolvedValue(undefined);
+        app.call.mockResolvedValueOnce(`yoke://join/studio/owner/${room}#${fragment}`);
+        await takeJoinLink();
+        expect([...document.querySelectorAll(".toast")].at(-1)?.textContent).toContain(said);
+        expect(document.querySelector("dialog")).toBeNull();
+      }
+    } finally {
+      platform.browser = false;
     }
   });
 

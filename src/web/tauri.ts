@@ -1,6 +1,7 @@
 import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
+import { itemContent, listedItems } from './library';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[],
   channel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('yoke-room-forgotten') : undefined) {
@@ -173,6 +174,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         result = await destination.listMembers();
+        break;
+      }
+      case 'library_list': case 'library_content': {
+        const asked = commandRoom(args.id);
+        if (!asked) throw new Error('Open a project first.');
+        result = cmd === 'library_list'
+          ? listedItems(await asked.askLibrary({ op: 'list' }))
+          : itemContent(await asked.askLibrary({ op: 'get', item: String(args.item) }));
         break;
       }
       case 'chat_history': result = thread(requested); break;

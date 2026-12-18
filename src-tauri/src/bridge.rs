@@ -663,6 +663,25 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turning it off also deletes what was kept of the sessions.
+    pub fn set_agent_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Agent sessions weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_agent_sessions = !on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
     pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -1582,6 +1601,7 @@ impl KitchenBridge {
         let text = self.with_guest_images(&k.host, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
@@ -1880,6 +1900,68 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "moving replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
+        &self,
+        project: &Project,
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
+            check_id(slot)?;
+        }
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "listing replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
                 out.stderr.trim()
             )));
         }
@@ -2272,6 +2354,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
         asked: Vec::new(),
     }
 }
@@ -2499,6 +2582,27 @@ done
 exit "$missing"
 "#;
 
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+  done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+done
+"#;
+
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked.
@@ -2580,6 +2684,11 @@ fn parse_resolved(stdout: &str) -> ToolPaths {
         }
     }
     t
+}
+
+/// A PATH that holds this Mac's `kitchen`, `bd`, `plow` and `ssh`, as its login shell finds them.
+pub fn local_tools_path() -> Result<String> {
+    resolve_tools_locally().map(|t| local_path(&t))
 }
 
 fn local_path(tools: &ToolPaths) -> String {
@@ -2893,7 +3002,7 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
-fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
+pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
         kitchens: Vec<KitchenInfo>,
@@ -2947,12 +3056,42 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    serde_json::from_str::<St>(stdout)
-        .map(|s| KitchenStatus {
-            kitchen_id: s.kitchen_id,
-            agents: s.agents,
-        })
-        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))
+    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
+    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
+    let mut s = St::deserialize(&raw).map_err(parse)?;
+    let rows = raw["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (a, row) in s.agents.iter_mut().zip(rows) {
+        if a.state == "paused" && a.paused.is_none() {
+            a.paused = window_used_up(&row["rate_limits"]);
+        }
+    }
+    Ok(KitchenStatus {
+        kitchen_id: s.kitchen_id,
+        agents: s.agents,
+    })
+}
+
+/// Plain `kitchen status` says an agent is paused but not why: only `--full` carries the reason,
+/// in an output many megabytes long. It does carry the agent's plan windows, so a paused agent
+/// with one used up is read as paused on that limit, in the words its CLI uses.
+fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
+    let (window, _) = rate_limits.as_object()?.iter().find(|(_, w)| {
+        w["used_percentage"]
+            .as_f64()
+            .is_some_and(|used| used >= 100.0)
+    })?;
+    let name = match window.as_str() {
+        "five_hour" => "5-hour".to_string(),
+        "seven_day" => "weekly".to_string(),
+        other => match other.strip_prefix("seven_day_") {
+            Some(model) => format!("weekly {model}"),
+            None => other.replace('_', " "),
+        },
+    };
+    Some(format!("rate_limit: You've hit your {name} limit"))
 }
 
 /// The script a remote login shell runs (fed on stdin) to save `bytes` to a
@@ -3327,6 +3466,50 @@ pub(crate) mod tests {
             st.agents[0].paused.as_deref(),
             Some("rate_limit: You've hit your limit")
         );
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn plain_status_reads_a_paused_agent_with_a_used_up_window_as_limit_paused() {
+        // As this Mac's Kitchen printed it: paused, with no reason, and its week used up.
+        let plain = include_str!("../../test-fixtures/kitchen-status-plain.json");
+        let st = parse_status(plain).unwrap();
+        let reasons: Vec<_> = (st.agents.iter())
+            .map(|a| (a.name.as_str(), a.paused.as_deref()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("iris", Some("rate_limit: You've hit your weekly limit")),
+                ("sous", None)
+            ]
+        );
+        assert!(crate::limit_move::is_limit_pause(
+            st.agents[0].paused.as_deref().unwrap()
+        ));
+        let paused = |limits: &str| {
+            parse_status(&format!(
+                r#"{{"agents":[{{"name":"a","state":"paused","rate_limits":{limits}}}]}}"#
+            ))
+            .unwrap()
+            .agents[0]
+                .paused
+                .clone()
+        };
+        assert_eq!(
+            paused(r#"{"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":60}}"#)
+                .as_deref(),
+            Some("rate_limit: You've hit your 5-hour limit")
+        );
+        // Paused with room left on every window: not a limit Yoke can name.
+        assert_eq!(paused(r#"{"seven_day":{"used_percentage":99}}"#), None);
+        assert_eq!(paused("null"), None);
+        // Kitchen's own reason, when it gives one, wins; an agent at 100% that isn't paused has none.
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"billing_error: low","rate_limits":{"seven_day":{"used_percentage":100}}},{"name":"b","state":"busy","rate_limits":{"seven_day":{"used_percentage":100}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(st.agents[0].paused.as_deref(), Some("billing_error: low"));
         assert_eq!(st.agents[1].paused, None);
     }
 
@@ -4532,6 +4715,21 @@ esac
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
+            let store = rig.bridge.store();
+            store
+                .registry(
+                    &p.id,
+                    Some(crate::registry::Edit {
+                        revision: 0,
+                        repositories: vec!["team/site".into()],
+                    }),
+                )
+                .unwrap();
+            crate::room::HostRoom::new(
+                store.dir(),
+                crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
+            )
+            .unwrap();
             let sent = rig
                 .bridge
                 .send_to_sous(&p, "it's $HOME `x`\nline two")
@@ -4547,6 +4745,8 @@ esac
             let body = &argv[5];
             assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
             assert!(body.contains("from Pat"));
+            assert!(body.contains(&format!("Yoke project ID {}, room abc123", p.id)));
+            assert!(body.contains("team/site"));
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
@@ -5865,6 +6065,20 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn agent_sessions_count_by_default_and_turning_them_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().no_agent_sessions);
+        let kept = bridge.store().dir().join(crate::agent_sessions::FILE);
+        fs::write(&kept, "{}").unwrap();
+        assert!(!bridge.set_agent_sessions(false).unwrap());
+        assert!(bridge.store().load_config().unwrap().no_agent_sessions);
+        assert!(!kept.exists());
+        assert!(bridge.set_agent_sessions(true).unwrap());
+        assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
     }
 
     #[test]

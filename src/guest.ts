@@ -94,9 +94,26 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
-    // A removed guest's reusable link is refused, so they need to leave and get a new invite.
-    const shut = state.joined?.removed || state.joined?.deleted || state.joined?.left_org;
-    return toast(shut
+    const v = state.joined;
+    // On a Mac an invite to a project that shut this guest out can let them back in at once.
+    if (!browserGuest && v && !v.deleted && (shutOut(v) || v.other_account || v.not_let_in)) {
+      confirmDialog({
+        title: `Rejoin ${joinedName()}?`,
+        detail: "It isn't letting you in right now. This invite asks to join it again.",
+        yes: "Rejoin",
+        from: null,
+        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+      });
+      return;
+    }
+    const gone = state.joined?.deleted || state.joined?.left_org;
+    // The relay lets a removed person back in through a reusable link (it carries the room key,
+    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
+    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
+    if (state.joined?.removed && !gone && reusable) {
+      return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
+    }
+    return toast(state.joined?.removed || gone
       ? `${joinedName()} no longer lets you in. Leave it from the top of its chat, then ask the host for a new invite.`
       : `You're already in ${joinedName()}. Yoke opened it.`);
   }
@@ -438,6 +455,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
       ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      : v.not_let_in
+      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
@@ -653,6 +672,7 @@ function forgetBrowserRoom(room: string) {
     openingRoom = null;
   }
   const active = state.joined?.room === room;
+  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {

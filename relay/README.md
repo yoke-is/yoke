@@ -160,7 +160,10 @@ that are already authenticated stay open.
 
 All bodies are JSON. `<room>` is 32 hex characters. A missing or invalid token
 gets 401, a non-member of the room's org 403 `not_member`, a member who isn't the
-host 403 `host_only` on host routes, and Clerk being unreachable 503.
+host 403 `host_only` on host routes, and Clerk being unreachable 503. A room
+whose Durable Object fails while answering, the websocket upgrade included, gets
+503 `room_unavailable`, also in an `x-yoke-error` header for a websocket client that
+reads no body; the error itself goes only to the Worker's log.
 
 | Route | Who | Result |
 |---|---|---|
@@ -202,7 +205,7 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. |
+| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
 | PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
 | PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
 | GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
@@ -228,6 +231,8 @@ From the repo root run
 room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
+
+A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
@@ -309,7 +314,7 @@ refuses it. Alerts for one room replace each other on the phone
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
 | `send` | guest; a Viewer only to ask for the room key | host only | yes |
-| `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
+| `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
@@ -321,7 +326,12 @@ refuses it. Alerts for one room replace each other on the phone
 | `share-reply` | the relay only, from `POST …/shares/<id>/reply` (`from` is the member who posted); a socket that sends one gets `relay_only` | the host's Mac only, never the phone or a guest | yes |
 
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
-before applying Library requests. A `library-reply` uses a sealed `lib-` body
+before applying Library requests. It also advertises `channels: true`: the relay
+carries `channel` frames, a private channel's thread events sealed with that
+channel's own key instead of the room key. They are stored and delivered like
+`event`, to every admitted guest; the relay can't tell which channel one is in,
+and a guest without that channel's key can't open it. The host hands each
+member the keys of their private channels in a `dm`. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
 
 An `epoch` carries the host's signed announcement of the room's current key
@@ -396,6 +406,10 @@ Collaborator deletes. An invited Owner may do everything any invited person can.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+`beads` and `agents` snapshots are counted apart too, so they can't push chat out:
+each replaces the one before it, so only the newest of each is kept. A control
+room has one `beads` snapshot per project, which the relay can't tell apart, so
+there it keeps the last 500 (`BOARDS_BACKLOG_MAX`).
 Frames past the 24 hours are deleted by the room's alarm even when nobody
 connects again, and an expired invite is deleted 30 days after it expired
 (until then, redeeming it still answers 410). A reusable link is never expired
@@ -730,7 +744,14 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+3. Next, the person's directory is marked deleted, and the item links shared from every
+   room it lists are revoked. A room it doesn't list (made before quotas, or one whose
+   deletion stopped after freeing its slot) checks the mark before it serves or takes a
+   shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
+   theirs takes a new item, as a token can outlive the account.
+   If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
+   touched; a retry finishes the rest.
+4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and

@@ -44,6 +44,20 @@ const chip = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>(".limit-c
 const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-details")!;
 
 describe("limitBar", () => {
+  it("names a signed-out account at the top and opens Settings → Accounts", () => {
+    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "DROdio AmForge" };
+    setLimitAccounts([reading(5), out]);
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.classList.contains("limit-danger")).toBe(true);
+    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “DROdio AmForge” is signed out and needs to sign in again.");
+    expect(live().textContent).toContain("is signed out");
+    bar.querySelector<HTMLButtonElement>(".signed-out-open")!.click();
+    expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
+    expect(focusSettingsSection).toHaveBeenCalledWith("Accounts");
+    setLimitAccounts([reading(5), { ...out, logged_in: false, sign_in: "unchecked" as const }]);
+    expect(limitBar(NOW * 1000)).toBeNull();
+  });
+
   it("shows a collapsed red chip for a host near its limit, and nothing for a guest", () => {
     state.role = "host";
     setLimitAccounts([main]);

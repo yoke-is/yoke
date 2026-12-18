@@ -698,6 +698,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each thread's ended front-desk messages were last swept for reply files left behind.
+    desk_swept: Mutex<HashMap<String, std::time::Instant>>,
     /// Each project's latest failure to read its agents' activity, until a read works.
     activity_errors: Mutex<HashMap<String, String>>,
     /// Bytes read from thread files, for the poll cost tests.
@@ -720,6 +722,7 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
@@ -986,6 +989,7 @@ impl Threads {
             &[],
             false,
             false,
+            None,
         )
     }
 
@@ -1011,6 +1015,7 @@ impl Threads {
             &[],
             true,
             false,
+            None,
         )
     }
 
@@ -1039,13 +1044,15 @@ impl Threads {
             &[],
             true,
             false,
+            None,
         )
     }
 
     /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
     /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
     /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
-    /// a project with a front desk routes it there unless it names another agent.
+    /// a project with a front desk routes it there unless it names another agent. `id`: the
+    /// message's id, chosen beforehand (a new one when `None`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_host(
         &self,
@@ -1058,6 +1065,7 @@ impl Threads {
         group_id: Option<String>,
         sketches: &[String],
         intake: bool,
+        id: Option<String>,
     ) -> Result<Event> {
         self.send_ticket(
             bridge,
@@ -1071,17 +1079,20 @@ impl Threads {
             sketches,
             intake,
             false,
+            id,
         )
     }
 
     /// Yoke's own setup message to `to`'s Concierge for the host, after they turned a switch:
-    /// sent as theirs, but not watched for pickup (`Event::Sent`'s `unwatched`).
+    /// sent as theirs, but not watched for pickup (`Event::Sent`'s `unwatched`). `id` as in
+    /// `send_from_host`.
     pub(crate) fn send_setup_from_host(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         to: &Project,
         text: &str,
+        id: Option<String>,
     ) -> Result<Event> {
         let author = bridge.host_author();
         self.send_ticket(
@@ -1096,6 +1107,7 @@ impl Threads {
             &[],
             false,
             true,
+            id,
         )
     }
 
@@ -1113,6 +1125,19 @@ impl Threads {
         self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author())
     }
 
+    /// `steer_cook`, recorded under `id`, chosen beforehand.
+    pub fn steer_cook_with_id(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        id: String,
+    ) -> Result<Event> {
+        self.steer(bridge, thread, to, cook, text, &bridge.host_author(), id)
+    }
+
     /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
     /// with every one of the host's checks.
     pub fn steer_cook_as(
@@ -1123,6 +1148,21 @@ impl Threads {
         cook: &str,
         text: &str,
         author: &Author,
+    ) -> Result<Event> {
+        let id = crate::store::new_id();
+        self.steer(bridge, thread, to, cook, text, author, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn steer(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        author: &Author,
+        id: String,
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
@@ -1162,7 +1202,7 @@ impl Threads {
                     other => other,
                 })?;
         let e = Event::Steered {
-            id: crate::store::new_id(),
+            id,
             at: now_ms(),
             text: text.trim().to_string(),
             to: to.id.clone(),
@@ -1268,6 +1308,7 @@ impl Threads {
         sketches: &[String],
         intake: bool,
         unwatched: bool,
+        id: Option<String>,
     ) -> Result<Event> {
         let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
             bridge
@@ -1299,7 +1340,7 @@ impl Threads {
         };
         let cook = desk.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let id = crate::store::new_id();
+        let id = id.unwrap_or_else(crate::store::new_id);
         let mut e = Event::Sent {
             id: id.clone(),
             at: 0,
@@ -1347,16 +1388,27 @@ impl Threads {
                 Some(Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
-                    file: format!("send-unconfirmed-{id}.md"),
+                    file: unconfirmed_file(&id),
                     text: unconfirmed_note(&label),
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
                 // The chosen desk left the swarm; nothing was queued, so the lead takes it.
                 front_desk::forget_route(bridge, &id);
+                // Under the same id, which its channel may already be recorded under.
                 let sent = self.send_ticket(
-                    bridge, thread, to, None, text, context, author, group_id, sketches, false,
+                    bridge,
+                    thread,
+                    to,
+                    None,
+                    text,
+                    context,
+                    author,
+                    group_id,
+                    sketches,
+                    false,
                     unwatched,
+                    Some(id.clone()),
                 )?;
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
@@ -1683,6 +1735,11 @@ impl Threads {
         }
         if let Err(e) = self.check_picked_up(bridge, thread, &unanswered, now_ms()) {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
+        }
+        if self.desk_sweep_due(thread) {
+            if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
+                eprintln!("yoke: moving reply files left behind in {thread}: {e}");
+            }
         }
         self.snapshot(thread, since, errors)
     }
@@ -2166,13 +2223,18 @@ impl Threads {
 }
 
 fn file_of(e: &Event) -> Option<String> {
+    reply_file(e).map(|(_, file)| file.to_string())
+}
+
+/// The message an event answers and the reply file it records, for an event that records one.
+fn reply_file(e: &Event) -> Option<(&str, &str)> {
     match e {
-        Event::Reply { file, .. }
+        Event::Reply { id, file, .. }
         | Event::AgentChat {
             file: Some(file),
-            reply_to: Some(_),
+            reply_to: Some(id),
             ..
-        } => Some(file.clone()),
+        } => Some((id, file)),
         _ => None,
     }
 }
@@ -2465,6 +2527,11 @@ fn desk_label(project: &Project) -> String {
     }
 }
 
+/// The file name of the note that message `id` may not have arrived.
+pub(crate) fn unconfirmed_file(id: &str) -> String {
+    format!("send-unconfirmed-{id}.md")
+}
+
 pub(crate) fn unconfirmed_note(label: &str) -> String {
     format!("Yoke couldn't confirm that {label} got this message. It may have arrived: check before sending it again.")
 }
@@ -2745,6 +2812,7 @@ mod tests {
                     None,
                     std::slice::from_ref(&id),
                     true,
+                    None,
                 )
                 .unwrap();
         }
@@ -2865,6 +2933,7 @@ mod tests {
                 Some("chat-group".into()),
                 &[],
                 true,
+                None,
             )
             .unwrap()
         };
@@ -2915,7 +2984,7 @@ mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let t = Threads::new(rig.bridge.store().dir());
         let e = t
-            .send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on")
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on", None)
             .unwrap();
         let Event::Sent {
             id,
@@ -2958,6 +3027,7 @@ mod tests {
                 None,
                 &[],
                 true,
+                None,
             )
             .unwrap();
         let calls = rig.calls();
@@ -3015,13 +3085,54 @@ mod tests {
                     None,
                     None,
                     &[],
-                    true
+                    true,
+                    None,
                 )
                 .is_err(),
                 "{cook}"
             );
         }
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn a_message_or_steer_sent_under_a_chosen_id_is_recorded_under_it() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let chosen: Vec<String> = (0..3).map(|_| crate::store::new_id()).collect();
+        let sent = t
+            .send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                Some("eng1"),
+                "fix it",
+                None,
+                None,
+                &[],
+                true,
+                Some(chosen[0].clone()),
+            )
+            .unwrap();
+        let steered = t
+            .steer_cook_with_id(&rig.bridge, &p.id, &p, "eng1", "now", chosen[1].clone())
+            .unwrap();
+        let setup = t
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "on", Some(chosen[2].clone()))
+            .unwrap();
+        let ids: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, chosen);
+        assert!(matches!(sent, Event::Sent { id, .. } if id == chosen[0]));
+        assert!(matches!(steered, Event::Steered { id, .. } if id == chosen[1]));
+        assert!(matches!(setup, Event::Sent { id, .. } if id == chosen[2]));
     }
 
     #[test]
@@ -4459,6 +4570,7 @@ exit 5
                     Some("chat-group".into()),
                     &[],
                     true,
+                    None,
                 )
                 .unwrap();
             let Event::Sent { id, .. } = sent else {

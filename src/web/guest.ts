@@ -2,6 +2,7 @@ import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
+import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -73,6 +74,7 @@ export class GuestRoom {
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private rejoin = false; private recovered = false;
   private memberRequests = new Map<string, { key: Uint8Array; finish: (result: Member[] | Error) => void }>();
+  private library = new LibraryAsks();
   private canvasParts: Part[] = [];
   private canvasCursors = new Map<string, Seen>();
   private canvasResync = false;
@@ -142,6 +144,7 @@ export class GuestRoom {
   }
   async closed(code: number, reason = '') {
     this.cancelMemberRequests();
+    this.library.disconnected();
     this.env.changed();
     if (this.stopped) return;
     // The key came: connect again at once, so the relay replays what came while waiting for it.
@@ -150,7 +153,7 @@ export class GuestRoom {
       try { await this.redeem(); this.retry(); } catch (e) { this.problem = (e as Error).message; this.env.changed(); } return;
     }
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
-      this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
+      this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
     }
     this.retry(code === 4002 || code === 4013);
   }
@@ -186,12 +189,15 @@ export class GuestRoom {
       if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
       return;
     }
-    if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
+    if (!['event', 'beads', 'agents', 'presence', 'ack', 'registry'].includes(f.type)) return;
     if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     if (f.type === 'presence') {
       if (!this.waiting()) {
-        const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
+        const key = parseKey(this.record.key)!;
+        if (isLibrary(String(f.body))) { this.library.take(key, this.record.room, this.record.member ?? '', f.body); this.hearHost(); return; }
+        const opened = open(key, 'host', f.type, this.record.room, f.body);
         if (opened.id === 'cursor') { this.onCanvasCursor(opened.plain); return; }
+        if (opened.id === 'host') this.library.heartbeat((decode(opened.plain) as { libraryUnicast?: unknown } | null)?.libraryUnicast === true);
       }
       this.hearHost(); this.env.changed(); return;
     }
@@ -203,6 +209,11 @@ export class GuestRoom {
       if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return;
       const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
       const body = JSON.parse(new TextDecoder().decode(opened.plain));
+      if (f.type === 'registry') {
+        // Replay on every admission, independently of the chat cursor and host heartbeat.
+        if (record.admitted && !this.removed) { record.registry = body; applied = true; }
+        return;
+      }
       if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
       if (f.type === 'beads') record.beads = body;
       if (f.type === 'agents') record.agents = body;
@@ -220,7 +231,8 @@ export class GuestRoom {
     if (saved && f.type === 'ack') this.settle();
     if (!saved || !applied) return;
     if (memberReply) this.receiveMemberReply(memberReply.id, memberReply.ack);
-    this.hearHost(); this.env.changed();
+    if (f.type !== 'registry') this.hearHost();
+    this.env.changed();
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
@@ -276,7 +288,7 @@ export class GuestRoom {
     this.canvasCursors.clear();
     return batch;
   }
-  private async canvasSocket() {
+  private async roomSocket() {
     const ws = this.socket;
     if (!ws || !this.connected || this.waiting() || !await this.save()) return;
     if (ws === this.socket && ws.readyState === 1 && !this.removed && this.record.admitted && !this.waiting()) return ws;
@@ -285,7 +297,7 @@ export class GuestRoom {
     if (!Array.isArray(parts) || parts.length > CANVAS_INBOX_MAX || !parts.every(isCanvasPart)) {
       throw new Error('Invalid canvas parts.');
     }
-    const ws = await this.canvasSocket();
+    const ws = await this.roomSocket();
     if (!ws || ws !== this.socket) return;
     const key = parseKey(this.record.key)!;
     const canEdit = this.record.access === 'owner' || this.record.access === 'collaborator';
@@ -297,10 +309,21 @@ export class GuestRoom {
   }
   async sendCanvasCursor(cursor: unknown) {
     if (!isCanvasCursor(cursor)) throw new Error('Invalid canvas cursor.');
-    const ws = await this.canvasSocket();
+    const ws = await this.roomSocket();
     if (!ws || ws !== this.socket) return;
     const body = seal(parseKey(this.record.key)!, 'guest', 'presence', this.record.room, 'cursor', encode(cursor));
     ws.send(JSON.stringify({ v: 1, type: 'presence', body }));
+  }
+
+  /** Asks the host's app for its Library, waiting for a connection that is just starting. */
+  async askLibrary(ask: LibraryAsk) {
+    if (this.removed || this.stopped) throw new Error(LIBRARY_OFFLINE);
+    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the host to let you in first.');
+    await this.library.ready();
+    const ws = await this.roomSocket();
+    if (!ws || ws !== this.socket || !this.record.member) throw new Error(LIBRARY_OFFLINE);
+    return this.library.ask(parseKey(this.record.key)!, this.record.room, this.record.member, ask,
+      body => ws.send(JSON.stringify({ v: 1, type: 'presence', body })));
   }
 
   async listMembers(): Promise<Member[]> {
@@ -426,10 +449,11 @@ export class GuestRoom {
     this.stopped = true;
     clearTimeout(this.timer); clearInterval(this.heartbeat);
     this.cancelMemberRequests();
+    this.library.stop();
     this.socket?.close(); this.socket = null; this.connected = false;
     this.takeCanvas();
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, registry, ...record } = this.record; return { ...record, ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

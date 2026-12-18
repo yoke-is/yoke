@@ -138,7 +138,8 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Make the comment box sticky."));
     expect(writes).toEqual([{ kind: "comment", text: "Make the comment box sticky." }]);
     expect(tell).toHaveBeenCalledTimes(1);
-    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*bd comment yoke-5si\.6/s);
+    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*holds yoke-5si\.6.*reply in a comment on that task in the project’s tracker/s);
+    expect(tell.mock.calls[0][0]).not.toContain("bd comment");
     comments.push({ author: "cook-1", text: "On it.", created_at: null });
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
@@ -292,8 +293,9 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead(task.id);
     expect(drawer(el)!.querySelector("dd[data-status=blocked]")?.textContent).toBe("Blocked");
-    expect(drawer(el)!.querySelector(`.task-risk[data-risk=${code}]`)?.textContent).toBe(name);
-    expect(card(el).querySelector(".risk-pill")?.textContent).toBe(`${name} risk`);
+    // The same pill, the level's name, on the card and in the task panel.
+    expect(drawer(el)!.querySelector(`.risk-pill[data-risk=${code}]`)?.textContent).toBe(name);
+    expect(card(el).querySelector(".risk-pill")?.textContent).toBe(name);
   });
 
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
