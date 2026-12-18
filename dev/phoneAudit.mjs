@@ -67,7 +67,7 @@ const measure = () => {
   const offscreen = controls.filter((el) => {
     const r = el.getBoundingClientRect();
     // Skip links and 1px visually-hidden controls are off screen on purpose.
-    const hiddenOnPurpose = (r.width <= 1 && r.height <= 1) || el.getAttribute('aria-hidden') === 'true' || /skip/i.test(`${el.className} ${el.textContent}`);
+    const hiddenOnPurpose = (r.width <= 1 && r.height <= 1) || el.getAttribute('aria-hidden') === 'true' || (el.matches('a[href^="#"]') && /^skip\b/i.test(el.textContent.trim())) || !!el.closest('[aria-hidden=true]');
     return (r.left >= vw || r.right <= 0) && !clipped(el) && !hiddenOnPurpose;
   }).map(name);
   const meta = document.querySelector('meta[name=viewport]')?.content ?? null;
@@ -91,7 +91,7 @@ for (const p of pages) {
   if (p.url.includes('$MOCK') && !process.env.YOKE_MOCK_URL) throw Error(`${p.name} uses $MOCK: run this through scripts/check-ui.py`);
 }
 
-const resolved = (p) => p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? '');
+const resolved = (p) => p.url.replace('$MOCK', () => process.env.YOKE_MOCK_URL ?? '');
 const results = [];
 const audit = async (browser, engineName, p, viewport) => {
   const errors = [];
@@ -146,18 +146,26 @@ try {
     try {
       for (const p of todo) for (const viewport of viewports) {
         // A browser that crashed fails every page after it; start it again for the next one.
-        if (!browser.isConnected()) browser = await engines[engineName].launch({ headless: true });
+        if (!browser.isConnected()) {
+          try {
+            browser = await engines[engineName].launch({ headless: true });
+          } catch (e) {
+            results.push({ tag: `${slug(p.name)}-${engineName}-${viewport.width}`, url: resolved(p), failed: `${engineName} did not restart: ${e.message.split('\n')[0]}` });
+            continue;
+          }
+        }
         await audit(browser, engineName, p, viewport);
       }
     } finally {
-      await browser.close();
+      await browser.close().catch(() => {});
     }
   }
 } finally {
   await writeFile(`${out}/results.json`, JSON.stringify(results, null, 2));
 }
 for (const r of results) {
-  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputCount} errors=${r.errors?.length}${r.failed ? ' FAILED ' + r.failed : ''}`);
+  if (r.failed) { console.log(`${r.tag}: FAILED ${r.failed}`); continue; }
+  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputCount} errors=${r.errors?.length}`);
 }
 // A page that didn't load is a failed audit, not a clean one.
 if (results.some((r) => r.failed || (typeof r.status === 'number' && !(r.status >= 200 && r.status < 400)))) process.exitCode = 1;
