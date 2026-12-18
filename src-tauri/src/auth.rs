@@ -1235,6 +1235,7 @@ pub(crate) mod tests {
             let (mut got, mut buf) = (String::new(), [0; 1024]);
             while !got.contains("code_verifier=v-1") {
                 let n = c.read(&mut buf).unwrap();
+                assert!(n > 0, "closed before sending the code");
                 got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
             }
             let (code, out) = clerk_ok_answers()("/oauth/token", &got);
