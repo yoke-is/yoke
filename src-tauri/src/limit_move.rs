@@ -2602,6 +2602,26 @@ mod tests {
         assert_eq!(hit("elsewhere"), None);
     }
 
+    #[test]
+    fn an_agent_plain_kitchen_status_shows_paused_on_a_used_up_week_is_moved() {
+        let plain = include_str!("../../test-fixtures/kitchen-status-plain.json");
+        let mut st = crate::bridge::parse_status(plain).unwrap();
+        for a in &mut st.agents {
+            a.owner = Some(crate::owners::OwnerView {
+                name: me().name,
+                user_id: me().user_id,
+                this_mac: false,
+            });
+        }
+        let cooks: Vec<_> = cooks_of("p", st, true).collect();
+        let accts = [
+            acct("claude-default", "This Mac's Claude login", Some(100.0)),
+            acct("team", "Team", Some(40.0)),
+        ];
+        let moved = pick_at(&cooks, &accts, Some(&me()), NOW, None).map(|m| (m.cook, m.to));
+        assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
+    }
+
     struct Fake {
         held: BTreeSet<(String, String)>,
         /// Accounts whose sign-in has expired.
