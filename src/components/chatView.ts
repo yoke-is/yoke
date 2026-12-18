@@ -25,7 +25,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -1010,7 +1010,10 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
+    const events = chat.threads.get(p.id) ?? [];
+    const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -1021,13 +1024,15 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // but it did pick it up.
   const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
   const confirmed = sous?.state === "busy" && picked;
+  // Yoke cut the ticket short: the lead may have started on it.
+  const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
   // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = !picked && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   const lead = confirmed
     ? `${name} is working on it`
     : ahead
       ? `Queued behind ${authorName(ahead.author)}'s message`
-      : !sous || doubted || picked
+      : !sous || doubted || picked || unsure
         ? `Waiting for ${name}`
         : sous.state === "busy"
           ? `Waiting for ${name}, who is busy`

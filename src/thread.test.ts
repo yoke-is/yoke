@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -566,6 +566,15 @@ describe("pickupConfirmed", () => {
     // A later message still waiting, or one answered by another agent, says nothing about m1.
     expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3)], "m1")).toBe(true);
     expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3, "build"), done("m2")], "m1")).toBe(true);
+  });
+
+  it("leaves Yoke's note that it cut the ticket short unsure, not confirmed", () => {
+    const cut = yoke("cut-short-m1", "<!-- yoke:needs-answer -->\nAD isn't working on your message.");
+    expect(pickupConfirmed([reply("Looking now"), cut], "m1")).toBe(false);
+    expect(pickupUnsure([reply("Looking now"), cut], "m1")).toBe(true);
+    expect(pickupUnsure([cut, reply("Looking now")], "m1")).toBe(false);
+    expect(pickupUnsure([yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+    expect(pickupUnsure([], "m1")).toBe(false);
   });
 
   it("isn't the front desk's handoff receipt, or nothing at all", () => {

@@ -684,6 +684,13 @@ export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   return said && !movedPast(turns(events), id);
 }
 
+/** Whether the latest word on message `id` is Yoke's that it cut the ticket short: its agent may
+ *  have started on it before the ticket ended, so it is neither known to be on it nor still to pick it up. */
+export function pickupUnsure(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
+}
+
 /** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
 function movedPast(all: Turn[], id: string): boolean {
   const i = all.findIndex((t) => t.id === id && !t.posted);
