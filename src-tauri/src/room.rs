@@ -1476,7 +1476,7 @@ impl HostRoom {
                 canvas: None,
                 cook: None,
             };
-            if !self.post_host_reply(&reply, sous) {
+            if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
                 if self.room.host_replies.len() > HOST_REPLIES_KEPT {
                     let over = self.room.host_replies.len() - HOST_REPLIES_KEPT;
@@ -1503,8 +1503,9 @@ impl HostRoom {
     }
 
     /// Post the host's own reply from a shared item page in the chat as theirs; false when the
-    /// chat couldn't take it, so it is tried again.
-    fn post_host_reply(&mut self, reply: &Held, sous: &dyn Sous) -> bool {
+    /// chat couldn't take it, so it is tried again. A refusal is logged only on the `first` try,
+    /// not on each tick after.
+    fn post_host_reply(&mut self, reply: &Held, sous: &dyn Sous, first: bool) -> bool {
         let author = Author {
             name: sous.host_name(),
             ..Author::default()
@@ -1519,9 +1520,11 @@ impl HostRoom {
                 true
             }
             Err(e) => {
-                eprintln!(
-                    "yoke: posting the host's reply from a shared item page: {e}; trying again"
-                );
+                if first {
+                    eprintln!(
+                        "yoke: posting the host's reply from a shared item page: {e}; trying again"
+                    );
+                }
                 false
             }
         }
@@ -1532,7 +1535,7 @@ impl HostRoom {
     pub fn retry_host_replies(&mut self, sous: &dyn Sous) -> bool {
         let mut posted = false;
         while let Some(reply) = self.room.host_replies.first().cloned() {
-            if !self.post_host_reply(&reply, sous) {
+            if !self.post_host_reply(&reply, sous, false) {
                 break;
             }
             self.room.host_replies.remove(0);
@@ -5447,6 +5450,26 @@ pub(crate) mod tests {
         assert!(!h.retry_host_replies(&sous));
         h.on_frame(reply(3), &sous, &sam());
         assert_eq!(sous.sent.borrow().len(), 1, "posted once");
+
+        // At most HOST_REPLIES_KEPT wait, the newest, in order.
+        *sous.fail.borrow_mut() = Some("the thread is busy".into());
+        for n in 0..=HOST_REPLIES_KEPT as u64 {
+            let id = format!("reply-{n:010}x");
+            let text = format!("r{n}");
+            h.on_frame(
+                share_reply(10 + n, "user_host", &share, &id, &key, &text),
+                &sous,
+                &sam(),
+            );
+        }
+        let kept: Vec<&str> = h
+            .room
+            .host_replies
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(kept.len(), HOST_REPLIES_KEPT);
+        assert_eq!((kept[0], kept[HOST_REPLIES_KEPT - 1]), ("r1", "r20"));
     }
 
     #[test]
