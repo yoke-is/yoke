@@ -1947,6 +1947,10 @@ mockIPC(async (cmd, args) => {
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
+      // A check stands in for a slow bd (`__bdWriteMs`) or one that refuses the write (`__bdWriteFails`).
+      const hooks = window as unknown as { __bdWriteMs?: number; __bdWriteFails?: unknown };
+      if (hooks.__bdWriteMs) await new Promise((r) => setTimeout(r, hooks.__bdWriteMs));
+      if (hooks.__bdWriteFails) throw hooks.__bdWriteFails;
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
