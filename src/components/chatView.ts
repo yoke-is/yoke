@@ -23,7 +23,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -993,17 +993,24 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
-  // A guest sees what their message waits behind, when the thread shows it.
-  const ahead = isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now()) : null;
   // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
   const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
-  const lead = ahead
-    ? `Queued behind ${authorName(ahead.author)}'s message`
-    : !sous || doubted
-      ? `Waiting for ${name}`
-      : sous.state === "busy"
-        ? `${name} is working on it`
-        : `Waiting for ${name} to pick it up`;
+  // Busy may be on someone else's message: only a pickup note or a progress reply says it's this
+  // one, and only while the lead is still busy. Idle or blocked after one, it isn't working on it,
+  // but it did pick it up.
+  const picked = !doubted && pickupConfirmed(chat.threads.get(p.id) ?? [], t.id);
+  const confirmed = sous?.state === "busy" && picked;
+  // A guest sees what their message waits behind, when the thread shows it.
+  const ahead = !picked && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
+  const lead = confirmed
+    ? `${name} is working on it`
+    : ahead
+      ? `Queued behind ${authorName(ahead.author)}'s message`
+      : !sous || doubted || picked
+        ? `Waiting for ${name}`
+        : sous.state === "busy"
+          ? `Waiting for ${name}, who is busy`
+          : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
