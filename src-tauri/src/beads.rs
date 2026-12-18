@@ -112,7 +112,7 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
-    parse_list(&bd(
+    let ready = parse_list(&bd(
         b,
         project,
         &[
@@ -124,7 +124,28 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
             "--limit",
             "0",
         ],
-    )?)
+    )?)?;
+    // The one-reading hold may sit on an epic alone, and such an epic is often assigned or in
+    // progress, so not in the ready list: read the epics when a ready task has one.
+    if ready.iter().all(|t| t.parent.is_none()) {
+        return Ok(ready);
+    }
+    let epics = parse_list(&bd(
+        b,
+        project,
+        &["list", "--json", "--type", "epic", "--limit", "0"],
+    )?)?;
+    Ok(without_held(ready, &epics))
+}
+
+/// `ready` without the tasks under an epic held for one reading, looked up in `epics` and in
+/// `ready` itself.
+fn without_held(ready: Vec<Bead>, epics: &[Bead]) -> Vec<Bead> {
+    let lookup: Vec<Bead> = epics.iter().chain(&ready).cloned().collect();
+    ready
+        .into_iter()
+        .filter(|t| !held_for_one_reading(t, &lookup))
+        .collect()
 }
 
 /// Use the tracker's dependency rules, including blockers outside this project.
@@ -1665,6 +1686,28 @@ mod tests {
         assert!(
             has_ready_work(&[child, epic]),
             "an open parent epic blocks nothing"
+        );
+    }
+
+    /// A held epic is often assigned, in progress or blocked, so not in `bd ready`'s list: the
+    /// ready work is checked against the epic list too.
+    #[test]
+    fn ready_work_leaves_out_a_task_whose_held_epic_is_not_itself_ready() {
+        let held = Bead {
+            issue_type: "epic".into(),
+            labels: vec!["one-reading".into()],
+            ..task("e", "in_progress")
+        };
+        let under = Bead {
+            parent: Some("e".into()),
+            ..task("a", "open")
+        };
+        let free = task("b", "open");
+        let kept = without_held(vec![under.clone(), free.clone()], &[held]);
+        assert_eq!(kept, vec![free.clone()]);
+        assert_eq!(
+            without_held(vec![under.clone(), free.clone()], &[]).len(),
+            2
         );
     }
 
