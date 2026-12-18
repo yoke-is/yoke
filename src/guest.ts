@@ -7,16 +7,16 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
+import { chat, forgetThread, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
-import { HOST, authorName, queuedBehind, type ChatEvent } from "./thread";
+import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, shutOut, viewerIn, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
@@ -684,9 +684,7 @@ function ackLine(p: Pending, v: GuestView): string {
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
-  const all = threadTurns(p.id);
   return v.outbox.map((m) => {
-    const ahead = m.ack?.status === "refused" || m.ack?.status === "failed" ? null : queuedBehind(all, { at: m.at }, viewerIn(p.id), Date.now());
     const done = m.ack?.status === "refused" || m.ack?.status === "failed";
     return h(
       "div",
@@ -699,7 +697,6 @@ export function pendingTurns(p: Project): HTMLElement[] {
         "div",
         { class: "working note" },
         ackLine(m, v),
-        ahead ? ` · Queued behind ${authorName(ahead.author)}'s message` : null,
         done ? " · " : null,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),

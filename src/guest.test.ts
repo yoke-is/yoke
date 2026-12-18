@@ -621,6 +621,19 @@ describe("pending turns", () => {
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
   });
+
+  // Held for the host's approval, a message waits on the host, not on whoever wrote last.
+  it("says a message held for approval waits on the host, without blaming another person's message", async () => {
+    app.state.role = "guest";
+    const { chat } = await import("./chat");
+    chat.viewer = { id: "m1", name: "Sam", role: "guest" };
+    const now = Date.now();
+    chat.threads.set("p", [{ type: "sent", id: "d1", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } }]);
+    app.state.joined = view({ admitted: true, host_online: true, outbox: [{ id: "o1", at: now, text: "Can I help?", ack: { status: "held" } }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
+    expect(line).toBe("Waiting for the host's approval");
+  });
 });
 
 describe("an invited person's facts", () => {
