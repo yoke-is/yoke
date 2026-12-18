@@ -3007,10 +3007,10 @@ if (params.has("attach")) {
   }, 1500);
 }
 
-function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[]; last_shown: string | null } {
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[] } {
   const saved = localStorage.getItem("yoke-mock-hands");
   if (saved) return JSON.parse(saved);
-  return { last_shown: null, items: params.has("hands") ? [
+  return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
     { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
   ] : [] };

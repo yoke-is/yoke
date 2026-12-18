@@ -1167,7 +1167,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_forget",
     "dm_unforget",
     "hands_list",
-    "hands_seen",
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
