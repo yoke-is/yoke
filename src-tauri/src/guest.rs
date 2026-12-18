@@ -265,6 +265,7 @@ impl Redeem for RelayRedeem {
                     (403, "not_member") => NOT_LET_IN.into(),
                     // From a relay older than the one that lets a removed person back in on a reusable link.
                     (403, "removed") => "The host removed you, and this link can't let you back in. Ask them for a new one.".into(),
+                    (403, "not_at_domain") => "This link is for people at the host's email domain. Sign in with your email at that domain.".into(),
                     (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
                     (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
@@ -6365,6 +6366,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             "{legacy}"
         );
         assert!(said(403, r#"{"error":"removed"}"#).contains("removed you"));
+        assert!(said(403, r#"{"error":"not_at_domain"}"#).contains("email at that domain"));
         assert!(said(409, r#"{"error":"is_host"}"#).contains("your own project"));
         assert!(said(429, r#"{"error":"rate_limited"}"#).contains("Wait a minute"));
         for (status, body) in [

@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { addressDomain } from "./emailDomain";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -60,6 +61,25 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
+  /** For a project-scoped guest: each domain at which they hold an address proven theirs (`verifiedDomains`). */
+  domains?: string[];
+}
+
+/** Verification strategies that prove the person controls the mailbox. Another OAuth provider's
+ *  word doesn't count: some, Microsoft's multi-tenant sign-in among them, let a tenant claim any address. */
+const MAILBOX_PROOF = new Set(["email_code", "email_link", "from_oauth_google"]);
+
+type ClerkAddress = { id: string; email_address: string; verification?: { status?: string; strategy?: string } | null };
+
+/** The domains, in the form `emailDomain.ts` stores, of a user's addresses that are verified by a mailbox proof. */
+export function verifiedDomains(addresses: ClerkAddress[] | undefined): string[] {
+  const out = new Set<string>();
+  for (const a of addresses ?? []) {
+    if (a.verification?.status !== "verified" || !MAILBOX_PROOF.has(a.verification.strategy ?? "")) continue;
+    const d = addressDomain(a.email_address);
+    if (d) out.add(d);
+  }
+  return [...out];
 }
 
 /** Where the person's own photo is: one they uploaded, or one that came with the account they signed
@@ -226,13 +246,19 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[]; has_image?: boolean; image_url?: string;
+    email_addresses?: ClerkAddress[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), domains: verifiedDomains(data.email_addresses) };
+}
+
+/** Whether `user` can sign in with an address at exactly `domain` that Clerk verified by a mailbox
+ *  proof. A banned or locked user, or one Clerk doesn't know, never is. Throws ClerkUnavailable. */
+export async function verifiedAt(settings: ClerkEnv, user: string, issuer: string | undefined, domain: string): Promise<boolean> {
+  return (await profile(settings, user, issuer))?.domains?.includes(domain) ?? false;
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */

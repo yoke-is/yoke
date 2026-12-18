@@ -15,7 +15,11 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean }
+interface Seat {
+  role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean;
+  /** Clerk's email_addresses for them, when a test sets them; else one unverified address, `email`. */
+  addresses?: { id: string; email_address: string; verification?: { status: string; strategy: string } | null }[];
+}
 /** A person's picture fields, as Clerk gives them: without a photo of theirs there is still the address of one it drew. */
 const picture = (s: Seat) => ({ has_image: !!s.photo, image_url: s.photo ?? "https://img.clerk.com/drawn" });
 const clerk = {
@@ -106,7 +110,7 @@ beforeEach(() => {
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: person.addresses ?? [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -3620,5 +3624,154 @@ describe("replying from a shared item page", () => {
       socket.send({ type: "share-reply", body: JSON.stringify({ share, id: "reply-0000000001", sealed: sealedReply }) });
       expect(await socket.next()).toMatchObject({ type: "error", error: "relay_only" });
     }
+  });
+});
+
+describe("sharing a project with everyone at a domain", () => {
+  async function project() {
+    const org = newOrg(), host = seat(org, "Owner", "org:admin"), hostToken = await token(host);
+    const made = await call("/api/rooms", { token: hostToken, body: { org, guest_scope: "project" }, from: `198.18.11.${++ip % 250}` });
+    expect(made.status).toBe(201);
+    return { room: (await made.json() as Msg).room as string, org, host, hostToken };
+  }
+  const addDomain = (r: Room_, domain: string, role = "viewer") =>
+    call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role, reusable: true, domain } });
+  async function domainLink(r: Room_, domain = "ibm.com", role = "viewer") {
+    const res = await addDomain(r, domain, role);
+    expect(res.status).toBe(201);
+    return (await res.json()) as Msg;
+  }
+  const verified = (email_address: string, strategy = "email_code") => ({ id: `idn_${++n}`, email_address, verification: { status: "verified", strategy } });
+  /** Someone in no org of the host's, signed in with the addresses given. */
+  async function person(addresses: Seat["addresses"], extra: Partial<Seat> = {}) {
+    const user = `user_d${++n}`;
+    clerk.orgs.set(`org_people${n}`, new Map([[user, { role: "org:member", first: "Dee", last: "Main", email: addresses?.[0]?.email_address ?? "", addresses, ...extra }]]));
+    return { user, token: await token(user) };
+  }
+  const members = async (r: Room_) =>
+    ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg).members as Msg[];
+
+  it("lets in someone with a code-verified address at the domain, at the domain's role, with no room key in the link", async () => {
+    const r = await project();
+    const link = await domainLink(r, "ibm.com", "collaborator");
+    expect(link).toMatchObject({ domain: "ibm.com", reusable: true, role: "collaborator" });
+    const dee = await person([{ id: "idn_x", email_address: "dee@gmail.com", verification: null }, verified("dee@ibm.com")]);
+    const res = await redeem(r.room, link.secret, dee.token);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ member: dee.user, role: "collaborator", admitted: true });
+    expect((await members(r)).find((m) => m.id === dee.user)).toMatchObject({ role: "collaborator", admitted: true });
+    const listed = ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
+    expect(listed.find((i) => i.id === link.id)).toMatchObject({ domain: "ibm.com", joined: 1 });
+  });
+
+  it("refuses anyone without a verified, mailbox-proven address at exactly that domain", async () => {
+    const r = await project();
+    const link = await domainLink(r);
+    const cases: [string, Seat["addresses"]][] = [
+      ["unverified", [{ id: "idn_u", email_address: "u@ibm.com", verification: { status: "unverified", strategy: "email_code" } }]],
+      ["no verification", [{ id: "idn_n", email_address: "n@ibm.com", verification: null }]],
+      ["a subdomain", [verified("s@eng.ibm.com")]],
+      ["a longer domain", [verified("s@ibm.com.evil.test")]],
+      ["a shorter domain", [verified("s@ibm.co")]],
+      ["another domain", [verified("s@example.org")]],
+      ["Microsoft's word alone", [verified("s@ibm.com", "from_oauth_microsoft")]],
+    ];
+    for (const [why, addresses] of cases) {
+      const res = await redeem(r.room, link.secret, (await person(addresses)).token);
+      expect(res.status, why).toBe(403);
+      expect(await res.json(), why).toMatchObject({ error: "not_at_domain" });
+    }
+    // Google vouches for addresses of a Google-run domain, and an upper-case address still matches.
+    expect((await redeem(r.room, link.secret, (await person([verified("G@IBM.COM", "from_oauth_google")])).token)).status).toBe(201);
+    // A banned person is no one Clerk will vouch for.
+    expect((await redeem(r.room, link.secret, (await person([verified("b@ibm.com")], { banned: true })).token)).status).toBe(403);
+    expect((await members(r)).length).toBe(1);
+  });
+
+  it("takes the domain as the host means it, and refuses free mail, junk, repeats and an eleventh", async () => {
+    const r = await project();
+    expect(await domainLink(r, "  IBM.com. ")).toMatchObject({ domain: "ibm.com" });
+    expect(await domainLink(r, "bücher.example")).toMatchObject({ domain: "xn--bcher-kva.example" });
+    for (const [domain, why] of [["gmail.com", "free_domain"], ["mailinator.com", "free_domain"], ["com", "bad_domain"], ["a b.com", "bad_domain"], ["x@ibm.com", "bad_domain"], ["-ibm.com", "bad_domain"], ["10.0.0.1", "bad_domain"]]) {
+      const res = await addDomain(r, domain);
+      expect(res.status, domain).toBe(400);
+      expect(await res.json(), domain).toMatchObject({ error: why });
+    }
+    expect(await (await addDomain(r, "ibm.com", "owner")).json()).toMatchObject({ error: "domain_exists" });
+    expect((await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { domain: "acme.test" } })).status).toBe(400);
+    for (let i = 0; i < 8; i++) await domainLink(r, `co${i}.test`);
+    expect(await (await addDomain(r, "eleventh.test")).json()).toMatchObject({ error: "too_many_domains" });
+  });
+
+  it("adds a domain once when two asks for it arrive together", async () => {
+    const r = await project();
+    const loser = async (pair: Response[]) => {
+      expect(pair.map((b) => b.status).sort()).toEqual([201, 409]);
+      return ((await pair.find((b) => b.status === 409)!.json()) as Msg).error;
+    };
+    expect(await loser(await Promise.all([addDomain(r, "ibm.com"), addDomain(r, "ibm.com")]))).toBe("domain_exists");
+    for (let i = 0; i < 8; i++) await domainLink(r, `co${i}.test`);
+    expect(await loser(await Promise.all([addDomain(r, "tenth.test"), addDomain(r, "eleventh.test")]))).toBe("too_many_domains");
+    const listed = ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites as Msg[];
+    expect(listed.filter((i) => i.domain).length).toBe(10);
+  });
+
+  it("is offered only in a project-scoped room", async () => {
+    const r = await createRoom();
+    const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, domain: "ibm.com" } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "domain_needs_project_scope" });
+  });
+
+  it("leaves a member's role and invite alone when they open the domain's link too", async () => {
+    const r = await project();
+    const owner = await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role: "owner", reusable: true } })).json() as Msg;
+    const link = await domainLink(r);
+    const dee = await person([verified("dee@ibm.com")]);
+    expect((await redeem(r.room, owner.secret, dee.token)).status).toBe(201);
+    const again = await redeem(r.room, link.secret, dee.token);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ role: "owner", admitted: true, already: true });
+    // Removing the domain doesn't take away someone who came in another way.
+    const gone = await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken });
+    expect(await gone.json()).toEqual({ domain: "ibm.com", removed: [] });
+    expect((await members(r)).map((m) => [m.id, m.role])).toEqual([[dee.user, "owner"]]);
+  });
+
+  it("removing the domain stops new joins and removes the people it let in", async () => {
+    const r = await project();
+    const link = await domainLink(r);
+    const dee = await person([verified("dee@ibm.com")]);
+    expect((await redeem(r.room, link.secret, dee.token)).status).toBe(201);
+    const other = await person([verified("o@ibm.com")]);
+    const gone = await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken });
+    expect(gone.status).toBe(200);
+    expect(await gone.json()).toEqual({ domain: "ibm.com", removed: [dee.user] });
+    expect(await members(r)).toEqual([]);
+    expect((await redeem(r.room, link.secret, other.token)).status).toBe(403);
+    // Back by the domain's new link, someone removed waits for the host's Admit.
+    const fresh = await domainLink(r);
+    const back = await redeem(r.room, fresh.secret, dee.token);
+    expect(back.status).toBe(201);
+    expect(await back.json()).toMatchObject({ admitted: false });
+    expect((await members(r)).find((m) => m.id === dee.user)).toMatchObject({ admitted: false, returning: true });
+  });
+
+  it("removes a member whose verified address there is gone at the next refresh, but not while Clerk is down", async () => {
+    const r = await project();
+    const link = await domainLink(r);
+    const addresses = [verified("dee@ibm.com")];
+    const dee = await person(addresses);
+    expect((await redeem(r.room, link.secret, dee.token)).status).toBe(201);
+    const read = () => call(`/api/rooms/${r.room}/keys`, { method: "GET", token: dee.token });
+    expect((await read()).status).toBe(200);
+    addresses[0].verification = { status: "unverified", strategy: "email_code" };
+    await ageCache(r.room, dee.user);
+    clerk.down = true;
+    expect((await read()).status).toBe(503);
+    expect((await members(r)).map((m) => m.id)).toEqual([dee.user]);
+    clerk.down = false;
+    expect((await read()).status).toBe(403);
+    expect(await members(r)).toEqual([]);
   });
 });
