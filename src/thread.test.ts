@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -501,6 +501,25 @@ describe("queuedBehind", () => {
 
   it("is nothing for a message whose agent isn't known yet, as one still in the outbox", () => {
     expect(queuedBehind(turns([sent("b", 2)]), { at: 9 }, sam, 10)).toBeNull();
+  });
+});
+
+describe("pickupConfirmed", () => {
+  const yoke = (id: string, text = "note"): ChatEvent => ({ type: "agent_chat", id, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text } as never);
+  const reply = (text: string): ChatEvent => ({ type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: false, text });
+  const mine = (file: string): ChatEvent => ({ ...(yoke("a1") as object), file } as never);
+
+  it("is a progress reply, the agent's own line, or Yoke's pickup note, whichever came last", () => {
+    expect(pickupConfirmed([reply("Looking now")], "m1")).toBe(true);
+    expect(pickupConfirmed([mine("a1.md")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+    expect(pickupConfirmed([reply("Looking now"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+  });
+
+  it("isn't the front desk's handoff receipt, or nothing at all", () => {
+    expect(pickupConfirmed([reply("<!-- yoke:front-desk-receipt -->\nHanded to Build")], "m1")).toBe(false);
+    expect(pickupConfirmed([], "m1")).toBe(false);
   });
 });
 

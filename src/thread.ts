@@ -664,12 +664,13 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
-/** Whether its agent is known to be on message `id`: the latest word on it is a progress reply,
- *  or Yoke's line that the agent picked it up. */
+/** Whether its agent is known to be on message `id`: the latest word on it (read as
+ *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
+ *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
-  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id && !e.file)).at(-1);
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
   if (last?.type === "reply") return !last.text.startsWith(RECEIPT);
-  return last?.type === "agent_chat" && last.id.startsWith("picked-up-");
+  return last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
 }
 
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */

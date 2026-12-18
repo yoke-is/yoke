@@ -184,7 +184,7 @@ describe("a message Yoke says wasn't picked up", () => {
     chat.threads.set("p", [sent]);
     expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
     chat.threads.set("p", [sent, note]);
-    expect(wait()).toMatch(/^Waiting for Concierge, /);
+    expect(wait()).toMatch(/^Waiting for Concierge, \d/);
     const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
     const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
     for (const since of [pickedUp, progress]) {
