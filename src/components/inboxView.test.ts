@@ -357,6 +357,56 @@ it("a blocked task leaves Tasks once its card's Approve records the approval", a
   expect(sections(inboxView()).Tasks).toEqual([]);
 });
 
+it("a question the lead asks inside an Inbox card stays listed and opens that card's conversation", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: 40, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: 50, file: "h", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nNothing; shall I go ahead?` },
+  ]]]);
+  const el = inboxView();
+  const answer = sections(el)["Needs you"];
+  // The person's own message in the card came after the card's question, so only the lead's is left.
+  expect(answer).toHaveLength(1);
+  expect(answer[0]).toContain("shall I go ahead?");
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")].find((b) => b.textContent?.includes("shall I go ahead?"))!;
+  row.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  // Not a jump to the main chat, which doesn't show it.
+  source.discuss();
+  expect(showAnswerInChat).not.toHaveBeenCalled();
+  expect(showInChat).not.toHaveBeenCalled();
+});
+
+it("the lead's answer inside a card is listed as new in your threads, and opens that card", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  // Read up to now first, so only what comes after counts as new.
+  inboxView();
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: Date.now() + 1000, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: Date.now() + 2000, file: "h", seq: 1, is_final: true, text: "Nothing that isn't behind a flag." },
+    { type: "sent", id: "m1", at: Date.now() + 3000, text: "Ship the docs too", to: "p", label: "AD" },
+    { type: "reply", id: "m1", at: Date.now() + 4000, file: "i", seq: 1, is_final: true, text: "Docs shipped." },
+  ]]]);
+  const el = inboxView();
+  const replies: (string | null)[] = sections(el)["New in your threads"];
+  expect(replies.some((r) => r?.includes("Docs shipped."))).toBe(true);
+  // The person's card message took the question off Needs you, so this row is the way back to it.
+  expect(sections(el)["Needs you"]).toEqual([]);
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")].find((b) => b.textContent?.includes("behind a flag"));
+  expect(row).toBeDefined();
+  row!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  expect(showInChat).not.toHaveBeenCalled();
+});
+
 it("doesn't open a question with your own name: the Inbox is yours", async () => {
   chat.threads = new Map([["p", [...events, { type: "posted", id: "q2", at: 40, file: "h", text: `${NEEDS_ANSWER_MARKER}\n@DROdio, merge PR #12 now?` } as ChatEvent]]]);
   const { inboxView } = await import("./inboxView");

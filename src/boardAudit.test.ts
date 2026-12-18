@@ -84,6 +84,28 @@ describe("a task's comments and audit log", () => {
     expect(log[1]).toEqual({ at: Date.parse("2026-12-16T04:30:00Z"), who: "otter", text: "Status set to In progress (was Backlog)", change: true });
   });
 
+  it("lists label changes and claims with who made each, in time order", () => {
+    const f = (at: string, by: string, field: string, before: string | null, after: string | null): FieldChange => ({ at, by, field, before, after });
+    const log = auditLog([], [], undefined, null, [
+      f("2026-12-17T22:31:00Z", "otter", "claim", null, "otter"),
+      f("2026-12-17T14:23:26-08:00", "jasper", "label", null, "size:S"),
+      f("2026-12-17T23:00:00Z", "robin", "label", "size:S", null),
+      f("2026-12-17T23:05:00Z", "robin", "label", "size:S", "size:M"),
+      f("2026-12-17T23:10:00Z", "DROdio", "label", null, "needs-you"),
+      // Neither a label nor who claimed it: nothing to say.
+      f("2026-12-17T23:20:00Z", "x", "label", null, null),
+      f("2026-12-17T23:21:00Z", "x", "claim", null, null),
+    ]);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual([
+      "jasper: Label size:S added",
+      "otter: Claimed by otter: In progress",
+      "robin: Label size:S removed",
+      "robin: Label size:S renamed to size:M",
+      "DROdio: Label needs-you added",
+    ]);
+    expect(log.every((e) => e.change)).toBe(true);
+  });
+
   it("says when the Accountable person only changed their name, not that another took over", () => {
     const at = Date.parse("2026-12-16T04:00:00Z");
     const log = auditLog([], [
@@ -187,7 +209,7 @@ describe("the task page's audit log", () => {
 
   it("says so when bd's record of changes can't be read, and still shows the rest", async () => {
     await openTask([], async () => [made("Ana")], undefined, false, {}, async () => { throw { kind: "failed", message: "unreadable" }; });
-    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load changes to its status, priority and assignee."));
+    await vi.waitFor(() => expect(audit().textContent).toContain("Couldn't load changes to its status, priority, assignee and labels."));
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Made Ana Accountable");
   });
 
@@ -199,6 +221,22 @@ describe("the task page's audit log", () => {
     expect(audit()).toBeNull();
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("bead_field_changes");
+  });
+
+  it("shows each label change and claim bd recorded among the rest, from the same read", async () => {
+    const fields = [
+      { at: "2026-12-16T04:59:00Z", by: "otter", field: "claim", before: null, after: "otter" },
+      { at: "2026-12-16T05:00:00Z", by: "otter", field: "status", before: "open", after: "in_progress" },
+      { at: "2026-12-16T05:10:00Z", by: "robin", field: "label", before: null, after: "needs-you" },
+    ];
+    await openTask([], async () => [], undefined, false, {}, async () => fields);
+    await vi.waitFor(() => expect(title()).toBe("Audit log (3)"));
+    const rows = () => [...audit().querySelectorAll(".audit-list li")].map((r) => [r.querySelector(".who b")!.textContent, r.querySelector(".text")!.textContent]);
+    expect(rows()).toEqual([
+      ["otter", "Claimed by otter: In progress"],
+      ["otter", "Status set to In progress (was Backlog)"],
+      ["robin", "Label needs-you added"],
+    ]);
   });
 
   it("is left alone by a poll that finds nothing new", async () => {

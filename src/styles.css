@@ -86,6 +86,7 @@ input, select { font: inherit; color: inherit; }
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
 .side .lockup { width: 92px; margin: 4px 10px 14px; }
+.side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
@@ -1209,6 +1210,16 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox-card-actions { display: flex; gap: 8px; margin-top: 16px; }
 .inbox-card-actions button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 12px; }
 .inbox-card-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
+/* The card's own conversation with the project lead (inboxCard.ts). */
+.card-chat { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.card-chat-lines { max-height: 260px; overflow-y: auto; display: grid; gap: 8px; }
+.card-chat-line p { margin: 2px 0 0; white-space: pre-wrap; }
+.card-chat-line.reply { padding-left: 12px; }
+.card-chat-box { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
+.card-chat-box textarea { flex: 1; resize: vertical; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
+.card-chat-box button, .card-chat-foot button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 12px; }
+.card-chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.card-chat-foot p { margin: 0; }
 /* Reactions: chips under a message, and the toolbar's picker (reactions.ts). */
 .msg .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .msg.me:has(> .reactions) { flex-wrap: wrap; }
