@@ -4890,11 +4890,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_cancel_goes_to_the_room_as_it_is() {
-        let e = Event::Cancelled {
-            id: "01M".into(),
-            at: 5,
-        };
-        assert_eq!(fit_event(e.clone()), Some(e));
+        // A deleted one too, so the message is gone from every guest's window.
+        for deleted in [false, true] {
+            let e = Event::Cancelled {
+                id: "01M".into(),
+                at: 5,
+                deleted,
+            };
+            assert_eq!(fit_event(e.clone()), Some(e));
+        }
     }
 
     #[test]

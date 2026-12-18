@@ -2488,16 +2488,25 @@ async fn chat_record(
     .await
 }
 
-/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+/// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
+/// no agent has replied, so it is gone for everyone; returns the whole thread.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     id: String,
     message: String,
+    delete: Option<bool>,
 ) -> R<Vec<Event>> {
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
+    blocking(&b, move |b| {
+        Ok(if delete == Some(true) {
+            t.delete(b, &id, &message)?
+        } else {
+            t.cancel(b, &id, &message)?
+        })
+    })
+    .await
 }
 
 fn presence_host(mode: guest::Mode) -> R<()> {

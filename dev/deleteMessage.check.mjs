@@ -1,0 +1,43 @@
+// Headless check of Delete in a message's ⋯ menu: offered below Add to Library while no agent has
+// replied, and pressing it removes the message from the thread.
+//   python3 scripts/check-ui.py -- node dev/deleteMessage.check.mjs OUT_DIR
+// Run by hand, like the other dev/*.check.mjs; it is not part of npm test.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+  const text = 'Rename the onboarding screen to Welcome.';
+  const box = page.locator('.composer-wrap .vc-text');
+  await box.fill(text);
+  await box.press('Enter');
+  const msg = page.locator('main.chat .msg.me', { hasText: text }).last();
+  await msg.waitFor();
+  // A later message keeps the menu clear of the composer.
+  await box.fill('And the settings screen to Preferences.');
+  await box.press('Enter');
+  await page.locator('main.chat .msg.me', { hasText: 'Preferences' }).waitFor();
+  await msg.scrollIntoViewIfNeeded();
+  await msg.hover();
+  await msg.locator('.msg-menu > summary').last().click();
+  const items = msg.locator('.msg-menu[open] .items');
+  await items.waitFor();
+  const labels = await items.locator('button.item:visible').allTextContents();
+  assert.deepEqual(labels.slice(0, 2), ['Add to Library', 'Delete'], labels.join(' | '));
+  const b = await items.boundingBox();
+  await page.screenshot({ path: `${out}/delete-menu.png`, clip: { x: Math.max(0, b.x - 260), y: Math.max(0, b.y - 80), width: Math.min(720, 1280 - Math.max(0, b.x - 260)), height: b.height + 120 } });
+  await items.locator('button.delete-message').click();
+  await page.locator('main.chat .msg.me', { hasText: text }).waitFor({ state: 'detached' });
+  await page.screenshot({ path: `${out}/after-delete.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok: Delete sits below Add to Library and removes the message');
+} finally {
+  await browser.close();
+}
