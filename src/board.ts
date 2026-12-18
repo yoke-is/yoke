@@ -26,11 +26,15 @@ import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
+import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
 import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
   claimableNow,
+  inLineOrder,
+  placeInLine,
+  workOrder,
   PRIORITIES,
   DROP_STATUS,
   isEpic,
@@ -65,6 +69,7 @@ import {
   type Bead,
   type BeadsAnswer,
   type BeadDetail,
+  type FieldChange,
   type Column,
   type EpicSummary,
   type RankWrite,
@@ -114,6 +119,8 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
+  omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
@@ -131,6 +138,7 @@ export const POLL_MS = 4000;
 /** How often a card's "Last update" counts on, and the stale filter looks again. */
 export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
+const KINDS_KEY = "yoke.board.kinds.";
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -195,6 +203,8 @@ class Board {
   private labelFilter: string | null = null;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
   private staleFilter: StaleFilter = { key: "any" };
+  /** Which kinds of card the lanes show: epics, tasks or both. */
+  private kinds: BoardKinds = { epics: true, tasks: true };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
@@ -205,6 +215,8 @@ class Board {
   private commentsOwed = false;
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
+  /** On a guest's board, each claimable task's place in the agents' line. */
+  private order = new Map<string, number>();
   private ageTimer: number | undefined;
   /** In-progress ids drawn, and which of them the stale filter kept: a tick redraws when that changes. */
   private drawnStale = "";
@@ -255,6 +267,9 @@ class Board {
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
    *  couldn't be read; absent while the first read is out. */
   private accountableChanges = new Map<string, AccountableChange[] | "failed">();
+  /** Bead id → each change bd recorded to its status, priority, assignee or labels, and each claim,
+   *  for its audit log, or "failed" when it couldn't be read; absent while the first read is out. */
+  private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
   private expandedMentions = new Set<string>();
@@ -334,6 +349,7 @@ class Board {
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
     if (!room) this.staleFilter = savedStaleFilter(project.id);
+    this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
   }
@@ -645,15 +661,21 @@ class Board {
     return h("div", { class: "assignee-label accountable-label" }, heading, pick);
   }
 
-  /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
+  /** Each change of who is Accountable for `id`, and each change bd recorded to its fields,
+   *  redrawn into its open page when they differ. */
   private async readAccountableChanges(id: string) {
     const latest = this.startRead(this.changeReads, id);
-    const answer = await this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null);
+    const [answer, recorded] = await Promise.all([
+      this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null),
+      this.call<FieldChange[]>("bead_field_changes", { id: this.project.id, bead: id }).catch(() => null),
+    ]);
     if (!latest()) return;
     const changes = Array.isArray(answer) ? answer : "failed";
+    const fields = Array.isArray(recorded) ? recorded : "failed";
     // Every poll reads them again: the same answer leaves the log, and the focus in it, alone.
-    if (JSON.stringify(changes) === JSON.stringify(this.accountableChanges.get(id))) return;
+    if (JSON.stringify([changes, fields]) === JSON.stringify([this.accountableChanges.get(id), this.fieldChanges.get(id)])) return;
     this.accountableChanges.set(id, changes);
+    this.fieldChanges.set(id, fields);
     // Only the log changes: replace it alone, so focus and a half-written comment stay put.
     const data = this.detail?.id === id ? this.detail.data : null;
     const shown = this.el.querySelector(".drawer .task-audit");
@@ -1204,11 +1226,21 @@ class Board {
     }
   }
 
+  /** A claimable task's place in the line agents claim from, on a guest's card. */
+  private place(b: Bead): HTMLElement | null {
+    const n = this.order.get(b.id);
+    if (!n) return null;
+    return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
+  }
+
   /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
    *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
     const n = backlog.filter((b) => claimableNow(b, byId)).length;
-    return h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    if (!this.order.size) return count;
+    const note = h("p", { class: "lane-order-note" }, "Your tasks share one line with the host's. An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.");
+    return h("div", {}, count, note);
   }
 
   private body(): Node[] {
@@ -1233,8 +1265,13 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    if (!this.presentation) nodes.push(this.kindsBar());
     if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
+    // A guest's work waits in the same line as the host's: their cards say where.
+    // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
+    this.order = this.room && !(this.links.omittedBeads?.() ?? 0) ? workOrder(known) : new Map();
+    if (this.order.size) model.columns.backlog = inLineOrder(model.columns.backlog, this.order);
     if (!this.presentation) nodes.push(
       h(
         "div",
@@ -1246,20 +1283,24 @@ class Board {
           "div",
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
-            const all = model.columns[key];
+            const all = model.columns[key].filter((b) => keptByKind(b, this.kinds));
+            // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
+            const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
               h("h3", {}, title, h("span", {}, count)),
-              key === "backlog" ? this.claimable(all, byId) : null,
+              // What agents may claim doesn't change with what the lanes show.
+              key === "backlog" ? this.claimable(model.columns.backlog, byId) : null,
               h(
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
                 hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
-                key === "in_progress" && this.staleHidden ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
-                all.length === 0 && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+                key === "in_progress" && this.staleHidden && this.kinds.tasks ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
+                kindHidden ? h("p", { class: "more" }, kindHidden) : null,
+                all.length === 0 && !kindHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
           }),
@@ -1374,6 +1415,27 @@ class Board {
     const el = h("p", { class: "card-age", "data-moved": String(moved) }, lastUpdateText(Date.now() - moved));
     el.title = new Date(moved).toLocaleString();
     return el;
+  }
+
+  /** Show: Epics and Tasks. The one left ticked can't be unticked, so a lane always has something to show. */
+  private kindsBar(): HTMLElement {
+    const box = (kind: BoardKind, label: string) => {
+      const input = h("input", { type: "checkbox", name: `show-${kind}` }) as HTMLInputElement;
+      input.checked = this.kinds[kind];
+      input.disabled = this.kinds[kind] && !(kind === "epics" ? this.kinds.tasks : this.kinds.epics);
+      input.addEventListener("change", () => {
+        this.kinds = toggleBoardKind(this.kinds, kind);
+        try {
+          localStorage.setItem(KINDS_KEY + this.project.id, JSON.stringify(this.kinds));
+        } catch {
+          // Not saved: it still holds for this board.
+        }
+        this.render();
+        this.el.querySelector<HTMLElement>(`.board-kinds [name="show-${kind}"]`)?.focus({ preventScroll: true });
+      });
+      return h("label", {}, input, label);
+    };
+    return h("div", { class: "board-kinds", role: "group", "aria-label": "Show" }, "Show", box("epics", "Epics"), box("tasks", "Tasks"));
   }
 
   /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
@@ -1691,6 +1753,8 @@ class Board {
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       column === "in_progress" && !this.room ? this.age(b) : null,
+      // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
+      column === "backlog" ? this.place(b) : null,
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -2017,8 +2081,8 @@ class Board {
     return [section, this.auditSection(b, notes)];
   }
 
-  /** The audit log of `b`: how it was made, then its log notes and Accountable changes, closed
-   *  until opened. */
+  /** The audit log of `b`: how it was made, then its log notes, Accountable changes and the
+   *  changes bd recorded to its status, priority and assignee, closed until opened. */
   private auditSection(b: Bead, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
     const changes = this.accountableChanges.get(b.id);
     // Two people who share a name are told apart as the pickers do: by role, or as having left.
@@ -2029,11 +2093,13 @@ class Board {
       const r = roles.get(id);
       return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
     };
-    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b));
+    const fields = this.fieldChanges.get(b.id);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
       changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
+      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority, assignee and labels.") : null,
       entries.length
         ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
             h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),
@@ -2662,6 +2728,15 @@ function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
 /** Open the Board at a label selected in a task panel. */
 export function filterBoardLabel(label: string) {
   current?.filterLabel(label);
+}
+
+/** The project's Show: Epics, Tasks choice as last saved on this Mac. */
+function savedKinds(project: string): BoardKinds {
+  try {
+    return readBoardKinds(JSON.parse(localStorage.getItem(KINDS_KEY + project) ?? "null"));
+  } catch {
+    return readBoardKinds(null);
+  }
 }
 
 /** The project's "Not updated in" choice as last saved on this Mac. */

@@ -58,7 +58,7 @@ it("reads the selected project's room once, then lists each person with their ro
   expect(people[3].textContent).not.toContain("Not in any of your projects' rooms");
   expect(people[0].textContent).toContain("Away");
   expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: runs the project from this Mac and approves what ships");
-  expect(people[1].textContent).toContain("Owner in Yoke: invites people, steers agents and edits the Library");
+  expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
   expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
   expect(people[2].querySelector(".dir-agent")).toBeNull();
   const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
@@ -129,7 +129,7 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
       "Owner in Site: runs the project from their Mac and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
-      "Owner in Site: invites people, steers agents and edits the Library",
+      "Owner in Site: invites people, sets the project's jobs and edits the Library",
     ]);
     expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
     expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");

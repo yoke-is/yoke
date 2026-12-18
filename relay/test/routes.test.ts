@@ -116,6 +116,16 @@ describe("shared item page routing", () => {
     expect(html).toContain('data-web-app=""');
   });
 
+  it("bundles each agent kind's mark, as markup without its title, for the page's mention pills", async () => {
+    const html = await (await worker.fetch(new Request(`${origin}/s/${id}/${id}`), configured)).text();
+    const kinds = /<template id="kinds">([\s\S]*?)<\/template>/.exec(html)![1];
+    for (const kind of ["claude", "codex", "gemini", "antigravity", "grok"]) {
+      expect(kinds).toMatch(new RegExp(`<span class="kind" data-kind="${kind}" data-label="[^"]+"><svg[^>]*>`));
+    }
+    expect(kinds).not.toContain("<title>");
+    expect(kinds).not.toContain("style=");
+  });
+
   it("advertises the browser handoff only for an enabled web app origin", async () => {
     const request = () => new Request(`${origin}/s/${id}/${id}`);
     const read = async (WEB_JOIN_RELAY: string) => (await worker.fetch(request(), { ...configured, WEB_JOIN_RELAY })).text();
@@ -137,7 +147,7 @@ describe("shared item page routing", () => {
       worker.fetch(new Request(`${origin}/s/auth/${id}/token`), { ...configured, WEB_JOIN_RELAY }).then((page) => page.text());
     const production = await token(origin);
     expect(production).toContain('<nav aria-label="Open in Yoke"></nav>');
-    expect(production).toContain("postMessage({ token })");
+    expect(production).toContain("postMessage({ token, name: user?.fullName || user?.firstName || user?.username || '' })");
     expect(production).toContain("function itemDestinations(");
     expect(production).toContain('const webApp = "https://app.yoke.is";');
     expect(production).not.toContain("Signed in. Return to the shared item tab.");

@@ -1,6 +1,10 @@
+import { agentName } from "./agentLogic";
+import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
+import { peopleMentions } from "./people";
 import { roleIn } from "./role";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
@@ -29,6 +33,17 @@ function headersIn(text: string): string {
     }
   }
   return headers.join("\n");
+}
+
+/** The names the project answers to now, for the link's page to draw its @-mentions as pills. */
+function mentionTable(project: string): ShareMention[] {
+  const p = state.projects.find((x) => x.id === project);
+  if (!p) return [];
+  const status = state.status.get(project);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const named = roster.map((a) => ({ names: [a.name, agentName(p, a, agents.aliases[project])], backend: a.backend }));
+  const people = peopleMentions(p, named.flatMap((a) => a.names)).map((m) => ({ handle: m.handle, photo: m.person.photo }));
+  return shareMentionTable(named, people);
 }
 
 let latestOpen = 0;
@@ -86,7 +101,7 @@ export const itemSharePublisher = {
         };
         const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
+          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility, who: mentionTable(project) }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in

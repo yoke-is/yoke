@@ -129,3 +129,22 @@ it("still gives the prompt rail and read-aloud every kept turn on each draw", as
   expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
   expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
 });
+
+it("leaves out what was said inside an Inbox card, and shows the message that took it to the main chat", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const card = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?" });
+  const moved = encodeCardChat({ card: "ask:p:q7", about: "vale asks: merge now?", moved: ["c", "c#0"] });
+  const { chat, chatView, msg } = await setup([
+    asked("a", 1, "Ship it"), answer("a", 2, "Shipped"),
+    { ...asked("c", 3, "Why now?"), context: card }, answer("c", 4, "The release waits on it."),
+  ]);
+  expect(msg("a")).not.toBeNull();
+  expect(msg("c")).toBeNull();
+  expect(msg("c#0")).toBeNull();
+  chat.threads.set("p", [...(chat.threads.get("p") ?? []), { ...asked("m", 5, "Taking our discussion to the main chat."), context: moved }] as never);
+  const el = chatView(project);
+  expect(el.querySelector('[data-msg="c"]')).toBeNull();
+  const shown = el.querySelector<HTMLElement>('[data-msg="m"]');
+  expect(shown).not.toBeNull();
+  expect(el.textContent).toContain("From an Inbox card");
+});

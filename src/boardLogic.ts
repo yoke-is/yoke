@@ -85,7 +85,51 @@ export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-h
  *  later date, which the Board's tasks don't carry, so such a task still counts here. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
-    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
+    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
+    && !ancestorWaits(b, byId);
+}
+
+/** Whether an epic above `b` waits on an open task: bd's ready list then leaves `b` out too. */
+function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (openBlockers(up, byId).length > 0) return true;
+    seen.add(up.id);
+  }
+  return false;
+}
+
+/** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
+ *  epics (a task outside an open epic after every epic's), then oldest first. */
+export function workOrder(all: Bead[]): Map<string, number> {
+  const byId = new Map(all.map((b) => [b.id, b]));
+  // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
+  // and leaves it out of the claimable count; the places number what the count counts.
+  const epicAt = new Map(epicRankOrder(all).map((id, i) => [id, i]));
+  const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
+  // jq compares strings by code point, so a missing date ("~") sorts after every real one.
+  const age = (b: Bead) => b.created_at ?? "~";
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+    || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
+  return new Map(line.map((b, i) => [b.id, i + 1]));
+}
+
+/** `lane` with the numbered tasks in their order, in the slots numbered tasks already held: the
+ *  others, kept from agents or waiting, stay where their priority put them. */
+export function inLineOrder(lane: Bead[], order: ReadonlyMap<string, number>): Bead[] {
+  const placed = lane.filter((b) => order.has(b.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  let next = 0;
+  return lane.map((b) => (order.has(b.id) ? placed[next++] : b));
+}
+
+/** How a card says its place in that line. */
+export function placeInLine(n: number): string {
+  if (n === 1) return "Next for an agent";
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix} in line for an agent`;
 }
 
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
@@ -630,12 +674,57 @@ export interface AccountableChange {
   renamed?: boolean;
 }
 
+/** One change bd recorded to a task's status, priority, assignee or labels, or a claim of it, with
+ *  who made it. A `label` change has the label taken off in `before` and the one put on in `after`;
+ *  a `claim` has who claimed it in `after`. */
+export interface FieldChange {
+  at: string;
+  by: string;
+  field: string;
+  before: string | null;
+  after: string | null;
+  /** What the closer wrote when the change closed it. */
+  reason?: string;
+}
+
+/** A bd status as the task page names it: the Board column it moves a task to (`open` is
+ *  Backlog, `closed` is Done), or its own words for one no column sets (`deferred`). */
+function statusWords(s: string): string {
+  const column = (Object.keys(DROP_STATUS) as Column[]).find((c) => DROP_STATUS[c] === s);
+  return column ? columnTitle(column) : (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, " ");
+}
+
+/** What a field change says in the audit log, or null for a field it doesn't show. */
+export function fieldChangeText(c: FieldChange): string | null {
+  const was = (v: string | null, say: (v: string) => string) => (v === null ? "" : ` (was ${say(v)})`);
+  switch (c.field) {
+    case "status": {
+      if (c.after === null) return null;
+      const reason = c.reason?.trim().split("\n")[0] ?? "";
+      const why = reason ? `: ${reason.length > 200 ? `${reason.slice(0, 199).trimEnd()}…` : reason}` : "";
+      return `Status set to ${statusWords(c.after)}${was(c.before, statusWords)}${why}`;
+    }
+    case "priority":
+      return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
+    case "assignee":
+      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+    case "label":
+      if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
+      return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
+    case "claim":
+      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
+    default:
+      return null;
+  }
+}
+
 /** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
 export interface AuditEntry {
   at: number;
   who: string;
   text: string;
-  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  /** A recorded change (who is Accountable, a status, priority or assignee): plain text that
+   *  holds people's names, not prose to render. */
   change?: true;
   /** How the epic or task was made: always the log's first line. */
   created?: true;
@@ -667,11 +756,12 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
   };
 }
 
-/** A task's audit log, oldest first after the line saying how it was made: its log notes and each
- *  change of who is Accountable, with any whose time is unknown last. When a change is between two
+/** A task's audit log, oldest first after the line saying how it was made: its log notes, each
+ *  change of who is Accountable and each change bd recorded to its status, priority or assignee
+ *  (`fields`), with any whose time is unknown last. When a change is between two
  *  people who share a name, each is told apart as the Accountable picker does: by `hint` (such as
  *  their role, from their member id), then the end of their id. */
-export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null): AuditEntry[] {
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[], hint: (id: string) => string | undefined = () => undefined, created: AuditEntry | null = null, fields: readonly FieldChange[] = []): AuditEntry[] {
   const accountable = (c: AccountableChange) => {
     const before = c.before === null ? null : arciPerson(c.before, c.before_id);
     const after = c.after === null ? null : arciPerson(c.after, c.after_id);
@@ -683,6 +773,10 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...fields.flatMap((c) => {
+      const text = fieldChangeText(c);
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+    }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
   return [...(created ? [created] : []), ...dated, ...entries.filter((e) => !e.at)];

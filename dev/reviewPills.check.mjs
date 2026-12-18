@@ -37,9 +37,9 @@ try {
   assert.equal(await log.locator('[data-msg="01AC1"] .review-badge').getAttribute('title'), "Messages between agents aren't reviewed.");
 
   await page.getByRole('button', { name: /^Inbox\b/ }).first().click();
-  const row = page.locator('section[aria-label="Needs your answer"] .inbox-item', { hasText: 'Merge PR #955 now?' });
+  const row = page.locator('section[aria-label="Needs you"] .inbox-item', { hasText: 'Merge PR #955 now?' });
   await row.waitFor();
-  await page.locator('section[aria-label="Needs your answer"]').screenshot({ path: `${out}/${tag}-inbox.png` });
+  await page.locator('section[aria-label="Needs you"]').screenshot({ path: `${out}/${tag}-inbox.png` });
   const inbox = await row.evaluate((el) => {
     const badge = el.querySelector('.review-badge'), text = el.querySelector('.inbox-text'), ago = el.querySelector('.inbox-ago');
     const [b, t, a] = [badge, text, ago].map((x) => x?.getBoundingClientRect());
