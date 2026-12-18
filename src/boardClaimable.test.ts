@@ -55,6 +55,10 @@ it("never counts a task under an epic held for one reading as claimable", () => 
   expect(claimableNow(grandchild, all)).toBe(false);
   const free = { ...epic, labels: [] };
   expect(claimableNow(child, new Map([[free.id, free], [child.id, child]]))).toBe(true);
+  // The label may sit on a task with child tasks, not only on an epic.
+  const parent = bead("held-task", { status: "in_progress", labels: ["one-reading"] });
+  const under = bead("under-task", { parent: "held-task" });
+  expect(claimableNow(under, new Map([parent, under].map((b) => [b.id, b])))).toBe(false);
 });
 
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {

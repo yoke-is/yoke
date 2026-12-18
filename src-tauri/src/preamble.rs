@@ -391,11 +391,12 @@ pub fn is_help(text: &str) -> bool {
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
-/// under an epic labelled one-reading (any number of epics up; 64 only guards a parent loop) is
-/// left out, as the label on the task is.
+/// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
+/// up; 64 only guards a parent loop), is left out, as the label on the task is. The first call
+/// lists every open bead, not only the epics, for that walk.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -1278,6 +1279,47 @@ mod tests {
         );
     }
 
+    /// The hold may sit on a task whose child tasks wait with it, not only on an epic, so the
+    /// command reads every open bead for the parents it walks: run it whole against a `bd` that
+    /// answers `--type epic` with epics alone, as the real one does.
+    #[test]
+    fn work_order_holds_a_task_under_a_task_held_for_one_reading() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let open = r#"[{"id":"e","issue_type":"epic","status":"open"},{"id":"p","issue_type":"task","status":"in_progress","parent":"e","labels":["one-reading"]},{"id":"a","issue_type":"task","status":"open","parent":"p"},{"id":"b","issue_type":"task","status":"open","parent":"e"}]"#;
+        let epics = r#"[{"id":"e","issue_type":"epic","status":"open"}]"#;
+        let ready = r#"[{"id":"a","issue_type":"task","priority":1,"parent":"p"},{"id":"b","issue_type":"task","priority":2,"parent":"e"}]"#;
+        let bd = dir.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\ncase \"$1 $*\" in\n  ready*) echo '{ready}' ;;\n  *--type\\ epic*) echo '{epics}' ;;\n  list*) echo '{open}' ;;\n  *) exit 2 ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", WORK_ORDER])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(ids, ["b"]);
+    }
+
     #[test]
     fn keeps_idle_cooks_busy_while_the_machine_has_room() {
         let t = render("01J", "P", &host("Pat"), "x");
@@ -1545,7 +1587,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "Never start or continue work on a bead labelled one-reading, or one under an epic labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
+            "Never start or continue work on a bead labelled one-reading, or one under an epic or task labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
         ));
         // The Concierge's own "never idle" claim skips it too.
         assert!(
@@ -1810,7 +1852,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
-bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
+bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \

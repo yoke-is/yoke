@@ -91,8 +91,9 @@ export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
     && !ancestorWaits(b, byId) && !heldForOneReading(b, byId);
 }
 
-/** Whether an epic above `b` is labelled one-reading: two people's asks wait for one agreed
- *  reading, and the label may sit on the epic alone, so its tasks wait with it. */
+/** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
+ *  people's asks wait for one agreed reading, and the label may sit on the parent alone, so its
+ *  tasks wait with it. */
 function heldForOneReading(b: Bead, byId: Map<string, Bead>): boolean {
   const seen = new Set([b.id]);
   for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
