@@ -57,8 +57,11 @@ function listenForMenuClose(): void {
   const released = () => (pressing = false);
   document.addEventListener("pointerup", released, true);
   document.addEventListener("pointercancel", () => (pressing = pressedOutside = false), true);
-  // A press that ended without a click (a drag) doesn't close the menu on a later key's click.
-  document.addEventListener("keydown", () => (pressedOutside = false), true);
+  // A press that ended without a click (a drag) doesn't close the menu on a later key's click;
+  // a key held during a press (Shift-click) leaves it be.
+  document.addEventListener("keydown", () => {
+    if (!pressing) pressedOutside = false;
+  }, true);
   document.addEventListener("click", () => {
     if (!pressedOutside) return;
     pressedOutside = false;
