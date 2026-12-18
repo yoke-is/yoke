@@ -310,8 +310,14 @@ impl Rooms {
         }
         let key = project.clone();
         let url = relay::socket_url(&h.room);
-        let api = Api::new(&h.room);
         let token = relay::clerk_token();
+        let api = JoinRooms::new(
+            Api::new(&h.room),
+            &self.dir,
+            &project,
+            &self.relay,
+            token.clone(),
+        );
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
@@ -831,6 +837,13 @@ impl Rooms {
                 .requests()
                 .iter()
                 .filter(|r| r.status != room::JoinStatus::Dismissed)
+                // The links room keeps a request its invite answered: they're in now.
+                .filter(|r| {
+                    !h.room
+                        .members
+                        .iter()
+                        .any(|m| m.id == r.member && m.admitted)
+                })
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
                     request: r.clone(),
@@ -1022,7 +1035,8 @@ impl Rooms {
     ) -> Result<(EmailInvite, String), String> {
         let (made, mailer) = self.with(project, |h, _, api| {
             let role = room::RoomRole::Viewer;
-            let made = h.invite_requester(member, name, api, || api.new_invite(role));
+            let rooms = self.join_rooms(project, api);
+            let made = h.invite_requester(member, name, &rooms, || api.new_invite(role));
             let made = made.map(|i| {
                 let mailer = i.emails.then(|| api.clone());
                 (i, mailer)
@@ -1051,10 +1065,11 @@ impl Rooms {
     pub fn answer_request(&self, project: &str, member: &str, act: &str) -> Result<(), String> {
         let (done, withdrew) = self.with(project, |h, _, api| {
             let invite = h.requester_invite(member);
+            let rooms = self.join_rooms(project, api);
             let done = match act {
-                "dismiss" => h.answer_request(member, room::JoinStatus::Dismissed, api),
-                "reopen" => h.answer_request(member, room::JoinStatus::Open, api),
-                "uninvite" => h.uninvite_requester(member, api),
+                "dismiss" => h.answer_request(member, room::JoinStatus::Dismissed, &rooms),
+                "reopen" => h.answer_request(member, room::JoinStatus::Open, &rooms),
+                "uninvite" => h.uninvite_requester(member, &rooms),
                 other => {
                     return (
                         Err(format!("unknown answer to a request to join {other:?}")),
@@ -1071,6 +1086,17 @@ impl Rooms {
         let error = done.as_ref().err().map(String::as_str);
         self.log_request(project, act, member, withdrew.as_deref(), error);
         done
+    }
+
+    /// The project room's routes `own`, answering requests to join from its links room too.
+    fn join_rooms(&self, project: &str, own: &Api) -> JoinRooms {
+        JoinRooms::new(
+            own.clone(),
+            &self.dir,
+            project,
+            &self.relay,
+            self.token.clone(),
+        )
     }
 
     fn log_request(
@@ -1233,6 +1259,99 @@ impl Rooms {
             }
         }
         told
+    }
+}
+
+/// A project's own room's routes, with its requests to join gathered from the room kept for its
+/// links alone (`item-rooms/`) too, which the host's app never connects to. Invites and members
+/// stay the project room's: Admit on a request from either room invites into the project's own.
+pub(crate) struct JoinRooms {
+    own: Api,
+    dir: PathBuf,
+    project: String,
+    relay: String,
+    token: relay::Token,
+}
+
+impl JoinRooms {
+    pub(crate) fn new(
+        own: Api,
+        dir: &Path,
+        project: &str,
+        relay: &str,
+        token: relay::Token,
+    ) -> Self {
+        JoinRooms {
+            own,
+            dir: dir.to_path_buf(),
+            project: project.into(),
+            relay: relay.into(),
+            token,
+        }
+    }
+
+    /// The links room's routes, read each time: it can be made after the project room connects.
+    fn links_room(&self) -> Option<Api> {
+        let room = load_item_room(&self.dir, &self.project).ok()??;
+        relay::trusted(&room.relay, &self.relay).then(|| Api::with_token(&room, self.token.clone()))
+    }
+}
+
+impl room::Members for JoinRooms {
+    fn list(&self) -> Result<Vec<Member>, String> {
+        room::Members::list(&self.own)
+    }
+    fn admit(&self, member: &str) -> Result<(), String> {
+        room::Members::admit(&self.own, member)
+    }
+    fn revoke(&self, member: &str) -> Result<(), String> {
+        room::Members::revoke(&self.own, member)
+    }
+    fn drop_invite(&self, invite: &str) -> Result<bool, String> {
+        room::Members::drop_invite(&self.own, invite)
+    }
+    fn invite(&self, role: room::RoomRole) -> Result<(String, String), String> {
+        room::Members::invite(&self.own, role)
+    }
+    fn links(&self) -> Option<&dyn room::Links> {
+        room::Members::links(&self.own)
+    }
+    /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
+    /// room has them. A failed read of either keeps the last list.
+    fn join_requests(&self) -> Result<Vec<room::JoinRequest>, String> {
+        let mut all = room::Members::join_requests(&self.own)?;
+        if let Some(links) = self.links_room() {
+            for r in room::Members::join_requests(&links)? {
+                if !all.iter().any(|o| o.member == r.member) {
+                    all.push(r);
+                }
+            }
+            all.sort_by_key(|r| r.created);
+        }
+        Ok(all)
+    }
+    /// Answered in the project room; in the links room when the project room has no such request,
+    /// and there as well when both have one, so it can't come back from there.
+    fn set_join_request(&self, member: &str, status: room::JoinStatus) -> Result<(), String> {
+        let own = room::Members::set_join_request(&self.own, member, status);
+        let Some(links) = self.links_room() else {
+            return own;
+        };
+        match own {
+            Err(e) if e == room::NO_REQUEST || e == room::NO_JOIN_REQUESTS => {
+                room::Members::set_join_request(&links, member, status)
+            }
+            Ok(()) => {
+                match room::Members::set_join_request(&links, member, status) {
+                    Err(e) if e != room::NO_REQUEST => {
+                        eprintln!("yoke: answering a request to join in the links room: {e}")
+                    }
+                    _ => {}
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -1834,6 +1953,133 @@ mod tests {
         r.forget(ITEM_ROOM);
         assert!(load_item_room(d.path(), "p").unwrap().is_none());
         assert!(HostRoom::load(d.path(), "p").unwrap().is_some());
+    }
+
+    /// A relay stand-in answering by request line with `route`; yields each request line it got.
+    fn relay_routes(
+        route: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, mpsc::Receiver<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let Ok(mut tcp) = tcp else { return };
+                let line = read_whole(&mut tcp)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let _ = std::io::Write::write_all(&mut tcp, route(&line).as_bytes());
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        (base, rx)
+    }
+
+    fn join_request(member: &str, share: &str, created: u64) -> String {
+        format!(
+            r#"{{"member":"{member}","name":"Vera","email":"{member}@example.com","photo":null,"share":"{share}","status":"open","created":{created}}}"#
+        )
+    }
+
+    #[test]
+    fn requests_to_join_from_a_projects_links_room_reach_the_host_and_admit_invites_to_its_own_room(
+    ) {
+        const ITEM_ROOM: &str = "fedcba9876543210fedcba9876543210";
+        let (base, seen) = relay_routes(|line| {
+            let own = format!("/api/rooms/{ROOM}/");
+            let links = format!("/api/rooms/{ITEM_ROOM}/");
+            let list = |rs: &[String]| {
+                json_reply("200 OK", &format!(r#"{{"requests":[{}]}}"#, rs.join(",")))
+            };
+            match line.split(' ').take(2).collect::<Vec<_>>()[..] {
+                ["GET", p] if p == format!("{own}join-requests") => {
+                    list(&[join_request("user_both", "s_own", 3)])
+                }
+                ["GET", p] if p == format!("{links}join-requests") => list(&[
+                    join_request("user_links", "s_links", 1),
+                    join_request("user_both", "s_links", 2),
+                ]),
+                ["PATCH", p] if p == format!("{own}join-requests/user_links") => {
+                    json_reply("404 Not Found", r#"{"error":"no_request"}"#)
+                }
+                ["PATCH", p] if p.contains("/join-requests/") => json_reply("200 OK", "{}"),
+                ["POST", p] if p == format!("{own}invites") => json_reply(
+                    "201 Created",
+                    r#"{"id":"inv_1","secret":"s3cr3t","role":"viewer"}"#,
+                ),
+                _ => json_reply("404 Not Found", r#"{"error":"unexpected"}"#),
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let token: relay::Token = Arc::new(|| Ok("host-token".into()));
+        let own = room::new_room("p", &base, ROOM, "org_1", 0);
+        let mut h = HostRoom::new(d.path(), own.clone()).unwrap();
+        let rooms = JoinRooms::new(
+            Api::with_token(&own, token.clone()),
+            d.path(),
+            "p",
+            &base,
+            token,
+        );
+        let members = &rooms as &dyn room::Members;
+
+        // No links room yet: the project room's requests alone.
+        let listed = members.join_requests().unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
+            ["user_both"]
+        );
+
+        let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
+        item.item_shares_only = true;
+        save_item_room(d.path(), &item).unwrap();
+        let listed = members.join_requests().unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|r| (r.member.as_str(), r.share.as_str()))
+                .collect::<Vec<_>>(),
+            [("user_links", "s_links"), ("user_both", "s_own")],
+            "both rooms' requests, oldest first, and one who asked in both shows once"
+        );
+        let before = h.answers();
+        assert!(h.set_requests(listed, before));
+
+        let (id, secret, _) = Api::with_token(&own, Arc::new(|| Ok("host-token".into())))
+            .new_invite(RoomRole::Viewer)
+            .unwrap();
+        let made = h
+            .invite_requester("user_links", "Project", members, || Ok((id, secret, false)))
+            .unwrap();
+        assert_eq!(made.email, "user_links@example.com");
+        assert_eq!(h.requester_invite("user_links").as_deref(), Some("inv_1"));
+        let lines: Vec<String> = seen.try_iter().collect();
+        let tail = &lines[lines.len() - 3..];
+        assert_eq!(
+            tail,
+            [
+                format!("POST /api/rooms/{ROOM}/invites HTTP/1.1"),
+                format!("PATCH /api/rooms/{ROOM}/join-requests/user_links HTTP/1.1"),
+                format!("PATCH /api/rooms/{ITEM_ROOM}/join-requests/user_links HTTP/1.1"),
+            ],
+            "the invite is to the project's own room; the request is marked where it was made"
+        );
+
+        h.answer_request("user_both", room::JoinStatus::Dismissed, members)
+            .unwrap();
+        let tail: Vec<String> = seen.iter().take(2).collect();
+        assert_eq!(
+            tail,
+            [
+                format!("PATCH /api/rooms/{ROOM}/join-requests/user_both HTTP/1.1"),
+                format!("PATCH /api/rooms/{ITEM_ROOM}/join-requests/user_both HTTP/1.1"),
+            ],
+            "one who asked in both is answered in both, so it can't come back from either"
+        );
     }
 
     #[test]
