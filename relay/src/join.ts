@@ -21,6 +21,7 @@ interface JoinWindow extends Pick<EventTarget, "addEventListener" | "removeEvent
   };
   setTimeout(fn: () => void, delay: number): number;
   clearTimeout(id: number): void;
+  navigator?: { userAgent?: string; maxTouchPoints?: number };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
@@ -50,6 +51,15 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   open.hidden = !app;
   download.hidden = !!app;
   if (!app) mac.className = "button";
+  // A single-use invite works once. Opened in the browser on a Mac, it would be spent there
+  // instead of in Yoke for Mac, so on a Mac that stays the main button. iPadOS Safari reports a
+  // Mac too, but a Mac has no touch points.
+  var nav = w.navigator;
+  var onMac = !!nav && /Macintosh/.test(nav.userAgent || "") && !((nav.maxTouchPoints || 0) > 0);
+  if (app && onMac && !/(^|&)k=[^&]+/.test(frag)) {
+    mac.className = "button";
+    open.className = "mac";
+  }
   var status = d.getElementById("mac-status")!;
   var launchCheck = 0;
   function setFallback(show: boolean) {

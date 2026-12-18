@@ -5,7 +5,7 @@ import { JOIN_HTML, joinPage } from "../src/join";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 
-function fakeWindow(url: string) {
+function fakeWindow(url: string, navigator?: { userAgent: string; maxTouchPoints: number }) {
   const u = new URL(url);
   const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string }> = {};
   for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
@@ -23,6 +23,7 @@ function fakeWindow(url: string) {
     document,
     setTimeout,
     clearTimeout,
+    ...(navigator ? { navigator } : {}),
   });
   return { w, els, replaced };
 }
@@ -82,7 +83,7 @@ describe("join page", () => {
     const single = fakeWindow(`${url}#w=TOKEN&i=INV&relay=${staging}`);
     joinPage(single.w, webRelay, webApp);
     expect(single.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#w=TOKEN&i=INV&relay=${staging}` });
-    for (const otherFragment of ["k=KEY&i=INV", `k=KEY&i=INV&relay=${staging}.example`]) {
+    for (const otherFragment of ["k=KEY&i=INV", `k=KEY&i=INV&relay=${staging}.example`, `w=TOKEN&i=INV&relay=${staging}.example`]) {
       const other = fakeWindow(`${url}#${otherFragment}`);
       joinPage(other.w, webRelay, webApp);
       expect(other.els.open.hidden).toBe(true);
@@ -167,6 +168,34 @@ describe("join page", () => {
     expect(els.open.href).toBe(`${app}/join/${ROOM}#${handoff}`);
     expect(els.name.textContent).toBe("café tools");
     expect(els.invitation.textContent).toBe("You're invited to collaborate on");
+  });
+
+  it("keeps Yoke for Mac the main button for a single-use invite opened on a Mac", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", maxTouchPoints: 0 };
+    const iphone = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", maxTouchPoints: 5 };
+    // iPadOS Safari reports a Mac, but a Mac has no touch points.
+    const ipad = { ...mac, maxTouchPoints: 5 };
+    const page = (hash: string, nav: typeof mac) => {
+      const f = fakeWindow(`https://yoke.is/join/${ROOM}#${hash}`, nav);
+      joinPage(f.w, "https://yoke.is", "https://app.yoke.is");
+      return f.els;
+    };
+    // The browser would spend a single-use invite that the Mac app on this computer could use.
+    const onMac = page("i=INV&w=TOKEN", mac);
+    expect(onMac.mac.className).toBe("button");
+    expect(onMac.open.className).toBe("mac");
+    expect(onMac.open.hidden).toBe(false);
+    expect(onMac.download.hidden).toBe(true);
+    for (const nav of [iphone, ipad]) {
+      const phone = page("i=INV&w=TOKEN", nav);
+      expect(phone.mac.className).not.toBe("button");
+      expect(phone.open.className).not.toBe("mac");
+      expect(phone.open.hidden).toBe(false);
+    }
+    // A reusable link isn't spent, so the browser stays first on a Mac too.
+    const reusable = page("k=KEY&i=INV", mac);
+    expect(reusable.mac.className).not.toBe("button");
+    expect(reusable.open.className).not.toBe("mac");
   });
 
   it("reads the fragment once, clears it, and hands it to the app", () => {
