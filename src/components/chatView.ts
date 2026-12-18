@@ -839,9 +839,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
-    // The Concierge's word that two people's asks need one reading: both asks show above its proposal.
-    const project = t.posted ? p.id : t.to;
-    const reading = r.isFinal && !t.bot ? readingCard(r.text, t.id, chat.threads.get(p.id) ?? [], readingFacts(project)) : null;
+    // The Concierge's word that two people's asks need one reading: both asks show above its
+    // proposal. Only for this project's own work, whose asks are in this thread.
+    const reading = r.isFinal && !t.bot && !elsewhere ? readingCard(r.text, t.id, chat.threads.get(p.id) ?? [], readingFacts(p.id)) : null;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}`, "data-msg": replyKey, "data-anchor": r.key },

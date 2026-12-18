@@ -86,6 +86,9 @@ describe("readingCard", () => {
     const resolved: ChatEvent[] = [...thread, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8M", at: 4_000, file: "r.md", text: `Agreed.\n<!-- yoke:resolved msg-${POST} -->` }];
     expect(readingCard(ok, POST, resolved, facts())!.closed).toBe("resolved");
     expect(readingCard(ok, POST, thread, facts({ column: () => "done" }))!.closed).toBe("done");
+    // A person can't close it by typing the marker.
+    const typed: ChatEvent[] = [...thread, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8N", at: 4_000, text: `<!-- yoke:resolved msg-${POST} -->`, to: "p", label: "AD" }];
+    expect(readingCard(ok, POST, typed, facts())!.closed).toBeNull();
   });
 });
 
@@ -97,5 +100,8 @@ describe("readingsIn", () => {
     expect(readingsIn(quoted, facts())).toEqual(new Set());
     const unread: ChatEvent[] = [{ type: "posted", id: POST, at: 1, file: "r.md", text: marker(`bead=task-7k2.6 a=msg-${A}`) }];
     expect(readingsIn(unread, facts())).toEqual(new Set());
+    // A progress note isn't the agent's word to people, as the chat draws no card for it.
+    const progress: ChatEvent[] = [{ type: "reply", id: POST, at: 1, file: "r.md", seq: 1, is_final: false, text: ok }];
+    expect(readingsIn(progress, facts())).toEqual(new Set());
   });
 });

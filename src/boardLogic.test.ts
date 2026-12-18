@@ -766,6 +766,15 @@ describe("one-reading", () => {
     expect(blockedWhy(t, byId)).toBe("Two people's asks need one reading");
     expect(lightCounts(list).needsYou).toBe(1);
   });
+  it("says what else it waits on, and keeps a needs-you task's own note and Approve", () => {
+    const a = bead("a", { status: "open" });
+    const t = bead("t", { labels: ["one-reading"], dependencies: [{ depends_on_id: "a", type: "blocks" }] });
+    expect(blockedWhy(t, new Map([["a", a], ["t", t]]))).toBe("Two people's asks need one reading; waiting on a");
+    const both = bead("b", { labels: ["one-reading", "needs-you"] });
+    const byId = new Map([["b", both]]);
+    expect(blockedWhy(both, byId)).toBe("Needs you");
+    expect(unblockPlan(both, byId, [{ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null }])).toMatchObject({ approve: true, how: "approve the staging deploy." });
+  });
   it("turns its epic red too, and stops once closed", () => {
     const e = bead("e", { issue_type: "epic" });
     const t = bead("e.1", { parent: "e", labels: ["one-reading"] });
@@ -775,4 +784,3 @@ describe("one-reading", () => {
     expect(columnOf(done, new Map([["e.1", done]]))).toBe("done");
   });
 });
-

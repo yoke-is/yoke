@@ -191,7 +191,8 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
   const why = heldWhy(b, byId);
-  if (b.labels.includes(ONE_READING) && b.status !== "closed") {
+  // A task that also needs its person for something else keeps that ask's own note and Approve.
+  if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
     return {
       blocked, why, blockers, approve: false,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",

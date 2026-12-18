@@ -77,6 +77,12 @@ export function markedBead(written: string, beads: Pick<BeadFacts, "ids" | "epic
   return [...beads.ids].find((id) => id.slice(id.lastIndexOf("-") + 1) === named[2] && beads.epic(id) === (named[1] === "epic"));
 }
 
+/** An agent's final word to people: an answer, or a post unasked. Only those draw or settle a
+ *  card; a person can quote a marker without making one. */
+function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "posted" }> {
+  return e.type === "posted" || (e.type === "reply" && e.is_final);
+}
+
 /** The person's message `id` in the thread: what they sent, in their words. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
@@ -93,7 +99,7 @@ export function readingCard(text: string, turnId: string, events: readonly ChatE
   if (!marker) return null;
   const bead = markedBead(marker.bead, beads);
   if (!bead) return null;
-  const resolved = events.some((e) => "text" in e && typeof e.text === "string" && markerLines(e.text).includes(`<!-- yoke:resolved msg-${turnId} -->`));
+  const resolved = events.some((e) => agentsWord(e) && markerLines(e.text).includes(`<!-- yoke:resolved msg-${turnId} -->`));
   return {
     bead,
     a: askIn(events, marker.a),
@@ -109,7 +115,7 @@ export function readingCard(text: string, turnId: string, events: readonly ChatE
 export function readingsIn(events: readonly ChatEvent[], beads: Pick<BeadFacts, "ids" | "epic">): Set<string> {
   const out = new Set<string>();
   for (const e of events) {
-    if (e.type !== "reply" && e.type !== "posted") continue;
+    if (!agentsWord(e)) continue;
     const marker = readingMarker(e.text);
     const bead = marker && markedBead(marker.bead, beads);
     if (bead) out.add(bead);
