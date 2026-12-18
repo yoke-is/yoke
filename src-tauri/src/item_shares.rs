@@ -1107,12 +1107,18 @@ mod tests {
     fn forgetting_a_project_revokes_links_in_its_own_room_and_in_its_links_room() {
         const LINKS_ROOM: &str = "fedcba9876543210fedcba9876543210";
         let dir = tempfile::tempdir().unwrap();
-        let (own, _, requests) = serve(6, |at, _| match at {
-            0 | 1 => reply("201 Created", ""),
-            // The own room refuses; the links room was already deleted with the project's sharing.
-            2 => reply("403 Forbidden", r#"{"error":"host_only"}"#),
-            3 => reply("404 Not Found", r#"{"error":"no_room"}"#),
-            _ => reply("204 No Content", ""),
+        let mut refused = false;
+        let (own, _, requests) = serve(5, move |_, request| {
+            if request.starts_with("POST") {
+                reply("201 Created", "")
+            } else if request.contains(LINKS_ROOM) {
+                // Already deleted with the project's sharing.
+                reply("404 Not Found", r#"{"error":"no_room"}"#)
+            } else if !std::mem::replace(&mut refused, true) {
+                reply("403 Forbidden", r#"{"error":"host_only"}"#)
+            } else {
+                reply("204 No Content", "")
+            }
         });
         let links = crate::room::new_room(PROJECT, &own.relay, LINKS_ROOM, "org_test", 0);
         let token: Token = Arc::new(|| Ok("host-token".into()));
@@ -1135,8 +1141,10 @@ mod tests {
         }
         // A refusal isn't a confirmation: that link is kept, and the other is still tried.
         assert!(store.forget_project(PROJECT, &own.relay, &token).is_err());
+        let asked = [incoming(&requests), incoming(&requests)];
         for room in [ROOM, LINKS_ROOM] {
-            assert!(incoming(&requests).starts_with(&format!("DELETE /api/rooms/{room}/shares/")));
+            let revoke = format!("DELETE /api/rooms/{room}/shares/");
+            assert!(asked.iter().any(|r| r.starts_with(&revoke)), "{room}");
         }
         assert!(store
             .get(PROJECT, &item(Kind::Task, CONTENT).0, &own)

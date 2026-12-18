@@ -523,7 +523,7 @@ export class Room extends DurableObject<RoomEnv> {
     const actor = await this.shareActor(request, false, true);
     if (actor instanceof Response) return actor;
     // Read again after Clerk: the host may have revoked the link, removed them or made them a Viewer.
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (actor.user !== this.meta("owner")) {
       const role = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", actor.user).one().role;
@@ -565,7 +565,7 @@ export class Room extends DurableObject<RoomEnv> {
     } else caller = await this.caller(request);
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
-    if (this.meta("kind") !== "project" || !this.itemShare(id)?.sealed) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted() || !this.itemShare(id)?.sealed) return error("not_found", 404);
     const { user, person } = caller;
     if (user === this.meta("owner")) return error("is_host", 409);
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];

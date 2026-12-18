@@ -1411,6 +1411,7 @@ async fn remove_project(
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
+            // Like the room's close, this runs while everything is stopped: the person asked for it.
             if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
