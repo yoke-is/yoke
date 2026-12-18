@@ -167,8 +167,8 @@ preamble's work order, allocation and Mac capacity check. Give work only to exis
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
 reviewers, the Concierge and the improver on their existing duties. Exclude epics, assigned
 work, retros, explicit blockers, needs-you, one-reading and risk:very-high. Skip an item with
-an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that agent with
-bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
+an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
+agent with bd --actor <cook> update <id> --claim. Queue one specific task, and record the assignment in
 a Sweep: comment after confirmed queuing. If
 queueing is conclusively rejected, release only your still-unmodified claim. If delivery is
 ambiguous, check live state before retrying or releasing. Stop if authorization, project

@@ -312,8 +312,8 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
-/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
-/// tasks only a person can move.
+/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
         .iter()

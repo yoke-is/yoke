@@ -383,7 +383,7 @@ pub fn is_help(text: &str) -> bool {
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -398,8 +398,7 @@ pub(crate) const PULL_SKIPS: &str =
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It never claims a needs-you, needs-access, very-high, one-reading, blocked or stalled
-/// task, and
-/// skips a task another agent claimed first.
+/// task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
@@ -417,7 +416,7 @@ pub(crate) const PULL_SKIPS: &str =
 /// from this Mac's copy, as before, and leaves the rest to the tracker's own sync.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
-        "--exclude-label retro",
+        "--exclude-label retro,one-reading",
         &format!("--exclude-label {PULL_SKIPS}"),
         1,
     );
@@ -1472,13 +1471,37 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "read who asked for each: the msg- its description cites, and its Accountable person",
             // Asks that fit together are combined without asking anyone; the earlier asker is told.
             "if the two asks fit together (one adds to the other, nothing contradicts), go ahead, record the combined reading with bd comment ID \"Reading: <the combined reading>\", and tell the earlier asker with [I];",
-            // Conflicting asks: no work, the hold label and the marker the card is drawn from.
+            // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
+            "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
         ] {
             assert!(one_line.contains(rule), "missing: {rule}");
         }
+    }
+
+    /// Only the people settle a conflicting reading (no one picks their own ask alone), and the
+    /// hold comes off with the agreed reading, so a held task isn't held for good.
+    #[test]
+    fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line.contains(
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and take the hold off in the same step: bd update ID --remove-label one-reading. Then ticket the work and tell both askers with [I]."
+        ));
+    }
+
+    /// The lead's own work order leaves held tasks out too, and the pull names the label once.
+    #[test]
+    fn the_work_order_leaves_out_tasks_held_for_one_reading() {
+        assert!(WORK_ORDER.contains("--exclude-label retro,one-reading --limit 0"));
+        assert_eq!(
+            pull_next().matches("one-reading").count(),
+            1,
+            "{}",
+            pull_next()
+        );
     }
 
     #[test]
