@@ -526,7 +526,7 @@ export function priorityLabel(p: number | null): string | null {
   return known ? `P${known.p} ${known.name}` : null;
 }
 
-const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M: "up to a week", L: "up to a month", XL: "up to a quarter" };
+export const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M: "up to a week", L: "up to a month", XL: "up to a quarter" };
 
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {

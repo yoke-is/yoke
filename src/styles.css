@@ -434,6 +434,8 @@ input, select { font: inherit; color: inherit; }
 .channel-agents-choice, .channel-people-choice { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 0; border: 0; font-size: 12px; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
+.channel-old { color: var(--danger); font-size: 11px; }
+.channel-row + .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
 .channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
@@ -660,8 +662,8 @@ input, select { font: inherit; color: inherit; }
 /* A person's mention carries their face, so it reads as a person and not an agent. */
 .person-mention { display: inline-flex; align-items: center; gap: 4px; vertical-align: bottom; }
 .person-mention .member-avatar { width: 16px; height: 16px; font-size: 8px; }
-button.person-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
-button.person-mention:hover, button.person-mention:focus-visible { text-decoration: underline; }
+button.person-mention, button.channel-mention { border: 0; padding: 0; font-family: inherit; font-size: inherit; line-height: inherit; color: inherit; cursor: pointer; }
+button.person-mention:hover, button.person-mention:focus-visible, button.channel-mention:hover, button.channel-mention:focus-visible { text-decoration: underline; }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
@@ -698,10 +700,18 @@ button.person-mention:hover, button.person-mention:focus-visible { text-decorati
 .composer-wrap .composer-to { margin: 0 4px 6px; font-size: 12px; color: var(--muted); }
 .composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
 .vc-box { position: relative; }
-.mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; }
-.mentions li { padding: 5px 8px; border-radius: 5px; }
-.mentions li:first-child { background: var(--side); }
-.mentions li span { color: var(--faint); }
+.mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto; width: min(360px, calc(100% - 20px)); box-sizing: border-box; }
+.mentions ul { list-style: none; margin: 0; padding: 0; }
+.mentions .mention-group + .mention-group { border-top: 1px solid var(--rule); margin-top: 4px; padding-top: 4px; }
+.mentions .mention-group-title { padding: 4px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--faint); }
+.mentions li { display: flex; align-items: flex-start; gap: 8px; padding: 3px 8px; border-radius: 5px; line-height: 1.3; cursor: default; }
+.mentions li[aria-selected="true"], .mentions li:hover { background: var(--side); }
+.mentions li .icon { flex: none; margin-top: 1px; color: var(--faint); }
+.mentions .mention-text { min-width: 0; }
+.mentions .mention-text b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mentions .mention-text span { display: block; font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
+.mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
 main.chat > .notice { box-sizing: border-box; width: min(680px, calc(100% - 64px)); align-self: center; margin: 0 0 8px; }
 .notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
 button.link { text-decoration: underline; font-weight: 500; }

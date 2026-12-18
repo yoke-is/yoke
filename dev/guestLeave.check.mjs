@@ -1,5 +1,5 @@
 // Headless check: a guest the host removed sees Leave in the notice on Chat and Board and in the
-// sidebar, and no message box.
+// project switcher's menu, and no message box.
 //   python3 scripts/check-ui.py -- node dev/guestLeave.check.mjs OUT_DIR
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
@@ -22,7 +22,14 @@ try {
   assert.equal(await page.locator('.composer-wrap .vc-send').count(), 0);
   await page.locator('.composer-wrap .note', { hasText: "You can't send messages in this project any more." }).waitFor();
   const side = page.getByRole('navigation', { name: 'Projects' });
-  assert.equal(await side.getByRole('button', { name: /^Leave / }).count(), 1);
+  // The projects list is in the switcher's menu.
+  await side.locator('.project-switch').click();
+  const leave = side.getByRole('button', { name: /^Leave / });
+  await leave.waitFor();
+  assert.equal(await leave.count(), 1);
+  await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-switcher.png` });
+  await page.keyboard.press('Escape');
+  await leave.waitFor({ state: 'hidden' });
   await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-chat.png` });
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   const onBoard = page.locator('main.board > .build-bar + .banner', { hasText: 'The host removed you from this project.' });

@@ -77,7 +77,7 @@ describe("@-mentioning the project's people", () => {
   it("offers the host the people admitted to the room, by first name, then themself, never someone waiting", async () => {
     const { text, type, rows } = await composerOn();
     await type("thanks @ma");
-    expect(rows()).toEqual(["@marble Agent here", "@Mark Mark Smith, person here", "@Mary Person here"]);
+    expect(rows()).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@marble Agent here"]);
     await type("thanks @");
     expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@Ana You"]);
     await type("@wr");
@@ -88,7 +88,6 @@ describe("@-mentioning the project's people", () => {
     await type("thanks @Mark-");
     expect(rows()).toEqual(["@Mark-Smith Mark Smith, person here"]);
     await type("thanks @mar");
-    text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(text.value).toBe("thanks @Mark ");
     expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);

@@ -389,6 +389,9 @@ pub struct Room {
     /// What each member was last handed of those keys, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_told: BTreeMap<String, Told>,
+    /// The members whose Yoke has said it can read private channels (`dm::Sealed::Reads`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    channel_readers: BTreeSet<String>,
 }
 
 /// A private channel's keys. No Debug: it holds them.
@@ -2817,6 +2820,14 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
 
+    /// The people let in whose Yoke has said it can read private channels; `None` until the relay
+    /// is known to carry both that and those channels, as silence says nothing before.
+    pub fn channel_readers(&self) -> Option<Vec<String>> {
+        let all = self.room.channel_readers.iter();
+        (self.dm_relay && self.channel_relay)
+            .then(|| all.filter(|m| self.let_in(m)).cloned().collect())
+    }
+
     /// This Mac's copy of the project's direct messages.
     pub fn dms(&self) -> crate::dm::Store {
         crate::dm::Store::new(&self.store_dir, &self.room.project)
@@ -2913,6 +2924,12 @@ impl HostRoom {
                 }
                 Vec::new()
             }
+            Ok(dm::Sealed::Reads { .. }) => {
+                if self.room.channel_readers.insert(from.into()) {
+                    self.persist();
+                }
+                Vec::new()
+            }
             // Only the host's app sends these.
             Ok(dm::Sealed::Moved { .. } | dm::Sealed::Channels { .. }) => Vec::new(),
             Err(e) => {
@@ -2987,11 +3004,14 @@ impl HostRoom {
 
     /// Take in a member list read without the room held, after `removals()` gave `before`. A
     /// removal since then may postdate the read, so the list's word that someone is back waits
-    /// for the next one.
+    /// for the next one. Someone listed after a removal the relay never recorded is back too: it
+    /// took them off its list then, and marks as `returning` only those whose removal it recorded.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
         for m in list {
-            if m.returning && fresh {
+            let unrecorded =
+                self.room.revoked.contains(&m.id) && !self.room.recorded.contains(&m.id);
+            if (m.returning || unrecorded) && fresh {
                 self.came_back(&m.id);
             }
             self.joined(&m.id, &m.name, m.photo, m.role);
@@ -3430,8 +3450,10 @@ impl HostRoom {
             return (Vec::new(), Err(e));
         }
         // The host's own Admit ends a removal, here as on the relay; a list read before it can't
-        // make them a returnee again.
+        // make them a returnee again, and the removal is never sent again.
         self.room.returned.retain(|r| r != member);
+        self.room.revoked.retain(|r| r != member);
+        self.room.recorded.retain(|r| r != member);
         self.removals += 1;
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -4212,6 +4234,9 @@ impl HostRoom {
         for m in gone {
             self.room.channel_told.remove(&m);
         }
+        let mut readers = std::mem::take(&mut self.room.channel_readers);
+        readers.retain(|m| self.let_in(m));
+        self.room.channel_readers = readers;
         out
     }
 
@@ -4330,7 +4355,9 @@ impl HostRoom {
         if self.closed {
             return Vec::new();
         }
-        let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
+        // A thread read before a slow look at the tasks can be behind one already broadcast.
+        let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
+        let mut out = news.map_or_else(Vec::new, |e| self.broadcast(e));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "registry"
@@ -4377,6 +4404,8 @@ impl HostRoom {
 /// the beads and agents. Slow (kitchen, ssh, bd), so it runs without the room locked.
 pub struct Gathered {
     events: Option<Vec<Event>>,
+    /// Whether it read the snapshots too.
+    looked: bool,
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
@@ -4408,8 +4437,8 @@ impl Gathered {
 /// The most tasks whose comments one look reads.
 const ASKS_PER_LOOK: usize = 8;
 /// After this long reading comments, a look starts no more reads: a read can take seconds on a
-/// busy tracker, and the session thread that runs the look also answers the relay
-/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
+/// busy tracker, and the next look waits for this one. One read already started still runs to
+/// its end.
 const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
@@ -4459,6 +4488,7 @@ pub fn gather(
     }
     Gathered {
         events,
+        looked: snapshots,
         snapshots: snaps,
         picks,
         accountable,
@@ -5058,6 +5088,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
+        channel_readers: BTreeSet::new(),
     }
 }
 
@@ -8357,6 +8388,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_back_after_a_removal_the_relay_never_recorded_waits_for_admit_and_isnt_removed_again(
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let owner = Member {
+            id: "owner".into(),
+            name: "Mary".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        };
+        // The host removed two people through an older relay, which records no removal. The Owner
+        // came back through a link, so that relay lists them with no `returning` mark.
+        let mut h = host_room(d.path());
+        h.room.members.push(owner.clone());
+        let old = Recording::new(false, Vec::new());
+        h.revoke("owner", &old).unwrap();
+        h.revoke("gone", &old).unwrap();
+        // The host's app updates and connects to a relay that does record removals.
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        let new = Recording::new(true, vec![owner.clone()]);
+        // A list read before a removal made since says nothing about who is back.
+        h.merge_read(vec![owner.clone()], h.removals() + 1);
+        assert!(h.room.members.is_empty());
+        // The read on connecting, then the first refresh.
+        h.merge_read(vec![owner], h.removals());
+        h.refresh(&new).unwrap();
+        assert_eq!(*new.asked.borrow(), ["gone"], "only who is still out");
+        assert!(
+            matches!(&h.room.members[..], [m] if m.id == "owner" && !m.admitted),
+            "they wait for the host's Admit"
+        );
+        h.admit("owner", &sous, &new).1.unwrap();
+        let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        h.refresh(&new).unwrap();
+        assert!(h.member("owner").is_some_and(|m| m.admitted));
+        assert_eq!(*new.asked.borrow(), ["gone"]);
+    }
+
+    #[test]
+    fn the_hosts_admit_ends_a_removal_here_too() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room.members.push(Member {
+            id: "back".into(),
+            name: "Mary".into(),
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        h.room.revoked = vec!["back".into()];
+        h.room.recorded = vec!["back".into()];
+        let relay = Recording::new(true, Vec::new());
+        h.admit("back", &FakeSous::default(), &relay).1.unwrap();
+        assert!(h.room.revoked.is_empty() && h.room.recorded.is_empty());
+    }
+
+    #[test]
     fn removals_an_older_relay_may_have_lost_go_again_until_a_relay_records_them() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
@@ -9052,6 +9140,7 @@ pub(crate) mod tests {
     /// `events` after `Gathered::shrink` from the first.
     fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
         let mut g = Gathered {
+            looked: false,
             events: Some(events),
             snapshots: Vec::new(),
             picks: None,
@@ -9060,6 +9149,31 @@ pub(crate) mod tests {
         };
         g.shrink(0, give_up);
         g.events.unwrap()
+    }
+
+    #[test]
+    fn a_look_at_the_tasks_with_an_older_thread_than_shared_shares_nothing_twice() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = admitted(d.path(), &FakeSous::default());
+        let posted = |n: u64| Event::Posted {
+            id: format!("p{n}"),
+            at: n,
+            file: format!("p{n}.md"),
+            text: format!("post {n}"),
+        };
+        let read = |looked, n| Gathered {
+            looked,
+            events: Some((0..n).map(posted).collect()),
+            snapshots: Vec::new(),
+            picks: None,
+            accountable: None,
+            asks: BTreeMap::new(),
+        };
+        let mut shared = |g| h.apply(g).iter().filter(|f| f.kind == "event").count();
+        assert_eq!(shared(read(false, 3)), 3);
+        assert_eq!(shared(read(true, 1)), 0);
+        assert_eq!(shared(read(false, 3)), 0);
+        assert_eq!(shared(read(true, 4)), 1);
     }
 
     #[test]
@@ -10130,6 +10244,7 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         h.link(RoomRole::Viewer, &relay).unwrap();
         h.room.revoked.push("m3".into());
+        h.room.recorded.push("m3".into());
         let listed: Vec<Member> = serde_json::from_value(serde_json::json!([
             {"id": "m1", "name": "Ada", "role": "viewer", "admitted": true},
             {"id": "m3", "name": "Cy", "role": "viewer", "admitted": true},

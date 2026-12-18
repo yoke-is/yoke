@@ -196,6 +196,9 @@ pub struct RoomView {
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
+    /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
+    /// hasn't opened the project since it was updated. None while the relay can't carry it.
+    pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
@@ -359,7 +362,16 @@ impl Rooms {
                 }
             };
             relay::run(
-                &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
+                &room,
+                &sous,
+                Some(&sous),
+                &api,
+                &token,
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &changed,
             );
         };
         if !halted {
@@ -857,6 +869,7 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
+            channel_readers: h.channel_readers(),
             held: h.room.held.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
