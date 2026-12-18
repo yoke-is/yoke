@@ -1491,9 +1491,22 @@ impl KitchenBridge {
             return Ok(text.to_string());
         }
         let batch = ulid::Ulid::new();
-        crate::chat::with_saved_images(text, |n, ext, bytes| {
-            self.put_temp_file(host, &format!("yoke-guest-image-{batch}-{n}.{ext}"), bytes)
-        })
+        crate::chat::with_saved_images(
+            text,
+            |n, ext, bytes| {
+                self.put_temp_file(host, &format!("yoke-guest-image-{batch}-{n}.{ext}"), bytes)
+                    .map_err(|e| e.to_string())
+            },
+            // The message didn't go, so nothing will read the ones kept before the failure.
+            |path| {
+                let _ = if host == LOCAL {
+                    fs::remove_file(path).map_err(BridgeError::from)
+                } else {
+                    self.ssh(host, &format!("rm -f -- {}", sh_quote(path)), CALL_TIMEOUT)
+                        .map(|_| ())
+                };
+            },
+        )
         .map_err(|e| {
             crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
             BridgeError::Refused(
@@ -4705,6 +4718,33 @@ esac
                 // A host's picture is already a file on this Mac, listed by the composer.
                 assert!(listed.is_empty(), "{body}");
             }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_that_cant_be_kept_stops_the_message_and_says_so() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let guest = Author {
+                role: Role::Guest,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            // Base64 of a length no picture has: drawn as an image, but holding no bytes.
+            let text = "Mockups\n\n![Torn](data:image/png;base64,abcde)";
+            let error = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", text, None, &guest, &store::new_id())
+                .unwrap_err();
+            assert!(
+                matches!(&error, BridgeError::Refused(m) if m.contains("couldn't pass your image on")),
+                "{host}: {error:?}"
+            );
+            assert!(
+                !rig.calls().iter().any(|c| c[0] == "ticket"),
+                "{host}: no ticket"
+            );
         }
     }
 

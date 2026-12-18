@@ -548,39 +548,48 @@ pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> S
 /// Each image `text` draws, as `save` keeps it: called with the image's place among them, its
 /// file extension and its bytes, it gives back the path an agent can read. The paths are listed
 /// under "Attached:" ahead of the first image, as a host's own message lists its files, so the
-/// ticket that turns the images into "[Image attached]" still names where each one is.
-pub fn with_saved_images<E>(
+/// ticket that turns the images into "[Image attached]" still names where each one is. An image
+/// that can't be read or kept is an error, and `discard` is given each path kept before it.
+pub fn with_saved_images(
     text: &str,
-    mut save: impl FnMut(usize, &str, &[u8]) -> std::result::Result<String, E>,
-) -> std::result::Result<String, E> {
+    mut save: impl FnMut(usize, &str, &[u8]) -> std::result::Result<String, String>,
+    mut discard: impl FnMut(&str),
+) -> std::result::Result<String, String> {
     use base64::Engine;
     let images = shown_images(text);
     let Some(first) = images.first().map(|i| i.line.start) else {
         return Ok(text.to_string());
     };
-    let mut paths = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for (n, image) in images.iter().enumerate() {
         let url = &text[image.data.clone()];
-        let Some((kind, body)) = url
+        let read = url
             .strip_prefix("data:image/")
             .and_then(|rest| rest.split_once(";base64,"))
-        else {
-            continue;
+            .and_then(|(kind, body)| {
+                let ext = match kind.to_ascii_lowercase().as_str() {
+                    "jpeg" | "jpg" => "jpg",
+                    "png" => "png",
+                    "gif" => "gif",
+                    "webp" => "webp",
+                    _ => return None,
+                };
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .ok()?;
+                Some((ext, bytes))
+            });
+        let kept = match read {
+            Some((ext, bytes)) => save(n, ext, &bytes),
+            None => Err(format!("image {} couldn't be read", n + 1)),
         };
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(body) else {
-            continue;
-        };
-        let ext = match kind.to_ascii_lowercase().as_str() {
-            "jpeg" | "jpg" => "jpg",
-            "png" => "png",
-            "gif" => "gif",
-            "webp" => "webp",
-            _ => continue,
-        };
-        paths.push(save(n, ext, &bytes)?);
-    }
-    if paths.is_empty() {
-        return Ok(text.to_string());
+        match kept {
+            Ok(path) => paths.push(path),
+            Err(e) => {
+                paths.iter().for_each(|p| discard(p));
+                return Err(e);
+            }
+        }
     }
     let list: String = paths.iter().map(|p| format!("- {p}\n")).collect();
     Ok(format!(
@@ -2465,10 +2474,14 @@ mod tests {
         let jpeg = "![Second](data:image/jpeg;base64,d29ybGQ=)";
         let text = format!("See these\n\n{png}\n{jpeg}");
         let mut kept = Vec::new();
-        let out = with_saved_images(&text, |n, ext, bytes| {
-            kept.push((n, ext.to_string(), bytes.to_vec()));
-            Ok::<_, String>(format!("/tmp/shot-{n}.{ext}"))
-        })
+        let out = with_saved_images(
+            &text,
+            |n, ext, bytes| {
+                kept.push((n, ext.to_string(), bytes.to_vec()));
+                Ok(format!("/tmp/shot-{n}.{ext}"))
+            },
+            |_| panic!("nothing to discard"),
+        )
         .unwrap();
         assert_eq!(
             kept,
@@ -2484,14 +2497,32 @@ mod tests {
         // Words alone, or an image only quoted in a code block, keep their text as it was.
         let fenced = format!("```\n{png}\n```");
         for plain in ["just words", fenced.as_str()] {
-            let out = with_saved_images(plain, |_, _, _| Err::<String, _>("not called")).unwrap();
+            let out = with_saved_images(plain, |_, _, _| Err("not called".into()), |_| ()).unwrap();
             assert_eq!(out, plain);
         }
-        // One that can't be kept stops the message, so it isn't sent without it.
-        assert_eq!(
-            with_saved_images(&text, |_, _, _| Err::<String, _>("disk full")),
-            Err("disk full")
+        // One that can't be kept, or read, stops the message, so it isn't sent without it, and
+        // the ones kept before it are taken back.
+        let mut discarded = Vec::new();
+        let full = with_saved_images(
+            &text,
+            |n, _, _| match n {
+                0 => Ok("/tmp/shot-0.png".into()),
+                _ => Err("disk full".into()),
+            },
+            |p| discarded.push(p.to_string()),
         );
+        assert_eq!(full, Err("disk full".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
+        // Base64 of a length no image has: shown as an image line, but there are no bytes to keep.
+        let broken = format!("{png}\n![Torn](data:image/png;base64,abcde)");
+        let mut discarded = Vec::new();
+        let torn = with_saved_images(
+            &broken,
+            |n, _, _| Ok(format!("/tmp/shot-{n}.png")),
+            |p| discarded.push(p.to_string()),
+        );
+        assert_eq!(torn, Err("image 2 couldn't be read".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
     }
 
     #[test]
