@@ -29,6 +29,7 @@ let task: { detail: BeadDetail; card: InboxCard | null } | string | null = null;
  *  project: `checking` until read, `unchecked` when it can't be read from this Mac (an invited
  *  person's), `missing` when GitHub didn't confirm it there. */
 type MergeCheck =
+  | { status: "unclear" }
   | { status: "checking"; number: number }
   | { status: "confirmed"; number: number; repo: string; state: string }
   | { status: "unchecked"; number: number; repo: string | null }
@@ -94,7 +95,8 @@ export function openInboxCard(source: CardSource) {
           if (at !== opening) return;
           task = read;
           const pr = read.card ? mergePr(read.card) : null;
-          if (pr) checkMerge(source.news.project, pr, at);
+          if (pr === "unclear") merge = { status: "unclear" };
+          else if (pr) checkMerge(source.news.project, pr, at);
           render();
         },
         () => {
@@ -129,6 +131,7 @@ function checkMerge(projectId: string, pr: { repo: string | null; number: number
 /** What the card says of the pull request it would merge, and whether Approve may be offered. */
 function mergeLines(check: MergeCheck | null): { lines: HTMLElement[]; approvable: boolean } {
   if (!check) return { lines: [], approvable: true };
+  if (check.status === "unclear") return { lines: [part("Pull request", "This asks about merging, but doesn't say which pull request it would merge. Discuss it before approving.")], approvable: false };
   const named = (repo: string | null) => (repo ? `${repo} #${check.number}` : `#${check.number}`);
   switch (check.status) {
     case "checking":
@@ -138,6 +141,7 @@ function mergeLines(check: MergeCheck | null): { lines: HTMLElement[]; approvabl
       return check.state === "open"
         ? { lines: [part("Pull request", `${named(check.repo)} · open`)], approvable: true }
         : { lines: [part("Pull request", `${named(check.repo)} · ${check.state}, so there's nothing to merge`)], approvable: false };
+    // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
     case "unchecked":
       return { lines: [part("Pull request", `${named(check.repo)} · only the host's Mac reads GitHub, so it isn't checked here`)], approvable: true };
     case "stopped":

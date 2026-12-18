@@ -112,19 +112,28 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
   return asker ? `@${asker} ${text}` : text;
 }
 
-/** Just before a pull request the words name as the one to merge: "merging PR ", "merge the pull request ". */
-const MERGE_BEFORE = /\bmerg(?:e|es|ed|ing)\s+(?:(?:the|this|pull\s+request|PR)\s+)*$/i;
+/** Just before a pull request the words name as the one to merge, with at most three words between:
+ *  "merging PR ", "merge the open fix PR ", "Merge: ". Not "merged": that one is done. A word such
+ *  as "after" between them points at another pull request: "merging the release after #12". */
+const MERGE_BEFORE = /\bmerg(?:e|ing)\b[:\s]+(?:(?!(?:after|before|once|until|when|with|following|than)\b)[\w'-]+\s+){0,3}$/i;
 
-/** The pull request a merge approval asks for: one named right after a word for merging, looked for
- *  in what it needs from the person first, then the recommendation, then why it waits. `repo` is
- *  null for a bare number, which is the project's own repository's. */
-export function mergePr(card: InboxCard): { repo: string | null; number: number } | null {
+export type MergeAsk = { repo: string | null; number: number } | "unclear";
+
+/** The pull request a merge approval asks for: one named shortly after "merge" or "merging", looked
+ *  for in what it needs from the person first, then the recommendation, then why it waits. `repo` is
+ *  null for a bare number, which is the project's own repository's. "unclear" when the card speaks
+ *  of merging and names a pull request, but none as the one to merge; null when it names none. */
+export function mergePr(card: InboxCard): MergeAsk | null {
+  let named = false;
   for (const text of [card.needs, card.recommend, card.why]) {
     let at = 0;
     for (const ref of prReferences(text, true)) {
-      if (ref.kind === "pr" && MERGE_BEFORE.test(text.slice(Math.max(0, at - 40), at))) return { repo: ref.repo, number: ref.number };
+      if (ref.kind === "pr") {
+        named = true;
+        if (MERGE_BEFORE.test(text.slice(Math.max(0, at - 60), at))) return { repo: ref.repo, number: ref.number };
+      }
       at += ref.text.length;
     }
   }
-  return null;
+  return named && /\bmerg/i.test([card.needs, card.recommend, card.why].join("\n")) ? "unclear" : null;
 }

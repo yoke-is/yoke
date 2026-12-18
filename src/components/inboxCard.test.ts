@@ -364,8 +364,9 @@ it("tells two same-named projects' approvals of the same PR number apart, each b
     openInboxCard({ kind: "task", news: { project, id: `t-${project}`, title: "Keep unsent drafts" }, discuss: vi.fn() });
     await vi.waitFor(async () => expect((await shown()).textContent).toContain("· open"));
     const el = await shown();
+    const read = { where: el.querySelector(".inbox-card-body > p.muted")!.textContent, pr: [...el.querySelectorAll(".inbox-card-part")].find((x) => x.querySelector("strong")!.textContent === "Pull request")!.querySelector("p")!.textContent, approve: !!buttonNamed(el, "Approve merge #1072") };
     closeInboxCard();
-    return { where: el.querySelector(".inbox-card-body > p.muted")!.textContent, pr: [...el.querySelectorAll(".inbox-card-part")].find((x) => x.querySelector("strong")!.textContent === "Pull request")!.querySelector("p")!.textContent, approve: !!buttonNamed(el, "Approve merge #1072") };
+    return read;
   };
   try {
     const desk = await card("desk");
@@ -425,4 +426,13 @@ it("offers no Approve for a pull request that is already merged", async () => {
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
   await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #78 · merged, so there's nothing to merge"));
   expect([...(await shown()).querySelectorAll("button")].some((b) => b.textContent?.startsWith("Approve"))).toBe(false);
+});
+
+it("offers no Approve when a merge approval doesn't say which pull request it means", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging the release after #12 lands.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("doesn't say which pull request it would merge"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
 });
