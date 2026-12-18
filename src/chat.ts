@@ -260,6 +260,11 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
 
 /** The list each project's facts were last taken from. */
 const noted = new Map<string, Bead[]>();
+
+/** The tasks of `projectId` as the last read listed them; empty before the first read. */
+export function notedBeads(projectId: string): readonly Bead[] {
+  return noted.get(projectId) ?? [];
+}
 /** Project id → the number of the newest task-list read `noteBeads` took (see beadsRead). */
 const newestRead = new Map<string, number>();
 
