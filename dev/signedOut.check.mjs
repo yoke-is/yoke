@@ -1,6 +1,6 @@
 // Headless check of signed-out accounts: the banner at the top names the signed-out one and opens
 // Settings → Accounts, whose card says Signed out with Sign in again instead of a meter, and an
-// account whose sign-in couldn't be checked says so.
+// account whose sign-in couldn't be checked says so. Once the sign-in finishes, the card shows it.
 //   python3 scripts/check-ui.py -- node dev/signedOut.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -38,6 +38,11 @@ try {
     await page.locator('.settings .accounts .notice').waitFor();
     assert.ok((await card('01jamforge').textContent()).includes('Waiting for the sign-in in Terminal'));
     await page.screenshot({ path: `${out}/3-signing-in${tag}.png` });
+    // The mock's sign-in finishes 2.5 s after the click; the card says so long before the 30 s refresh.
+    await card('01jamforge').getByText('No data yet').waitFor({ timeout: 6000 });
+    assert.equal(await card('01jamforge').getByRole('button', { name: 'Stop trusting projects' }).count(), 1);
+    assert.equal(await page.locator('.settings .accounts').getByRole('button', { name: 'Allow' }).count(), 0);
+    await page.screenshot({ path: `${out}/5-signed-in${tag}.png` });
   }
   if (after) {
     // Over a usage warning the signed-out row keeps its own red.

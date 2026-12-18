@@ -57,6 +57,12 @@ pub enum Sealed {
         to: String,
         keys: std::collections::BTreeMap<String, Vec<String>>,
     },
+    /// To the host's app, from an invited person's: it can read private channels. One that can't
+    /// is older and says nothing, so silence is what tells the host.
+    Reads {
+        from: String,
+        to: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,7 +92,8 @@ impl Sealed {
             Sealed::Message(m) => (&m.from, &m.to),
             Sealed::Receipt { from, to, .. }
             | Sealed::Moved { from, to, .. }
-            | Sealed::Channels { from, to, .. } => (from, to),
+            | Sealed::Channels { from, to, .. }
+            | Sealed::Reads { from, to } => (from, to),
         }
     }
 }
@@ -127,6 +134,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Receipt { .. } => new_id("dr-"),
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
+        Sealed::Reads { .. } => new_id("dc-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {

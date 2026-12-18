@@ -301,6 +301,7 @@ impl Threads {
             name: project.name.clone(),
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
+            storage: crate::storage::brief(b.store(), project)?,
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
@@ -1286,6 +1287,45 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_message_handed_from_a_departed_desk_to_the_lead_keeps_its_chosen_id() {
+        let r = rig();
+        let p = r.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let fails = r.dir.path().join("ticket-fails");
+        fs::write(
+            r.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' > '{0}'; else rm -f '{0}'; fi\n",
+                fails.display()
+            ),
+        )
+        .unwrap();
+        // Its channel is recorded under this id before it goes (`channels::send_placed`).
+        let chosen = crate::store::new_id();
+        let sent = t
+            .send_from_host(
+                &r.bridge,
+                &p.id,
+                &p,
+                None,
+                "What is the release status?",
+                None,
+                None,
+                &[],
+                true,
+                Some(chosen.clone()),
+            )
+            .unwrap();
+        assert!(
+            matches!(&sent, Event::Sent { id, .. } if *id == chosen),
+            "{sent:?}"
+        );
+        let tickets = r.calls().into_iter().filter(|a| a[0] == "ticket").count();
+        assert_eq!(tickets, 2, "the desk, then the lead");
     }
 
     #[test]

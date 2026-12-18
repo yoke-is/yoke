@@ -35,7 +35,7 @@ const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "registry", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
@@ -65,11 +65,16 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 /** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
 export const DM_BACKLOG_MAX = 500;
-/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
+/** A control room's `beads` snapshots: one per project, sealed, so the relay can't tell whose is newer.
+ *  The projects share it: 500 changes to one board in a day push a quiet project's out. */
+export const BOARDS_BACKLOG_MAX = 500;
+/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`, 3 `beads`, 4 `agents`. */
 function backlogClass(type: string): number {
-  return type === "yjs" ? 1 : type === DM ? 2 : 0;
+  return Math.max(0, ["", "yjs", DM, "beads", "agents"].indexOf(type));
 }
-const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX];
+/** How many frames each class keeps. A snapshot replaces the one before it, so only the newest is kept,
+ *  except a control room's boards. */
+const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, 1, 1];
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
@@ -239,10 +244,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
-      // Rooms whose counts began before direct messages had a class of their own. Counted only then:
-      // the count reads every stored direct message.
-      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 2").toArray().length) {
-        this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      // Rooms whose counts began before the later classes existed. Counted only then: the count reads
+      // every stored frame of those classes.
+      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 4").toArray().length) {
+        for (const cls of [2, 3, 4]) this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT ?1, count(*) FROM frames WHERE yjs = ?1", cls);
       }
     }
   }
@@ -269,6 +274,8 @@ export class Room extends DurableObject<RoomEnv> {
         INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
         INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
         INSERT OR REPLACE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2;
+        INSERT OR REPLACE INTO frame_counts SELECT 3, count(*) FROM frames WHERE yjs = 3;
+        INSERT OR REPLACE INTO frame_counts SELECT 4, count(*) FROM frames WHERE yjs = 4;
         CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
           UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
         END;
@@ -1121,7 +1128,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true, registry: this.meta("kind") === "project" }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
   }
 
   /** The host, or an invited person the host has admitted: who may be sent a direct message. */
@@ -1130,6 +1137,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private replay(ws: WebSocket, att: Attachment) {
+    // A new member may join after all the chat has expired. Replay the current
+    // sealed directory independently of the chat cursor, including after Admit.
+    if (att.role === "guest" && att.admitted) {
+      const latest = this.meta("registry");
+      if (latest && deliverable(JSON.parse(latest), att)) post(ws, latest);
+    }
     const rows = this.sql.exec<{ frame: string }>(
       "SELECT frame FROM frames WHERE seq > ? AND ts >= ? ORDER BY seq",
       att.since ?? 0,
@@ -1199,6 +1212,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (type === SHARE_REPLY) return this.reject(ws, "relay_only");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
+    if (type === "registry" && (att.role !== "host" || this.meta("kind") !== "project")) return this.reject(ws, "host_only");
     const keyAsk = type === "send" && KEY_ASK.test(msg.body);
     // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
     // `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
@@ -1277,7 +1291,8 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Stores the frame (unless it is presence or an epoch announcement) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
-    if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
+    if (frame.type === "registry") this.setMeta("registry", JSON.stringify(frame));
+    else if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
     const { to: _to, ...wire } = frame;
     const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {
@@ -1295,7 +1310,7 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const cap = CLASS_CAPS[yjs];
+    const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
@@ -1347,6 +1362,7 @@ function post(ws: WebSocket, text: string) {
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.type === "registry") return to.role === "guest" && !!to.admitted;
   if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;

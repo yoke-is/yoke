@@ -37,6 +37,7 @@ export interface Pending {
   ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
 }
 export interface GuestView {
+  registry?: import("./registryLogic").Registry | null;
   room: string;
   member: string;
   name: string;
@@ -54,6 +55,8 @@ export interface GuestView {
   left_org?: boolean;
   /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
   other_account?: boolean;
+  /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
+  not_let_in?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
@@ -147,7 +150,7 @@ const swarmReady = (id: string) => { const p = state.projects.find(p => p.id ===
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
@@ -332,7 +335,7 @@ let adding = false;
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
   adding = true;
   try {

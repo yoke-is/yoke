@@ -89,10 +89,13 @@
 //   nosignin            Yoke isn't signed in
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
+//   oldyoke             with members=N: the second admitted person's Yoke can't read private channels
 //   one-mac             agent capacity comes from this Mac alone
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   notletin            the relay isn't letting the guest (mode=guest or joined) in, and doesn't say
+//                       the host removed them
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownphoto            the signed-in person has a photo
@@ -218,7 +221,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -350,14 +353,14 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
-      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
-      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
+      // `&folder`: a Claude login in its own folder, which trusts your projects.
+      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false, trust_projects: true })] : []),
       // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
       // and one whose sign-in Yoke couldn't check.
       ...(params.has("signedout")
         ? [
-            mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
-            mockAccount("01jlab", "claude", "Lab", { email: "lab@example.com", keychain: false, logged_in: false, sign_in: "unchecked", meter: meterOf(20, 40) }),
+            mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
+            mockAccount("01jlab", "claude", "Lab", { email: "lab@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "unchecked", meter: meterOf(20, 40) }),
           ]
         : []),
     ]
@@ -723,7 +726,14 @@ const withLastComments = (list: Record<string, unknown>[]) => {
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const repoHistory = new Map<string, string[][]>();
+const mockRegistry = (id: string) => {
+  const edits = repoHistory.get(id) ?? [];
+  return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
+    storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
+};
+let rejoined = false;
+const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1474,6 +1484,7 @@ mockIPC(async (cmd, args) => {
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
       joined = true;
+      rejoined = true;
       fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
@@ -1505,15 +1516,49 @@ mockIPC(async (cmd, args) => {
       if (joined && firstRun) return [shared(p[0].id)];
       return joined ? [...p, shared(INVITED)] : p;
     }
+    case "set_environment":
+    case "change_memory_provider": {
+      const storage = mockRegistry(a.id).storage;
+      const change = cmd === "set_environment" ? { environment: a.environment } : { memories: (a.choice as unknown as {provider:string}).provider };
+      save(load().map(p => p.id === a.id ? { ...p, storage: { ...storage, ...change } as Project["storage"] } : p));
+      return null;
+    }
+    case "sync_project_tasks": return 12;
+    case "open_local_web": return null;
+    case "linear_destinations":
+      return [
+        { team_id: "t", team: "Product", key: "PR", project_id: "p", project: find(a.id)?.name ?? "Example" },
+        { team_id: "t", team: "Product", key: "PR", project_id: null, project: null },
+      ];
+    case "change_task_tracker": {
+      const task_tracker = a.selection ? "linear" : "beads";
+      const storage = { ...mockRegistry(a.id).storage, tasks: task_tracker } as Project["storage"];
+      save(load().map(p => p.id === a.id ? { ...p, task_tracker, storage } : p));
+      return task_tracker;
+    }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
+      if (a.storage) {
+        const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
+        p.storage = { environment, tasks, memories, chat };
+        p.task_tracker = tasks;
+      }
       save([...load(), p]);
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
+    }
+    case "project_registry": {
+      const history = repoHistory.get(a.id) ?? [];
+      if (a.edit) {
+        history.push((a.edit as unknown as { repositories: string[] }).repositories.filter(Boolean));
+        repoHistory.set(a.id, history);
+      }
+      return { registry: mockRegistry(a.id), previous: history.length ? history.at(-2) ?? ["team/app","team/api"] : null,
+        room: rooms.has(a.id) ? "0123456789abcdef0123456789abcdef" : null, online: rooms.has(a.id), supported: true };
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));
@@ -2465,8 +2510,15 @@ mockIPC(async (cmd, args) => {
     }
     case "account_sign_in_again": {
       const acc = savedAccounts.find((x) => x.id === a.id);
-      if (acc) acc.pending = true;
+      if (acc) Object.assign(acc, { pending: true, signInAt: Date.now() + 2500 });
       return null;
+    }
+    // The Terminal sign-in of `&signedout` finishes 2.5 s after Sign in again.
+    case "account_pending_done": {
+      const acc = savedAccounts.find((x) => x.pending);
+      if (!acc || Date.now() < Number(acc.signInAt)) return !acc;
+      Object.assign(acc, { pending: false, logged_in: true, sign_in: "in", meter: null });
+      return true;
     }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);

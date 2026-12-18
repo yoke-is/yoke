@@ -232,6 +232,8 @@ room, checks both visibilities, what the sign-in tab offers once signed in, the 
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
 
+A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
+
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
 
@@ -404,6 +406,10 @@ Collaborator deletes. An invited Owner may do everything any invited person can.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+`beads` and `agents` snapshots are counted apart too, so they can't push chat out:
+each replaces the one before it, so only the newest of each is kept. A control
+room has one `beads` snapshot per project, which the relay can't tell apart, so
+there it keeps the last 500 (`BOARDS_BACKLOG_MAX`).
 Frames past the 24 hours are deleted by the room's alarm even when nobody
 connects again, and an expired invite is deleted 30 days after it expired
 (until then, redeeming it still answers 410). A reusable link is never expired

@@ -241,7 +241,7 @@ try {
   await pressPost(outsider, "Can I help?");
   await signIn(outsider, "Sign up");
   // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
-  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a project member, so it can't open this item in the browser.").waitFor();
+  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a member of this project. Ask a project member to add you.").waitFor();
   await outsider.getByRole("link", { name: "Open in app" }).waitFor();
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();

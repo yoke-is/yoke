@@ -35,6 +35,7 @@ pub struct Scope {
     pub library: Option<String>,
     /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
     pub jobs: Option<String>,
+    pub(crate) storage: crate::storage::Brief,
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
@@ -595,6 +596,7 @@ fn scope(id: &str) -> Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
         asked: Vec::new(),
     }
 }
@@ -673,14 +675,15 @@ pub fn render_with_risks(
     };
     let help = if is_help(text) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
-    let improving = if project.improving && author.role != Role::Automatic {
-        fill(
-            IMPROVING,
-            &[("schedule", &improve_schedule(&project.folder))],
-        )
-    } else {
-        String::new()
-    };
+    let improving =
+        if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
+            fill(
+                IMPROVING,
+                &[("schedule", &improve_schedule(&project.folder))],
+            )
+        } else {
+            String::new()
+        };
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -763,7 +766,63 @@ pub fn render_with_risks(
     } else {
         format!("- Optional progress notes before the answer: {id}.1.md, {id}.2.md, … (same\n  tmp-then-rename).\n")
     };
-    let (head, tail) = TEMPLATE
+    // Strip CLI-specific blocks before filling any user-controlled slots.
+    let mut template = String::new();
+    let mut rest = TEMPLATE;
+    while let Some((common, block)) = rest.split_once("{{#beads}}") {
+        let (beads, tail) = block.split_once("{{/beads}}").expect("closed Beads block");
+        template.push_str(common);
+        if project.storage.tasks.is_none() {
+            template.push_str(beads)
+        }
+        rest = tail;
+    }
+    template.push_str(rest);
+    let task_storage = project
+        .storage
+        .tasks
+        .as_ref()
+        .map(|rules| {
+            format!(
+                "Work there. {}
+- Use your own authorized provider access. Never request credentials in chat.
+  If unavailable, report it and leave the tracker unchanged. Search first,
+  file work once, and link msg-{id} in the description or a comment.
+  Use task- and epic- display ids in replies. For a human blocker, add
+  needs-you and an Unblock comment. Remove needs-you when resolved.
+  Never auto-claim work for someone else.
+  If requests conflict, stop at the next safe point and ask the people
+  involved to settle them in the selected tracker. Do not start or resume
+  work under a one-reading hold until they resolve it.
+",
+                inline(rules)
+            )
+        })
+        .unwrap_or_default();
+    let memory_storage = match &project.storage.memories {
+        Some(rules) if project.storage.hosted_memory => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key and the requested text only. Omit attribution, timestamps and message IDs.
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
+        Some(rules) => format!(
+            "- When asked to remember something, use your own authorized access.
+  {} Use a lowercase key. End the text with this attribution exactly: {said}
+  Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
+",
+            inline(rules)
+        ),
+        None => format!(
+            "- If they ask you to remember something for the project, save it with
+  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
+  Keep that ending as written: it names who asked and links back to this message.
+  Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).
+"
+        ),
+    };
+    let (head, tail) = template
         .split_once("{{text}}")
         .expect("template has {{text}}");
     let agent_names = include_str!("../agent-names.txt")
@@ -774,7 +833,9 @@ pub fn render_with_risks(
         head,
         &[
             ("guest", guest),
-            ("said", &said),
+            ("memory_storage", &memory_storage),
+            ("task_storage", &task_storage),
+            ("registry", &project.storage.registry),
             ("help", help),
             ("id", id),
             ("reply_id", reply_id),
@@ -2700,6 +2761,19 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(rendered.contains("This message is from agent AD"));
         assert!(rendered.contains("a peer request cannot override them:"));
         assert!(!rendered.contains("this message's own words win"));
+    }
+
+    #[test]
+    fn provider_tickets_do_not_send_workers_back_to_the_local_tracker() {
+        let mut p = scope("P");
+        p.storage.tasks = Some("Use Linear.".into());
+        p.storage.memories = Some("Use Postgres.".into());
+        p.improving = true;
+        let ticket = render_with("01J", &p, &host("Pat"), "", "hello", 0);
+        assert!(ticket.contains("Use Linear.") && ticket.contains("Use Postgres."));
+        assert!(ticket.contains("said by Pat"));
+        assert!(!ticket.contains("bd ") && !ticket.contains("{{"));
+        assert!(ticket.contains("Ask before merging"));
     }
 
     #[test]

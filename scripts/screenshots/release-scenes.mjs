@@ -306,6 +306,8 @@ export const SCENES = {
       await page.waitForTimeout(1500);
       await text.click();
       await text.pressSequentially('@');
+      // The groups follow the people, past the People group's first rows.
+      await page.locator('.mentions .mention-group:first-child .mention-more').dispatchEvent('mousedown');
       await page.locator('.mentions li:has-text("@all-agents")').waitFor();
       return { selector: '.mentions', pad: 24 };
     },
@@ -378,6 +380,7 @@ export const SCENES = {
       await page.locator('main.board .card:not(.epic-card)').first().click();
       // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
       await page.locator('.drawer .task-assignee .assignee-pick').waitFor();
+      await settled(page, '.drawer .task-assignee');
       return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
@@ -1077,6 +1080,11 @@ export const SCENES = {
     run: async ({ page }) => {
       const idle = page.locator('aside.panel ul.agents > .agent:has(.retire-line)').first();
       await idle.waitFor();
+      // The window is rebuilt just after it loads and again on the first 5 s availability read.
+      // A rebuild under a still pointer can leave no row hovered for a few frames, and the
+      // picture is then measured without the retire line. Hover once the panel has stayed put
+      // for longer than that read.
+      await settled(page, 'aside.panel', 6000);
       await idle.hover();
       await idle.locator('.retire-line .link').waitFor();
       return { selector: 'aside.panel .agent:hover', pad: 60 };

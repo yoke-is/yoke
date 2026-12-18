@@ -43,73 +43,6 @@ const MAX_PEOPLE: usize = 200;
 /// Held across each read, change and write of a project's file, so two changes can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Per project, how many messages are being sent in a channel other than General and aren't
-/// placed yet (`Sending`).
-static SENDING: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex::new(BTreeMap::new());
-
-/// Held from before a message is sent in a channel other than General until it is placed. While
-/// any is held the room shares none of the project's thread (`sending`), so a private channel's
-/// message can't go out sealed for everyone in the moment between being written and being placed.
-pub struct Sending {
-    project: String,
-}
-
-/// Hold the room's sharing of `project`'s thread until the returned guard is dropped.
-pub fn begin_sending(project: &str) -> Sending {
-    let mut held = SENDING.lock().unwrap_or_else(|e| e.into_inner());
-    *held.entry(project.to_string()).or_default() += 1;
-    Sending {
-        project: project.to_string(),
-    }
-}
-
-impl Drop for Sending {
-    fn drop(&mut self) {
-        let mut held = SENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = held.get_mut(&self.project) {
-            *n -= 1;
-            if *n == 0 {
-                held.remove(&self.project);
-            }
-        }
-    }
-}
-
-/// Whether a message is being sent in one of `project`'s channels and isn't placed yet.
-pub fn sending(project: &str) -> bool {
-    SENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(project)
-}
-
-/// Per project, messages sent in a private channel that couldn't be placed there: the room
-/// shares none of them, nor what goes with them, rather than share them as General's.
-static WITHHELD: std::sync::Mutex<BTreeMap<String, std::collections::BTreeSet<String>>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-/// Keep `project`'s message `message` from the room: it was sent in a private channel and
-/// couldn't be placed there. Call it while the message's `Sending` is held, so the room takes it
-/// (`take_withheld`) into its own file before it shares anything after it.
-pub fn withhold(project: &str, message: &str) {
-    let mut held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
-    held.entry(project.to_string())
-        .or_default()
-        .insert(message.to_string());
-}
-
-/// The messages of `project` withheld since the last call, for the room to keep.
-pub fn take_withheld(project: &str) -> std::collections::BTreeSet<String> {
-    let mut held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
-    held.remove(project).unwrap_or_default()
-}
-
-/// The messages of `project` withheld and not yet taken into the room's file.
-pub fn withheld(project: &str) -> std::collections::BTreeSet<String> {
-    let held = WITHHELD.lock().unwrap_or_else(|e| e.into_inner());
-    held.get(project).cloned().unwrap_or_default()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -473,7 +406,8 @@ pub fn refusal(
     )))
 }
 
-/// Record that message `message` was sent in `channel`. General needs no record.
+/// Record that message `message` is sent in `channel`, before it is (`send_placed`). General
+/// needs no record.
 pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<()> {
     if channel == GENERAL {
         return Ok(());
@@ -497,12 +431,6 @@ pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Chan
     (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
 }
 
-/// Whether `channel` of `project` is one for chosen people.
-pub fn is_private(dir: &Path, project: &str, channel: &str) -> Result<bool> {
-    let saved = load(dir, project)?;
-    Ok((saved.channels.iter()).any(|c| c.id == channel && c.people.is_some()))
-}
-
 /// The message thread event `e` belongs to; none for something posted unasked.
 pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
@@ -517,6 +445,26 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::AgentChat { id, .. } => Some(id),
         Event::Posted { .. } => None,
     }
+}
+
+/// Send a message in `channel` of `project` (General when `None`): `send` sends it under the id
+/// it is given. The message is recorded in its channel under that id before `send` runs, so the
+/// room never finds it in the thread unplaced and shares a private channel's as everyone's.
+/// One that can't be recorded isn't sent. One whose send fails stays recorded: the agent may
+/// have it even so (a steer is typed before it is written down; a ticket can be queued before a
+/// connection fails), and its reply belongs in the same channel.
+pub fn send_placed<T>(
+    dir: &Path,
+    project: &str,
+    channel: Option<&str>,
+    send: impl FnOnce(Option<String>) -> Result<T>,
+) -> Result<T> {
+    let Some(channel) = channel.filter(|c| *c != GENERAL) else {
+        return send(None);
+    };
+    let message = crate::store::new_id();
+    place(dir, project, &message, channel)?;
+    send(Some(message))
 }
 
 /// Forget the project's channels, and their log, with the project.
@@ -771,6 +719,58 @@ mod tests {
         assert_eq!(private_of(&v, &post), None, "posted unasked: General");
         assert_eq!(private_of(&v, &reply("m2")), None, "a channel for everyone");
         assert_eq!(private_of(&v, &reply("m3")), None, "not placed: General");
+    }
+
+    #[test]
+    fn a_message_is_recorded_in_its_channel_before_it_is_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Plans", None, Some(vec![]), "Ana").unwrap();
+        let sent = send_placed(d.path(), "p1", Some(&c.id), |id| {
+            let id = id.expect("an id chosen for it");
+            // What the room reads while the message goes out already places it.
+            assert_eq!(view(d.path(), "p1").unwrap().placed.get(&id), Some(&c.id));
+            Ok(id)
+        })
+        .unwrap();
+        assert_eq!(view(d.path(), "p1").unwrap().placed.get(&sent), Some(&c.id));
+        // General needs no id chosen and no record.
+        assert_eq!(
+            send_placed(d.path(), "p1", Some(GENERAL), Ok).unwrap(),
+            None
+        );
+        assert_eq!(send_placed(d.path(), "p1", None, Ok).unwrap(), None);
+    }
+
+    #[test]
+    fn a_message_that_cant_be_recorded_in_its_channel_isnt_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut sent = false;
+        let r = send_placed(d.path(), "p1", Some("gone"), |_| {
+            sent = true;
+            Ok(())
+        });
+        assert!(r.is_err());
+        assert!(!sent);
+    }
+
+    #[test]
+    fn a_message_whose_send_fails_stays_in_its_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Plans", None, Some(vec![]), "Ana").unwrap();
+        let mut tried = None;
+        let r = send_placed(d.path(), "p1", Some(&c.id), |id| -> Result<()> {
+            tried = id;
+            Err(BridgeError::Failed(
+                "the connection dropped after the ticket went".into(),
+            ))
+        });
+        assert!(r.is_err());
+        // The agent may have it: its reply, under the same id, stays private too.
+        let tried = tried.unwrap();
+        assert_eq!(
+            view(d.path(), "p1").unwrap().placed.get(&tried),
+            Some(&c.id)
+        );
     }
 
     #[test]

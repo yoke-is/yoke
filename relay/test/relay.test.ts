@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -1622,6 +1622,27 @@ describe("sockets", () => {
     expect(await listed()).toMatchObject({ role: "viewer", admitted: true });
   });
 
+  it("keeps only the latest project registry for admitted guests, outside chat replay", async () => {
+    const r = await createRoom();
+    const a = await guest(r), b = await guest(r, { admit: false, name: "Bo" });
+    const host = await authed(r.room, r.hostToken, 2);
+    expect(host.hello.registry).toBe(true);
+    const live = await authed(r.room, a.token);
+    const pending = await authed(r.room, b.token);
+    for (const body of ["first", "latest"]) {
+      host.send({ type: "registry", body });
+      expect(await live.next()).toEqual({ v: 1, type: "registry", device: "host", from: r.host, body });
+    }
+    await pending.quiet();
+    const again = await authed(r.room, a.token, 2);
+    expect(again.hello.seq).toBe(2);
+    expect(await again.next()).toMatchObject({ type: "registry", body: "latest" });
+    await again.quiet();
+    await call(`/api/rooms/${r.room}/members/${b.member}/admit`, { token: r.hostToken });
+    expect(await pending.next()).toMatchObject({ type: "hello", admitted: true });
+    expect(await pending.next()).toMatchObject({ type: "registry", body: "latest" });
+  });
+
   it("a guest can't send host frame types, and `send` reaches only the host", async () => {
     const r = await createRoom();
     const { room, hostToken } = r;
@@ -1630,7 +1651,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 2);
     const ac = await authed(room, a.token);
     const bc = await authed(room, b.token);
-    for (const type of ["event", "beads", "agents", "ack"]) {
+    for (const type of ["event", "beads", "agents", "registry", "ack"]) {
       ac.send({ type, body: "x" });
       expect(await ac.next()).toEqual({ v: 1, type: "error", error: "host_only" });
     }
@@ -1652,7 +1673,7 @@ describe("sockets", () => {
     const ann = await authed(r.room, admin.token);
     expect(ann.hello).toMatchObject({ member: admin.member, role: "guest" });
     const gc = await authed(r.room, g.token);
-    for (const type of ["event", "beads", "agents", "ack"]) {
+    for (const type of ["event", "beads", "agents", "registry", "ack"]) {
       ann.send({ type, body: "x" });
       expect((await ann.next()).error).toBe("host_only");
     }
@@ -1806,15 +1827,53 @@ describe("sockets", () => {
     ]);
   });
 
-  it("gives a room whose counts began before direct messages had a class one for them", async () => {
+  it("keeps only a project's newest board and roster, so a day of them pushes no chat out", async () => {
     const { room } = await createRoom();
-    await runInDurableObject(stub(room), (_: Room, state) => {
+    const frames = [
+      ...Array.from({ length: 3 }, (_, i) => ({ type: "event", body: `e${i}` })),
+      ...Array.from({ length: BACKLOG_MAX + 9 }, (_, i) => ({ type: i % 2 ? "agents" : "beads", body: String(i) })),
+    ];
+    const kept = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const frame of frames) forward({ v: 1, from: "u", ...frame });
+      return [...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, json_extract(frame, '$.body') body FROM frames ORDER BY seq")];
+    });
+    expect(kept).toEqual([
+      ...frames.slice(0, 3),
+      { type: "agents", body: String(BACKLOG_MAX + 7) },
+      { type: "beads", body: String(BACKLOG_MAX + 8) },
+    ]);
+  });
+
+  it("keeps every project's board in a control room, apart from its chat", async () => {
+    const { room } = await createRoom();
+    const kinds = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { sql } = state.storage;
+      sql.exec("UPDATE meta SET v = 'control' WHERE k = 'kind'");
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      forward({ v: 1, from: "u", type: "event", body: "chat" });
+      for (let i = 0; i < BOARDS_BACKLOG_MAX + 2; i++) forward({ v: 1, from: "u", type: "beads", body: String(i) });
+      for (let i = 0; i < 3; i++) forward({ v: 1, from: "u", type: "agents", body: String(i) });
+      return [...sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n FROM frames GROUP BY 1 ORDER BY 1")];
+    });
+    expect(kinds).toEqual([
+      { type: "agents", n: 1 },
+      { type: "beads", n: BOARDS_BACKLOG_MAX },
+      { type: "event", n: 1 },
+    ]);
+  });
+
+  it("gives a room whose counts began before a class existed a count for it", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
       const sql = state.storage.sql;
-      sql.exec("DELETE FROM frame_counts WHERE yjs = 2");
+      const older = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const type of ["beads", "agents"]) older({ v: 1, from: "u", type, body: "" });
+      sql.exec("DELETE FROM frame_counts WHERE yjs >= 2");
       const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
       fresh.forward({ v: 1, from: "u", type: "dm", body: "x", to: "user_x" });
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: 0 }, { yjs: 1, n: 0 }, { yjs: 2, n: 1 }]);
+        .toEqual([{ yjs: 0, n: 0 }, { yjs: 1, n: 0 }, { yjs: 2, n: 1 }, { yjs: 3, n: 1 }, { yjs: 4, n: 1 }]);
     });
   });
 
@@ -1910,12 +1969,12 @@ describe("sockets", () => {
 
       const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }]);
+        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }, { yjs: 3, n: 0 }, { yjs: 4, n: 0 }]);
       fresh.forward({ v: 1, from: "u", type: "event", body: "newest" });
       expect(sql.exec("SELECT yjs, min(seq) oldest, count(*) n FROM frames GROUP BY yjs ORDER BY yjs").toArray())
         .toEqual([{ yjs: 0, oldest: 4, n: BACKLOG_MAX }, { yjs: 1, oldest: ordinary + 1, n: 2 }]);
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }]);
+        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }, { yjs: 2, n: 0 }, { yjs: 3, n: 0 }, { yjs: 4, n: 0 }]);
     });
   });
 

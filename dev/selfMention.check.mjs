@@ -35,7 +35,9 @@ try {
   // Narrowed to your own name, Enter picks it.
   const handle = (await mine.textContent()).replace(/ You$/, '');
   await page.keyboard.type(handle.slice(1));
-  assert.deepEqual(await rows.allTextContents(), [`${handle} You`]);
+  // Other groups may match the name too; People comes first, so Enter takes you.
+  assert.deepEqual(await page.locator('.mentions .mention-row[data-kind="people"]').allTextContents(), [`${handle} You`]);
+  assert.equal(await page.locator('.mentions [aria-selected="true"]').textContent(), `${handle} You`);
   await page.keyboard.press('Enter');
   await page.keyboard.type('renew the domain on Friday');
   await page.keyboard.press('Enter');
