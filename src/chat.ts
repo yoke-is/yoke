@@ -621,7 +621,7 @@ const cancelling = new Set<string>();
 export const isCancelling = (id: string) => cancelling.has(id);
 
 /** Cancel the human's unanswered message `t`: its Concierge is told to drop it. */
-export async function cancelMessage(p: Project, t: Turn) {
+export async function cancelMessage(p: Project, t: { id: string }) {
   if (cancelling.has(t.id)) return;
   cancelling.add(t.id);
   render();

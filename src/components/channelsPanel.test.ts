@@ -88,6 +88,19 @@ describe("the Channels panel", () => {
     expect(panel.currentChannel("r")).toBe("general");
   });
 
+  it("reads them as soon as the swarm is ready when the first read came while it was being prepared", async () => {
+    app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+    app.render.mockClear();
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general"]);
+    await flush();
+    // Not drawn from the refused read: that draw would ask again at once, and be refused again.
+    expect(app.render).not.toHaveBeenCalled();
+    // The app draws once the swarm is ready, well inside the half minute a failed read waits.
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general"]);
+    await flush();
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general", launch.id]);
+  });
+
   it("offers Undo on a new channel until a send starts in it", async () => {
     draw();
     document.querySelector<HTMLButtonElement>(".channel-add")!.click();

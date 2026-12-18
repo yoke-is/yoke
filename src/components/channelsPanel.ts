@@ -77,8 +77,14 @@ async function loadChannels(project: string) {
   try {
     const view = readChannels(await call<unknown>("channels_list", { id: project }));
     if (view) views.set(project, view);
-  } catch {
-    // General alone, as before channels; the next draw asks again.
+  } catch (e) {
+    // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
+    // drawn now, or the draw would ask at once and be refused again.
+    if ((e as UiError | null)?.kind === "preparing") {
+      asked.delete(project);
+      return;
+    }
+    // General alone, as before channels; a draw after RETRY_MS asks again.
   } finally {
     loading.delete(project);
   }

@@ -469,6 +469,22 @@ describe('continuing a sign-in made on this page', () => {
     expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
     expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
+
+  it("ends at the page's home with nothing to resume, and at the authorization a link carries otherwise", async () => {
+    const web = { ...config, home: 'https://app.yoke.is/' };
+    const clerk = signedIn();
+    mountExistingSession(clerk, web);
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledWith('https://app.yoke.is/'));
+
+    const authorize = `https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent('https://app.yoke.is/oauth/callback')}`;
+    history.replaceState(null, '', '/sign-in?resume=' + encodeURIComponent(authorize));
+    try {
+      const resumed = signedIn();
+      document.body.innerHTML = page;
+      mountExistingSession(resumed, web);
+      submit(); await vi.waitFor(() => expect(resumed.redirectWithAuth).toHaveBeenCalledWith(authorize));
+    } finally { history.replaceState(null, '', '/'); }
+  });
 });
 
 describe("signing the Mac in with its own client, which has no consent screen to pick a team on", () => {

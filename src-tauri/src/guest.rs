@@ -507,6 +507,9 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
+    /// Messages the host's app said it cancelled, and when, shown cancelled until its own
+    /// `cancelled` line comes with the next events (seconds later). Kept in memory only.
+    cancelled: Vec<(String, u64)>,
     /// Library asks' parts with their request, until the socket sends them: one per pass,
     /// after everything else, so a big add never holds up chat, canvas, pings or Stop.
     library_out: std::collections::VecDeque<(String, Frame)>,
@@ -638,6 +641,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
@@ -775,6 +779,7 @@ impl GuestRoom {
             library_done: HashMap::new(),
             library_seen: None,
             asks: Vec::new(),
+            cancelled: Vec::new(),
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
             dm_relay: false,
@@ -917,7 +922,9 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } => matches!(self.j.access, Owner | Collaborator),
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+                matches!(self.j.access, Owner | Collaborator)
+            }
             _ => self.j.access == Owner,
         };
         if !may {
@@ -928,6 +935,7 @@ impl GuestRoom {
                 OwnerAsk::Accountable { .. } => {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
+                OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 _ => "Only an Owner can invite or admit people.",
@@ -1020,6 +1028,18 @@ impl GuestRoom {
             .outbox
             .retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
         self.persist();
+    }
+
+    /// Drop a message of ours the host's app just cancelled before its Approve. False when it
+    /// wasn't waiting here: an agent had it, and the thread shows it cancelled.
+    fn withdraw(&mut self, id: &str) -> bool {
+        let before = self.j.outbox.len();
+        self.j.outbox.retain(|p| p.id != id);
+        let dropped = self.j.outbox.len() < before;
+        if dropped {
+            self.persist();
+        }
+        dropped
     }
 
     /// The `send` frames of messages the host hasn't taken yet.
@@ -2059,11 +2079,23 @@ impl GuestRoom {
             (channel.zip(self.j.shared.as_ref()))
                 .is_some_and(|(id, s)| !s.channels.iter().any(|c| &c.id == id))
         };
+        let came = |c: &str| {
+            self.j
+                .events
+                .values()
+                .any(|e| matches!(e, Event::Cancelled { id, .. } if id == c))
+        };
+        let cancelled = self.cancelled.iter().filter(|(id, _)| !came(id));
         self.j
             .events
             .values()
-            .filter(|e| !closed(e))
             .cloned()
+            .chain(cancelled.map(|(id, at)| Event::Cancelled {
+                id: id.clone(),
+                at: *at,
+                deleted: false,
+            }))
+            .filter(|e| !closed(e))
             .map(|mut e| {
                 if let Event::Sent { to, .. }
                 | Event::Steered { to, .. }
@@ -2937,6 +2969,26 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Cancel `message`, which this Owner or Collaborator sent: one the host hasn't approved yet,
+    /// by its id here, or one no agent has answered. Done by the host's app. Cancelling it again
+    /// changes nothing, so an unanswered ask just says to try again.
+    pub fn cancel(&self, room: &str, message: &str) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(CANCEL_STOPPED.into());
+        }
+        let ask = OwnerAsk::Cancel {
+            message: message.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::Cancelled => self.with(room, |r| {
+                if !r.withdraw(message) {
+                    r.cancelled.push((message.into(), crate::chat::now_ms()));
+                }
+            }),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -7915,6 +7967,90 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Err(super::HIRE_UNANSWERED.to_string())
         );
         crate::stop::Halt::halt(&g);
+    }
+
+    #[test]
+    fn an_owner_or_collaborator_cancels_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let cancel = || OwnerAsk::Cancel {
+            message: "01MSG".into(),
+        };
+        for role in [Owner, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, cancel(), &mut seq, &sous);
+            assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)), "{role:?}");
+        }
+        // The host's app is told who asked, from its own member list, and checks the message is theirs.
+        assert_eq!(
+            sous.cancelled.borrow().clone(),
+            vec![("01MSG".to_string(), "m1".to_string()); 2]
+        );
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(log.contains(r#""do":"cancel""#), "{log}");
+        // A Viewer's window doesn't ask...
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(cancel()),
+            Err("Only an Owner or Collaborator can cancel a message.".into())
+        );
+        // ...and a Viewer, as the host knows them, is refused whatever their window thinks.
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, cancel(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
+        );
+        assert_eq!(sous.cancelled.borrow().len(), 2);
+        // One still waiting for the host's Approve is dropped on the host by its id here, then
+        // goes from this window; one that isn't here is the thread's to show.
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.room.auto_approve = false;
+        g.queue("hi", None).unwrap();
+        let waiting = g.j.outbox[0].id.clone();
+        let sent = g.unacked().into_iter().map(|(_, f)| f).collect();
+        for f in relayed(sent, "m1", &mut seq) {
+            for back in relayed(h.on_frame(f, &sous, &relay), HOST, &mut seq) {
+                g.on_frame(back, Instant::now());
+            }
+        }
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held));
+        assert_eq!(h.room.held.len(), 1);
+        let ask = OwnerAsk::Cancel {
+            message: waiting.clone(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)));
+        assert!(h.room.held.is_empty());
+        assert_eq!(sous.cancelled.borrow().len(), 2, "no agent had it");
+        assert!(!g.withdraw("01MSG"));
+        assert!(g.withdraw(&waiting) && g.j.outbox.is_empty());
+        // A cancel the host's app confirmed shows at once, and once its own line comes, only that.
+        let cancels = |g: &GuestRoom| {
+            g.thread()
+                .iter()
+                .filter(|e| matches!(e, Event::Cancelled { id, .. } if id == "01MSG"))
+                .count()
+        };
+        g.cancelled.push(("01MSG".into(), 5));
+        assert_eq!(cancels(&g), 1);
+        let line = Event::Cancelled {
+            id: "01MSG".into(),
+            at: 6,
+            deleted: false,
+        };
+        g.j.events.insert(99, line);
+        assert_eq!(cancels(&g), 1);
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
