@@ -10,7 +10,7 @@ use crate::arci_lists::Entry;
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
-use crate::task_changes::{Changes, Look, Picks};
+use crate::task_changes::{asked_in, Changes, Look, Picks};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -601,6 +601,13 @@ pub trait Sous {
     fn picks(&self) -> Option<Picks> {
         None
     }
+    /// For each of `tasks`, the chat messages its plain comments cite (`task_changes::asked_in`),
+    /// or None when they can't be read, so it is read again at a later look.
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        (tasks.iter())
+            .map(|id| (id.clone(), Some(Vec::new())))
+            .collect()
+    }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
     fn accountable(&self) -> Option<(String, BTreeMap<String, Entry>)> {
@@ -635,6 +642,11 @@ pub trait Sous {
     /// may is the room's check, made before this.
     fn hire(&self, _name: &str, _backend: &str) -> Result<(), String> {
         Err("The host's Yoke can't add agents".into())
+    }
+    /// `hire`, then `done` with how it went: off the room's thread where this sous can, so a
+    /// slow start doesn't hold up the room's other frames. Here it runs in place.
+    fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+        done(self.hire(name, backend))
     }
     /// The project's jobs, sent with the agents so everyone in the room sees them; None when
     /// they can't be read.
@@ -817,6 +829,87 @@ pub enum OwnerAsk {
     },
 }
 
+/// Told how an Owner's new agent's start went.
+pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+/// An Owner's ask's line in `room-owner-actions.jsonl`, before it is known how it went.
+struct OwnerLog {
+    dir: PathBuf,
+    project: String,
+    by: String,
+    name: Option<String>,
+    ask: OwnerAsk,
+}
+
+impl OwnerLog {
+    fn write(&self, done: &Result<Answer, String>) {
+        let mut line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "project": self.project,
+            "by": self.by,
+            "name": self.name,
+            "ask": self.ask,
+            "error": done.as_ref().err(),
+        });
+        if let Ok(Answer::Hired(cook)) = done {
+            line["undo"] = format!("retire {cook}").into();
+        }
+        let write = || -> io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("room-owner-actions.jsonl"))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Err(e) = write() {
+            eprintln!("yoke: logging an Owner's ask: {e}");
+        }
+    }
+}
+
+/// Where an Owner's new agent's start reports. Its line is logged, with Retire as the undo, as
+/// soon as the start finishes, on whichever thread it ran, so an agent Yoke started is logged
+/// even if Yoke quits before the room answers. One dropped unfinished (its thread panicked, or
+/// never ran) is answered as not started rather than left waiting.
+struct Started {
+    log: Option<OwnerLog>,
+    name: String,
+    slot: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    set: bool,
+}
+
+impl Started {
+    fn finish(mut self, done: Result<(), String>) {
+        self.set_to(done);
+    }
+
+    fn set_to(&mut self, done: Result<(), String>) {
+        if std::mem::replace(&mut self.set, true) {
+            return;
+        }
+        if let Some(log) = &self.log {
+            log.write(&done.clone().map(|()| Answer::Hired(self.name.clone())));
+        }
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.set_to(Err(HIRE_LOST.into()));
+    }
+}
+
+/// An Owner's new agent being started, until its ask is answered.
+struct Hiring {
+    member: String,
+    id: String,
+    reply: RoomKey,
+    name: String,
+    /// Set by the start once it has finished, on whichever thread it ran.
+    outcome: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+}
+
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
 /// link, say) is sealed again with `reply`, a key only the asking guest and the host know.
 #[derive(Serialize, Deserialize)]
@@ -907,6 +1000,10 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
+/// A room starts one Owner's new agent at a time.
+pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
+/// An Owner's new agent whose start ended without saying how it went.
+pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
 /// Why the host turns down a new agent while it approves guests' messages first.
 pub const HIRE_HELD: &str =
     "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
@@ -963,6 +1060,8 @@ pub struct HostRoom {
     /// How many answers to requests to join this app has given since it opened the room: a list
     /// read without the room held is taken in only if none came in between.
     answers: u64,
+    /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
+    hiring: Vec<Hiring>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1022,6 +1121,7 @@ impl HostRoom {
             dm_relay: false,
             requests: Vec::new(),
             answers: 0,
+            hiring: Vec::new(),
         })
     }
 
@@ -1559,6 +1659,10 @@ impl HostRoom {
         {
             return Vec::new();
         }
+        // An Owner's new agent still starting: its ack comes once it has.
+        if self.hiring.iter().any(|h| h.member == member && h.id == id) {
+            return Vec::new();
+        }
         if let Ok(a) = serde_json::from_slice::<GuestAsk>(&plain) {
             return self.on_ask(member, &id, a, backlog, sous, members);
         }
@@ -1871,13 +1975,28 @@ impl HostRoom {
                 OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
                     (Vec::new(), Err(NOT_A_RUNTIME.into()))
                 }
+                // One at a time, so a room can't start more than the Mac's budget at once.
+                OwnerAsk::Hire { .. } if !self.hiring.is_empty() => {
+                    (Vec::new(), Err(HIRE_BUSY.into()))
+                }
+                // Answered by `hired` once started, which can take a while on another Mac.
                 OwnerAsk::Hire { name, backend } => {
-                    let done = sous.hire(name, backend);
-                    // Everyone in the room sees the new agent at the next round.
-                    if done.is_ok() {
-                        self.room.snapshots.remove("agents");
-                    }
-                    (Vec::new(), done.map(|()| Answer::Hired(name.clone())))
+                    let outcome = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    let started = Started {
+                        log: self.owner_log(member, &a.ask),
+                        name: name.clone(),
+                        slot: std::sync::Arc::clone(&outcome),
+                        set: false,
+                    };
+                    self.hiring.push(Hiring {
+                        member: member.into(),
+                        id: id.into(),
+                        reply,
+                        name: name.clone(),
+                        outcome,
+                    });
+                    sous.hire_then(name, backend, Box::new(move |done| started.finish(done)));
+                    return self.hired();
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -1898,6 +2017,18 @@ impl HostRoom {
             }
         };
         self.log_ask(member, &a.ask, &done);
+        frames.push(self.answer(member, id, &reply, done));
+        frames
+    }
+
+    /// An Owner's ask answered, sealed with its reply key.
+    fn answer(
+        &mut self,
+        member: &str,
+        id: &str,
+        reply: &RoomKey,
+        done: Result<Answer, String>,
+    ) -> Frame {
         let ack = match done {
             Ok(answer) => Ack::Answered {
                 reply: reply.seal(
@@ -1910,7 +2041,26 @@ impl HostRoom {
             },
             Err(error) => Ack::Refused { error },
         };
-        frames.push(self.finish(member, id, ack));
+        self.finish(member, id, ack)
+    }
+
+    /// The answers to Owners' new agents whose start has finished.
+    fn hired(&mut self) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for h in std::mem::take(&mut self.hiring) {
+            let outcome = h.outcome.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let Some(done) = outcome else {
+                self.hiring.push(h);
+                continue;
+            };
+            // Everyone in the room sees the new agent at the next round.
+            if done.is_ok() {
+                self.room.snapshots.remove("agents");
+            }
+            let done = done.map(|()| Answer::Hired(h.name.clone()));
+            // Logged already, as the start finished.
+            frames.push(self.answer(&h.member, &h.id, &h.reply, done));
+        }
         frames
     }
 
@@ -1942,31 +2092,20 @@ impl HostRoom {
     /// One line per Owner's ask in `room-owner-actions.jsonl`, beside `rooms/`: who asked, what,
     /// and how it went. Never the link. Remove undoes an admit; Close room withdraws invites.
     fn log_ask(&self, member: &str, ask: &OwnerAsk, done: &Result<Answer, String>) {
-        let Some(dir) = self.path.parent().and_then(Path::parent) else {
-            return;
-        };
-        let name = self.member(member).map(|m| m.name.clone());
-        let mut line = serde_json::json!({
-            "at": crate::chat::now_ms(),
-            "project": self.room.project,
-            "by": member,
-            "name": name,
-            "ask": ask,
-            "error": done.as_ref().err(),
-        });
-        if let Ok(Answer::Hired(cook)) = done {
-            line["undo"] = format!("retire {cook}").into();
+        if let Some(log) = self.owner_log(member, ask) {
+            log.write(done);
         }
-        let write = || -> io::Result<()> {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("room-owner-actions.jsonl"))?;
-            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
-        };
-        if let Err(e) = write() {
-            eprintln!("yoke: logging an Owner's ask: {e}");
-        }
+    }
+
+    /// Where, and under whom as the host knows them, `member`'s ask is logged.
+    fn owner_log(&self, member: &str, ask: &OwnerAsk) -> Option<OwnerLog> {
+        Some(OwnerLog {
+            dir: self.path.parent().and_then(Path::parent)?.to_path_buf(),
+            project: self.room.project.clone(),
+            by: member.into(),
+            name: self.member(member).map(|m| m.name.clone()),
+            ask: ask.clone(),
+        })
     }
 
     /// A guest's canvas part: kept for the window if the guest is admitted and
@@ -3087,7 +3226,13 @@ impl HostRoom {
 
     /// Take in a read of the requests to join started when `answers` said `before`; true when it
     /// changed what the host sees. One that an answer since may have overtaken is dropped.
-    pub fn set_requests(&mut self, list: Vec<JoinRequest>, before: u64) -> bool {
+    /// Someone the host removed and hasn't let back in is marked so whichever room their request
+    /// came to: the room kept for the project's links has no members, so its relay can't say.
+    pub fn set_requests(&mut self, mut list: Vec<JoinRequest>, before: u64) -> bool {
+        for r in &mut list {
+            r.returning |=
+                self.room.revoked.contains(&r.member) || self.room.returned.contains(&r.member);
+        }
         if before != self.answers || self.requests == list {
             return false;
         }
@@ -3518,6 +3663,7 @@ impl HostRoom {
             return Vec::new();
         }
         let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
+        out.extend(self.hired());
         for (kind, v) in g.snapshots {
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
@@ -3528,6 +3674,7 @@ impl HostRoom {
                 {
                     let look = Look {
                         beads: &beads,
+                        asks: &g.asks,
                         picks,
                         events,
                         members: &self.room.members,
@@ -3543,7 +3690,13 @@ impl HostRoom {
 
     /// One round of the room's own polling, as `gather` then `apply`.
     pub fn tick(&mut self, sous: &dyn Sous, snapshots: bool) -> Vec<Frame> {
-        self.apply(gather(sous, snapshots))
+        let found = gather(sous, snapshots, &|beads| self.due(beads));
+        self.apply(found)
+    }
+
+    /// The tasks whose comments `gather` reads for the next `apply` (`Changes::due`).
+    pub fn due(&self, beads: &[crate::beads::Bead]) -> Vec<String> {
+        self.room.changes.due(beads)
     }
 }
 
@@ -3554,6 +3707,8 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
     picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, Entry>)>,
+    /// What the comments of the tasks `due` named cite, for those tried (`Look::asks`).
+    asks: BTreeMap<String, Option<Vec<String>>>,
 }
 
 impl Gathered {
@@ -3577,7 +3732,19 @@ impl Gathered {
     }
 }
 
-pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
+/// The most tasks whose comments one look reads.
+const ASKS_PER_LOOK: usize = 8;
+/// After this long reading comments, a look starts no more reads: a read can take seconds on a
+/// busy tracker, and the session thread that runs the look also answers the relay
+/// (`crate::guest::HOST_GONE_AFTER`). One read already started still runs to its end.
+const ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `due`: which tasks' comments to read, given the beads just read (`HostRoom::due`).
+pub fn gather(
+    sous: &dyn Sous,
+    snapshots: bool,
+    due: &dyn Fn(&[crate::beads::Bead]) -> Vec<String>,
+) -> Gathered {
     let events = sous
         .thread()
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
@@ -3585,8 +3752,22 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let mut snaps = Vec::new();
     let mut picks = None;
     let mut accountable = None;
+    let mut asks = BTreeMap::new();
     if snapshots {
         let beads = sous.beads();
+        if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
+            let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
+            // Each is a bd call: after a bulk close, the rest are read at the next looks. A task
+            // not read here is absent from `asks`, so it stays due without counting as a failure.
+            tasks.truncate(ASKS_PER_LOOK);
+            let until = std::time::Instant::now() + ASKS_FOR;
+            for task in &tasks {
+                if std::time::Instant::now() >= until {
+                    break;
+                }
+                asks.extend(sous.asks(std::slice::from_ref(task)));
+            }
+        }
         // After the tasks, which can take seconds to read: someone picked before a task changed
         // is then always among those told.
         picks = sous.picks();
@@ -3605,6 +3786,7 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         snapshots: snaps,
         picks,
         accountable,
+        asks,
     }
 }
 
@@ -3739,6 +3921,9 @@ pub struct AppSous<'a> {
     pub project: String,
     /// The first word of each active ticket, kept while the ticket is active.
     pub tickets: std::sync::Mutex<TicketWords>,
+    /// The bridge again, for work started off the room's thread; without it that work runs in
+    /// place.
+    pub shared: Option<std::sync::Arc<crate::bridge::KitchenBridge>>,
 }
 
 impl AppSous<'_> {
@@ -3794,8 +3979,31 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
-        let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
-        serde_json::to_value(list).map_err(|e| e.to_string())
+        let project = self.project()?;
+        let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        crate::beads::with_last_comments(list, |all, ids| {
+            crate::beads::last_comments_in(self.bridge, &project, all, ids)
+        })
+        .map_err(|e| e.to_string())
+    }
+    fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+        let project = self.project();
+        let read = |id: &String| {
+            let project = project.as_ref().map_err(|e| e.clone())?;
+            let said =
+                crate::beads::comments(self.bridge, project, id).map_err(|e| e.to_string())?;
+            Ok::<_, String>(asked_in(said.iter().map(|c| c.text.as_str())))
+        };
+        (tasks.iter())
+            .map(|id| {
+                let asks = read(id)
+                    .map_err(|e| {
+                        eprintln!("yoke: reading the comments of {id} for whom it concerns: {e}")
+                    })
+                    .ok();
+                (id.clone(), asks)
+            })
+            .collect()
     }
     fn picks(&self) -> Option<Picks> {
         let host = self.bridge.host_author().name;
@@ -3916,44 +4124,70 @@ impl Sous for AppSous<'_> {
             })
     }
     fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
-        let p = self.project()?;
-        let store = self.bridge.store();
-        // The project's last model and effort for this runtime, as the host's Add agents picks.
-        let profile = crate::agent_models::offer(store, &p.id, backend)
-            .and_then(|o| crate::agent_models::profile(backend, &o.saved))
-            .unwrap_or_default();
-        let couldnt = || {
-            format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+        hire_on(self.bridge, &self.project, name, backend)
+    }
+    fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+        let Some(bridge) = self.shared.clone() else {
+            return done(self.hire(name, backend));
         };
-        // The room checked the name and runtime; what's left can name the host's machines.
-        let hire = crate::agents::hire(self.bridge, &p, name, &p.folder, backend, None, &profile)
-            .map_err(|e| {
+        let (project, name, backend) =
+            (self.project.clone(), name.to_string(), backend.to_string());
+        crate::stop::spawn("owner-hire", move || {
+            done(hire_on(&bridge, &project, &name, &backend))
+        });
+    }
+}
+
+/// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
+/// has room for it by the budget automatic staffing keeps.
+fn hire_on(
+    bridge: &crate::bridge::KitchenBridge,
+    project: &str,
+    name: &str,
+    backend: &str,
+) -> Result<(), String> {
+    let couldnt = || {
+        format!("The host's Mac couldn't start {name} right now. The host can see why in Add agents there.")
+    };
+    let p = bridge.store().get_project(project).map_err(|e| {
+        eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");
+        couldnt()
+    })?;
+    // One at a time on this Mac, so each counts the agents the one before started.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::autoscale::room_for_another(bridge, &p.kitchen.host)?;
+    let store = bridge.store();
+    // The project's last model and effort for this runtime, as the host's Add agents picks.
+    let profile = crate::agent_models::offer(store, &p.id, backend)
+        .and_then(|o| crate::agent_models::profile(backend, &o.saved))
+        .unwrap_or_default();
+    // The room checked the name and runtime; what's left can name the host's machines.
+    let hire =
+        crate::agents::hire(bridge, &p, name, &p.folder, backend, None, &profile).map_err(|e| {
             eprintln!("yoke: an Owner's new agent {name} failed: {e}");
             couldnt()
         })?;
-        match hire {
-            crate::agents::Hire::Hired => {}
-            crate::agents::Hire::Problem { message, .. } => {
-                return Err(if message == crate::agents::name_taken_text(name) {
-                    message
-                } else {
-                    // Written for the host at their Mac ("this Mac", its commands): kept there.
-                    eprintln!("yoke: an Owner's new agent {name} wasn't started: {message}");
-                    couldnt()
-                });
-            }
+    match hire {
+        crate::agents::Hire::Hired => {}
+        crate::agents::Hire::Problem { message, .. } => {
+            return Err(if message == crate::agents::name_taken_text(name) {
+                message
+            } else {
+                // Written for the host at their Mac ("this Mac", its commands): kept there.
+                eprintln!("yoke: an Owner's new agent {name} wasn't started: {message}");
+                couldnt()
+            });
         }
-        // Whose agent it is: the host's, whose Mac and login it runs on. Started either way.
-        if let Err(e) =
-            crate::owners::hired(store, &p.id, name, crate::owners::current(self.bridge))
-        {
-            eprintln!("yoke: couldn't record {name}'s owner: {e}");
-        }
-        if let Err(e) = crate::hired_on::hired(store, &p.id, name, None) {
-            eprintln!("yoke: couldn't record {name}'s account: {e}");
-        }
-        Ok(())
     }
+    // Whose agent it is: the host's, whose Mac and login it runs on. Started either way.
+    if let Err(e) = crate::owners::hired(store, &p.id, name, crate::owners::current(bridge)) {
+        eprintln!("yoke: couldn't record {name}'s owner: {e}");
+    }
+    if let Err(e) = crate::hired_on::hired(store, &p.id, name, None) {
+        eprintln!("yoke: couldn't record {name}'s account: {e}");
+    }
+    Ok(())
 }
 
 /// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
@@ -4249,6 +4483,18 @@ pub(crate) mod tests {
         assert!(!fitted.to_string().contains("Merged in #12"));
     }
 
+    /// A guest's Board counts claimable tasks and shows each one's place in line as the host's
+    /// does, so it needs the date a task is deferred to.
+    #[test]
+    fn room_beads_keep_when_a_task_is_deferred_to() {
+        let list = serde_json::json!([
+            {"id": "a-1", "title": "Later", "status": "open", "defer_until": "2026-12-19T00:00:00Z"},
+        ]);
+        let fitted = fit_beads(&list);
+        assert_eq!(fitted["beads"].as_array().unwrap().len(), 1);
+        assert_eq!(fitted["beads"][0]["defer_until"], "2026-12-19T00:00:00Z");
+    }
+
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
@@ -4266,15 +4512,34 @@ pub(crate) mod tests {
         pub steered: RefCell<Vec<(String, String, Author)>>,
         /// Each new agent: its name and runtime.
         pub hired: RefCell<Vec<(String, String)>>,
+        /// Set: new agents' starts are held here, unfinished, for the test to finish.
+        pub later: RefCell<Option<Vec<HireDone>>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
         pub accountable: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder the project's jobs are kept in.
         pub jobs: RefCell<Option<std::path::PathBuf>>,
+        /// Each task's comments.
+        pub comments: RefCell<BTreeMap<String, Vec<String>>>,
+        /// The tasks each `asks` read the comments of.
+        pub asked: RefCell<Vec<Vec<String>>>,
+        /// How long reading one task's comments takes.
+        pub read_takes: std::cell::Cell<std::time::Duration>,
     }
 
     impl Sous for FakeSous {
+        fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
+            self.asked.borrow_mut().push(tasks.to_vec());
+            std::thread::sleep(self.read_takes.get() * tasks.len() as u32);
+            let comments = self.comments.borrow();
+            (tasks.iter())
+                .map(|id| {
+                    let said = comments.get(id).into_iter().flatten();
+                    (id.clone(), Some(asked_in(said.map(String::as_str))))
+                })
+                .collect()
+        }
         fn picks(&self) -> Option<Picks> {
             let dir = self.picks.borrow().clone()?;
             Some(Picks::read(&dir, "P", "Dan".into()).unwrap())
@@ -4338,6 +4603,15 @@ pub(crate) mod tests {
             }
             self.hired.borrow_mut().push((name.into(), backend.into()));
             Ok(())
+        }
+        fn hire_then(&self, name: &str, backend: &str, done: HireDone) {
+            match self.later.borrow_mut().as_mut() {
+                Some(later) => {
+                    self.hired.borrow_mut().push((name.into(), backend.into()));
+                    later.push(done);
+                }
+                None => done(self.hire(name, backend)),
+            }
         }
         fn send(
             &self,
@@ -5536,6 +5810,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let sam = Author::guest("m1", "Sam");
         let e = sous.steer("eng1", "use v2", &sam).unwrap();
@@ -5594,6 +5869,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -5696,6 +5972,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -5748,6 +6025,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let error = sous
             .send_to(
@@ -5772,6 +6050,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let error = sous
             .send("Please check the chart.", None, &Author::guest("m1", "Sam"))
@@ -5791,6 +6070,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            shared: None,
         };
         let error = sous
             .send_to(
@@ -7041,6 +7321,7 @@ pub(crate) mod tests {
             snapshots: Vec::new(),
             picks: None,
             accountable: None,
+            asks: BTreeMap::new(),
         };
         g.shrink(0, give_up);
         g.events.unwrap()
@@ -7164,6 +7445,65 @@ pub(crate) mod tests {
         assert!(err.unwrap_err().contains("kitchen down"));
         assert!(matches!(&acks(&h, &out)[..], [Ack::Failed { .. }]));
         assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn slow_comment_reads_stop_starting_once_a_look_has_spent_its_time() {
+        let sous = FakeSous::default();
+        sous.read_takes.set(std::time::Duration::from_millis(700));
+        *sous.beads.borrow_mut() = serde_json::json!([]);
+        let due: Vec<String> = (1..=8).map(|n| format!("t{n}")).collect();
+        let started = std::time::Instant::now();
+        let found = gather(&sous, true, &|_| due.clone());
+        // The session thread answers the relay between looks: a bulk close on a slow tracker
+        // mustn't hold it past HOST_GONE_AFTER. The tasks not read are absent, so they stay due.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        let read: Vec<_> = found.asks.keys().cloned().collect();
+        assert!(!read.is_empty() && read.len() < due.len(), "{read:?}");
+        assert_eq!(read, due[..read.len()]);
+    }
+
+    #[test]
+    fn a_guest_whose_ask_a_tasks_comment_cites_is_told_when_it_is_done() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        *sous.picks.borrow_mut() = Some(d.path().to_path_buf());
+        let mut h = admitted(d.path(), &sous);
+        *sous.events.borrow_mut() = vec![Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: "01SAM".into(),
+            at: 0,
+            text: "Make it blue too".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("m1", "Sam"),
+        }];
+        sous.comments.borrow_mut().insert(
+            "t1".into(),
+            vec!["Sam asked for this too: msg-01SAM".into()],
+        );
+        let tasks = |t1: &str| serde_json::json!([{"id": "t1", "status": t1}, {"id": "t2", "status": "open"}]);
+        *sous.beads.borrow_mut() = tasks("open");
+        h.tick(&sous, true);
+        // Comments are read only for a task that just became blocked or done, and only once.
+        assert!(sous.asked.borrow().is_empty());
+        *sous.beads.borrow_mut() = tasks("closed");
+        h.tick(&sous, true);
+        h.tick(&sous, true);
+        assert_eq!(*sous.asked.borrow(), [["t1"]]);
+        let latest = &h.room.changes.latest;
+        assert_eq!(
+            serde_json::json!(latest[0].tell),
+            serde_json::json!({"m1": "asked"})
+        );
     }
 
     #[test]
@@ -8283,6 +8623,33 @@ pub(crate) mod tests {
         assert_eq!(h.requests()[0].status, JoinStatus::Dismissed);
         h.answer_request("m1", JoinStatus::Open, &relay).unwrap();
         assert_eq!(h.requests()[0].status, JoinStatus::Open);
+    }
+
+    #[test]
+    fn a_request_from_someone_the_host_removed_says_so_even_when_its_relay_doesnt() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.room.revoked.push("m1".into());
+        h.room.returned.push("m2".into());
+        // As the room kept for the project's links lists them: it has no members to remove.
+        // The project room's relay marks m4 itself; that mark stays.
+        let mut m4 = request("m4");
+        m4.returning = true;
+        let read = vec![request("m1"), request("m2"), request("m3"), m4];
+        assert!(h.set_requests(read.clone(), h.answers()));
+        let returning: Vec<(&str, bool)> = h
+            .requests()
+            .iter()
+            .map(|r| (r.member.as_str(), r.returning))
+            .collect();
+        assert_eq!(
+            returning,
+            [("m1", true), ("m2", true), ("m3", false), ("m4", true)]
+        );
+        assert!(
+            !h.set_requests(read, h.answers()),
+            "the same read again changes nothing"
+        );
     }
 
     #[test]

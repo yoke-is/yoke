@@ -56,6 +56,10 @@ pub struct Bead {
     /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<String>,
+    /// When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`): until then the
+    /// claim command can't take it, though it stays open. bd writes an RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer_until: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -191,6 +195,22 @@ pub fn list_since(
     project: &Project,
     known: Option<&str>,
 ) -> Result<(String, Option<Vec<Bead>>)> {
+    list_since_within(b, project, known, READ_TIMEOUT)
+}
+
+/// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
+pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout)?
+        .1
+        .unwrap_or_default())
+}
+
+fn list_since_within(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, Option<Vec<Bead>>)> {
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -217,7 +237,12 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_within(
+        b,
+        project,
+        &["list", "--json", "--all", "--limit", "0"],
+        timeout,
+    )?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -311,9 +336,9 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 }
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
-/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
-/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
-/// tasks only a person can move.
+/// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
+/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
         .iter()
@@ -324,7 +349,10 @@ fn has_ready_work(beads: &[Bead]) -> bool {
         b.status == "open"
             && b.issue_type != "epic"
             && b.assignee.as_deref().is_none_or(str::is_empty)
-            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .labels
+                .iter()
+                .any(|l| matches!(l.as_str(), "retro" | "needs-you" | "one-reading"))
             && !b
                 .dependencies
                 .iter()
@@ -352,6 +380,12 @@ pub(crate) fn show_checked(
     before_comments()?;
     let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
+}
+
+/// One bead's comments, oldest first.
+pub fn comments(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<Comment>> {
+    check_bead_id(id)?;
+    parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)
 }
 
 /// One project's comment times: per task, the comment count last read and the newest comment's
@@ -686,9 +720,19 @@ pub fn last_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    let counts: std::collections::HashMap<String, u64> = list(b, project)?
-        .into_iter()
-        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+}
+
+/// `last_comments` for a list already read, whose comment counts say which tasks to read again.
+pub fn last_comments_in(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let counts: std::collections::HashMap<String, u64> = listed
+        .iter()
+        .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
         .collect();
     let file = comment_times_file(b, project);
     let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
@@ -776,7 +820,39 @@ pub fn last_comments(
         })
         .collect();
     map.insert(project.id.clone(), times);
-    Ok(out)
+    out
+}
+
+/// The list as a room's snapshot carries it: each in-progress task, not an epic, with
+/// `last_comment`, its newest comment time, or null when it has none, so a guest's Board tells
+/// when it last moved as the host's does (`last_comments`).
+pub fn with_last_comments(
+    beads: Vec<Bead>,
+    last: impl FnOnce(&[Bead], &[String]) -> std::collections::BTreeMap<String, String>,
+) -> serde_json::Result<serde_json::Value> {
+    let working: Vec<String> = beads
+        .iter()
+        .filter(|b| b.status == "in_progress" && b.issue_type != "epic")
+        .map(|b| b.id.clone())
+        .collect();
+    let times = if working.is_empty() {
+        Default::default()
+    } else {
+        last(&beads, &working)
+    };
+    let mut v = serde_json::to_value(beads)?;
+    for bead in v.as_array_mut().into_iter().flatten() {
+        let Some(id) = bead["id"]
+            .as_str()
+            .filter(|id| working.iter().any(|w| w == id))
+        else {
+            continue;
+        };
+        // Null for a task without comments: a guest then knows this host sends the times, and
+        // tells its age from `updated_at`; a host that sends none leaves a guest no age at all.
+        bead["last_comment"] = serde_json::json!(times.get(id));
+    }
+    Ok(v)
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -1515,6 +1591,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_room_snapshot_carries_each_working_tasks_newest_comment_time() {
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        let beads = vec![
+            task("a", "in_progress"),
+            task("quiet", "in_progress"),
+            task("o", "open"),
+            epic,
+        ];
+        let mut asked = Vec::new();
+        let v = with_last_comments(beads, |all, ids| {
+            assert_eq!(all.len(), 4, "the list itself is handed on, not read again");
+            asked = ids.to_vec();
+            [("a".to_string(), "2026-12-18T05:00:00Z".to_string())].into()
+        })
+        .unwrap();
+        assert_eq!(asked, ["a", "quiet"], "only in-progress tasks, not epics");
+        let at = |id: &str| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == id)
+                .unwrap()
+                .get("last_comment")
+                .cloned()
+        };
+        assert_eq!(at("a"), Some(serde_json::json!("2026-12-18T05:00:00Z")));
+        assert_eq!(
+            at("quiet"),
+            Some(serde_json::Value::Null),
+            "a working task without comments says so"
+        );
+        assert_eq!(at("o"), None, "only working tasks carry it");
+        assert_eq!(at("e"), None);
+        // It goes to the room: fitting the list to a frame keeps it.
+        let fitted = crate::room::fit_beads(&v);
+        let kept = fitted["beads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "a")
+            .unwrap();
+        assert_eq!(kept["last_comment"], "2026-12-18T05:00:00Z");
+        // With nothing in progress there is nothing to read.
+        with_last_comments(vec![task("o", "open")], |_, _| {
+            panic!("read comments for no task")
+        })
+        .unwrap();
+    }
+
     fn task(id: &str, status: &str) -> Bead {
         serde_json::from_value(serde_json::json!({
             "id": id, "status": status, "issue_type": "task"
@@ -1608,6 +1737,10 @@ mod tests {
             },
             Bead {
                 labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["one-reading".into()],
                 ..task("a", "open")
             },
         ] {
@@ -1933,6 +2066,13 @@ mod tests {
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
         assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        let deferred =
+            parse_list(r#"[{"id":"d-1","status":"open","defer_until":"2026-12-19T00:00:00Z"}]"#)
+                .unwrap();
+        assert_eq!(
+            deferred[0].defer_until.as_deref(),
+            Some("2026-12-19T00:00:00Z")
+        );
         assert_eq!(beads[0].close_reason, None);
     }
 

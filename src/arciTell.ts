@@ -3,7 +3,7 @@ import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
 import type { ArciEntry } from "./arciPeople";
-import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange } from "./arciNotice";
+import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange, type TellWhy } from "./arciNotice";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
 import { addTaskNews, pruneTaskNews } from "./taskNews";
@@ -74,7 +74,7 @@ function tell(projectId: string, heard: Parameters<typeof noticeFor>[0]) {
 interface SentChange extends Pick<TaskChange, "title" | "to"> {
   at: number;
   /** Member id → why they are told. */
-  tell: Record<string, "accountable" | "informed">;
+  tell: Record<string, TellWhy>;
 }
 
 /** Tell this guest, `member` in `room`, of the tasks that became blocked or finished and concern
