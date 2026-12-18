@@ -404,6 +404,10 @@ Collaborator deletes. An invited Owner may do everything any invited person can.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+`beads` and `agents` snapshots are counted apart too, so they can't push chat out:
+each replaces the one before it, so only the newest of each is kept. A control
+room has one `beads` snapshot per project, which the relay can't tell apart, so
+there it keeps the last 500 (`BOARDS_BACKLOG_MAX`).
 Frames past the 24 hours are deleted by the room's alarm even when nobody
 connects again, and an expired invite is deleted 30 days after it expired
 (until then, redeeming it still answers 410). A reusable link is never expired

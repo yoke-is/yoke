@@ -31,6 +31,8 @@ it("keeps append reads bounded for both full frame classes after a legacy room u
       { yjs: 0, n: BACKLOG_MAX },
       { yjs: 1, n: YJS_BACKLOG_MAX },
       { yjs: 2, n: 0 },
+      { yjs: 3, n: 0 },
+      { yjs: 4, n: 0 },
     ]);
 
     for (const type of ["event", "yjs"] as const) {
