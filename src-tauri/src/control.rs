@@ -1375,15 +1375,17 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
-    /// The pairing is on Yoke's test server while this app uses another relay. Its phones keep
+    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
     /// working there; pairing again moves them, since the phone holds the relay from the code.
     pub test_server: bool,
 }
 
-/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses `base`.
+/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
+/// live one (`base`), so pairing again moves it there.
 fn on_test_server(relay: &str, base: &str) -> bool {
     let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
-    norm(relay) == norm(crate::relay::STAGING_RELAY) && norm(base) != norm(relay)
+    norm(relay) == norm(crate::relay::STAGING_RELAY)
+        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
 }
 
 /// This Mac's control room, kept connected on its own thread once it exists.
@@ -1827,6 +1829,8 @@ mod tests {
         assert!(!on_test_server(staging, staging));
         assert!(!on_test_server(live, live));
         assert!(!on_test_server("http://127.0.0.1:8787", live));
+        // Pairing again would go to a relay of the person's own, not the live server.
+        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
     }
 
     #[test]

@@ -51,6 +51,28 @@ afterEach(() => {
 });
 
 describe("Your phone", () => {
+  it("keeps a test-server pairing when unpairing fails, and shows none when the new code fails", async () => {
+    const { call, state } = fake();
+    state.testServer = true;
+    state.failUnpair = true;
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    expect(call.mock.calls.some(([c]) => c === "phone_pair")).toBe(false);
+    expect([pairButton(el).textContent, !!unpairAll(el)]).toEqual(["Pair again on the live server", true]);
+    // Unpaired, then the new code fails: nothing is shown as paired.
+    state.failUnpair = false;
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "phone_pair") throw { kind: "failed", message: "couldn't reach the relay" };
+      if (cmd === "phone_unpair") { state.paired = false; state.testServer = false; state.devices = []; return null; }
+      return { paired: state.paired, devices: state.devices, error: null, test_server: state.testServer };
+    });
+    pairButton(el).click();
+    await flush();
+    expect([pairButton(el).textContent, unpairAll(el), el.querySelector(".notice")?.textContent]).toEqual(["Pair iPhone", undefined, "couldn't reach the relay"]);
+  });
+
   it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
     const { call, state } = fake();
     state.testServer = true;

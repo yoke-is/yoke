@@ -100,6 +100,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
         await call("phone_unpair");
         testServer = false;
         devices = [];
+        // Forgotten now, whether or not the new code comes.
+        paired = false;
       }
       pairing = await call<Pairing>("phone_pair");
       // The room exists now; knowing it here keeps the next read from redrawing the code.
