@@ -993,11 +993,11 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
-/// Why the host turns down a new agent while it approves guests' messages first.
 /// A room starts one Owner's new agent at a time.
 pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
 /// An Owner's new agent whose start ended without saying how it went.
 pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
+/// Why the host turns down a new agent while it approves guests' messages first.
 pub const HIRE_HELD: &str =
     "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.

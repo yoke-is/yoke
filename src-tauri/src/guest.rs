@@ -7076,6 +7076,18 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         round(&mut h, &mut g, &mut seq);
         let lost = format!("{}.", crate::room::HIRE_LOST);
         assert_eq!(g.answer(&id), Some(Err(lost)));
+        // Each turned down or lost ask is logged with why, and with no undo.
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        for (cook, why) in [
+            ("eng9", crate::room::HIRE_BUSY),
+            ("eng4", crate::room::HIRE_LOST),
+        ] {
+            let line = log
+                .lines()
+                .find(|l| l.contains(&format!(r#""name":"{cook}""#)));
+            let line = line.unwrap_or_else(|| panic!("{cook} not logged: {log}"));
+            assert!(line.contains(why) && !line.contains("undo"), "{line}");
+        }
         assert_eq!(sous.hired.borrow().len(), 3, "each ask started once");
     }
 
