@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { approvalMessage, askCard, taskCard, mergePr } from "./inboxCardLogic";
+import { approvalMessage, askCard, taskCard, mergePrs } from "./inboxCardLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 it("reads labelled lines of an agent's question as its why and recommendation", () => {
@@ -148,36 +148,17 @@ it("names no recommendation when the agent's names nothing", () => {
   }
 });
 
-it("finds the pull request a merge approval names, only when it speaks of merging", () => {
-  const card = (needs: string) => ({ needs, why: "", recommend: "", approve: true, recommended: false });
-  expect(mergePr(card("Approve merging PR #1072."))).toEqual({ repo: null, number: 1072 });
-  expect(mergePr(card("Approve merging yoke-is/yoke-site#12 after CI."))).toEqual({ repo: "yoke-is/yoke-site", number: 12 });
-  expect(mergePr(card("Approve merging the release PR."))).toBeNull();
-  expect(mergePr(card("Approve asking for microphone access, see #12."))).toBeNull();
-  expect(mergePr(card("Approve merging the release after #12 lands."))).toBe("unclear");
-  expect(mergePr(card("Approve merging the fix PR #12."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("Merge: #12 once CI passes."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("After #5 was merged, approve merging PR #6."))).toEqual({ repo: null, number: 6 });
-  expect(mergePr(card("PR #5 was merged earlier; approve the release."))).toBeNull();
-  expect(mergePr(card("Approve release, PR #12 is mergeable."))).toBeNull();
-  expect(mergePr(card("Approve the merger announcement, see #12."))).toBeNull();
-  expect(mergePr(card("Merge the open fix PR #12."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("Merge the new open fix PR #12."))).toBe("unclear");
-  expect(mergePr(card("Approve merging #12 and #13 together."))).toBe("unclear");
-  expect(mergePr(card("Approve merging #12, then #13."))).toBe("unclear");
-  expect(mergePr(card("Approve merging PR #30 once #12 lands."))).toEqual({ repo: null, number: 30 });
-  expect(mergePr(card("Merge #12 (fixes #11)."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("Merge PR #49, which supersedes #48."))).toEqual({ repo: null, number: 49 });
-  expect(mergePr(card("Approve merging PR #12\n- also blocks #11"))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("Merge o/r#12 and O/R#12."))).toEqual({ repo: "o/r", number: 12 });
-  expect(mergePr(card("Approve; the merge request for #12 is open."))).toBeNull();
-  expect(mergePr(card("Approve merging #12. It replaces #11."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr({ needs: "Approve merging PR #12.", why: "", recommend: "Then merge #13.", approve: true, recommended: false })).toBe("unclear");
-  expect(mergePr({ needs: "Approve merging PR #49.", why: "", recommend: "Merge PR #49 once CI is green.", approve: true, recommended: false })).toEqual({ repo: null, number: 49 });
-  expect(mergePr(card("Approve: Hazel merges #12."))).toEqual({ repo: null, number: 12 });
-  expect(mergePr(card("Approve queueing #12 in the merge queue."))).toBeNull();
-  expect(mergePr(card("Approve deploy; the merge commit of #5 is live."))).toBeNull();
-  expect(mergePr(card("After #12 lands, approve merging PR #30."))).toEqual({ repo: null, number: 30 });
-  expect(mergePr({ needs: "Approve it.", why: "#12 broke the build.", recommend: "Merge https://github.com/o/r/pull/31 after CI.", approve: true, recommended: false }))
-    .toEqual({ repo: "o/r", number: 31 });
+it("lists every pull request a merge approval names, once, only when it asks about merging", () => {
+  const card = (needs: string, recommend = "") => ({ needs, why: "", recommend, approve: true, recommended: false });
+  expect(mergePrs(card("Approve merging PR #1072."))).toEqual([{ repo: null, number: 1072 }]);
+  expect(mergePrs(card("Approve merging yoke-is/yoke-site#12 after CI."))).toEqual([{ repo: "yoke-is/yoke-site", number: 12 }]);
+  expect(mergePrs(card("Approve merging PR #30 once #12 lands."))).toEqual([{ repo: null, number: 30 }, { repo: null, number: 12 }]);
+  expect(mergePrs(card("Approve merging PR #49.", "Merge PR #49 once CI is green."))).toEqual([{ repo: null, number: 49 }]);
+  expect(mergePrs(card("Merge o/r#12 and O/R#12."))).toEqual([{ repo: "o/r", number: 12 }]);
+  expect(mergePrs(card("Approve: Hazel merges #12."))).toEqual([{ repo: null, number: 12 }]);
+  expect(mergePrs(card("Approve merging the release PR."))).toBeNull();
+  expect(mergePrs(card("Approve asking for microphone access, see #12."))).toBeNull();
+  expect(mergePrs(card("PR #5 was merged earlier; approve the release."))).toBeNull();
+  expect(mergePrs(card("Approve queueing #12 in the merge queue."))).toBeNull();
+  expect(mergePrs(card("Approve; the merge request for #12 is open."))).toBeNull();
 });

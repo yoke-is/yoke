@@ -10,7 +10,7 @@ import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedL
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
-import { askCard, approvalMessage, mergePr, taskCard, type InboxCard } from "../inboxCardLogic";
+import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
 import { kitchenLabel, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
@@ -25,17 +25,16 @@ export type CardSource =
 let open: CardSource | null = null;
 /** A blocked task's card, read from its project; a string while it couldn't be. */
 let task: { detail: BeadDetail; card: InboxCard | null } | string | null = null;
-/** The pull request a blocked task's card asks to merge, as GitHub confirmed it in the task's own
+/** Each pull request a blocked task's merge approval names, as GitHub confirmed it in the task's own
  *  project: `checking` until read, `unchecked` when it can't be read from this Mac (an invited
- *  person's), `missing` when GitHub didn't confirm it there. */
+ *  person's), `stopped` while everything is, `missing` when GitHub didn't confirm it there. */
 type MergeCheck =
-  | { status: "unclear" }
-  | { status: "checking"; number: number }
+  | { status: "checking"; number: number; repo: string | null }
   | { status: "confirmed"; number: number; repo: string; state: string }
   | { status: "unchecked"; number: number; repo: string | null }
   | { status: "stopped"; number: number; repo: string | null }
   | { status: "missing"; number: number; repo: string | null };
-let merge: MergeCheck | null = null;
+let merge: MergeCheck[] | null = null;
 /** The open card whose approval is being sent; one at a time, whichever card is open meanwhile. */
 let posting: number | null = null;
 let done = "";
@@ -94,9 +93,8 @@ export function openInboxCard(source: CardSource) {
         (read) => {
           if (at !== opening) return;
           task = read;
-          const pr = read.card ? mergePr(read.card) : null;
-          if (pr === "unclear") merge = { status: "unclear" };
-          else if (pr) checkMerge(source.news.project, pr, at);
+          const prs = read.card ? mergePrs(read.card) : null;
+          if (prs) checkMerge(source.news.project, prs, at);
           render();
         },
         () => {
@@ -109,49 +107,53 @@ export function openInboxCard(source: CardSource) {
   render();
 }
 
-/** Ask GitHub, through the task's own project, which pull request its approval would merge. */
-function checkMerge(projectId: string, pr: { repo: string | null; number: number }, at: number) {
-  merge = { status: "checking", number: pr.number };
-  void call<{ repo: string; state: string | null }>("pull_request", { id: projectId, repo: pr.repo, number: pr.number }).then(
-    (info) => {
-      if (at !== opening) return;
-      merge = info?.state ? { status: "confirmed", number: pr.number, repo: info.repo, state: info.state } : { status: "missing", number: pr.number, repo: info?.repo ?? pr.repo };
+/** Ask GitHub, through the task's own project, about each pull request its approval names. */
+function checkMerge(projectId: string, prs: { repo: string | null; number: number }[], at: number) {
+  merge = prs.map((pr) => ({ status: "checking", number: pr.number, repo: pr.repo }));
+  prs.forEach((pr, i) => {
+    const settle = (check: MergeCheck) => {
+      if (at !== opening || !merge) return;
+      merge = merge.map((c, j) => (j === i ? check : c));
       render();
-    },
-    (e) => {
-      if (at !== opening) return;
-      const kind = (e as UiError | null)?.kind;
-      const status = kind === "host_only" ? "unchecked" : kind === "stopped" ? "stopped" : "missing";
-      merge = { status, number: pr.number, repo: pr.repo };
-      render();
-    },
-  );
+    };
+    void call<{ repo: string; state: string | null }>("pull_request", { id: projectId, repo: pr.repo, number: pr.number }).then(
+      (info) => settle(info?.state ? { status: "confirmed", number: pr.number, repo: info.repo, state: info.state } : { status: "missing", number: pr.number, repo: info?.repo ?? pr.repo }),
+      (e) => {
+        const kind = (e as UiError | null)?.kind;
+        settle({ status: kind === "host_only" ? "unchecked" : kind === "stopped" ? "stopped" : "missing", number: pr.number, repo: pr.repo });
+      },
+    );
+  });
 }
 
-/** What the card says of the pull request it would merge, and whether Approve may be offered. */
-function mergeLines(check: MergeCheck | null): { lines: HTMLElement[]; approvable: boolean } {
-  if (!check) return { lines: [], approvable: true };
-  if (check.status === "unclear") return { lines: [part("Pull request", "This asks about merging, but doesn't say which pull request it would merge. Discuss it before approving.")], approvable: false };
-  const named = (repo: string | null) => (repo ? `${repo} #${check.number}` : `#${check.number}`);
-  switch (check.status) {
-    case "checking":
-      return { lines: [part("Pull request", `Checking #${check.number} on GitHub…`)], approvable: false };
-    case "confirmed":
-      // A merged or closed one has nothing left to approve.
-      return check.state === "open"
-        ? { lines: [part("Pull request", `${named(check.repo)} · open`)], approvable: true }
-        : { lines: [part("Pull request", `${named(check.repo)} · ${check.state}, so there's nothing to merge`)], approvable: false };
-    // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
-    case "unchecked":
-      return { lines: [part("Pull request", `${named(check.repo)} · only the host's Mac reads GitHub, so it isn't checked here`)], approvable: true };
-    case "stopped":
-      return { lines: [part("Pull request", `${named(check.repo)} · not checked on GitHub while everything is stopped`)], approvable: false };
-    case "missing":
-      return {
-        lines: [part("Pull request", `GitHub didn't confirm ${named(check.repo)} for this project just now. Check it, or Discuss it, before approving; opening the card again checks again.`)],
-        approvable: false,
-      };
-  }
+/** What the card says of each pull request its approval names, and whether Approve may be offered:
+ *  only once each is confirmed in this project, and, when it names just one, while that one is open. */
+function mergeLines(checks: MergeCheck[] | null): { lines: HTMLElement[]; approvable: boolean; only: number | null } {
+  if (!checks) return { lines: [], approvable: true, only: null };
+  const one = checks.length === 1;
+  const said = checks.map((c) => {
+    const named = c.repo ? `${c.repo} #${c.number}` : `#${c.number}`;
+    switch (c.status) {
+      case "checking":
+        return { text: `${named} · checking on GitHub…`, ok: false };
+      case "confirmed":
+        // A merged or closed one has nothing left to approve.
+        return one && c.state !== "open" ? { text: `${named} · ${c.state}, so there's nothing to merge`, ok: false } : { text: `${named} · ${c.state}`, ok: true };
+      // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
+      case "unchecked":
+        return { text: `${named} · only the host's Mac reads GitHub, so it isn't checked here`, ok: true };
+      case "stopped":
+        return { text: `${named} · not checked on GitHub while everything is stopped`, ok: false };
+      case "missing":
+        return { text: `${named} · GitHub didn't confirm it for this project just now. Check it, or Discuss it, before approving; opening the card again checks again.`, ok: false };
+    }
+  });
+  const approvable = said.every((x) => x.ok);
+  const only = one && checks[0].status === "confirmed" && approvable ? checks[0].number : null;
+  const lines = one
+    ? [part("Pull request", said[0].text)]
+    : [h("div", { class: "inbox-card-part" }, h("strong", {}, "Pull requests it names"), ...said.map((x) => h("p", {}, x.text)))];
+  return { lines, approvable, only };
 }
 
 /** Forget the card without drawing: it is closed, or the Inbox it sat over is gone. */
@@ -367,17 +369,17 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (talk && talk.el.parentElement !== talkSlot) talkSlot.replaceChildren(talk.el);
   if (!talk && talkSlot.firstChild) talkSlot.replaceChildren();
   drawTalk(source);
-  // A blocked task's merge approval offers Approve only for an open pull request GitHub confirmed in
-  // this project (or named as the note gives it, for an invited person, whose Yoke can't read
+  // A blocked task's merge approval offers Approve only once each pull request it names is confirmed
+  // in this project (or named as the note gives it, for an invited person, whose Yoke can't read
   // GitHub), and only while the project is still in Yoke.
-  const checked = source.kind === "task" ? mergeLines(merge) : { lines: [], approvable: true };
+  const checked = source.kind === "task" ? mergeLines(merge) : { lines: [], approvable: true, only: null };
   const known = source.kind !== "task" || !!project(source.news.project);
   const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known]);
   if (key !== drawn) {
     drawn = key;
     // A question asked inside a card's conversation is answered there, not with Approve.
     const approveButton = card?.approve && !done && !inOtherCard(source) && checked.approvable && known
-      ? Object.assign(button(posting === opening ? "Approving…" : merge?.status === "confirmed" ? `Approve merge #${merge.number}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
+      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
       : null;
     // Discuss opens the conversation in the card; once it is open, the item's place in the chat
     // or on the Board is a press away.

@@ -388,7 +388,7 @@ it("offers no Approve for a merge GitHub didn't confirm, and says what's missing
   });
   const { openInboxCard } = await import("./inboxCard");
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("GitHub didn't confirm yoke-is/yoke #77"));
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #77 · GitHub didn't confirm it"));
   const el = await shown();
   expect(buttonNamed(el, "Approve")).toBeUndefined();
   expect(buttonNamed(el, "Discuss")).toBeDefined();
@@ -428,13 +428,26 @@ it("offers no Approve for a pull request that is already merged", async () => {
   expect([...(await shown()).querySelectorAll("button")].some((b) => b.textContent?.startsWith("Approve"))).toBe(false);
 });
 
-it("offers no Approve when a merge approval doesn't say which pull request it means", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging the release after #12 lands.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
-  const { openInboxCard } = await import("./inboxCard");
+it("shows every pull request a merge approval names, and offers Approve only once each is confirmed", async () => {
+  const states: Record<number, string | null> = { 30: "open", 12: null };
+  app.call.mockImplementation(async (cmd: string, a: { number?: number }) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #30 once #12 lands.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: states[a.number!], url: "" };
+    return null;
+  });
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
-  await vi.waitFor(async () => expect((await shown()).textContent).toContain("doesn't say which pull request it would merge"));
-  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
-  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · GitHub didn't confirm it"));
+  const el = await shown();
+  expect(el.textContent).toContain("Pull requests it names");
+  expect(el.textContent).toContain("yoke-is/yoke #30 · open");
+  expect(buttonNamed(el, "Approve")).toBeUndefined();
+  closeInboxCard();
+  states[12] = "open";
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · open"));
+  // Two named: Approve doesn't claim to merge one of them.
+  expect(buttonNamed(await shown(), "Approve")).toBeDefined();
   // The next card opened starts without it.
   app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
   openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
