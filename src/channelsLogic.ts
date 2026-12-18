@@ -7,6 +7,8 @@ export interface Channel {
   id: string;
   name: string;
   at: number;
+  /** The agents it holds, by kitchen name; absent for every agent. */
+  agents?: string[];
 }
 
 /** What `channels_list` answers: General first, then the added channels, and where each placed message is. */
@@ -23,7 +25,9 @@ export function readChannels(x: unknown): ChannelsView | null {
   const v = x as Partial<ChannelsView> | null;
   if (!v || !Array.isArray(v.channels) || typeof v.placed !== "object" || v.placed === null || Array.isArray(v.placed)) return null;
   const seen = new Set<string>();
-  const channels = v.channels.filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id));
+  const channels = v.channels
+    .filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id))
+    .map(({ agents, ...c }) => (Array.isArray(agents) ? { ...c, agents: agents.filter((a): a is string => typeof a === "string") } : c));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
   return { channels, placed };
@@ -57,6 +61,13 @@ export function waitingByChannel(turns: readonly { id: string; posted?: boolean 
     counts.set(c, (counts.get(c) ?? 0) + 1);
   }
   return counts;
+}
+
+/** What a channel row says of who it holds: nothing for every agent, else the agents by the names
+ *  Yoke shows (`label`), their kitchen names for ones no longer listed. */
+export function channelAgentsLine(c: Channel, cooks: readonly { name: string; label: string }[]): string {
+  if (!c.agents) return "";
+  return c.agents.map((a) => cooks.find((k) => k.name === a)?.label ?? a).join(", ");
 }
 
 /** A name as `channels.rs` keeps it: its words, single-spaced, with no leading `#`. */

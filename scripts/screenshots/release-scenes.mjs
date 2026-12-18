@@ -874,7 +874,7 @@ export const SCENES = {
       const log = page.locator('.drawer .task-audit');
       await log.locator('summary').click();
       await log.getByText('Made Priya Nair Accountable').waitFor();
-      await log.locator('.audit-list li').last().scrollIntoViewIfNeeded();
+      await settled(page, '.drawer .task-audit .audit-list li:last-child');
       return { selector: '.drawer .task-audit', pad: 120 };
     },
   },
@@ -1275,7 +1275,7 @@ export const SCENES = {
       const audit = drawer.locator('details.task-audit');
       await audit.locator('summary').click();
       await audit.getByText(/^Priority set to P\d/).waitFor();
-      await audit.scrollIntoViewIfNeeded();
+      await settled(page, '.drawer details.task-audit');
       return { selector: '.drawer details.task-audit', pad: 24 };
     },
   },

@@ -558,7 +558,7 @@ const LIBRARY_LAST: &str = "library-last:";
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
 const LIBRARY_HOST_UPDATE: &str =
-    "The host’s Yoke or relay needs an update before you can use their Library.";
+    "Ask the host to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -4248,9 +4248,10 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(g.host_online(Instant::now()));
+        // What the guest can do about it: ask the host, not puzzle over the host's setup.
         assert_eq!(
             g.queue_library(&Ask::List {}, &[]).unwrap_err(),
-            LIBRARY_HOST_UPDATE
+            "Ask the host to update Yoke: their Library needs a newer version before you can use it."
         );
         assert!(!g.library_pending());
 
@@ -6996,6 +6997,35 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::STEER_HELD)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+        // An agent its owner put at YOLO takes the steer as it takes their message: at once.
+        crate::agent_autonomy::set(
+            &d.path().join("host"),
+            &crate::risk::Definitions::default(),
+            &h.room.project,
+            "eng1",
+            crate::agent_autonomy::Setting {
+                level: Some(crate::risk::Autonomy::Yolo),
+                approves: vec![],
+            },
+            "host",
+            true,
+            0,
+        )
+        .unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Steered(_)))));
+        assert_eq!(sous.steered.borrow().len(), 2);
+        // Another agent, below YOLO, still waits for the host's approval.
+        let other = OwnerAsk::Steer {
+            cook: "eng2".into(),
+            text: "use the v2 API".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::STEER_HELD)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 2);
         // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
         h.room.auto_approve = true;
         let relay = people(Collaborator, Collaborator);
@@ -7005,7 +7035,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.answer(&id),
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
-        assert_eq!(sous.steered.borrow().len(), 1);
+        assert_eq!(sous.steered.borrow().len(), 2);
     }
 
     #[test]

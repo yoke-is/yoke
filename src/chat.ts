@@ -10,6 +10,7 @@ import { threadPostError } from "./agentThreadLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
+import { ONE_READING } from "./readingLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -63,8 +64,10 @@ export const chat = {
   blocked: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
   needsYou: new Map<string, number>(),
-  /** Each project's open beads labelled needs-you, for an agent's mark. */
+  /** Each project's open beads labelled needs-you or one-reading, for an agent's mark. */
   beadNeedsYou: new Map<string, Set<string>>(),
+  /** Each project's open beads labelled one-reading: agents are held off them. */
+  beadHeld: new Map<string, Set<string>>(),
   /** Each project's bead priorities, for its pills' chiclets. */
   beadPriority: new Map<string, Map<string, number | null>>(),
   /** Each project's saved size codes, for its pills. */
@@ -180,7 +183,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
-    for (const m of [chat.beadClaims, chat.beadOwners, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
+    for (const m of [chat.beadClaims, chat.beadOwners, chat.beadColumns, chat.beadNeedsYou, chat.beadHeld, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
     if (had) render();
   } finally {
     loadingBeads.delete(projectId);
@@ -216,6 +219,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldWork = chat.workFor.get(projectId);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
+  const held = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(ONE_READING)).map((b) => b.id));
+  const oldHeld = chat.beadHeld.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
   const sizes = new Map(beads.flatMap(b => { const size = sizeOf(b); return size ? [[b.id, size.code] as const] : []; }));
@@ -236,6 +241,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
     [...work].every(([m, ids]) => oldWork.get(m)?.join() === ids.join()) &&
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
+    oldHeld?.size === held.size &&
+    [...held].every((id) => oldHeld.has(id)) &&
     oldSizes?.size === sizes.size &&
     [...sizes].every(([id, size]) => oldSizes.get(id) === size) &&
     oldPriority?.size === priority.size &&
@@ -249,6 +256,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   chat.beadOwners.set(projectId, owners);
   chat.workFor.set(projectId, work);
   chat.beadNeedsYou.set(projectId, needs);
+  chat.beadHeld.set(projectId, held);
   chat.beadPriority.set(projectId, priority);
   chat.beadSizes.set(projectId, sizes);
   chat.beadMarks.set(projectId, marks);
@@ -349,7 +357,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups);
+  const targets = withoutFrontDesks(hostTargets(p, text, recipientText, context, groups));
   const [only] = targets;
   if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
@@ -686,16 +694,20 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
 
 type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
 
+/** Without a project's front-desk agent when its Concierge is also asked: the message reaches the
+ *  desk once, through the Concierge. */
+function withoutFrontDesks<T extends Target>(targets: T[]): T[] {
+  const kitchens = new Set(targets.flatMap(t => (t.kind === "kitchen" ? [t.project] : [])));
+  return targets.filter(t => t.kind !== "cook" || !kitchens.has(t.project) || agents.frontDesks[t.project] !== t.cook);
+}
+
 async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context: string | undefined, sketches: string[]): Promise<boolean> {
   chat.sendError.delete(p.id);
   const channel = channelFor(p);
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
-  const kitchens = new Set(recipients.filter(r => r.kind === "kitchen").map(r => r.project));
-  const targets = recipients.filter(r =>
-    r.kind !== "cook" || !kitchens.has(r.project) || agents.frontDesks[r.project] !== r.cook,
-  );
+  const targets = withoutFrontDesks(recipients);
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
   for (const recipient of targets) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;

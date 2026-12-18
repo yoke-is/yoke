@@ -881,7 +881,21 @@ impl Threads {
                 buf.insert(0, '\n');
             }
         }
-        f.write_all(buf.as_bytes())
+        f.write_all(buf.as_bytes())?;
+        self.audit(thread, events);
+        Ok(())
+    }
+
+    /// Enter `events` in their project's audit log. The thread already has them, so a log that
+    /// can't be written is noted in the app log rather than failing what was recorded.
+    fn audit(&self, thread: &str, events: &[Event]) {
+        let Some(app_dir) = self.dir.parent() else {
+            return;
+        };
+        let facts: Vec<_> = events.iter().map(crate::audit::from_event).collect();
+        if let Err(e) = crate::audit::record(app_dir, thread, &facts) {
+            crate::applog::write(&format!("audit log for {thread} not written: {e}"));
+        }
     }
 
     /// Ticket `to`'s chief of staff as the host and record the message in `thread`.

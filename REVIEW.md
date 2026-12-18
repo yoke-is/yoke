@@ -33,6 +33,29 @@ command per block; flag such a step where an in-app button would do.
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
 
+## What the bar is
+
+Yoke is pre-PMF. The bottleneck is iteration speed, and every maintained code path taxes
+the next change.
+
+- **Simple, concise code.** Prefer fewer lines, branches and concepts. Complexity is the
+  cost a PR must justify, not the default.
+- **Generalize; no whack-a-mole.** A special case for one input, caller or edge is a smell:
+  name the general rule that makes the whole class disappear. When the same class of
+  finding recurs, name the one seam change that retires it, not the next leaf fix.
+- **Fix at the cause.** No stopgap that leaves the cause in place. When a bug comes from two
+  copies of one fact, delete one copy rather than bridging them.
+- **Boy Scout rule.** In files the PR touches, point out dead code, near-duplicates that want
+  one helper, stale comments and one-off conditionals that can go. Cleanups that are
+  net-neutral or net-negative on lines and concepts belong in the same PR.
+- **Net-neutral and net-negative PRs are the goal.** Credit a PR that deletes more than it
+  adds and keeps behavior. For a net-positive PR, ask whether a smaller shape gives the same
+  result, and name it.
+
+Frame scope findings as questions that name the cost ("this adds a branch for a case
+nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
+gets declined.
+
 ## Rules a change must keep
 
 1. **Nothing on screen that isn't true.** Every status, count and light states something

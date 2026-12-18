@@ -1,6 +1,6 @@
 //! What is waiting on the person: an agent stopped at a numbered choice on
 //! its screen (a permission prompt, a picker), answered in one click, and a
-//! task labelled `needs-you` on a project's board, answered with a comment.
+//! task labelled `needs-you` or `one-reading` on a project's board, answered with a comment.
 //! Before a key is pressed the screen is read again and must still show the
 //! same ask.
 
@@ -11,6 +11,14 @@ use std::sync::OnceLock;
 
 /// The board label for a task only the project's person can move forward.
 pub const NEEDS_YOU: &str = "needs-you";
+/// The board label for a task held until two people agree one reading of their asks: it waits on
+/// a person too.
+pub const ONE_READING: &str = "one-reading";
+
+/// Whether an open bead with `labels` waits on a person, as the Board's `needsYou` reads it.
+pub fn waits_on_person(labels: &[String]) -> bool {
+    labels.iter().any(|l| l == NEEDS_YOU || l == ONE_READING)
+}
 /// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
 const EXCERPT_LINES: usize = 12;
 const MAX_OPTIONS: usize = 9;
@@ -20,7 +28,7 @@ const MAX_OPTIONS: usize = 9;
 pub enum Kind {
     /// A choice on an agent's screen; answered by pressing the option's number.
     Prompt,
-    /// A `needs-you` task; answered with a comment the Concierge passes on.
+    /// A `needs-you` or `one-reading` task; answered with a comment the Concierge passes on.
     Task,
 }
 
@@ -32,7 +40,7 @@ pub struct Ask {
     /// The agent whose screen shows the prompt; empty for a task.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
-    /// The `needs-you` task.
+    /// The `needs-you` or `one-reading` task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bead: Option<String>,
     pub question: String,
@@ -355,7 +363,7 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
     }
 }
 
-/// The ask for an open `needs-you` task.
+/// The ask for an open `needs-you` or `one-reading` task.
 pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
     Ask {
         id: format!("t{}", hash(&[project, bead])),
