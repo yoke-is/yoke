@@ -1258,6 +1258,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
