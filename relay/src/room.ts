@@ -65,7 +65,8 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 /** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
 export const DM_BACKLOG_MAX = 500;
-/** A control room's `beads` snapshots: one per project, sealed, so the relay can't tell whose is newer. */
+/** A control room's `beads` snapshots: one per project, sealed, so the relay can't tell whose is newer.
+ *  The projects share it: 500 changes to one board in a day push a quiet project's out. */
 export const BOARDS_BACKLOG_MAX = 500;
 /** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`, 3 `beads`, 4 `agents`. */
 function backlogClass(type: string): number {
@@ -73,9 +74,7 @@ function backlogClass(type: string): number {
 }
 /** How many frames each class keeps. A snapshot replaces the one before it, so only the newest is kept,
  *  except a control room's boards. */
-function classCap(cls: number, kind: string | undefined): number {
-  return [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, kind === "control" ? BOARDS_BACKLOG_MAX : 1, 1][cls];
-}
+const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, 1, 1];
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
@@ -1303,7 +1302,7 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const cap = classCap(yjs, this.meta("kind"));
+    const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();

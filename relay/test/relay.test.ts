@@ -1844,13 +1844,15 @@ describe("sockets", () => {
 
   it("gives a room whose counts began before a class existed a count for it", async () => {
     const { room } = await createRoom();
-    await runInDurableObject(stub(room), (_: Room, state) => {
+    await runInDurableObject(stub(room), (relay: Room, state) => {
       const sql = state.storage.sql;
+      const older = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const type of ["beads", "agents"]) older({ v: 1, from: "u", type, body: "" });
       sql.exec("DELETE FROM frame_counts WHERE yjs >= 2");
       const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
       fresh.forward({ v: 1, from: "u", type: "dm", body: "x", to: "user_x" });
       expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
-        .toEqual([{ yjs: 0, n: 0 }, { yjs: 1, n: 0 }, { yjs: 2, n: 1 }, { yjs: 3, n: 0 }, { yjs: 4, n: 0 }]);
+        .toEqual([{ yjs: 0, n: 0 }, { yjs: 1, n: 0 }, { yjs: 2, n: 1 }, { yjs: 3, n: 1 }, { yjs: 4, n: 1 }]);
     });
   });
 
