@@ -361,7 +361,7 @@ class Board {
     // bd takes a second or more to list; a board starts from the project's last list (its own
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
-    if (!room) this.staleFilter = savedStaleFilter(project.id);
+    this.staleFilter = savedStaleFilter(project.id);
     this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
@@ -1286,7 +1286,7 @@ class Board {
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     if (!this.presentation) nodes.push(this.kindsBar());
-    if (!this.presentation && !this.room) nodes.push(this.staleFilterBar());
+    if (!this.presentation) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1363,9 +1363,9 @@ class Board {
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
-  /** When the task last moved, its newest comment counted. */
+  /** When the task last moved, its newest comment counted: on a guest's board, as the host sent it with the tasks. */
   private moved(b: Bead): number | null {
-    return lastMoved(b, this.lastComments.get(b.id));
+    return lastMoved(b, this.room ? b.last_comment : this.lastComments.get(b.id));
   }
 
   /** In-progress cards and which of them the stale filter keeps now. */
@@ -1799,7 +1799,7 @@ class Board {
       ),
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "in_progress" ? this.age(b) : null,
       column === "done" && !this.room ? this.shipping(b) : null,
       // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
       column === "backlog" ? this.place(b) : null,

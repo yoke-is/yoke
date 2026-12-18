@@ -51,8 +51,9 @@ describe("the board's layout", () => {
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const main = el.querySelector(".board-main")!;
     expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
-    // Only the Show: Epics, Tasks row comes before them.
-    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-kinds");
+    // Only the Show: Epics, Tasks row and the In progress, not updated in filter come before them.
+    expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-stale");
+    expect(el.querySelector(".board-stale")!.previousElementSibling!.className).toBe("board-kinds");
     expect(el.querySelector(".board-kinds")!.previousElementSibling).toBeNull();
     expect([...el.querySelectorAll(".lane h3")].map((h) => h.firstChild!.textContent)).toEqual(["Backlog", "Blocked", "In progress", "Done"]);
     el.querySelector<HTMLElement>(".epic")!.click();

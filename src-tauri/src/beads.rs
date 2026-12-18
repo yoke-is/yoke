@@ -689,9 +689,19 @@ pub fn last_comments(
     project: &Project,
     ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, String>> {
-    let counts: std::collections::HashMap<String, u64> = list(b, project)?
-        .into_iter()
-        .filter_map(|bead| Some((bead.id, bead.comment_count?)))
+    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+}
+
+/// `last_comments` for a list already read, whose comment counts say which tasks to read again.
+pub fn last_comments_in(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let counts: std::collections::HashMap<String, u64> = listed
+        .iter()
+        .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
         .collect();
     let file = comment_times_file(b, project);
     let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
@@ -779,7 +789,33 @@ pub fn last_comments(
         })
         .collect();
     map.insert(project.id.clone(), times);
-    Ok(out)
+    out
+}
+
+/// The list as a room's snapshot carries it: each in-progress task, not an epic, with
+/// `last_comment`, its newest comment time when it has one, so a guest's Board tells when it
+/// last moved as the host's does (`last_comments`).
+pub fn with_last_comments(
+    beads: Vec<Bead>,
+    last: impl FnOnce(&[Bead], &[String]) -> std::collections::BTreeMap<String, String>,
+) -> serde_json::Result<serde_json::Value> {
+    let working: Vec<String> = beads
+        .iter()
+        .filter(|b| b.status == "in_progress" && b.issue_type != "epic")
+        .map(|b| b.id.clone())
+        .collect();
+    let times = if working.is_empty() {
+        Default::default()
+    } else {
+        last(&beads, &working)
+    };
+    let mut v = serde_json::to_value(beads)?;
+    for bead in v.as_array_mut().into_iter().flatten() {
+        if let Some(at) = bead["id"].as_str().and_then(|id| times.get(id)) {
+            bead["last_comment"] = serde_json::json!(at);
+        }
+    }
+    Ok(v)
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -1516,6 +1552,45 @@ mod tests {
             !root.join("comments-alone").exists(),
             "each task's comments were read while another's were"
         );
+    }
+
+    #[test]
+    fn a_room_snapshot_carries_each_working_tasks_newest_comment_time() {
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        let beads = vec![
+            task("a", "in_progress"),
+            task("quiet", "in_progress"),
+            task("o", "open"),
+            epic,
+        ];
+        let mut asked = Vec::new();
+        let v = with_last_comments(beads, |all, ids| {
+            assert_eq!(all.len(), 4, "the list itself is handed on, not read again");
+            asked = ids.to_vec();
+            [("a".to_string(), "2026-12-18T05:00:00Z".to_string())].into()
+        })
+        .unwrap();
+        assert_eq!(asked, ["a", "quiet"], "only in-progress tasks, not epics");
+        let at = |id: &str| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == id)
+                .unwrap()
+                .get("last_comment")
+                .cloned()
+        };
+        assert_eq!(at("a"), Some(serde_json::json!("2026-12-18T05:00:00Z")));
+        assert_eq!(at("quiet"), None, "a task without comments carries none");
+        assert_eq!(at("o"), None);
+        // With nothing in progress there is nothing to read.
+        with_last_comments(vec![task("o", "open")], |_, _| {
+            panic!("read comments for no task")
+        })
+        .unwrap();
     }
 
     fn task(id: &str, status: &str) -> Bead {
