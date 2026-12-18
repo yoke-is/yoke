@@ -2,19 +2,35 @@
 //! contents (the binary and the settings) travel in a heredoc and never in any process's
 //! arguments.
 
-use super::Remote;
+use super::{Call, Remote};
 use crate::quote::sh_quote;
+use crate::yoked::contract;
+use std::path::Path;
 use std::time::Duration;
 
 /// Runs `script` on `host`; gives back its exit code, stdout and stderr, or why it couldn't.
 pub type Run = dyn Fn(&str, &str, Duration) -> Result<(i32, String, String), String> + Send + Sync;
 
-/// Where the node lives on the other Mac, as `yoked` defines it.
+/// Where the node lives on the other Mac, relative to its home.
 pub struct Layout {
     /// The launchd agent's label, in `gui/<uid>`.
-    pub label: &'static str,
-    /// The node's folder, relative to the home folder.
-    pub folder: &'static str,
+    pub label: String,
+    /// The node's folder.
+    pub folder: String,
+    /// The node's binary.
+    pub binary: String,
+}
+
+impl Layout {
+    /// As `yoked` defines it.
+    pub fn node() -> Layout {
+        let rel = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        Layout {
+            label: contract::LAUNCHD_LABEL.into(),
+            folder: rel(contract::dir(Path::new(""))),
+            binary: rel(contract::binary(Path::new(""))),
+        }
+    }
 }
 
 pub struct Ssh {
@@ -30,14 +46,17 @@ const END: &str = "YOKE_DATA_END";
 const DONE: &str = "YOKE_SCRIPT_DONE";
 /// A script's own refusal, in words for the row, is its last stderr line after this.
 const SAYS: &str = "yoke: ";
+/// Before `yoked call`'s exit code, on the last line a call prints.
+const CODE: &str = "YOKE_CALL_EXIT ";
 
 impl Ssh {
     pub fn new(run: Box<Run>, layout: Layout) -> Self {
         let prelude = format!(
-            "set -e\nd=\"$HOME\"/{f}\nlabel={l}\nplist=\"$HOME/Library/LaunchAgents/$label.plist\"\n\
-             old=\"$d-log\"\n",
-            f = sh_quote(layout.folder),
-            l = sh_quote(layout.label)
+            "set -e\nd=\"$HOME\"/{f}\nbin=\"$HOME\"/{b}\nlabel={l}\n\
+             plist=\"$HOME/Library/LaunchAgents/$label.plist\"\nold=\"$d-log\"\n",
+            f = sh_quote(&layout.folder),
+            b = sh_quote(&layout.binary),
+            l = sh_quote(&layout.label)
         );
         Ssh { run, prelude }
     }
@@ -101,10 +120,10 @@ const OLD_LOG: &str =
 impl Remote for Ssh {
     fn install(&self, host: &str, binary: &[u8], sha256: &str) -> Result<(), String> {
         let script = format!(
-            "{p}{OLD_LOG}(umask 077; mkdir -p \"$d/bin\")\ntmp=\"$d/bin/.yoked.new\"\nrm -f \"$tmp\"\n{put}\
+            "{p}{OLD_LOG}(umask 077; mkdir -p \"$(dirname \"$bin\")\")\ntmp=\"$bin.new\"\nrm -f \"$tmp\"\n{put}\
              sum=$(shasum -a 256 \"$tmp\" 2>/dev/null) || {{ rm -f \"$tmp\"; echo '{SAYS}this Mac has no shasum to check the copy' >&2; exit 1; }}\n\
              if [ \"${{sum%% *}}\" != {sha} ]; then rm -f \"$tmp\"; echo \"{SAYS}the copy's SHA-256 didn't match\" >&2; exit 1; fi\n\
-             chmod 755 \"$tmp\"\nmv -f \"$tmp\" \"$d/bin/yoked\"\n",
+             chmod 755 \"$tmp\"\nmv -f \"$tmp\" \"$bin\"\n",
             p = self.prelude,
             put = put(binary),
             sha = sh_quote(sha256)
@@ -113,10 +132,7 @@ impl Remote for Ssh {
     }
 
     fn remove_binary(&self, host: &str) -> Result<(), String> {
-        let script = format!(
-            "{}rm -f \"$d/bin/yoked\" \"$d/bin/.yoked.new\"\n",
-            self.prelude
-        );
+        let script = format!("{}rm -f \"$bin\" \"$bin.new\"\n", self.prelude);
         self.sh(host, "removing Yoke's node", &script).map(drop)
     }
 
@@ -124,15 +140,16 @@ impl Remote for Ssh {
         self.sh(
             host,
             "writing the node's settings",
-            &write_file(&self.prelude, "machine.json", json.as_bytes()),
+            &write_file(&self.prelude, contract::MACHINE_FILE, json.as_bytes()),
         )
         .map(drop)
     }
 
     fn remove_settings(&self, host: &str) -> Result<(), String> {
         let script = format!(
-            "{}rm -f \"$d/machine.json\" \"$d/.machine.json.tmp\"\n",
-            self.prelude
+            "{p}rm -f \"$d\"/{n} \"$d\"/.{n}.tmp\n",
+            p = self.prelude,
+            n = sh_quote(contract::MACHINE_FILE)
         );
         self.sh(host, "removing the node's settings", &script)
             .map(drop)
@@ -180,6 +197,30 @@ impl Remote for Ssh {
         Ok((!reason.is_empty()).then_some(reason))
     }
 
+    fn call(&self, host: &str, input: &str) -> Result<Call, String> {
+        // `yoked call`'s own exit code is the answer, so it is caught here and printed on the
+        // last line, and the script itself goes on to its end.
+        let script = format!(
+            "{p}tmp=$(mktemp)\n{put}set +e\n\"$bin\" call < \"$tmp\"\ncode=$?\nset -e\nrm -f \"$tmp\"\n\
+             printf '\\n{CODE}%s\\n' \"$code\"\n",
+            p = self.prelude,
+            put = put(input.as_bytes())
+        );
+        let out = self.sh(host, "asking Yoke's node", &script)?;
+        let (answer, code) = out
+            .rsplit_once(CODE)
+            .ok_or_else(|| format!("{host} didn't answer over SSH"))?;
+        match code.trim() {
+            "0" => Ok(Call::Answered(answer.trim_end_matches('\n').to_string())),
+            // 126 and 127: no binary there that runs, so no node either.
+            c if c == contract::CALL_NOT_RUNNING.to_string() || c == "126" || c == "127" => {
+                Ok(Call::NotRunning)
+            }
+            c if c == contract::CALL_REFUSED.to_string() => Ok(Call::Refused),
+            c => Err(format!("Yoke's node on {host} didn't answer (exit {c})")),
+        }
+    }
+
     fn remove_all(&self, host: &str) -> Result<(), String> {
         // The log is kept aside, beside the folder, for a look after an unpair; the next pair or
         // unpair on that Mac removes it once it is a day old.
@@ -198,12 +239,10 @@ mod tests {
     use super::*;
     use std::fs;
 
-    const LAYOUT: fn() -> Layout = || Layout {
-        label: "is.yoke.yoked",
-        folder: ".yoke/yoked",
-    };
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
+
+    const LAYOUT: fn() -> Layout = Layout::node;
 
     /// An `Ssh` that runs each script with `/bin/sh` here, HOME set to `home` and a stand-in
     /// `launchctl` that logs its arguments to `home/launchctl.log`.
@@ -272,7 +311,7 @@ mod tests {
         let e = ssh.install("imac", b"other", &sha(&binary)).unwrap_err();
         assert!(e.contains("SHA-256 didn't match"), "{e}");
         assert_eq!(fs::read(&at).unwrap(), binary, "the good copy stays");
-        assert!(!home.path().join(".yoke/yoked/bin/.yoked.new").exists());
+        assert!(!home.path().join(".yoke/yoked/bin/yoked.new").exists());
         ssh.remove_binary("imac").unwrap();
         assert!(!at.exists());
     }
@@ -377,6 +416,40 @@ mod tests {
         assert_eq!(
             ssh.load_agent("imac", plist).unwrap_err(),
             "no one is logged in on this Mac"
+        );
+    }
+
+    #[test]
+    fn a_call_gives_the_nodes_answer_or_says_it_isnt_running_or_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let (ssh, _) = local(home.path());
+        // No binary there yet: no node runs.
+        assert_eq!(ssh.call("imac", "hello").unwrap(), Call::NotRunning);
+        let bin = home.path().join(".yoke/yoked/bin/yoked");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let stand_in = |code: i32| {
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = call ] || exit 9\nread line\necho \"answer to $line\"\nexit {code}\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stand_in(0);
+        assert_eq!(
+            ssh.call("imac", "hello 'there'\n").unwrap(),
+            Call::Answered("answer to hello 'there'".into())
+        );
+        stand_in(contract::CALL_NOT_RUNNING);
+        assert_eq!(ssh.call("imac", "hello").unwrap(), Call::NotRunning);
+        stand_in(contract::CALL_REFUSED);
+        assert_eq!(ssh.call("imac", "hello").unwrap(), Call::Refused);
+        stand_in(9);
+        assert_eq!(
+            ssh.call("imac", "hello").unwrap_err(),
+            "Yoke's node on imac didn't answer (exit 9)"
         );
     }
 

@@ -12,6 +12,8 @@ struct World {
     settings: Option<String>,
     /// This Mac's node key is gone from the Keychain.
     no_key: bool,
+    /// The node refuses what this Mac sends.
+    refuse: bool,
     plist: Option<String>,
 }
 
@@ -67,9 +69,29 @@ impl Remote for M {
     fn remove_all(&self, _: &str) -> Result<(), String> {
         call(&self.0, "remove_all")
     }
+    fn call(&self, _: &str, input: &str) -> Result<Call, String> {
+        assert_eq!(input, "hello");
+        let mut w = self.0.lock().unwrap();
+        w.calls.push("welcome".into());
+        if w.refuse {
+            return Ok(Call::Refused);
+        }
+        let next = if w.welcomes.len() > 1 {
+            w.welcomes.remove(0)
+        } else {
+            w.welcomes.first().cloned().flatten()
+        };
+        Ok(match next {
+            Some(n) => Call::Answered(format!(
+                "{} {} {} {}",
+                n.version, n.compatible, n.key, n.owner
+            )),
+            None => Call::NotRunning,
+        })
+    }
 }
 
-struct Y(W);
+struct Y;
 impl Yoked for Y {
     fn binary(&self) -> Result<Vec<u8>, String> {
         Ok(b"yoked binary".to_vec())
@@ -77,24 +99,23 @@ impl Yoked for Y {
     fn version(&self) -> String {
         "1.2.0".into()
     }
-    fn plist(&self, home: &str) -> String {
-        format!("<string>{home}/.yoke/yoked/bin/yoked</string>")
-    }
     fn settings(&self, owner: &str) -> String {
         format!("{{\"owner\":\"{owner}\"}}")
     }
     fn waiting_file(&self) -> &'static str {
         "start.err"
     }
-    fn welcome(&self, _: &str) -> Result<Option<Welcome>, String> {
-        let mut w = self.0.lock().unwrap();
-        w.calls.push("welcome".into());
-        let next = if w.welcomes.len() > 1 {
-            w.welcomes.remove(0)
-        } else {
-            w.welcomes.first().cloned().flatten()
-        };
-        Ok(next)
+    fn hello(&self) -> Result<String, String> {
+        Ok("hello".into())
+    }
+    fn read_welcome(&self, answer: &str) -> Result<Welcome, String> {
+        let p: Vec<&str> = answer.split(' ').collect();
+        Ok(Welcome {
+            version: p[0].into(),
+            compatible: p[1] == "true",
+            key: p[2].into(),
+            owner: p[3].into(),
+        })
     }
 }
 
@@ -130,7 +151,7 @@ fn owned(version: &str, compatible: bool, key: &str, owner: &str) -> Option<Welc
 fn ends(w: &W) -> Ends {
     Ends {
         remote: Box::new(M(w.clone())),
-        yoked: Box::new(Y(w.clone())),
+        yoked: Box::new(Y),
         keys: Box::new(K(w.clone())),
         deadline: Duration::from_millis(300),
         err_after: Duration::from_millis(20),
@@ -181,9 +202,12 @@ fn pairing_runs_each_step_in_order_and_pins_the_nodes_key() {
         w.settings.as_deref(),
         Some(format!("{{\"owner\":\"{OWN}\"}}").as_str())
     );
-    assert_eq!(
-        w.plist.as_deref(),
-        Some("<string>@HOME@/.yoke/yoked/bin/yoked</string>")
+    let plist = w.plist.as_deref().unwrap();
+    assert!(
+        plist.contains(
+            "\t\t<string>@HOME@/.yoke/yoked/bin/yoked</string>\n\t\t<string>run</string>\n"
+        ),
+        "{plist}"
     );
     let row = Machines::new(dir.path()).get("imac");
     assert_eq!(row.key.as_deref(), Some(IMAC));
@@ -791,6 +815,45 @@ fn a_welcome_this_mac_cant_check_keeps_the_row_and_says_why() {
     );
     assert_eq!(m.problem, None);
     assert_eq!(Machines::new(dir.path()).get("imac").problem, None);
+}
+
+#[test]
+fn the_agent_starts_at_login_and_again_after_a_crash_but_not_after_a_clean_exit() {
+    let p = plist(Path::new("/Users/a&b"));
+    assert!(p.contains("<key>Label</key>\n\t<string>is.yoke.yoked</string>"));
+    assert!(p.contains(
+        "<string>/Users/a&amp;b/.yoke/yoked/bin/yoked</string>\n\t\t<string>run</string>"
+    ));
+    assert!(p.contains("<key>RunAtLoad</key>\n\t<true/>"));
+    assert!(
+        p.contains("<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>")
+    );
+    assert!(!p.contains("a&b"), "every & escaped");
+}
+
+#[test]
+fn a_node_that_refuses_this_mac_fails_the_pairing_and_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    w.lock().unwrap().refuse = true;
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "The node there runs for another Mac".into()
+        }
+    );
+    assert!(m.done.is_empty());
+    w.lock().unwrap().refuse = false;
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    w.lock().unwrap().refuse = true;
+    let m = update(&e, dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.problem.as_deref(),
+        Some("The node there runs for another Mac")
+    );
 }
 
 #[test]

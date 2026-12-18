@@ -18,6 +18,8 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::yoked;
+
 pub const STATE_FILE: &str = "machines.json";
 pub const LOG_FILE: &str = "machines.jsonl";
 
@@ -167,21 +169,79 @@ pub trait Remote: Send + Sync {
     fn why_waiting(&self, host: &str, file: &str) -> Result<Option<String>, String>;
     /// Unload the agent and remove its folder, keeping `log/` aside for a day.
     fn remove_all(&self, host: &str) -> Result<(), String>;
+    /// Run `yoked call` there with `input` on its stdin.
+    fn call(&self, host: &str, input: &str) -> Result<Call, String>;
 }
 
-/// What `yoked` itself defines: its binary, its files' formats and `welcome`.
+/// How `yoked call` answered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Call {
+    /// Its stdout.
+    Answered(String),
+    /// No node runs there.
+    NotRunning,
+    /// The node refused what this Mac sent: it doesn't run for this Mac.
+    Refused,
+}
+
+/// What of `yoked` is still settling: its binary, its settings, and the frames `yoked call`
+/// exchanges. Its folder, launchd agent and `yoked call`'s exit codes come from
+/// `yoked::contract`.
 pub trait Yoked: Send + Sync {
     /// The `yoked` bundled in this app.
     fn binary(&self) -> Result<Vec<u8>, String>;
     fn version(&self) -> String;
-    /// The launchd agent, for a Mac whose home is `home`.
-    fn plist(&self, home: &str) -> String;
     /// `machine.json`, naming `owner`, this Mac's node key, as the node's owner.
     fn settings(&self, owner: &str) -> String;
     /// The file in its folder where the node says why it waits.
     fn waiting_file(&self) -> &'static str;
-    /// Ask the Mac's node for its `welcome` over SSH; `None` while none answers.
-    fn welcome(&self, host: &str) -> Result<Option<Welcome>, String>;
+    /// What this Mac sends `yoked call` to be told the node's `welcome`.
+    fn hello(&self) -> Result<String, String>;
+    /// The `welcome` in what `yoked call` answered.
+    fn read_welcome(&self, answer: &str) -> Result<Welcome, String>;
+}
+
+/// The launchd agent for a Mac whose home is `home`, as `yoked` defines its label and arguments:
+/// started at login, and started again whenever it exits, except after a clean exit (a node with
+/// no settings exits 0 and stays down).
+pub fn plist(home: &Path) -> String {
+    let xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let args: String = yoked::contract::program_arguments(home)
+        .iter()
+        .map(|a| format!("\t\t<string>{}</string>\n", xml(a)))
+        .collect();
+    let err = xml(&yoked::contract::dir(home)
+        .join("yoked.log")
+        .to_string_lossy());
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n<dict>\n\
+\t<key>Label</key>\n\t<string>{label}</string>\n\
+\t<key>ProgramArguments</key>\n\t<array>\n{args}\t</array>\n\
+\t<key>RunAtLoad</key>\n\t<true/>\n\
+\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\
+\t<key>StandardErrorPath</key>\n\t<string>{err}</string>\n\
+</dict>\n</plist>\n",
+        label = xml(yoked::contract::LAUNCHD_LABEL)
+    )
+}
+
+/// Ask the Mac's node for its `welcome` with `yoked call`. `Ok(None)` while no node answers
+/// yet (not running, or not reachable this time); `Err` when it refuses this Mac.
+fn ask(ends: &Ends, host: &str) -> Result<Option<Welcome>, String> {
+    let Ok(hello) = ends.yoked.hello() else {
+        return Ok(None);
+    };
+    match ends.remote.call(host, &hello) {
+        Ok(Call::Answered(out)) => Ok(ends.yoked.read_welcome(&out).ok()),
+        Ok(Call::Refused) => Err("The node there runs for another Mac".into()),
+        Ok(Call::NotRunning) | Err(_) => Ok(None),
+    }
 }
 
 /// This Mac's own node key.
@@ -346,10 +406,7 @@ pub fn app_ends(bridge: std::sync::Arc<crate::bridge::KitchenBridge>) -> Result<
 }
 
 /// `Remote` through the bridge's SSH connection to each Mac.
-pub fn over_ssh(
-    bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
-    layout: ssh::Layout,
-) -> ssh::Ssh {
+pub fn over_ssh(bridge: std::sync::Arc<crate::bridge::KitchenBridge>) -> ssh::Ssh {
     ssh::Ssh::new(
         Box::new(move |host, script, timeout| {
             let out = bridge
@@ -357,7 +414,7 @@ pub fn over_ssh(
                 .map_err(|e| e.to_string())?;
             Ok((out.code.unwrap_or(-1), out.stdout, out.stderr))
         }),
-        layout,
+        ssh::Layout::node(),
     )
 }
 
@@ -498,7 +555,7 @@ fn pair_steps(
             .write_settings(&host, &ends.yoked.settings(&owner))
     })?;
     step(rows, m, Step::Agent, |_| {
-        ends.remote.load_agent(&host, &ends.yoked.plist("@HOME@"))
+        ends.remote.load_agent(&host, &plist(Path::new("@HOME@")))
     })?;
     m.state = State::Pairing {
         step: Step::Welcome,
@@ -554,8 +611,10 @@ fn wait_welcome(
         if stopped() {
             return Err((Step::Welcome, "Everything was stopped".into()));
         }
-        if let Ok(Some(w)) = ends.yoked.welcome(&m.host) {
-            return Ok(w);
+        match ask(ends, &m.host) {
+            Ok(Some(w)) => return Ok(w),
+            Err(why) => return Err((Step::Welcome, why)),
+            Ok(None) => {}
         }
         if started.elapsed() >= ends.deadline {
             let why = match &m.state {
@@ -663,7 +722,7 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
             if stopped() {
                 return Err("Everything was stopped".to_string());
             }
-            if let Ok(Some(w)) = ends.yoked.welcome(host) {
+            if let Some(w) = ask(ends, host)? {
                 if w.key != pinned {
                     return Err("The node answered with another key".to_string());
                 }
