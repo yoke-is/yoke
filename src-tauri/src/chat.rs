@@ -1300,7 +1300,7 @@ impl Threads {
                 Some(Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
-                    file: format!("send-unconfirmed-{id}.md"),
+                    file: unconfirmed_file(&id),
                     text: unconfirmed_note(&label),
                 })
             }
@@ -2426,6 +2426,11 @@ fn desk_label(project: &Project) -> String {
     } else {
         project.chief.clone()
     }
+}
+
+/// The file name of the note that message `id` may not have arrived.
+pub(crate) fn unconfirmed_file(id: &str) -> String {
+    format!("send-unconfirmed-{id}.md")
 }
 
 pub(crate) fn unconfirmed_note(label: &str) -> String {
