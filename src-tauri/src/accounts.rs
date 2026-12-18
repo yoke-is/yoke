@@ -413,8 +413,9 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
 
 /// Whether a Claude account's own folder login still works, as `claude auth status --json`
 /// reports it: a folder that still names its email after the sign-in expired reads as signed in
-/// to [`list`], and an agent started there stops at once with 'Login expired'. Asked at most
-/// every 5 minutes per account; `None` when it can't be told (a token Yoke filed, no `claude` on
+/// to [`list`], and an agent started there stops at once with 'Login expired'. A signed-in answer
+/// is reused for 5 minutes, a signed-out one for 30 seconds, so a fresh sign-in counts soon;
+/// `None` when it can't be told (a token Yoke filed, no `claude` on
 /// this Mac, or an answer it doesn't recognize).
 pub fn claude_signed_in(acc: &Account) -> Option<bool> {
     use std::collections::HashMap;
@@ -428,7 +429,7 @@ pub fn claude_signed_in(acc: &Account) -> Option<bool> {
     let seen = SEEN.get_or_init(Mutex::default);
     let now = now_secs();
     if let Some((at, v)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&acc.id) {
-        if now - at < 300 {
+        if now - at < if *v == Some(false) { 30 } else { 300 } {
             return *v;
         }
     }
@@ -456,7 +457,7 @@ fn ask_auth_status(acc: &Account) -> Option<bool> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while child.try_wait().ok()?.is_none() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();

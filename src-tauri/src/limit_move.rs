@@ -308,7 +308,10 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             break mv;
         }
         to.view.logged_in = false;
-        m.log_refused(&mv)?;
+        // Best effort: a log that can't be written shouldn't keep the next account from taking it.
+        if let Err(e) = m.log_refused(&mv) {
+            eprintln!("yoke: couldn't log a refused move of {}: {e}", mv.cook);
+        }
     };
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -441,7 +444,7 @@ fn pending_leads(text: &str) -> BTreeMap<String, (LastMove, &'static str)> {
     for line in text
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|line| line["cook"] == "sous")
+        .filter(|line| line["cook"] == "sous" && line["how"] != REFUSED)
     {
         let Some(project) = line["project"].as_str().map(str::to_owned) else {
             continue;
@@ -2233,6 +2236,14 @@ mod tests {
             .unwrap()
             .contains(&(m.project.clone(), "qa".to_string())));
         assert_eq!(handoff_failures(&store).unwrap().len(), 1);
+        // A refusal for the lead leaves its pending account change pending.
+        let lead = Move {
+            cook: "sous".into(),
+            ..m.clone()
+        };
+        log_move(&store, &lead, LEAD_PENDING, NOW + 3).unwrap();
+        log_move(&store, &lead, REFUSED, NOW + 4).unwrap();
+        assert!(pending_leads(&move_log(&store).unwrap()).contains_key(&m.project));
     }
 
     #[test]
