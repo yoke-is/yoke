@@ -91,8 +91,27 @@ check: try {
   await page.keyboard.press('Escape');
   assert.ok(await page.locator('.mentions').isHidden(), 'Esc closes the menu');
 
+  // A picked chat is written by name, and the sent message's name shows that chat.
+  await page.getByRole('button', { name: 'Add a channel' }).click();
+  await page.getByRole('textbox', { name: 'Channel name' }).fill('Design review');
+  await page.locator('.channel-form').getByRole('button', { name: 'Add', exact: true }).click();
+  await page.locator('.channel-row.current', { hasText: 'Design review' }).waitFor();
+  await page.locator('.channel-row', { hasText: 'General' }).click();
+  await text.press('ControlOrMeta+a');
+  await text.press('Backspace');
+  await text.pressSequentially('notes are in @desi');
+  await page.locator('.mentions .mention-row[data-kind="chats"]', { hasText: '#Design-review' }).click();
+  assert.equal(await text.evaluate((e) => e.value), 'notes are in #Design-review ');
+  await page.keyboard.press('Enter');
+  const named = page.locator('.bubble .channel-mention', { hasText: '#Design-review' });
+  await named.waitFor();
+  await shot('6-chat-pill');
+  await named.click();
+  await page.locator('.channel-row.current', { hasText: 'Design review' }).waitFor();
+  await page.locator('.channel-row', { hasText: 'General' }).click();
+
   // Empty: nothing matches anywhere, so no menu at all.
-  await text.pressSequentially('zzqx');
+  await text.pressSequentially('@zzqx');
   await page.waitForTimeout(200);
   assert.ok(await page.locator('.mentions').isHidden(), 'no groups, no menu');
   await shot('4-no-match');

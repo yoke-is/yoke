@@ -147,6 +147,24 @@ describe("the composer's @ menu", () => {
     expect(box.value).toBe("see #Design-review ");
   });
 
+  it("keeps the highlight on its row when a late read adds rows above it, and reads again for the next @", async () => {
+    const { type, key, selected } = await load();
+    let answer = (_: unknown) => {};
+    app.call.mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "channels_list").length;
+    const before = reads();
+    await type("see @");
+    expect(reads()).toBe(before + 1);
+    while (selected() !== "@task-msd7.1 Task") key("ArrowDown");
+    answer({ channels: [{ id: "general", name: "General", at: 0 }], placed: {} });
+    await flush();
+    expect(document.querySelector('.mentions [data-kind="chats"]')).not.toBeNull();
+    expect(selected()).toBe("@task-msd7.1 Task");
+    key("Escape");
+    await type("see @r");
+    expect(reads()).toBe(before + 2);
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");

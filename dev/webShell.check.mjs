@@ -70,7 +70,7 @@ function hostFrame(type, seq, value) {
   return { type, seq, from: 'smoke-host', body: `${id}.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
 }
 
-async function mockNetwork(context, board = [bead, epic]) {
+async function mockNetwork(context, board = [bead, epic], access = 'viewer', agents) {
   const unexpected = [];
   const calls = { grants: [], redeem: 0, socket: 0 };
   const cors = {
@@ -105,7 +105,7 @@ async function mockNetwork(context, board = [bead, epic]) {
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem` && request.method() === 'POST') {
       calls.redeem++;
-      return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'viewer', admitted: true } });
+      return route.fulfill({ headers: cors, json: { member, name: person.name, role: access, admitted: true } });
     }
     unexpected.push(`${url.origin}${url.pathname}`);
     return route.abort();
@@ -114,9 +114,9 @@ async function mockNetwork(context, board = [bead, epic]) {
     socket.onMessage((message) => {
       if (JSON.parse(String(message)).type !== 'auth') return;
       calls.socket++;
-      const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access: 'viewer' };
+      const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access };
       const event = { type: 'posted', id: 'smoke-message', at: Date.now(), file: 'welcome.md', text: 'Welcome to the project, Sam.' };
-      for (const frame of [hello, hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board })]) {
+      for (const frame of [hello, hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board }), ...(agents ? [hostFrame('agents', 3, agents)] : [])]) {
         socket.send(JSON.stringify(frame));
       }
     });
@@ -143,6 +143,48 @@ async function checkMissingTask(browser) {
     await page.getByRole('status').getByText("This item isn't available in the project.", { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(calls.redeem, 1, 'opening the missing task never redeems another invite');
     console.log('A saved room with an empty board reports its shared task as unavailable.');
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkMentionMenu(browser, viewport) {
+  // A Collaborator, since a Viewer can't write.
+  const context = await browser.newContext({ viewport });
+  try {
+    const { unexpected } = await mockNetwork(context, [bead, epic], 'collaborator', { chief: 'AD', agents: [{ name: 'sous', role: 'sous', state: 'idle' }, { name: 'marble', role: 'eng', state: 'idle' }] });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin);
+    await page.getByLabel(/invite link/i).waitFor();
+    await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
+    await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=collaborator&relay=${relay}`);
+    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
+    await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    const text = page.locator('.vc-box .vc-text');
+    await text.click();
+    await text.pressSequentially('@');
+    const titles = page.locator('.mentions .mention-group-title');
+    await titles.filter({ hasText: 'Tasks' }).waitFor();
+    const groups = await titles.allTextContents();
+    console.log(`web ${viewport.width} groups for @:`, JSON.stringify(groups));
+    assert.deepEqual(groups, ['People', 'Agents', 'Chats', 'Epics', 'Tasks'].filter(g => g !== 'People' || groups.includes(g)));
+    const box = await page.locator('.mentions').boundingBox();
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width, 'the menu fits the window');
+    await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-mention-menu.png` });
+    await text.pressSequentially('sketch');
+    assert.deepEqual(await titles.allTextContents(), ['Tasks'], 'typing narrows every group');
+    await page.screenshot({ path: `${out}/${viewport.width}x${viewport.height}-mention-filtered.png` });
+    await page.keyboard.press('Enter');
+    await page.locator('.task-mentions .bead-pill').waitFor();
+    await text.pressSequentially('@gen');
+    await page.locator('.mentions .mention-row[data-kind="chats"]').click();
+    assert.match(await text.evaluate(e => e.value), /#General $/);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(unexpected, []);
   } finally {
     await context.close();
   }
@@ -332,6 +374,7 @@ try {
     }
   }
   await checkMissingTask(browser);
+  for (const [width, height] of [[1280, 800], [390, 844]]) await checkMentionMenu(browser, { width, height });
 } finally {
   await browser?.close();
   server.close();

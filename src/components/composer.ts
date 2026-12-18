@@ -34,7 +34,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { ONLY_GENERAL, readChannels, type Channel } from "../channelsLogic";
+import { ONLY_GENERAL, channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
@@ -79,7 +79,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     void Promise.all([
       // An invited person's project has General alone, and channels_list is the host's.
       isGuestIn(p.id) ? Promise.resolve<unknown>(ONLY_GENERAL) : quiet<unknown>("channels_list", null),
-      quiet<LibraryItem[]>("library_list", []),
+      // The web app has no Library.
+      browserGuest ? Promise.resolve([] as LibraryItem[]) : quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
       menuData.set(p.id, {
@@ -125,7 +126,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
     .filter((c) => matchesWords(query, c.name))
     .map((c) => {
       // One word, so the name reads as one reference where it has spaces.
-      const tag = `#${c.name.trim().replace(/\s+/g, "-")}`;
+      const tag = channelTag(c.name);
       return { kind: "chats" as const, insert: `${tag} `, name: tag, detail: c.at ? `Chat · ${shortDate(c.at, now)}` : "Chat" };
     });
   const library: Choice[] = [...data.library]
@@ -661,10 +662,12 @@ function build(): Built {
   /** The groups opened past their first rows, for the mention at `openAt`. */
   let opened = new Set<MentionKind>();
   let openAt = -1;
+  /** The project the open menu was drawn for. */
+  let menuFor = "";
 
   function hide() {
     // The next @ reads again, showing what was kept until then.
-    const kept = current && menuData.get(current.id);
+    const kept = list.hidden ? undefined : menuData.get(menuFor);
     if (kept) kept.at = 0;
     rows = [];
     opened = new Set();
@@ -688,6 +691,7 @@ function build(): Built {
       openAt = at.start;
     }
     const p = current;
+    menuFor = p.id;
     const data = menuDataFor(p, () => {
       // Draw again with what the read brought while the same mention is being typed, even if
       // nothing matched before it came.
