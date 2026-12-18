@@ -114,7 +114,7 @@ const byId = (project: string) => new Map(notedBeads(project).map((b) => [b.id, 
  *  while it isn't known. */
 const repos = new Map<string, { at: number; repo: string | null }>();
 
-const isAddress = (repo: string | null): repo is string => !!repo && /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repo);
+const isAddress = (repo: string | null): repo is string => !!repo && /^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(repo);
 
 function fullRepo(project: string, pr: { repo: string | null; number: number }, now: number): string | null {
   if (isAddress(pr.repo)) return pr.repo;

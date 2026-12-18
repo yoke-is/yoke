@@ -174,3 +174,21 @@ it("forgets an approval once its task stops waiting, so a later removal shows no
   pruneAsks("p", [{ ...bead("t-1", "Show the total"), status: "closed" }]);
   expect(keptAsks().filter((a) => a.project === "p")).toEqual([]);
 });
+
+it("blocked news a checklist item stands for is listed there alone, whatever it asks", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t-2", title: "Pick a colour", to: "blocked" }, why: "accountable" }], Date.now());
+  world.hands = ["t-2"];
+  const { inboxView, inboxBadge } = await inbox();
+  expect(text(inboxView())).not.toContain("Pick a colour");
+  expect(inboxBadge()).toBe(3);
+});
+
+it("offers a gone project's source only for a repository GitHub could have", async () => {
+  const { keepAsks } = await import("../mergeAskStore");
+  const repos = ["acme/.github", "acme/..", "a/b#c", "a/b c", "a/b/c"];
+  keepAsks("gone", repos.map((repo, i) => ({ project: "gone", id: `g-${i}`, title: repo, prs: [{ repo, number: 3 }] })));
+  const { inboxView } = await import("./inboxView");
+  const sourced = [...inboxView().querySelectorAll(".unavailable")].filter((a) => a.querySelector(".merge-source"));
+  expect(sourced.map((a) => text(a.querySelector(".merge-ask-title")))).toEqual(["acme/.github"]);
+});
