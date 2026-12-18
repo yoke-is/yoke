@@ -2008,11 +2008,14 @@ impl HostRoom {
                     Vec::new(),
                     Err("Leave the project instead of removing yourself".into()),
                 ),
-                OwnerAsk::Remove { member: who } => (
-                    Vec::new(),
-                    self.revoke(who, members)
-                        .map(|()| Answer::Members(self.room.members.clone())),
-                ),
+                OwnerAsk::Remove { member: who } => {
+                    let by = self.name_of(member);
+                    (
+                        Vec::new(),
+                        self.remove(who, members, Some(&by))
+                            .map(|()| Answer::Members(self.room.members.clone())),
+                    )
+                }
                 OwnerAsk::Members => (Vec::new(), Ok(Answer::Members(self.room.members.clone()))),
                 OwnerAsk::Link { .. } | OwnerAsk::Links if members.links().is_none() => {
                     (Vec::new(), Err(NO_LINKS.into()))
@@ -3713,6 +3716,11 @@ impl HostRoom {
                 format!("{by} denied {agent} working on this for {name}"),
                 host(by),
             ),
+            Approval::WithdrawnBy { name: by } => (
+                "withdrawal",
+                format!("{by} withdrew {name}'s request to {agent}"),
+                host(by),
+            ),
             Approval::Yolo { .. } => (
                 "approval",
                 format!("Approved automatically: {agent} is on YOLO"),
@@ -3820,12 +3828,49 @@ impl HostRoom {
         (out, Ok(()))
     }
 
+    /// Close in the project's audit log each of `member`'s held requests it shows as waiting,
+    /// now dropped unanswered: `remover` (the host or an invited Owner) removed them, or with none they stopped
+    /// waiting. Call it before they leave the members, so their name is still known. A failed
+    /// write is noted on the host and doesn't stop the removal.
+    fn withdraw_held(&self, member: &str, remover: Option<&str>) {
+        use crate::audit::{Actor, Fact};
+        let name = self.name_of(member);
+        let facts: Vec<Fact> = self
+            .room
+            .held
+            .iter()
+            .filter(|h| h.member == member && h.logged)
+            .map(|h| {
+                let by = remover.unwrap_or(&name).to_string();
+                let mut f = self.gate_fact(h, &Approval::WithdrawnBy { name: by });
+                if let Some(host) = remover {
+                    f.action = format!("Withdrawn: {host} removed {name} from the project");
+                } else {
+                    f.action = format!("Withdrawn: {name} stopped waiting to be let in");
+                    f.actor = Actor::person(&Author::guest(member, &name));
+                }
+                f
+            })
+            .collect();
+        if facts.is_empty() {
+            return;
+        }
+        if let Err(e) = crate::audit::record(&self.store_dir, &self.room.project, &facts) {
+            crate::applog::write(&format!(
+                "audit log for {}: couldn't enter {} withdrawn request(s): {e}",
+                self.room.project,
+                facts.len()
+            ));
+        }
+    }
+
     /// A guest who gave up waiting for Admit: no card, no held messages. Not marked removed,
     /// so a new invite brings them back. Someone already admitted stays until the host removes them.
     fn left(&mut self, id: &str) {
         if self.member(id).is_some_and(|m| m.admitted) {
             return;
         }
+        self.withdraw_held(id, None);
         // A returnee who stops waiting is still removed on the relay, and here.
         if self.room.returned.iter().any(|r| r == id) {
             self.room.returned.retain(|r| r != id);
@@ -3838,9 +3883,30 @@ impl HostRoom {
         self.room.key_asks.remove(id);
     }
 
-    /// Remove a member: the relay closes their sockets; their held messages go.
+    /// The host's name for the project's audit log, as `config.json` has it.
+    fn host_label(&self) -> String {
+        crate::audit::host_name(&self.store_dir)
+            .map(|n| crate::chat::display_name(&n))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the host".into())
+    }
+
+    /// Remove a member: the relay closes their sockets; their held messages go, each entered in
+    /// the project's audit log as withdrawn by the host.
     pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
+        self.remove(member, members, None)
+    }
+
+    /// `revoke`, for `by` when an invited Owner removes someone, else for the host.
+    fn remove(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+        by: Option<&str>,
+    ) -> Result<(), String> {
         let recorded = members.revoke(member)?;
+        let by = by.map_or_else(|| self.host_label(), str::to_string);
+        self.withdraw_held(member, Some(&by));
         self.removals += 1;
         self.room.revoked.push(member.into());
         self.room.recorded.retain(|r| r != member);
@@ -5569,6 +5635,109 @@ pub(crate) mod tests {
         let shown: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../test-fixtures/audit-gate.json")).unwrap();
         assert_eq!(wrote, shown);
+    }
+
+    #[test]
+    fn a_waiting_request_dropped_by_a_removal_or_a_leave_is_closed_as_withdrawn() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let name = h.name_of("m1");
+        let ask = |h: &mut HostRoom, seq, id: &str| {
+            let body = serde_json::json!({"text": "hi", "cook": "rev"});
+            let out = h.on_frame(send(h, seq, "m1", id, body), &sous, &sam());
+            acks(h, &out)
+        };
+        let pending = |id: &str| {
+            (
+                "request".to_string(),
+                Approval::Pending,
+                format!("message:{id}"),
+            )
+        };
+        let withdrawn = |by: &str, id: &str| {
+            let by = Approval::WithdrawnBy { name: by.into() };
+            ("withdrawal".to_string(), by, format!("message:{id}"))
+        };
+
+        // Let in, then back to waiting with a request still held: leaving closes it as theirs.
+        assert_eq!(ask(&mut h, 1, "c1"), [Ack::Held]);
+        h.room.members[0].admitted = false;
+        h.left("m1");
+        assert!(h.room.held.is_empty());
+        assert_eq!(
+            gate_entries(d.path()),
+            [pending("c1"), withdrawn(&name, "c1")]
+        );
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let leave = log.entries.last().unwrap();
+        assert_eq!(
+            leave.action,
+            format!("Withdrawn: {name} stopped waiting to be let in")
+        );
+        assert_eq!(leave.actor.name, name);
+
+        // Removed by the host with two requests held: both are closed as withdrawn by the host.
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::store::Config {
+            user_name: "Dan".into(),
+            ..Default::default()
+        };
+        crate::store::write_json(&d.path().join("config.json"), &config).unwrap();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        assert_eq!(ask(&mut h, 1, "c1"), [Ack::Held]);
+        assert_eq!(ask(&mut h, 2, "c2"), [Ack::Held]);
+        h.revoke("m1", &sam()).unwrap();
+        assert!(h.room.held.is_empty());
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                pending("c1"),
+                pending("c2"),
+                withdrawn("Dan", "c1"),
+                withdrawn("Dan", "c2")
+            ]
+        );
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let removal = log.entries.last().unwrap();
+        assert_eq!(
+            removal.action,
+            format!("Withdrawn: Dan removed {name} from the project")
+        );
+        assert_eq!(removal.actor.name, "Dan");
+
+        // Removed by an invited Owner: withdrawn by them, not the host.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        assert_eq!(ask(&mut h, 1, "c1"), [Ack::Held]);
+        h.remove("m1", &sam(), Some("Ola")).unwrap();
+        assert_eq!(
+            gate_entries(d.path()),
+            [pending("c1"), withdrawn("Ola", "c1")]
+        );
+    }
+
+    #[test]
+    fn a_removal_goes_through_when_the_audit_log_cant_be_written() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let body = serde_json::json!({"text": "hi", "cook": "rev"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // A file where the log's folder goes: no entry can be written.
+        let audit = d.path().join("audit");
+        std::fs::remove_dir_all(&audit).unwrap();
+        std::fs::write(&audit, "").unwrap();
+
+        h.revoke("m1", &sam()).unwrap();
+        assert!(h.room.held.is_empty());
+        assert!(h.room.members.iter().all(|m| m.id != "m1"));
+        assert!(h.room.revoked.iter().any(|r| r == "m1"));
     }
 
     #[test]

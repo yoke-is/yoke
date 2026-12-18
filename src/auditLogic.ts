@@ -7,6 +7,7 @@ export type Approval =
   | { mode: "rule"; by: string; rule: string }
   | { mode: "approved_by"; name: string }
   | { mode: "denied_by"; name: string }
+  | { mode: "withdrawn_by"; name: string }
   | { mode: "pending" };
 
 export type Credential = "subscription" | "api_key" | "seat" | "unknown";
@@ -57,6 +58,7 @@ export function approvalText(a: Approval | undefined): string {
     case "rule": return `Approved automatically by ${a.by}'s rule: ${a.rule}`;
     case "approved_by": return `Approved by ${a.name}`;
     case "denied_by": return `Denied by ${a.name}`;
+    case "withdrawn_by": return `Withdrawn by ${a.name}`;
     case "pending": return "Waiting for approval";
   }
 }
