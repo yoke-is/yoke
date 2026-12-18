@@ -23,13 +23,14 @@ try {
   const words = page.locator(".thread .msg[data-msg] p").filter({ hasText: /^Answer 147, first paragraph/ });
   await words.waitFor();
   await words.scrollIntoViewIfNeeded();
-  let box, y, chosen = "";
+  let box, y, chosen = "", got = "";
   // The thread redraws a few times as the page settles, and a redraw mid-drag drops the selection
   // being made (removed nodes collapse it), so a drag it swallowed is made again.
   for (let attempt = 0; attempt < 5 && !chosen.trim(); attempt++) {
     if (attempt) {
-      await page.mouse.click(5, 5);
+      await page.evaluate(() => getSelection().removeAllRanges());
       await page.waitForTimeout(500);
+      await words.scrollIntoViewIfNeeded();
     }
     box = await words.boundingBox();
     y = box.y + box.height / 2;
@@ -40,12 +41,12 @@ try {
     await page.waitForTimeout(100);
     await page.mouse.up();
     // A redraw can also leave the selection running from the top of the page to the pointer.
-    chosen = await words.evaluate((el) => {
+    [chosen, got] = await words.evaluate((el) => {
       const s = getSelection();
-      return s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer) ? s.toString() : "";
+      return [s.rangeCount && el.contains(s.getRangeAt(0).commonAncestorContainer) ? s.toString() : "", s.toString().slice(0, 80)];
     });
   }
-  assert(chosen.trim(), "the drag selects the message's words");
+  assert(chosen.trim(), `the drag selects the message's words, not ${JSON.stringify(got)}`);
   const icon = page.locator(".yk-quote-reply");
   await icon.waitFor();
   const at = await icon.boundingBox();
