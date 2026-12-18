@@ -8,7 +8,7 @@
 //! of it goes to the room, so invited people see the whole thread as before.
 //!
 //! Adding a channel, and its undo (removing it while nothing was sent in it), are lines in
-//! `channels/<project>.jsonl`.
+//! `channels/<project>.jsonl`, deleted with the project.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -132,6 +132,13 @@ fn log(dir: &Path, line: &Logged) -> Result<()> {
     Ok(())
 }
 
+/// Log a change already saved. A failed line doesn't turn the saved change into an error.
+fn logged(dir: &Path, line: &Logged) {
+    if let Err(e) = log(dir, line) {
+        eprintln!("yoke: a channel change was saved but not logged: {e}");
+    }
+}
+
 /// Add a channel named `name` to `project`, as `by`. The channels after it.
 pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, View)> {
     let name = clean(name);
@@ -163,7 +170,7 @@ pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, 
     };
     saved.channels.push(channel.clone());
     save(dir, project, &saved)?;
-    log(
+    logged(
         dir,
         &Logged {
             at: channel.at,
@@ -174,7 +181,7 @@ pub fn add(dir: &Path, project: &str, name: &str, by: &str) -> Result<(Channel, 
             by,
             undo: "remove the channel while nothing was sent in it",
         },
-    )?;
+    );
     Ok((channel, view_of(saved)))
 }
 
@@ -193,7 +200,7 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
     }
     let channel = saved.channels.remove(at);
     save(dir, project, &saved)?;
-    log(
+    logged(
         dir,
         &Logged {
             at: crate::chat::now_ms(),
@@ -204,7 +211,7 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
             by,
             undo: "add a channel of the same name again",
         },
-    )?;
+    );
     Ok(view_of(saved))
 }
 
@@ -229,12 +236,16 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
     save(dir, project, &saved)
 }
 
-/// Forget the project's channels with the project.
+/// Forget the project's channels, and their log, with the project.
 pub fn forget(dir: &Path, project: &str) -> Result<()> {
-    match std::fs::remove_file(file(dir, project)?) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+    let saved = file(dir, project)?;
+    for path in [saved.with_extension("jsonl"), saved] {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -324,6 +335,7 @@ mod tests {
         add(d.path(), "p1", "Launch", "Ana").unwrap();
         forget(d.path(), "p1").unwrap();
         forget(d.path(), "p1").unwrap();
+        assert!(!d.path().join("channels/p1.jsonl").exists());
         assert_eq!(view(d.path(), "p1").unwrap().channels.len(), 1);
     }
 }

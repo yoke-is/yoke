@@ -57,11 +57,24 @@ export function placeSent(project: string, message: string, channel: string) {
   if (channel === GENERAL) return;
   const view = views.get(project);
   if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
+  // Not read yet: the backend has it, so read it now rather than show the message in General.
+  else if (!loading.has(project)) void loadChannels(project);
 }
 
-/** Show the channel message `id` is in, for a jump to it from elsewhere (the Inbox, a mention). */
-export function revealChannel(project: string, id: string) {
-  chosen.set(project, channelOf({ id: id.split("#")[0] }, channelsOf(project)));
+/** A send in `channel` started: Undo, which works only on an empty channel, goes. */
+export function sendingIn(project: string, channel: string) {
+  if (added.get(project) === channel) added.delete(project);
+}
+
+/** The jump already revealed, so a jump opens its channel once and the person can then leave it. */
+let revealed: object | null = null;
+
+/** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
+ *  a jump to it from elsewhere (the Inbox, a mention). */
+export function revealChannel(project: string, key: string, jump: object) {
+  if (revealed === jump) return;
+  revealed = jump;
+  chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
 }
 
 function choose(project: string, channel: string) {

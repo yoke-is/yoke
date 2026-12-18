@@ -25,7 +25,7 @@ import { ALL_AGENTS } from "./groupMentionLogic";
 import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
-import { currentChannel, placeSent } from "./components/channelsPanel";
+import { currentChannel, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL } from "./channelsLogic";
 
 export const chat = {
@@ -641,7 +641,9 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
 function channelFor(p: Project): string | undefined {
   if (isGuestIn(p.id)) return undefined;
   const c = currentChannel(p.id);
-  return c === GENERAL ? undefined : c;
+  if (c === GENERAL) return undefined;
+  sendingIn(p.id, c);
+  return c;
 }
 
 async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; unwatched?: boolean; channel?: string }) {

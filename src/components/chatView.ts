@@ -244,7 +244,7 @@ export function chatView(p: Project): HTMLElement {
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
-  if (jump?.project === p.id && !isGuestIn(p.id)) revealChannel(p.id, jump.key);
+  if (jump?.project === p.id && !isGuestIn(p.id)) revealChannel(p.id, jump.key, jump);
   const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);

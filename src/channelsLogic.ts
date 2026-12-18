@@ -21,8 +21,9 @@ export const ONLY_GENERAL: ChannelsView = { channels: [{ id: GENERAL, name: "Gen
 /** `channels_list`'s answer, or null when it isn't one. */
 export function readChannels(x: unknown): ChannelsView | null {
   const v = x as Partial<ChannelsView> | null;
-  if (!v || !Array.isArray(v.channels) || typeof v.placed !== "object" || v.placed === null) return null;
-  const channels = v.channels.filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string");
+  if (!v || !Array.isArray(v.channels) || typeof v.placed !== "object" || v.placed === null || Array.isArray(v.placed)) return null;
+  const seen = new Set<string>();
+  const channels = v.channels.filter((c): c is Channel => !!c && typeof c.id === "string" && typeof c.name === "string" && !seen.has(c.id) && !!seen.add(c.id));
   if (!channels.some((c) => c.id === GENERAL)) return null;
   const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
   return { channels, placed };

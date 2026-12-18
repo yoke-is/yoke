@@ -56,5 +56,7 @@ describe("channels", () => {
     expect(readChannels({})).toBeNull();
     expect(readChannels({ channels: [launch], placed: {} })).toBeNull();
     expect(readChannels({ channels: [...ONLY_GENERAL.channels, { id: 3 }], placed: { m1: 2, m2: launch.id } })).toEqual({ channels: ONLY_GENERAL.channels, placed: { m2: launch.id } });
+    expect(readChannels({ channels: ONLY_GENERAL.channels, placed: [] })).toBeNull();
+    expect(readChannels({ channels: [...ONLY_GENERAL.channels, launch, { ...launch, name: "again" }], placed: {} })?.channels).toEqual([...ONLY_GENERAL.channels, launch]);
   });
 });
