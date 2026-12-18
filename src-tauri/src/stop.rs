@@ -1105,6 +1105,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
     ("guest_link", "invite someone"),
@@ -1125,6 +1126,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
     ("room_link", "invite someone"),
+    ("room_move", "move a shared project"),
     ("screenshot_take", "take a screenshot"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
@@ -1252,6 +1254,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "arci_list_set",
     "arci_lists",
     "bead_activity",
+    "bead_field_changes",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -1401,6 +1404,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
 ];
 

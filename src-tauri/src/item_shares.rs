@@ -1,5 +1,7 @@
 //! The host's saved item links. Only the sealed snapshot is sent to the relay.
 
+use crate::item_share_mentions::mentioned;
+pub use crate::item_share_mentions::Mention;
 use crate::relay::{Api, ItemShareCreated, ITEM_SHARE_STOPPED};
 use crate::room::{Room, MAX_PLAIN};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -45,6 +47,73 @@ pub struct Snapshot {
     pub id: String,
     pub title: String,
     pub text: String,
+    /// The names the project answers to, from the window. Only those `text` mentions are sealed
+    /// into the link; the link keeps the table, so a refresh draws a later mention of a name on it.
+    #[serde(skip)]
+    pub who: Vec<Mention>,
+    #[serde(flatten)]
+    pub more: More,
+}
+
+/// What the link's page reads, sealed.
+#[derive(Serialize)]
+struct Plain<'a> {
+    kind: Kind,
+    id: &'a str,
+    title: &'a str,
+    text: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mentions: Vec<Mention>,
+    #[serde(flatten)]
+    more: &'a More,
+}
+
+/// What the shared page needs to draw an item as its panel in the app. A snapshot with a
+/// `status` carries the description alone in `text`; one without has the status in its words.
+#[derive(Default, Serialize)]
+pub struct More {
+    /// The project's name, for the page's banner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The Board column the app shows it in: backlog, blocked, in_progress or done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// A task's epic, by id; its mark is in `refs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// An epic's tasks, by id, at most as many as fit `refs`; their marks are in `refs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<String>,
+    /// How many of an epic's tasks are in each Board column, all of them: past the cap on
+    /// `refs`, `children` holds only some.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub task_counts: std::collections::BTreeMap<&'static str, usize>,
+    /// The pill of each task or epic the item names or holds: never its title or words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<Ref>,
+}
+
+#[derive(Clone, Serialize, PartialEq, Debug)]
+pub struct Ref {
+    pub id: String,
+    pub epic: bool,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_you: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +154,8 @@ struct Saved {
     #[serde(default)]
     refresh_pending: bool,
     publication: Publication,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    who: Vec<Mention>,
 }
 
 impl Saved {
@@ -285,7 +356,7 @@ impl Shares {
         visibility: Visibility,
         room: &Room,
     ) -> Result<usize, String> {
-        let plain = snapshot_bytes(target, snapshot)?;
+        let plain = snapshot_bytes(target, snapshot, &snapshot.who)?;
         let key = random::<32>()?;
         let sealed = seal(&key, &plain)?;
         let id = random::<16>()?
@@ -306,6 +377,7 @@ impl Shares {
             digest: fingerprint(&plain),
             refresh_pending: false,
             publication: Publication::Pending { sealed },
+            who: snapshot.who.clone(),
         });
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
@@ -398,7 +470,13 @@ impl Shares {
         let Some(at) = live_at(&shares, project, target, room) else {
             return Ok(false);
         };
-        let plain = snapshot_bytes(target, snapshot)?;
+        // The refresh loop reads the tracker, not the window: it keeps the table the link was made with.
+        let who = if snapshot.who.is_empty() {
+            &shares[at].who
+        } else {
+            &snapshot.who
+        };
+        let plain = snapshot_bytes(target, snapshot, who)?;
         let digest = fingerprint(&plain);
         let share = &shares[at];
         if share.pending_visibility.is_some()
@@ -476,11 +554,23 @@ fn check_room(project: &str, room: &Room, api: &Api) -> Result<(), String> {
     Ok(())
 }
 
-fn snapshot_bytes(target: &Target, snapshot: &Snapshot) -> Result<Vec<u8>, String> {
+fn snapshot_bytes(
+    target: &Target,
+    snapshot: &Snapshot,
+    who: &[Mention],
+) -> Result<Vec<u8>, String> {
     if target.id.is_empty() || target.kind != snapshot.kind || target.id != snapshot.id {
         return Err("That snapshot doesn't match the selected item.".into());
     }
-    let bytes = serde_json::to_vec(snapshot).map_err(|_| "Yoke couldn't prepare this item.")?;
+    let plain = Plain {
+        kind: snapshot.kind,
+        id: &snapshot.id,
+        title: &snapshot.title,
+        text: &snapshot.text,
+        mentions: mentioned(&snapshot.text, who),
+        more: &snapshot.more,
+    };
+    let bytes = serde_json::to_vec(&plain).map_err(|_| "Yoke couldn't prepare this item.")?;
     if bytes.len() > MAX_PLAIN {
         return Err("This item is too large to share as a link.".into());
     }
@@ -529,6 +619,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         digest: String::new(),
         refresh_pending: false,
         publication: Publication::Live,
+        who: Vec::new(),
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -586,6 +677,8 @@ mod tests {
                 id: "only-this-item".into(),
                 title: "Selected item".into(),
                 text: text.into(),
+                who: Vec::new(),
+                more: Default::default(),
             },
         )
     }
@@ -650,6 +743,64 @@ mod tests {
         saved[0].publication = Publication::Revoking;
         fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(open_reply(dir.path(), ROOM, &share, &sealed).is_none());
+    }
+
+    #[test]
+    fn seals_who_the_text_mentions_and_keeps_the_table_for_a_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Shares::new(dir.path().into());
+        let (room, api, requests) = serve(2, |at, _| {
+            if at == 0 {
+                reply("201 Created", "")
+            } else {
+                reply("204 No Content", "")
+            }
+        });
+        let who = crate::item_share_mentions::known(
+            serde_json::from_value(serde_json::json!([
+                { "name": "Dragon", "agent": "claude" },
+                { "name": "Mary", "photo": "https://img.clerk.com/mary" },
+                { "name": "Kite", "agent": "codex" },
+            ]))
+            .unwrap(),
+        );
+        let (target, mut selected) = item(Kind::Task, "@Dragon, ask @Mary.");
+        selected.who = who;
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Members,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let sealed = body(&incoming(&requests))["sealed"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            decrypt(&link, &sealed)["mentions"],
+            serde_json::json!([
+                { "name": "Dragon", "agent": "claude" },
+                {
+                    "name": "Mary",
+                    "photo": "https://img.clerk.com/mary?width=192&height=192&fit=crop"
+                },
+            ])
+        );
+        // The refresh loop's snapshot comes from the tracker, with no table: the link's own is used.
+        let (_, changed) = item(Kind::Task, "@Kite took it over.");
+        assert!(store
+            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .unwrap());
+        let put = incoming(&requests);
+        assert_eq!(
+            decrypt(&link, body(&put)["sealed"].as_str().unwrap())["mentions"],
+            serde_json::json!([{ "name": "Kite", "agent": "codex" }])
+        );
     }
 
     #[test]

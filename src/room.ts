@@ -15,6 +15,7 @@ import { memberAvatar, photoAt } from "./photos";
 import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
+import { oldLinks } from "./components/oldLinks";
 import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
@@ -60,7 +61,10 @@ export interface RoomView {
   online: boolean;
   /** The host is no longer in the room's organization: it stays offline until Yoke starts again. */
   cut_off?: boolean;
-  hold: boolean;
+  /** The room is on Yoke's test server, so the host can move it to the live one. */
+  movable?: boolean;
+  /** It was moved here from Yoke's test server, whose secret links may still let people in. */
+  moved?: boolean;
   members: Member[];
   held: Held[];
   requests?: JoinRequest[];
@@ -636,6 +640,60 @@ export async function prepareInvite(p: Project) {
   signedIn(sharing(p), () => create(true), true);
 }
 
+/** Projects whose move to the live server is under way. */
+const moving = new Set<string>();
+
+/** Move the project's room to Yoke's live server; its links are read again from there. */
+function moveRoom(p: Project) {
+  if (moving.has(p.id)) return;
+  moving.add(p.id);
+  render();
+  void runSignedIn(p, () => call<RoomView>("room_move", { id: p.id })).finally(() => {
+    moving.delete(p.id);
+    staleInvites.add(p.id);
+    render();
+  });
+}
+
+/** Projects whose Move to the live server waits for a second press, with the timer that ends it. */
+const confirmingMove = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Stop waiting for the second press. */
+function unconfirm(id: string) {
+  clearTimeout(confirmingMove.get(id));
+  confirmingMove.delete(id);
+}
+
+/** For a room on Yoke's test server: what moving it does, and the button that does it, which
+ *  asks once more since a move can't be undone. */
+function moveCard(p: Project): HTMLElement {
+  const busy = moving.has(p.id);
+  // The second press stays offered only briefly, so a later visit never finds it armed.
+  const ask = () => {
+    unconfirm(p.id);
+    confirmingMove.set(p.id, setTimeout(() => (confirmingMove.delete(p.id), render()), 10_000));
+    render();
+  };
+  const go = () => (unconfirm(p.id), moveRoom(p));
+  const controls = confirmingMove.has(p.id) && !busy
+    ? h(
+        "span",
+        {},
+        "It can't be moved back. ",
+        withContext(button("Move it", go, "link"), controlContext("Move this shared project to Yoke's live server, keeping its members", p)),
+        " · ",
+        button("Cancel", () => (unconfirm(p.id), render()), "link"),
+      )
+    : button(busy ? "Moving…" : "Move to the live server", ask, "link");
+  if (controls instanceof HTMLButtonElement) controls.disabled = busy;
+  return h(
+    "div",
+    { class: "room-note" },
+    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    controls,
+  );
+}
+
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
  *  the invite link opens on that canvas of that card. */
 export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
@@ -693,6 +751,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
+    r.movable ? moveCard(p) : null,
+    r.moved ? oldLinks(p) : null,
     section(
       Link,
       "Share a secret link",
@@ -731,8 +791,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         )
       : null,
     inviteHistory(p, r.members),
-    // A room from before Hold left the dialog keeps holding until the host stops it here.
-    r.hold ? h("div", { class: "room-note" }, "Messages from Owners and Collaborators wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
+    r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
       const recipient = x.cook ? `@${x.cook}` : null;
       return h(
@@ -743,9 +802,9 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? button(recipient ? `Send to ${recipient}` : "Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
+        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), `Send it to ${recipient ?? "the Concierge"} now`) : "waiting for Admit",
         " · ",
-        button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
+        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), `Don't send it; ${nameOf(x.member)} is told you declined it`),
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
@@ -837,7 +896,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },
@@ -846,6 +905,44 @@ export function waitingCards(p: Project): HTMLElement[] {
       ),
     ),
   )];
+}
+
+/** A message from someone the host invited, waiting for the host's Approve before any agent gets it. */
+export interface HeldRequest {
+  project: Project;
+  held: Held;
+  /** Who sent it, as the room lists them. */
+  who: string;
+  /** Approve can go: they're let in. Until then it also waits for Admit. */
+  admitted: boolean;
+}
+
+/** Every message waiting for the host's Approve in `projects`, the host's own. */
+export function heldRequests(projects: readonly Project[]): HeldRequest[] {
+  return projects.flatMap((p) => {
+    if (isGuestIn(p.id)) return [];
+    const r = rooms.get(p.id);
+    if (r === undefined && state.relayUp) void peek(p.id);
+    if (!r) return [];
+    return r.held.map((held) => {
+      const m = r.members.find((x) => x.id === held.member);
+      return { project: p, held, who: m?.name || "Someone who joined", admitted: !!m?.admitted };
+    });
+  });
+}
+
+/** Approve or Deny a held message from outside Share. Resolves to why it failed, if it did. */
+export async function answerHeld(x: HeldRequest, approve: boolean): Promise<string | null> {
+  try {
+    const v = await call<RoomView | null>("room_act", { id: x.project.id, act: approve ? "approve" : "discard", member: x.held.member, msg: x.held.id });
+    setRoom(x.project.id, v);
+    render();
+    return null;
+  } catch (e) {
+    // The room may have moved on meanwhile (sent, denied, or its sender left): read it again.
+    void load(x.project.id);
+    return (e as UiError)?.message || "That didn't go through. Try again.";
+  }
 }
 
 /** The people the host admitted to the project's room, as last read; none when it has no room. */

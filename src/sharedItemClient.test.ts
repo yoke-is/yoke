@@ -9,6 +9,12 @@ vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
 vi.mock("../relay/src/sign-in", () => ({
   signInPage: () => new Response("", { headers: { "content-security-policy": "script-src 'nonce-fixture'" } }),
 }));
+// The page bundles each agent kind's mark; the Worker reads them as text, Vite here as addresses.
+vi.mock("./assets/kinds/claudecode.svg", () => ({ default: '<svg style="flex:none" data-mark="claude"><title>Claude Code</title><path d="M0 0h1"/></svg>' }));
+vi.mock("./assets/kinds/codex.svg", () => ({ default: '<svg data-mark="codex"></svg>' }));
+vi.mock("./assets/kinds/gemini.svg", () => ({ default: '<svg data-mark="gemini"></svg>' }));
+vi.mock("./assets/kinds/antigravity.svg", () => ({ default: '<svg data-mark="antigravity"></svg>' }));
+vi.mock("./assets/kinds/grok.svg", () => ({ default: '<svg data-mark="grok"></svg>' }));
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 const SHARE = "fedcba9876543210fedcba9876543210";
@@ -24,9 +30,12 @@ const calls: { url: string; method: string; token: string | null }[] = [];
 const requests: { url: string; method: string; body: string | undefined }[] = [];
 let linkKey: CryptoKey;
 
+/** The snapshot the link holds, when a test shares something other than `item`. */
+let snapshot: Record<string, unknown> | null = null;
+
 async function sealed(key: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(item))));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(snapshot ?? item))));
   return btoa(String.fromCharCode(...iv, ...cipher)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
@@ -60,15 +69,16 @@ const link = (name: string) => [...document.querySelectorAll<HTMLAnchorElement>(
 const status = () => document.querySelector('[role="status"]')!.textContent;
 
 /** Finish sign-in in the "other tab": its session token comes back over the page's channel. */
-function signIn(through: HTMLAnchorElement) {
+function signIn(through: HTMLAnchorElement, name?: string) {
   const channel = /^\/s\/auth\/([0-9a-f]{32})$/.exec(through.getAttribute("href")!)![1];
   const tab = new BroadcastChannel("yoke-item-share:" + channel);
-  tab.postMessage({ token: "member-session" });
+  tab.postMessage({ token: "member-session", name });
   tab.close();
 }
 
 beforeEach(() => {
   vi.resetModules();
+  snapshot = null;
   answers = [];
   fetched.length = 0;
   calls.length = 0;
@@ -452,6 +462,115 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
   expect(link("Open in app")).toBeDefined();
 });
 
+const MSG = "01MA2D3NMW0YXYXP3V0H4ASCWP";
+const task = {
+  kind: "task", id: "yoke-7k2.5", title: "Ask for microphone access", project: "Yoke",
+  text: `Waiting on yoke-7k2.4, then task-7k2.1, not yoke-7k2.45. From msg-${MSG}. <b>kept as words</b>`,
+  status: "blocked", priority: 2, size: "M", risk: "medium", labels: ["ui"], parent: "yoke-7k2",
+  refs: [
+    { id: "yoke-7k2", epic: true, status: "blocked", needs_you: true, priority: 2 },
+    { id: "yoke-7k2.1", epic: false, status: "done", priority: 2 },
+    { id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 1, size: "S" },
+  ],
+};
+const pills = (root: Element) => [...root.querySelectorAll<HTMLAnchorElement>("a.pill")];
+const appLink = (kind: string, id: string) => "yoke://shared-item?" + new URLSearchParams({ room: ROOM, kind, id });
+
+it("shows a task as its panel in the app: its pill, its details, and its references as pills that open in Yoke", async () => {
+  snapshot = task;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  expect(document.querySelector(".banner .project")!.textContent).toBe("Yoke");
+  const self = document.querySelector<HTMLAnchorElement>("header .item-pill")!;
+  expect(self.querySelector(".pill-id")!.textContent).toBe("task-7k2.5");
+  expect(self.querySelector(".prio")!.textContent).toBe("P2");
+  expect(self.querySelector(".size")!.textContent).toBe("M");
+  expect(self.getAttribute("href")).toBe(appLink("task", "yoke-7k2.5"));
+  expect(self.nextElementSibling).toBe(document.querySelector("h1"));
+  const rows = Object.fromEntries([...document.querySelectorAll(".details > div")].map((row) => [row.querySelector("dt")!.textContent, row.querySelector("dd")!]));
+  expect(Object.keys(rows)).toEqual(["Status", "Priority", "Risk", "Size", "Epic", "Labels"]);
+  expect(rows.Status.textContent).toBe("Blocked");
+  expect(rows.Risk.textContent).toBe("Medium");
+  expect(rows.Labels.textContent).toBe("ui");
+  const epic = pills(rows.Epic)[0];
+  expect(epic.textContent).toBe("epic-7k2P2");
+  expect(epic.querySelector("svg.mark")).not.toBeNull();
+  expect(epic.getAttribute("href")).toBe(appLink("epic", "yoke-7k2"));
+  expect(epic.title).toContain("Epic, blocked, needs you");
+  const article = document.querySelector("article")!;
+  expect(pills(article).map((p) => [p.textContent, p.getAttribute("href")])).toEqual([
+    ["task-7k2.4P1S", appLink("task", "yoke-7k2.4")],
+    ["task-7k2.1P2", appLink("task", "yoke-7k2.1")],
+    ["msg-" + MSG.slice(-7), appLink("message", MSG)],
+  ]);
+  // Words stay words: an id it doesn't hold, and markup.
+  expect(article.textContent).toContain("not yoke-7k2.45.");
+  expect(article.querySelector("b")).toBeNull();
+  expect(article.textContent).toContain("<b>kept as words</b>");
+});
+
+it("lays out an epic's tasks by status, as its panel does", async () => {
+  snapshot = {
+    kind: "epic", id: "yoke-7k2", title: "Voice composer", text: "Talk instead of typing.", project: "Yoke", status: "blocked", needs_you: true, priority: 2,
+    children: ["yoke-7k2.1", "yoke-7k2.4", "yoke-7k2.5", "yoke-7k2.7", "yoke-unknown"],
+    // A long epic's snapshot holds only some of its tasks, but counts them all.
+    task_counts: { blocked: 2, in_progress: 1, done: 4 },
+    refs: [
+      { id: "yoke-7k2.1", epic: false, status: "done", priority: 2 },
+      { id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 2, size: "S" },
+      { id: "yoke-7k2.5", epic: false, status: "blocked", priority: 2 },
+      { id: "yoke-7k2.7", epic: false, status: "blocked", needs_you: true, priority: 2 },
+      { id: "x\"><script>", epic: false, status: "done" },
+    ],
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".lanes")).not.toBeNull());
+  expect(document.querySelector(".item-pill .pill-id")!.textContent).toBe("epic-7k2");
+  const lanes = [...document.querySelectorAll(".lanes section")].map((lane) => [lane.querySelector("h3")!.textContent, pills(lane).map((p) => p.querySelector(".pill-id")!.textContent), lane.querySelector(".more")?.textContent]);
+  expect(lanes).toEqual([
+    ["Blocked 2", ["task-7k2.5", "task-7k2.7"], undefined],
+    ["In progress 1", ["task-7k2.4"], undefined],
+    ["Done 4", ["task-7k2.1"], "3 more in Yoke"],
+  ]);
+  expect(document.querySelector(".lanes")!.compareDocumentPosition(document.querySelector("article")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+});
+
+it("shows a snapshot from an earlier Yoke as before, with its status in its words", async () => {
+  snapshot = { ...item, text: "In progress\n\nOne selected item." };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toBe("In progress\n\nOne selected item."));
+  expect(document.querySelector(".item-pill, .details, .lanes")).toBeNull();
+  expect(document.querySelector(".banner .project")!.textContent).toBe("");
+});
+
+it("names who is signed in on the banner once sign-in comes back", async () => {
+  answers = [membersOnly, member];
+  await open();
+  await vi.waitFor(() => expect(link("Sign in to Yoke")).toBeDefined());
+  const account = document.querySelector<HTMLElement>(".banner .account")!;
+  expect(account.hidden).toBe(true);
+  signIn(link("Sign in to Yoke")!, "DROdio");
+  await vi.waitFor(() => expect(account.hidden).toBe(false));
+  expect(account.textContent).toBe("DDROdio");
+  expect(account.title).toBe("Signed in as DROdio");
+});
+
+it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {
+  snapshot = { ...task, text: "" };
+  answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })];
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".details")).not.toBeNull());
+  expect([...document.querySelectorAll(".section-title")].map((h) => h.textContent)).toEqual(["Details"]);
+  expect(document.querySelector("main")!.textContent).not.toMatch(/null|undefined/);
+  expect(document.querySelector(".banner .project")!.textContent).toBe("Yoke");
+  // A later sign-in finds the link revoked.
+  answers = [() => new Response(null, { status: 404 })];
+  signIn(link("Open in browser") ?? [...document.querySelectorAll<HTMLAnchorElement>("a[href^='/s/auth/']")][0]);
+  await vi.waitFor(() => expect(status()).toMatch(/unavailable/));
+  expect(document.querySelector(".banner .project")!.textContent).toBe("");
+  expect(document.querySelector(".item-pill, .details")).toBeNull();
+});
+
 /** A Clerk session token as the page sees it: only its account and expiry, `seconds` from now, are read. */
 function sessionToken(seconds: number, sub: string | null = "user_1") {
   const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -598,13 +717,13 @@ async function signInTab(channel: string, tokens: (string | null)[]) {
   document.body.innerHTML = /<body>([\s\S]*?)<script/.exec(page)![1];
   const script = [...page.matchAll(/<script type="module"[^>]*>([\s\S]*?)<\/script>/g)].at(-1)![1];
   const getToken = vi.fn(async (_options?: unknown) => tokens.shift());
-  const tab = Object.assign(new EventTarget(), { Clerk: { load: async () => {}, session: { getToken } } });
+  const tab = Object.assign(new EventTarget(), { Clerk: { load: async () => {}, session: { getToken }, user: { fullName: "Robin Reader" } } });
   const item = new BroadcastChannel("yoke-item-share:" + channel);
   const heard: unknown[] = [];
   item.addEventListener("message", (event) => heard.push(event.data));
   new Function("window", script)(tab);
   tab.dispatchEvent(new Event("load"));
-  await vi.waitFor(() => expect(heard).toEqual([{ token: "first" }]));
+  await vi.waitFor(() => expect(heard).toEqual([{ token: "first", name: "Robin Reader" }]));
   return { tab, item, heard, getToken };
 }
 
@@ -661,4 +780,106 @@ it("a reader who isn't a member tells the sign-in tab they can't reply here", as
   await vi.waitFor(() => expect(handoff).toHaveLength(1));
   expect(handoff[0].reply).toBe(false);
   tab.close();
+});
+
+it("draws the item's @-mentions as the app does: an agent with the mark of what runs it, a person with their photo", async () => {
+  const shared = {
+    ...item,
+    kind: "message",
+    id: "turn-1",
+    text: "@Dragon, pair with @mary on this. @Kite too; @Sam has no photo. mark@Mary.example and @Maryland stay words.",
+    mentions: [
+      { name: "Dragon", agent: "claude" },
+      { name: "Kite", agent: "" },
+      { name: "Mary", photo: "https://img.clerk.com/mary?width=192&height=192&fit=crop" },
+      { name: "Sam-Lee" },
+      { name: "Eve", photo: "https://evil.example/eve" },
+    ],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  const article = document.querySelector("article")!;
+  expect(article.textContent).toBe(shared.text);
+  const pills = [...article.querySelectorAll<HTMLElement>(".mention")];
+  expect(pills.map((p) => [p.className, p.textContent])).toEqual([
+    ["mention agent-pill", "@Dragon"],
+    ["mention person-mention", "@mary"],
+    ["mention agent-pill", "@Kite"],
+  ]);
+  const [dragon, mary, kite] = pills;
+  // The mark the app draws, without its own title or style; the pill says what runs the agent.
+  expect(dragon.querySelector(".kind svg")!.getAttribute("data-mark")).toBe("claude");
+  expect(dragon.querySelector("svg title")).toBeNull();
+  expect(dragon.querySelector("svg")!.hasAttribute("style")).toBe(false);
+  expect(dragon.title).toBe("Agent on Claude Code");
+  expect(kite.querySelector(".kind")).toBeNull();
+  expect(mary.querySelector<HTMLImageElement>(".member-avatar img")!.src).toBe("https://img.clerk.com/mary?width=192&height=192&fit=crop");
+  expect(mary.title).toBe("Mary");
+});
+
+it("shows a person without a photo, or with one from anywhere but Clerk's image host, by their initials", async () => {
+  const shared = {
+    ...item,
+    text: "Ask @Sam-Lee or @Eve.",
+    mentions: [{ name: "Sam-Lee" }, { name: "Eve", photo: "https://evil.example/eve" }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelectorAll(".person-mention")).toHaveLength(2));
+  expect([...document.querySelectorAll(".member-avatar")].map((a) => a.textContent)).toEqual(["SL", "E"]);
+  expect(document.querySelector("article img")).toBeNull();
+});
+
+it("loads pictures only from Clerk's image host", async () => {
+  const { sharedItemPage } = await vi.importActual<{ sharedItemPage: (room: string, id: string, webApp: string) => Response }>("../relay/src/sharedItemPage");
+  const policy = sharedItemPage(ROOM, SHARE, WEB).headers.get("content-security-policy")!;
+  expect(policy).toContain("img-src https://img.clerk.com;");
+  expect(policy).toContain("default-src 'none'");
+});
+
+it("a mention that matches only by case folding still draws its pill, and an odd kind can't break the page", async () => {
+  const shared = {
+    ...item,
+    // "ſ" matches "s" only by case folding, which lowercasing doesn't pair; the Kelvin sign lowercases to "k".
+    text: "Ask @ſam and @\u212Aite, then @Odd.",
+    mentions: [{ name: "Sam" }, { name: "Kite", agent: "codex" }, { name: "Odd", agent: '"] x' }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.hidden).toBe(false));
+  // The words read as written; only the avatar's initials are added.
+  const words = document.querySelector("article")!.cloneNode(true) as HTMLElement;
+  for (const face of words.querySelectorAll(".member-avatar")) face.remove();
+  expect(words.textContent).toBe(shared.text);
+  expect([...document.querySelectorAll<HTMLElement>(".mention")].map((p) => [p.className, p.textContent])).toEqual([
+    ["mention person-mention", "S@ſam"],
+    ["mention agent-pill", "@\u212Aite"],
+    ["mention agent-pill", "@Odd"],
+  ]);
+  expect(document.querySelectorAll(".agent-pill .kind")).toHaveLength(1);
+});
+
+it("draws task references and @-mentions together, each as its own pill", async () => {
+  const shared = {
+    ...item,
+    id: "yoke-7k2.5",
+    status: "in_progress",
+    text: "@Dragon, finish yoke-7k2.4 with @Mary. yoke-7k2.4@Mary stays words, and so does @Mary-yoke-7k2.4.",
+    refs: [{ id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 1 }],
+    mentions: [{ name: "Dragon", agent: "claude" }, { name: "Mary" }],
+  };
+  snapshot = shared;
+  await open();
+  await vi.waitFor(() => expect(document.querySelector(".item-pill")).not.toBeNull());
+  const article = document.querySelector("article")!;
+  const drawn = [...article.querySelectorAll<HTMLElement>(".mention, a.pill")].map((p) => [p.className, p.textContent]);
+  expect(drawn).toEqual([
+    ["mention agent-pill", "@Dragon"],
+    ["pill bead-pill", "task-7k2.4P1"],
+    ["mention person-mention", "M@Mary"],
+    ["pill bead-pill", "task-7k2.4P1"],
+  ]);
+  expect(article.textContent).toContain("@Mary stays words");
+  expect(article.textContent).toContain("@Mary-yoke-7k2.4.");
 });

@@ -35,7 +35,7 @@ it("the host's board offers each of two people named alike, and saves the one pi
   ];
   let chosen: Record<string, unknown> = {};
   const { el, call, acc } = await open(false, (cmd, args) => {
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return { ...chosen };
     if (cmd === "accountable_set") {
       chosen = { "demo-1": { id: args.member, name: args.name } };
