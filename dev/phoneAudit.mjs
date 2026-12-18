@@ -44,7 +44,8 @@ const measure = () => {
   };
   const all = [...document.querySelectorAll('body *')].filter(visible);
   const wide = all.filter((el) => el.getBoundingClientRect().right > vw + 1 && !clipped(el));
-  const overflow = wide.filter((el) => !wide.includes(el.parentElement)).map((el) => {
+  const wideSet = new Set(wide);
+  const overflow = wide.filter((el) => !wideSet.has(el.parentElement)).map((el) => {
     const r = el.getBoundingClientRect();
     return `${name(el)} right=${Math.round(r.right)} w=${Math.round(r.width)}`;
   });
@@ -60,12 +61,14 @@ const measure = () => {
     const r = el.getBoundingClientRect();
     return `${name(el)} ${Math.round(r.width)}x${Math.round(r.height)}`;
   });
-  const zoomInputs = all.filter((el) => el.matches('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]), select, textarea, [contenteditable=""], [contenteditable=true]'))
+  const zoomInputs = all.filter((el) => el.matches('input:is(:not([type]), [type=text], [type=email], [type=search], [type=url], [type=tel], [type=password], [type=number]), select, textarea, [contenteditable=""], [contenteditable=true]'))
     .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16)
     .map((el) => `${name(el)} ${getComputedStyle(el).fontSize}`);
   const offscreen = controls.filter((el) => {
     const r = el.getBoundingClientRect();
-    return (r.left >= vw || r.right <= 0) && !clipped(el);
+    // Skip links and other visually-hidden controls are moved off screen on purpose.
+    const hiddenOnPurpose = getComputedStyle(el).position !== 'static' && (r.right <= 0 || r.width <= 1);
+    return (r.left >= vw || r.right <= 0) && !clipped(el) && !hiddenOnPurpose;
   }).map(name);
   const meta = document.querySelector('meta[name=viewport]')?.content ?? null;
   return {
@@ -75,51 +78,80 @@ const measure = () => {
     overflow: overflow.slice(0, 12), overflowCount: overflow.length,
     tinyText: tiny.slice(0, 12), tinyTextCount: tiny.length,
     smallTaps: smallTaps.slice(0, 20), smallTapCount: smallTaps.length, controlCount: controls.length,
-    zoomInputs, offscreen: offscreen.slice(0, 12),
+    zoomInputs: zoomInputs.slice(0, 12), offscreen: offscreen.slice(0, 12),
   };
 };
 
-const results = [];
+const slug = (name) => String(name).replace(/[^\w.-]+/g, '_');
+const seen = new Set();
 for (const p of pages) {
-  for (const engineName of p.engines ?? ['chromium']) {
-    const browser = await engines[engineName].launch({ headless: true });
+  for (const e of p.engines ?? ['chromium']) if (!engines[e]) throw Error(`${p.name}: unknown engine ${e} (chromium or webkit)`);
+  if (seen.has(slug(p.name))) throw Error(`two pages are named ${p.name}`);
+  seen.add(slug(p.name));
+  if (p.url.includes('$MOCK') && !process.env.YOKE_MOCK_URL) throw Error(`${p.name} uses $MOCK: run this through scripts/check-ui.py`);
+}
+
+const results = [];
+const audit = async (browser, engineName, p, viewport) => {
+  // isMobile makes the page honour <meta name=viewport>, as a phone does; without one it lays out at 980px.
+  const ctx = await browser.newContext({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message.slice(0, 200)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 200)); });
+  page.on('requestfailed', (r) => errors.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure()?.errorText ?? '')));
+  const tag = `${slug(p.name)}-${engineName}-${viewport.width}`;
+  const url = p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? '');
+  const result = { tag, url, status: null };
+  results.push(result);
+  try {
+    const resp = await page.goto(url, { waitUntil: 'load', timeout: 30000 });
+    result.status = resp?.status() ?? null;
+    if (p.wait) await page.locator(p.wait).first().waitFor({ state: 'visible', timeout: 15000 }).catch((e) => errors.push('wait: ' + e.message.split('\n')[0]));
+    await page.waitForTimeout(p.settle ?? 2500);
+    if (p.mockReady) await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 20000 });
+    if (p.view) await page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), p.view).catch((e) => errors.push('setView: ' + e.message.split('\n')[0]));
+    for (const c of p.clicks ?? []) {
+      await page.locator(c).first().click({ timeout: 10000 }).catch((e) => errors.push('click ' + c + ': ' + e.message.split('\n')[0]));
+      await page.waitForTimeout(800);
+    }
+    Object.assign(result, await page.evaluate(measure));
+    // A page too tall for one capture (Chromium's limit) gets its first 8000px.
+    await page.screenshot({ path: `${out}/${tag}.png`, fullPage: true })
+      .catch(() => page.screenshot({ path: `${out}/${tag}.png`, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(result.scrollHeight, 8000) } }))
+      .catch((e) => errors.push('screenshot: ' + e.message.split('\n')[0]));
+    await page.screenshot({ path: `${out}/${tag}-fold.png` }).catch((e) => errors.push('screenshot: ' + e.message.split('\n')[0]));
+  } catch (e) {
+    result.failed = e.message.split('\n')[0];
+  } finally {
+    result.errors = errors.slice(0, 10);
+    await ctx.close();
+  }
+};
+
+try {
+  for (const engineName of Object.keys(engines)) {
+    const todo = pages.filter((p) => (p.engines ?? ['chromium']).includes(engineName));
+    if (!todo.length) continue;
+    let browser;
     try {
-      for (const viewport of viewports) {
-        const ctx = await browser.newContext({ viewport, isMobile: engineName === 'chromium', hasTouch: true, deviceScaleFactor: 2,
-          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
-        const page = await ctx.newPage();
-        const errors = [];
-        page.on('pageerror', (e) => errors.push('pageerror: ' + e.message.slice(0, 200)));
-        page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text().slice(0, 200)); });
-        page.on('requestfailed', (r) => errors.push('requestfailed: ' + r.url().slice(0, 120) + ' ' + (r.failure()?.errorText ?? '')));
-        const tag = `${p.name}-${engineName}-${viewport.width}`;
-        let status = null;
-        try {
-          const resp = await page.goto(p.url.replace('$MOCK', process.env.YOKE_MOCK_URL ?? ''), { waitUntil: 'load', timeout: 30000 });
-          status = resp?.status() ?? null;
-          if (p.wait) await page.locator(p.wait).first().waitFor({ state: 'visible', timeout: 15000 }).catch((e) => errors.push('wait: ' + e.message.split('\n')[0]));
-          await page.waitForTimeout(p.settle ?? 2500);
-          if (p.mockReady) await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 20000 });
-          if (p.view) await page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), p.view).catch((e) => errors.push('setView: ' + e.message.split('\n')[0]));
-          for (const c of p.clicks ?? []) {
-            await page.locator(c).first().click({ timeout: 10000 }).catch((e) => errors.push('click ' + c + ': ' + e.message.split('\n')[0]));
-            await page.waitForTimeout(800);
-          }
-          const m = await page.evaluate(measure);
-          await page.screenshot({ path: `${out}/${tag}.png`, fullPage: true }).catch(() => page.screenshot({ path: `${out}/${tag}.png`, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(m.scrollHeight ?? 8000, 8000) } }));
-          await page.screenshot({ path: `${out}/${tag}-fold.png` });
-          results.push({ tag, url: p.url, status, ...m, errors: errors.slice(0, 10) });
-        } catch (e) {
-          results.push({ tag, url: p.url, status, failed: e.message.split('\n')[0], errors });
-        }
-        await ctx.close();
-      }
+      browser = await engines[engineName].launch({ headless: true });
+    } catch (e) {
+      for (const p of todo) results.push({ tag: `${slug(p.name)}-${engineName}`, url: p.url, failed: `${engineName} did not start: ${e.message.split('\n')[0]}` });
+      continue;
+    }
+    try {
+      for (const p of todo) for (const viewport of viewports) await audit(browser, engineName, p, viewport);
     } finally {
       await browser.close();
     }
   }
+} finally {
+  await writeFile(`${out}/results.json`, JSON.stringify(results, null, 2));
 }
-await writeFile(`${out}/results.json`, JSON.stringify(results, null, 2));
 for (const r of results) {
   console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputs?.length} errors=${r.errors?.length}${r.failed ? ' FAILED ' + r.failed : ''}`);
 }
+// A page that didn't load is a failed audit, not a clean one.
+if (results.some((r) => r.failed || !(r.status >= 200 && r.status < 400))) process.exitCode = 1;
