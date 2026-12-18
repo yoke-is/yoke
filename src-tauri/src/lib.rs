@@ -306,6 +306,8 @@ const HOST_ONLY: &[&str] = &[
     "room_link",
     "room_link_revoke",
     "room_move",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
     "room_view",
     "session_connect",
@@ -439,6 +441,7 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     "guest_canvas_send",
     "guest_canvas_take",
+    "guest_hire",
     "guest_invite",
     "guest_link",
     "guest_link_revoke",
@@ -1190,6 +1193,20 @@ async fn guest_members(
     };
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.members(&id, ask))).await
+}
+
+/// A new `backend` agent called `name` in a joined project, started by the host's app on the
+/// host's Mac for an Owner guest. The name it was started as.
+#[tauri::command]
+async fn guest_hire(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    name: String,
+    backend: String,
+) -> R<String> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -5341,6 +5358,18 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// The secret links of the room project `id` moved from that still let people in there.
+#[tauri::command]
+async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
+    on_rooms(r, move |r| r.old_links(&id)).await
+}
+
+/// Revoke one of the old room's secret links: nobody joins through it there any more.
+#[tauri::command]
+async fn room_old_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_old_link(&id, &link)).await
+}
+
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
 #[tauri::command]
@@ -7009,6 +7038,8 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_old_link_revoke,
+            room_old_links,
             room_act,
             app_mode,
             choose_host,
@@ -7021,6 +7052,7 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_hire,
             guest_link,
             guest_links,
             guest_link_revoke,

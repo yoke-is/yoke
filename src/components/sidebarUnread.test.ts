@@ -15,7 +15,8 @@ vi.mock("./inboxView", () => ({
   hasAgentTalk: (p: string) => inbox.talk.has(p),
   unreadCount: (p: string, kind: string) => inbox.counts[`${p}:${kind}`] ?? 0,
 }));
-vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => null }));
+const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
+vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: (p: { id: string }) => lights.get(p.id) ?? null }));
 vi.mock("./allocation", () => ({ allocationBadge: () => null, shareLabel: () => null, syncAllocation: () => {} }));
 vi.mock("../commandPalette", () => ({ commandPaletteButton: () => null }));
 vi.mock("./accountMenu", () => ({ accountMenu: () => null }));
@@ -28,9 +29,14 @@ beforeEach(() => {
   inbox.badge = 0;
   inbox.unread = 0;
   app.select.mockReset();
+  lights.clear();
+  app.state.selected = "q";
+  app.state.mode = { kind: "view" };
+  setProjectMenu(false);
+  setProjectMenu(true);
 });
 
-const { sidebar } = await import("./sidebar");
+const { setProjectMenu, sidebar } = await import("./sidebar");
 
 it("shows each project's unread count beside its name, capped at 99+", () => {
   inbox.counts = { "p:chat": 3, "q:chat": 120 };
@@ -43,16 +49,16 @@ it("lists no Agent conversations: they open from the agents panel", () => {
   inbox.counts = { "p:agents": 2 };
   const el = sidebar();
   expect([el.querySelector("[aria-label='Agent conversations']"), el.querySelector(".agent-talk")]).toEqual([null, null]);
-  expect([...el.querySelector(".side-lists")!.children].map((x) => x.className)).toEqual(["projects"]);
+  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-label", "projects", "HR", "new-project"]);
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
-  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .side-head, nav.side > .side-lists")]
-    .map((el) => (el.classList.contains("side-head") ? "head" : el.classList.contains("side-lists") ? "lists" : el.textContent!.replace(/\d+$/, "")));
+  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher")]
+    .map((el) => (el.classList.contains("project-switcher") ? "projects" : el.textContent!.replace(/\d+$/, "")));
   // The Inbox lists what only the person can do: there is no Hands row of its own.
-  expect(order()).toEqual(["Inbox", "head", "lists", "People"]);
+  expect(order()).toEqual(["Inbox", "projects", "People"]);
   app.state.role = "guest";
-  expect(order()[0]).toBe("head");
+  expect(order()[0]).toBe("projects");
   expect(order()).not.toContain("Inbox");
 });
 
@@ -100,4 +106,71 @@ it("turns a project's row blue while messages there @-mention you unopened, with
   expect(mentionCounts).toHaveBeenCalledTimes(1);
   inbox.mentions = { p: 1 };
   expect(sidebar().querySelector("ul.projects .proj.mentioned .mention-badge")!.textContent).toBe("@");
+});
+
+it("keeps the projects in a dropdown that, closed, still shows what's new or mentions you in the others", () => {
+  setProjectMenu(false);
+  inbox.counts = { "p:chat": 4, "q:chat": 2 };
+  inbox.mentions = { p: 1 };
+  const el = sidebar();
+  expect(el.querySelector("ul.projects")).toBeNull();
+  const trigger = el.querySelector<HTMLElement>("button.project-switch")!;
+  expect([trigger.querySelector(".name-text")!.textContent, trigger.getAttribute("aria-expanded")]).toEqual(["Site", "false"]);
+  // Site is open: only Yoke's count and mention are hidden in the menu, so they show here.
+  expect([trigger.querySelector(".switch-marks .unread-badge")!.textContent, trigger.querySelector(".switch-marks .mention-badge")!.textContent]).toEqual(["4", "@"]);
+  expect(trigger.title).toBe("Site: switch project or make a new one. 1 message mentions you in other projects. 4 new in other projects' chats");
+  inbox.counts = {};
+  inbox.mentions = {};
+  expect(sidebar().querySelector(".switch-marks")!.childElementCount).toBe(0);
+});
+
+it("switches project from the open dropdown and closes it", () => {
+  const row = [...sidebar().querySelectorAll<HTMLButtonElement>(".project-menu button.proj")].find((b) => b.querySelector(".name-text")!.textContent === "Yoke")!;
+  row.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+});
+
+it("closes the dropdown on Escape inside it, but not on an Escape that answers something else", () => {
+  document.body.replaceChildren(sidebar());
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(sidebar().querySelector(".project-menu")).not.toBeNull();
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  document.body.replaceChildren();
+});
+
+it("keeps another project that needs you in sight, with why, while the dropdown is closed", () => {
+  lights.set("p", { color: "red", why: "2 blocked tasks" });
+  setProjectMenu(false);
+  const need = sidebar().querySelector<HTMLButtonElement>(".switch-needs .switch-need")!;
+  expect(need.textContent).toBe("YYoke needs you: 2 blocked tasks");
+  // It opens the project as its row does: People follows it.
+  app.state.mode = { kind: "people" };
+  need.click();
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+  app.state.mode = { kind: "view" };
+  // The open one's own light is on its button, not listed again.
+  lights.set("q", { color: "red", why: "a question" });
+  expect([...sidebar().querySelectorAll(".switch-need")].map((b) => b.textContent)).toEqual(["YYoke needs you: 2 blocked tasks"]);
+  setProjectMenu(true);
+  expect(sidebar().querySelector(".switch-needs")).toBeNull();
+});
+
+it("closes the dropdown when a shortcut moves to another project or page, or the keyboard leaves it", async () => {
+  expect(sidebar().querySelector(".project-menu")).not.toBeNull();
+  app.state.selected = "p";
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  app.state.mode = { kind: "add" };
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  setProjectMenu(true);
+  document.body.replaceChildren(sidebar());
+  const outside = document.body.appendChild(document.createElement("button"));
+  document.body.querySelector(".project-menu .proj")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+  await new Promise((r) => setTimeout(r));
+  expect(sidebar().querySelector(".project-menu")).toBeNull();
+  document.body.replaceChildren();
 });

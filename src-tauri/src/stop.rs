@@ -1102,6 +1102,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
+    ("guest_hire", "add an agent"),
     ("guest_invite", "invite someone"),
     ("guest_join", "join a project"),
     ("guest_link", "invite someone"),
@@ -1400,6 +1401,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_revoke",
     "room_delete",
     "room_link_revoke",
+    "room_old_link_revoke",
+    "room_old_links",
     "room_owned",
 ];
 

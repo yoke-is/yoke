@@ -85,7 +85,51 @@ export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-h
  *  later date, which the Board's tasks don't carry, so such a task still counts here. */
 export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
-    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
+    && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
+    && !ancestorWaits(b, byId);
+}
+
+/** Whether an epic above `b` waits on an open task: bd's ready list then leaves `b` out too. */
+function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set([b.id]);
+  for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
+    if (openBlockers(up, byId).length > 0) return true;
+    seen.add(up.id);
+  }
+  return false;
+}
+
+/** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
+ *  epics (a task outside an open epic after every epic's), then oldest first. */
+export function workOrder(all: Bead[]): Map<string, number> {
+  const byId = new Map(all.map((b) => [b.id, b]));
+  // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
+  // and leaves it out of the claimable count; the places number what the count counts.
+  const epicAt = new Map(epicRankOrder(all).map((id, i) => [id, i]));
+  const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
+  // jq compares strings by code point, so a missing date ("~") sorts after every real one.
+  const age = (b: Bead) => b.created_at ?? "~";
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+    || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
+  return new Map(line.map((b, i) => [b.id, i + 1]));
+}
+
+/** `lane` with the numbered tasks in their order, in the slots numbered tasks already held: the
+ *  others, kept from agents or waiting, stay where their priority put them. */
+export function inLineOrder(lane: Bead[], order: ReadonlyMap<string, number>): Bead[] {
+  const placed = lane.filter((b) => order.has(b.id)).sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+  let next = 0;
+  return lane.map((b) => (order.has(b.id) ? placed[next++] : b));
+}
+
+/** How a card says its place in that line. */
+export function placeInLine(n: number): string {
+  if (n === 1) return "Next for an agent";
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix} in line for an agent`;
 }
 
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An

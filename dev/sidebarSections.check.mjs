@@ -33,7 +33,7 @@ const measure = () => {
     return [...text.getClientRects()].map((r) => clip ? new DOMRect(r.left, r.top, Math.max(0, Math.min(r.right, clip.right) - r.left), r.height) : r).filter((r) => r.width > 0);
   };
   const side = document.querySelector('nav.side'), box = (el) => el.getBoundingClientRect();
-  const edge = box(side), list = box(side.querySelector('.side-lists, .projects'));
+  const edge = box(side), menu = side.querySelector('.project-menu'), list = box(menu);
   const inView = (el) => box(el).top >= list.top - 1 && box(el).bottom <= list.bottom + 1;
   const badges = [...side.querySelectorAll('.unread-badge')];
   return {
@@ -42,6 +42,7 @@ const measure = () => {
     cut: badges.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
     projectsInView: [...side.querySelectorAll('.projects > li')].filter(inView).length,
     accountInView: box(side.querySelector('.account')).bottom <= innerHeight,
+    menuInView: list.bottom <= innerHeight,
     // A project's name, wrapped or not, never runs under its share badge.
     nameOverBadge: [...side.querySelectorAll('.projects > li')].flatMap((li) => {
       const badge = li.querySelector(':scope > .alloc-badge'), name = li.querySelector('.proj .name');
@@ -71,7 +72,9 @@ try {
     }, { projects, threads: Object.fromEntries(projects.map(({ id }) => [id, thread(id)])), read });
     await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    const rows = page.locator('nav.side .proj');
+    // The projects are in the dropdown under the current one: open it.
+    await page.locator('nav.side .project-switch').click();
+    const rows = page.locator('nav.side .project-menu .proj');
     // The open project's chat is read on screen: every other project has a count.
     await rows.locator('.unread-badge').nth(names.length - 2).waitFor({ state: 'attached' });
     await page.screenshot({ path: `${out}/${tag}-${width}-lists.png` });
@@ -84,26 +87,22 @@ try {
     assert.deepEqual(first.nameWrapped, [], 'every project name stays on one line');
     assert.deepEqual(first.cutWithoutTooltip, [], 'a name cut short shows in full in its tooltip');
     assert(first.accountInView, 'the rows below the list stay on screen');
+    assert(first.menuInView, 'the open dropdown ends on screen');
     assert(first.projectsInView > 0, 'at least one whole project shows');
 
-    // Put the selected row across the lower edge of the scrollport, directly above People.
-    const selected = rows.last();
-    await selected.click();
-    await selected.evaluate((row) => {
-      const list = row.closest('.side-lists');
-      list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().bottom + 16;
+    // The last project scrolls into view inside the dropdown, and picking it switches to it.
+    const last = rows.last();
+    const lastName = await last.locator('.name-text').innerText();
+    await last.scrollIntoViewIfNeeded();
+    const fits = await last.evaluate((row) => {
+      const menu = row.closest('.project-menu').getBoundingClientRect(), r = row.getBoundingClientRect();
+      return r.top >= menu.top - 1 && r.bottom <= menu.bottom + 1;
     });
-    const boundary = await selected.evaluate((row) => {
-      const list = row.closest('.side-lists').getBoundingClientRect();
-      const { top, bottom } = row.getBoundingClientRect();
-      return { top, bottom, clip: list.bottom, width: row.closest('.side').clientWidth };
-    });
-    await page.screenshot({ path: `${out}/${tag}-${width}-sidebar-people.png`, clip: {
-      x: 0, y: Math.floor(boundary.clip) - 90, width: boundary.width, height: 150,
-    } });
-    assert(boundary.top < boundary.clip && boundary.clip < boundary.bottom, 'the selected row straddles the bottom of the scrollport');
-    const people = await page.getByRole('button', { name: /^People\b/ }).boundingBox();
-    assert(boundary.clip < people.y, `the scrollport ends at ${boundary.clip} and People starts at ${people.y}`);
+    await page.screenshot({ path: `${out}/${tag}-${width}-menu-end.png` });
+    assert(fits, 'the last project scrolls whole into the dropdown');
+    await last.click();
+    await page.locator('nav.side .project-menu').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('nav.side .project-switch .name-text').innerText(), lastName, 'picking it switches to it');
     await page.close();
   } catch (e) {
     failures.push(`${width}x${height}: ${e.message}`);
