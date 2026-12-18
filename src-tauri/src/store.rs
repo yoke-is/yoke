@@ -249,6 +249,8 @@ struct ProjectsFile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     storage: BTreeMap<String, crate::storage::Plan>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repo_history: BTreeMap<String, Vec<crate::registry::Change>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preview_cleanup: BTreeMap<String, String>,
 }
 
@@ -491,6 +493,61 @@ impl Store {
         apply(old, &|| self.save_projects_file(&file))
     }
 
+    // The change log, current list and undo target are one atomic write.
+    pub(crate) fn registry(
+        &self,
+        id: &str,
+        edit: Option<crate::registry::Edit>,
+    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
+        use crate::registry::{repositories, Change, Registry};
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id));
+        }
+        let history = file.repo_history.entry(id.to_owned()).or_default();
+        let mut current = match history.last() {
+            Some(c) => repositories(&c.repositories)?,
+            None => Vec::new(),
+        };
+        let mut changed = false;
+        if let Some(edit) = edit {
+            if edit.revision != history.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The repository list changed. Reopen the registry and try again.",
+                ));
+            }
+            let next = repositories(&edit.repositories)?;
+            if next != current {
+                current = next;
+                history.push(Change {
+                    at: crate::chat::now_ms(),
+                    repositories: current.clone(),
+                });
+                changed = true;
+            }
+        }
+        let revision = history.len();
+        let previous = match revision {
+            0 => None,
+            1 => Some(Vec::new()),
+            n => Some(repositories(&history[n - 2].repositories)?),
+        };
+        if changed {
+            self.save_projects_file(&file)?;
+        }
+        Ok((
+            Registry {
+                project_id: id.into(),
+                repositories: current,
+                storage: file.storage.get(id).copied().unwrap_or_default(),
+                revision,
+            },
+            previous,
+        ))
+    }
+
     pub(crate) fn add_with_storage(
         &self,
         id: String,
@@ -602,6 +659,7 @@ impl Store {
         }
         file.projects.retain(|p| p.id != id);
         file.tracker_changes.remove(id);
+        file.repo_history.remove(id);
         let plan = file.storage.remove(id);
         self.save_projects_file(&file)?;
         drop(_g);

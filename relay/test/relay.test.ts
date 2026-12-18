@@ -1597,6 +1597,27 @@ describe("sockets", () => {
     expect(await listed()).toMatchObject({ role: "viewer", admitted: true });
   });
 
+  it("keeps only the latest project registry for admitted guests, outside chat replay", async () => {
+    const r = await createRoom();
+    const a = await guest(r), b = await guest(r, { admit: false, name: "Bo" });
+    const host = await authed(r.room, r.hostToken, 2);
+    expect(host.hello.registry).toBe(true);
+    const live = await authed(r.room, a.token);
+    const pending = await authed(r.room, b.token);
+    for (const body of ["first", "latest"]) {
+      host.send({ type: "registry", body });
+      expect(await live.next()).toEqual({ v: 1, type: "registry", device: "host", from: r.host, body });
+    }
+    await pending.quiet();
+    const again = await authed(r.room, a.token, 2);
+    expect(again.hello.seq).toBe(2);
+    expect(await again.next()).toMatchObject({ type: "registry", body: "latest" });
+    await again.quiet();
+    await call(`/api/rooms/${r.room}/members/${b.member}/admit`, { token: r.hostToken });
+    expect(await pending.next()).toMatchObject({ type: "hello", admitted: true });
+    expect(await pending.next()).toMatchObject({ type: "registry", body: "latest" });
+  });
+
   it("a guest can't send host frame types, and `send` reaches only the host", async () => {
     const r = await createRoom();
     const { room, hostToken } = r;
@@ -1605,7 +1626,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 2);
     const ac = await authed(room, a.token);
     const bc = await authed(room, b.token);
-    for (const type of ["event", "beads", "agents", "ack"]) {
+    for (const type of ["event", "beads", "agents", "registry", "ack"]) {
       ac.send({ type, body: "x" });
       expect(await ac.next()).toEqual({ v: 1, type: "error", error: "host_only" });
     }
@@ -1627,7 +1648,7 @@ describe("sockets", () => {
     const ann = await authed(r.room, admin.token);
     expect(ann.hello).toMatchObject({ member: admin.member, role: "guest" });
     const gc = await authed(r.room, g.token);
-    for (const type of ["event", "beads", "agents", "ack"]) {
+    for (const type of ["event", "beads", "agents", "registry", "ack"]) {
       ann.send({ type, body: "x" });
       expect((await ann.next()).error).toBe("host_only");
     }

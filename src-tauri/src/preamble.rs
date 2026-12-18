@@ -790,6 +790,7 @@ pub fn render_with_risks(
             ("guest", guest),
             ("memory_storage", &memory_storage),
             ("task_storage", &task_storage),
+            ("registry", &project.storage.registry),
             ("help", help),
             ("id", id),
             ("reply_id", reply_id),
