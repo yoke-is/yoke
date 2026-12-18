@@ -169,6 +169,7 @@ Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work.
 - In every message a person reads (replies, progress, outbox and comments), write ids by kind: `epic-xxxx`, `task-xxxx`, `task-760w.1` for children, `msg-<full message id>`, `mem-<key>`; never raw `yoke-xxxx`. Look up the actual bead type before choosing task or epic. Keep canonical bd ids for tool calls/storage and resolve display aliases before invoking bd.
 - Name files, threads and logs after the work (project or bd ID), never after an agent UUID.
 - Sparkle is a source of ideas, not code. Anything ported from Sparkle keeps its Apache-2.0 attribution in its header and in `NOTICE-sparkle`. Ask before porting more than a single function.
+- A made-up key in a test fixture is written so no raw text matches a provider's key pattern: escape a character (`sk\u005ftest_`) or build it in the test. GitHub push protection refuses a Stripe-shaped one at push time, after review, and history isn't rewritten here, so the reviewed tree goes again on a new branch. In Claude Code `scripts/no-push-protected-keys.sh` refuses such a commit.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
 
