@@ -7,7 +7,7 @@ script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
-  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS
+  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR
 
 failures=0
 expect() { # name want got
@@ -121,6 +121,14 @@ out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" metadata 2>/dev/null)
 expect "a command that builds nothing isn't checked" "args: metadata" "$(echo "$out" | head -1)"
 out=$(YOKE_CARGO_FREE_KIB=unreadable bash "$script" build 2>/dev/null)
 expect "an unreadable reading doesn't block" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_FREE_KIB= bash "$script" build 2>&1)
+expect "an empty reading doesn't block, quietly" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_MIN_FREE_GIB=08 YOKE_CARGO_FREE_KIB=$((5 * 1048576)) bash "$script" build 2>&1); st=$?
+expect "a zero-padded floor reads as decimal" "28|yes" "$st|$(echo "$out" | grep -q 'under the 8 GiB' && echo yes)"
+for cmd in "+nightly build" t c; do
+  out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" $cmd 2>/dev/null); st=$?
+  expect "cargo $cmd is checked too" 28 "$st"
+done
 out=$(env -u YOKE_CARGO_FREE_KIB YOKE_CARGO_MIN_FREE_GIB=999999999 bash "$script" check 2>&1); st=$?
 expect "the real disk reading is used when none is given" "28|yes" "$st|$(echo "$out" | grep -Eq 'cargo-slot: only [0-9]+ GiB free on the disk holding' && echo yes)"
 
