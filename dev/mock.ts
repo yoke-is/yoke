@@ -125,6 +125,7 @@
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
 //   signedin            starts signed in
+//   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted  the local project's preview site
@@ -344,6 +345,14 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
       // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
+      // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
+      // and one whose sign-in Yoke couldn't check.
+      ...(params.has("signedout")
+        ? [
+            mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
+            mockAccount("01jlab", "claude", "Lab", { email: "lab@example.com", keychain: false, logged_in: false, sign_in: "unchecked", meter: meterOf(20, 40) }),
+          ]
+        : []),
     ]
   : [];
 // Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
@@ -2380,6 +2389,11 @@ mockIPC(async (cmd, args) => {
     case "account_trust": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.trust_projects = a.allow;
+      return null;
+    }
+    case "account_sign_in_again": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.pending = true;
       return null;
     }
     case "account_keep_duplicate": {

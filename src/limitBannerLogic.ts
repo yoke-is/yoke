@@ -48,8 +48,23 @@ function levelOf(pct: number): LimitLevel | null {
 }
 
 function usageLine(a: AccountView, w: Window): string {
-  const label = a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
-  return `${label} is at ${usagePercent(w.used_percent)}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+  return `${accountName(a)} is at ${usagePercent(w.used_percent)}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+}
+
+/** How the banners name an account: this Mac's own login by its label, another by provider and label. */
+function accountName(a: AccountView): string {
+  return a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
+}
+
+/** The banner naming each account whose sign-in check says it is signed out; null when none is. An
+ * account Yoke couldn't check isn't named: Settings says so on its card. */
+export function signedOutBanner(accounts: AccountView[]): LimitBanner | null {
+  const out = accounts.filter((a) => a.sign_in === "out");
+  if (!out.length) return null;
+  const names = out.map(accountName);
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const text = out.length === 1 ? `${list} is signed out and needs to sign in again.` : `${list} are signed out and need to sign in again.`;
+  return { level: "danger", text, key: JSON.stringify(out.map((a) => a.id).sort()) };
 }
 
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.

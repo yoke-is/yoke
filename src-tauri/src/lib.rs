@@ -233,6 +233,7 @@ const HOST_ONLY: &[&str] = &[
     "account_meter_on",
     "account_remove",
     "account_rename",
+    "account_sign_in_again",
     "account_trust",
     "accountable_history",
     "accountable_list",
@@ -4994,6 +4995,7 @@ async fn accounts_list(
     let stopped = s.is_stopped();
     blocking(&b, move |b| {
         let views = accounts::list(b.store(), &b.cook_usage())?;
+        let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
     })
     .await
@@ -5011,6 +5013,19 @@ async fn account_add(
             b.store(),
             &provider,
             &label,
+            accounts::open_terminal,
+        )?)
+    })
+    .await
+}
+
+/// Start an account's CLI login again, in its own folder, in Terminal.
+#[tauri::command]
+async fn account_sign_in_again(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(accounts::sign_in_again_with(
+            b.store(),
+            &id,
             accounts::open_terminal,
         )?)
     })
@@ -7274,6 +7289,7 @@ pub fn run() {
             set_tool_path,
             accounts_list,
             account_add,
+            account_sign_in_again,
             account_remove,
             account_meter_on,
             account_trust,

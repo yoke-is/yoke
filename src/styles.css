@@ -952,8 +952,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-reading, .limit-plan { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .limit-plan { gap: 2px 20px; margin-top: 4px; }
 .limit-agents { margin: 4px 0 0; padding: 0; list-style: none; }
-.limit-settings { flex: none; padding: 6px 12px; color: inherit; background: color-mix(in srgb, var(--white) 65%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
-.limit-settings:hover { background: var(--white); }
+.limit-bar .limit-signed-out { font-weight: 600; }
+/* Above another banner it keeps its own red to the bar's edges. */
+.limit-bar .limit-signed-out:not(:only-child) { margin: -8px -16px 0; padding: 8px 16px; }
+.limit-signed-out > span { min-width: 0; overflow-wrap: anywhere; }
+.limit-signed-out .signed-out-open { margin-left: auto; }
+.limit-settings, .signed-out-open { flex: none; padding: 6px 12px; color: inherit; background: color-mix(in srgb, var(--white) 65%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
+.limit-settings:hover, .signed-out-open:hover { background: var(--white); }
 .stop-bar .stop-resume { padding: 4px 12px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: var(--ink, #15140F); font-weight: 600; }
 .stop-bar .stop-resume:disabled { opacity: 0.6; cursor: default; }
 .stop-bar .stop-kitchens, .stop-bar .stop-picks { flex-basis: 100%; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }

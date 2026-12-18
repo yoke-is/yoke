@@ -1094,6 +1094,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("pdf_pages", "show a PDF's pages"),
     // Draws a card thumbnail with sips.
     ("account_add", "sign in an account"),
+    ("account_sign_in_again", "sign in an account"),
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("account_signin_start", "sign in an account"),

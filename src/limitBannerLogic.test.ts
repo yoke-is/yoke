@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, worstWindow } from "./limitBannerLogic";
+import { announcement, handoffLines, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, pausedStillClosed, planLines, type PlannedAgent, signedOutBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -91,6 +91,17 @@ describe("limitBanner", () => {
     const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
     const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
     expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.action).toBe("Add another Claude account.");
+  });
+
+  it("names each signed-out account, and not one whose sign-in couldn't be checked", () => {
+    const main = acct("claude-default", "This Mac’s Claude login", null);
+    const out = acct("a", "DROdio AmForge", [["7d", 3]], { logged_in: false, sign_in: "out" });
+    const lab = acct("b", "Lab", null, { logged_in: false, sign_in: "out" });
+    const odd = acct("c", "Odd", null, { logged_in: false, sign_in: "unchecked" });
+    expect(signedOutBanner([main, odd])).toBeNull();
+    expect(signedOutBanner([main, out, odd])).toEqual({ level: "danger", text: "Claude account “DROdio AmForge” is signed out and needs to sign in again.", key: JSON.stringify(["a"]) });
+    expect(signedOutBanner([lab, out])!.text).toBe("Claude account “Lab” and Claude account “DROdio AmForge” are signed out and need to sign in again.");
+    expect(signedOutBanner([lab, out])!.key).toBe(JSON.stringify(["a", "b"]));
   });
 
   it("honors a custom or disabled switch threshold and the global stop", () => {

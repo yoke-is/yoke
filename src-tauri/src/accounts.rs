@@ -58,12 +58,17 @@ struct Accounts {
     pending: Option<String>,
     /// Unix seconds the pending login started.
     pending_at: Option<i64>,
+    /// The pending login is Sign in again for an account whose folder still names its email, so
+    /// it ends when `claude auth status` says signed in, not when the email appears.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    relogin: bool,
 }
 
 impl Accounts {
     fn clear_pending(&mut self) {
         self.pending = None;
         self.pending_at = None;
+        self.relogin = false;
     }
 
     /// Drop a pending login that has outlived `PENDING_SECS`.
@@ -169,6 +174,9 @@ pub struct AccountView {
     pub pending: bool,
     /// The label of an earlier account that looks like the same login.
     pub duplicate_of: Option<String>,
+    /// What `claude auth status` says of a Claude folder login that names an email
+    /// ([`check_sign_ins`]); `None` when it wasn't asked.
+    pub sign_in: Option<SignIn>,
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
@@ -418,36 +426,110 @@ pub fn meter_on(store: &Store, id: &str) -> io::Result<()> {
 /// quieter Mac counts soon. `None` when there is nothing to ask: a token Yoke filed, or no
 /// `claude` on this Mac.
 pub fn claude_signed_in(acc: &Account) -> Option<SignIn> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    /// Per account id: when it was asked, and the answer.
-    type Seen = Mutex<HashMap<String, (i64, Option<SignIn>)>>;
-    static SEEN: OnceLock<Seen> = OnceLock::new();
+    claude_signed_in_with(acc, true)
+}
+
+/// Per account id: when `claude auth status` was asked, and the answer.
+type Seen = std::sync::Mutex<std::collections::HashMap<String, (i64, Option<SignIn>)>>;
+
+fn seen() -> &'static Seen {
+    static SEEN: std::sync::OnceLock<Seen> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Seen::default)
+}
+
+/// [`claude_signed_in`]; with `ask` false, only the last answer, however old, and never a new ask.
+fn claude_signed_in_with(acc: &Account, ask: bool) -> Option<SignIn> {
     if acc.provider != "claude" || acc.keychain {
         return None;
     }
-    let seen = SEEN.get_or_init(Mutex::default);
     let now = now_secs();
-    if let Some((at, v)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&acc.id) {
-        if now - at
-            < if v.is_some_and(|s| s != SignIn::In) {
-                30
-            } else {
-                300
-            }
-        {
+    if let Some((at, v)) = seen()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&acc.id)
+    {
+        let fresh_for = if v.is_some_and(|s| s != SignIn::In) {
+            30
+        } else {
+            300
+        };
+        if !ask || now - at < fresh_for {
             return *v;
         }
     }
+    if !ask {
+        return None;
+    }
     let v = ask_auth_status(acc);
-    seen.lock()
+    seen()
+        .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(acc.id.clone(), (now, v));
     v
 }
 
+/// Drop the last answer for `id`, so the next read asks again.
+fn forget_sign_in(id: &str) {
+    seen().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+}
+
+/// Each Claude folder login in `views` that names an email, with what `claude auth status` says of
+/// it now ([`claude_signed_in`], the check the limit mover makes): `logged_in` holds only when it
+/// says signed in, or when there is no `claude` to ask. With `ask` false (everything is stopped)
+/// only earlier answers are used. A Sign in again that now reads as signed in is finished.
+pub fn check_sign_ins(
+    store: &Store,
+    views: Vec<AccountView>,
+    ask: bool,
+) -> io::Result<Vec<AccountView>> {
+    check_sign_ins_with(store, views, |acc| claude_signed_in_with(acc, ask))
+}
+
+fn check_sign_ins_with(
+    store: &Store,
+    mut views: Vec<AccountView>,
+    check: impl Fn(&Account) -> Option<SignIn> + Sync,
+) -> io::Result<Vec<AccountView>> {
+    let asked = |v: &AccountView| {
+        v.account.provider == "claude" && !v.account.keychain && v.email.is_some()
+    };
+    // one-shot: each check ends within ask_auth_status's 10 s deadline.
+    let checks: Vec<Option<SignIn>> = std::thread::scope(|s| {
+        let check = &check;
+        let handles: Vec<_> = views
+            .iter()
+            .map(|v| asked(v).then(|| s.spawn(move || check(&v.account))))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.and_then(|h| h.join().unwrap_or(Some(SignIn::Unchecked))))
+            .collect()
+    });
+    let mut finished = None;
+    for (v, c) in views.iter_mut().zip(checks) {
+        v.sign_in = c;
+        if c.is_some() {
+            v.logged_in = c == Some(SignIn::In);
+        }
+        if v.pending && c == Some(SignIn::In) {
+            v.pending = false;
+            finished = Some(v.account.id.clone());
+        }
+    }
+    if let Some(id) = finished {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        if a.relogin && a.pending.as_deref() == Some(id.as_str()) {
+            a.clear_pending();
+            write_json(&store.dir().join(FILE), &a)?;
+        }
+    }
+    Ok(views)
+}
+
 /// What `claude auth status` said about a folder login.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SignIn {
     In,
     Out,
@@ -564,7 +646,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             }
             _ => None,
         };
-        if logged_in && a.pending.as_deref() == Some(acc.id.as_str()) {
+        if logged_in && !a.relogin && a.pending.as_deref() == Some(acc.id.as_str()) {
             (a.pending, a.pending_at) = (None, None);
         }
         views.push(AccountView {
@@ -576,6 +658,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             tap,
             pending: false,
             duplicate_of: None,
+            sign_in: None,
         });
     }
     let ids: Vec<_> = views
@@ -685,17 +768,78 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         trust_projects: None,
         trusted: Vec::new(),
     };
-    let q = format!("'{}'", acc.dir.replace('\'', r"'\''"));
-    let cmd = if provider == "claude" {
-        format!("CLAUDE_CONFIG_DIR={q} claude auth login")
-    } else {
-        format!("CODEX_HOME={q} codex login")
-    };
+    let cmd = login_command(&acc);
     a.accounts.push(acc.clone());
     a.pending = Some(id);
     a.pending_at = Some(now_secs());
     write_json(&store.dir().join(FILE), &a)?;
     Ok((acc, cmd))
+}
+
+/// The CLI's own login for a folder account, to run in Terminal.
+fn login_command(acc: &Account) -> String {
+    let q = format!("'{}'", acc.dir.replace('\'', r"'\''"));
+    match (acc.provider.as_str(), acc.dir.is_empty()) {
+        ("claude", true) => "claude auth login".into(),
+        ("claude", false) => format!("CLAUDE_CONFIG_DIR={q} claude auth login"),
+        (_, true) => "codex login".into(),
+        (_, false) => format!("CODEX_HOME={q} codex login"),
+    }
+}
+
+/// Sign a folder account in again, in its own folder, and hand the login command to `open`; the
+/// login stays pending until `claude auth status` says signed in, as one added is. A failed
+/// `open` leaves nothing pending.
+pub fn sign_in_again_with(
+    store: &Store,
+    id: &str,
+    open: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+    let cmd = {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        a.expire_pending();
+        let acc = a
+            .accounts
+            .iter()
+            .find(|x| x.id == id)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?;
+        if acc.keychain {
+            return Err(bad(format!(
+                "{} signed in from Add agent: remove it and sign in there again",
+                acc.label
+            )));
+        }
+        if let Some(p) = a
+            .pending
+            .as_ref()
+            .filter(|p| p.as_str() != id)
+            .and_then(|p| a.accounts.iter().find(|x| &x.id == p))
+        {
+            return Err(bad(format!(
+                "Finish signing in to {} first, or remove it",
+                p.label
+            )));
+        }
+        a.pending = Some(id.into());
+        a.pending_at = Some(now_secs());
+        a.relogin = true;
+        write_json(&store.dir().join(FILE), &a)?;
+        login_command(&acc)
+    };
+    forget_sign_in(id);
+    if let Err(e) = open(&cmd) {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        if a.pending.as_deref() == Some(id) {
+            a.clear_pending();
+            write_json(&store.dir().join(FILE), &a)?;
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Save an account signed in from Add agent ([`crate::account_signin`]): its folder `dir`
@@ -1049,6 +1193,132 @@ mod tests {
         for p in PROVIDERS {
             assert_eq!(saved_id(Some(&default_id(p))), None);
         }
+    }
+
+    /// A saved Claude folder account `label`, logged in there as `email`.
+    fn folder_login(s: &Store, label: &str, email: &str) -> Account {
+        let (acc, _) = add(s, "claude", label).unwrap();
+        std::fs::write(
+            Path::new(&acc.dir).join(".claude.json"),
+            format!(r#"{{"oauthAccount":{{"emailAddress":"{email}"}}}}"#),
+        )
+        .unwrap();
+        list(s, &[]).unwrap();
+        acc
+    }
+
+    #[test]
+    fn settings_reads_the_live_sign_in_check_not_the_folders_email() {
+        let (_d, s) = store();
+        let ins = folder_login(&s, "In", "in@x.com");
+        let out = folder_login(&s, "Out", "out@x.com");
+        let odd = folder_login(&s, "Odd", "odd@x.com");
+        let (none, _) = add(&s, "claude", "Never").unwrap();
+        let views = list(&s, &[]).unwrap();
+        assert!(views
+            .iter()
+            .filter(|v| [&ins.id, &out.id, &odd.id].contains(&&v.account.id))
+            .all(|v| v.logged_in));
+        let asked = std::sync::Mutex::new(Vec::new());
+        let views = check_sign_ins_with(&s, views, |acc| {
+            asked.lock().unwrap().push(acc.id.clone());
+            Some(if acc.id == ins.id {
+                SignIn::In
+            } else if acc.id == out.id {
+                SignIn::Out
+            } else {
+                SignIn::Unchecked
+            })
+        })
+        .unwrap();
+        let by = |id: &str| views.iter().find(|v| v.account.id == id).unwrap();
+        assert_eq!(
+            (by(&ins.id).logged_in, by(&ins.id).sign_in),
+            (true, Some(SignIn::In))
+        );
+        assert_eq!(
+            (by(&out.id).logged_in, by(&out.id).sign_in),
+            (false, Some(SignIn::Out))
+        );
+        assert_eq!(
+            (by(&odd.id).logged_in, by(&odd.id).sign_in),
+            (false, Some(SignIn::Unchecked)),
+            "an account whose check couldn't run isn't counted as signed in"
+        );
+        assert_eq!(
+            (by(&none.id).logged_in, by(&none.id).sign_in),
+            (false, None)
+        );
+        assert!(
+            !asked.lock().unwrap().contains(&none.id),
+            "a folder with no login isn't asked"
+        );
+        let json = serde_json::to_value(by(&out.id)).unwrap();
+        assert_eq!(json["sign_in"], "out");
+    }
+
+    #[test]
+    fn with_nothing_to_ask_the_folders_email_still_counts() {
+        let (_d, s) = store();
+        let acc = folder_login(&s, "Work", "w@x.com");
+        let views = check_sign_ins_with(&s, list(&s, &[]).unwrap(), |_| None).unwrap();
+        let v = views.iter().find(|v| v.account.id == acc.id).unwrap();
+        assert_eq!((v.logged_in, v.sign_in), (true, None));
+    }
+
+    #[test]
+    fn sign_in_again_stays_pending_until_the_check_says_signed_in() {
+        let (_d, s) = store();
+        let acc = folder_login(&s, "Work", "w@x.com");
+        list(&s, &[]).unwrap();
+        let mut ran = String::new();
+        sign_in_again_with(&s, &acc.id, |c| {
+            ran = c.to_string();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            ran,
+            format!("CLAUDE_CONFIG_DIR='{}' claude auth login", acc.dir)
+        );
+        let pending = |views: &[AccountView]| {
+            views
+                .iter()
+                .find(|v| v.account.id == acc.id)
+                .unwrap()
+                .pending
+        };
+        let views = list(&s, &[]).unwrap();
+        assert!(pending(&views), "the folder's email alone doesn't end it");
+        let views = check_sign_ins_with(&s, views, |_| Some(SignIn::Out)).unwrap();
+        assert!(pending(&views));
+        let views = check_sign_ins_with(&s, views, |_| Some(SignIn::In)).unwrap();
+        assert!(!pending(&views));
+        assert!(!pending(&list(&s, &[]).unwrap()), "and it stays ended");
+    }
+
+    #[test]
+    fn sign_in_again_waits_for_another_login_and_a_failed_terminal_leaves_nothing_pending() {
+        let (_d, s) = store();
+        let work = folder_login(&s, "Work", "w@x.com");
+        list(&s, &[]).unwrap();
+        let (other, _) = add(&s, "claude", "Other").unwrap();
+        let err = sign_in_again_with(&s, &work.id, |_| Ok(())).unwrap_err();
+        assert!(
+            err.to_string().contains("Finish signing in to Other"),
+            "{err}"
+        );
+        remove(&s, &other.id).unwrap();
+        let err =
+            sign_in_again_with(&s, &work.id, |_| Err(io::Error::other("no Terminal"))).unwrap_err();
+        assert_eq!(err.to_string(), "no Terminal");
+        let views = list(&s, &[]).unwrap();
+        assert!(views.iter().all(|v| !v.pending));
+        assert_eq!(
+            login_command(&account("claude-default", "")),
+            "claude auth login",
+            "this Mac's own login signs in where Claude keeps it"
+        );
     }
 
     fn store() -> (tempfile::TempDir, Store) {
