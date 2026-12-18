@@ -182,6 +182,8 @@ pub enum Call {
     NotRunning,
     /// The node refused what this Mac sent: it doesn't run for this Mac.
     Refused,
+    /// The node's binary is there but can't run.
+    CantRun,
 }
 
 /// What of `yoked` is still settling: its binary, its settings, and the frames `yoked call`
@@ -237,10 +239,12 @@ pub fn plist(home: &Path) -> String {
 fn ask(ends: &Ends, host: &str) -> Result<Option<Welcome>, String> {
     let hello = ends.yoked.hello()?;
     match ends.remote.call(host, &hello) {
-        Ok(Call::Answered(out)) => ends.yoked.read_welcome(&out).map(Some).map_err(|e| {
-            format!("Yoke's node there answered in a form this version can't read: {e}")
+        // `yoked call` exits 0 only once it wrote a whole answer, so one it can't read is final.
+        Ok(Call::Answered(out)) => ends.yoked.read_welcome(&out).map(Some).map_err(|_| {
+            "Yoke's node there answered in a form this version of Yoke can't read".to_string()
         }),
         Ok(Call::Refused) => Err("The node there runs for another Mac".into()),
+        Ok(Call::CantRun) => Err("Yoke's node is on the Mac but can't run there".into()),
         Ok(Call::NotRunning) | Err(_) => Ok(None),
     }
 }

@@ -201,7 +201,7 @@ impl Remote for Ssh {
         // `yoked call`'s own exit code is the answer, so it is caught here and printed on the
         // last line, and the script itself goes on to its end.
         let script = format!(
-            "{p}tmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\n{put}set +e\n\"$bin\" call < \"$tmp\"\ncode=$?\nset -e\nrm -f \"$tmp\"\n\
+            "{p}tmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\n{put}set +e\n\"$bin\" call < \"$tmp\"\ncode=$?\nset -e\n\
              printf '\\n{CODE}%s\\n' \"$code\"\n",
             p = self.prelude,
             put = put(input.as_bytes())
@@ -214,7 +214,7 @@ impl Remote for Ssh {
             "0" => Ok(Call::Answered(answer.trim_end_matches('\n').to_string())),
             // 127: no binary there, so no node either.
             c if c == contract::CALL_NOT_RUNNING.to_string() || c == "127" => Ok(Call::NotRunning),
-            "126" => Err(format!("Yoke's node on {host} is there but can't run")),
+            "126" => Ok(Call::CantRun),
             c if c == contract::CALL_REFUSED.to_string() => Ok(Call::Refused),
             c => Err(format!("Yoke's node on {host} didn't answer (exit {c})")),
         }
@@ -446,10 +446,7 @@ mod tests {
         stand_in(contract::CALL_REFUSED);
         assert_eq!(ssh.call("imac", "hello").unwrap(), Call::Refused);
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            ssh.call("imac", "hello").unwrap_err(),
-            "Yoke's node on imac is there but can't run"
-        );
+        assert_eq!(ssh.call("imac", "hello").unwrap(), Call::CantRun);
         stand_in(9);
         assert_eq!(
             ssh.call("imac", "hello").unwrap_err(),

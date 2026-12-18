@@ -16,6 +16,8 @@ struct World {
     refuse: bool,
     /// The node answers in a form this app can't read.
     garbled: bool,
+    /// The node's binary can't run.
+    cant_run: bool,
     plist: Option<String>,
 }
 
@@ -77,6 +79,9 @@ impl Remote for M {
         w.calls.push("welcome".into());
         if w.refuse {
             return Ok(Call::Refused);
+        }
+        if w.cant_run {
+            return Ok(Call::CantRun);
         }
         if w.garbled {
             return Ok(Call::Answered("something else".into()));
@@ -869,21 +874,46 @@ fn a_welcome_this_app_cant_read_fails_the_pairing_at_once_with_why() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     w.lock().unwrap().garbled = true;
-    let started = Instant::now();
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "no wait for the deadline"
-    );
     assert_eq!(
         m.state,
         State::Failed {
             step: Step::Welcome,
-            reason: "Yoke's node there answered in a form this version can't read: no welcome"
-                .into()
+            reason: "Yoke's node there answered in a form this version of Yoke can't read".into()
         }
     );
     assert!(m.done.is_empty());
+    let asked = w
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| *c == "welcome")
+        .count();
+    assert_eq!(asked, 1, "asked once, not until the deadline");
+}
+
+#[test]
+fn a_node_that_cant_run_fails_the_pairing_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    w.lock().unwrap().cant_run = true;
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "Yoke's node is on the Mac but can't run there".into()
+        }
+    );
+    let asked = w
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| *c == "welcome")
+        .count();
+    assert_eq!(asked, 1);
 }
 
 #[test]
