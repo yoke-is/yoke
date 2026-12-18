@@ -1490,10 +1490,10 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(one_line.contains(
-            "If a person objects to a reading once the hold is off, put it back: bd update ID --add-label one-reading."
+            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
         ));
         assert!(one_line.contains(
-            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and take the hold off in the same step: bd update ID --remove-label one-reading. Then ticket the work and tell both askers with [I]."
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
         ));
     }
 
