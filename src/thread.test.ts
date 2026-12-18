@@ -494,6 +494,11 @@ describe("queuedBehind", () => {
     expect(queuedBehind(turns([sent("b", 2), sent("x", 3), done("x"), sent("c", 4, sam)]), mine("c", 4), sam, 10)).toBeNull();
   });
 
+  it("doesn't blame a message that needs no answer, as a reaction", () => {
+    const all = turns([sent("b", 2), sent("c", 3, sam)]);
+    expect(queuedBehind(all, mine("c", 3), sam, 10, (t) => t.id === "b")).toBeNull();
+  });
+
   it("is nothing for a message whose agent isn't known yet, as one still in the outbox", () => {
     expect(queuedBehind(turns([sent("b", 2)]), { at: 9 }, sam, 10)).toBeNull();
   });

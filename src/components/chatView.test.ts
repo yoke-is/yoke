@@ -191,6 +191,10 @@ describe("a message Yoke says wasn't picked up", () => {
       chat.threads.set("p", [sent, note, since]);
       expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
     }
+    // Idle again with no answer, the lead isn't working on it, whatever it said before.
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+    chat.threads.set("p", [sent, progress]);
+    expect(wait()).toMatch(/^Waiting for Concierge to pick it up, /);
     app.state.status = new Map();
   });
 });
