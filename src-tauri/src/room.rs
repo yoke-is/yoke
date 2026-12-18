@@ -907,6 +907,9 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
+/// Why the host turns down a new agent while it approves guests' messages first.
+pub const HIRE_HELD: &str =
+    "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.
 pub const DECLINED: &str = "the host declined it";
 
@@ -1854,6 +1857,11 @@ impl HostRoom {
                         self.room.snapshots.remove("agents");
                     }
                     (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
+                }
+                // A new agent takes ready work under the host's login: while guests' messages wait
+                // for the host's approval, it is refused as a steer is.
+                OwnerAsk::Hire { .. } if !self.room.auto_approve => {
+                    (Vec::new(), Err(HIRE_HELD.into()))
                 }
                 // Started on the host's Mac and login, as the host's own Add agents starts one;
                 // the asker is named in `room-owner-actions.jsonl`, with Retire as its undo.

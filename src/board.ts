@@ -15,7 +15,8 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { readProjectAccountable } from "./projectAccountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -27,7 +28,9 @@ import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
 import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { taskShipping } from "./shipStage";
+import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
   beadLabel,
   COLUMNS,
@@ -180,6 +183,8 @@ class Board {
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
+  /** Each drawn stage line's read, run again as the ages tick. */
+  private readonly shipReads = new WeakMap<Element, () => void>();
   /** On a guest's Mac: the canvases the host says each card has; "asking" until it answers, null if it didn't. */
   private readonly hostCanvases = new Map<string, string[] | null | "asking">();
   private readonly previewing = new Set<string>();
@@ -535,7 +540,7 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
@@ -544,7 +549,13 @@ class Board {
       const people = sent.people.filter((n): n is string => typeof n === "string");
       const choices = sentChoices(sent.choices, people);
       this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
-      if (gen === this.accountableGen && !this.accounting.size) this.accountable = sentPicks(sent.chosen, sent.chosen_ids);
+      if (gen === this.accountableGen && !this.accounting.size) {
+        const picks = sentPicks(sent.chosen, sent.chosen_ids);
+        // The project's own Accountable person, whom a task with no other default falls back to.
+        const project = readProjectAccountable(sent.project);
+        if (project?.chosen) picks[PROJECT] = project.id ? { id: project.id, name: project.name } : project.name;
+        this.accountable = picks;
+      }
     }
     return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }
@@ -1358,6 +1369,7 @@ class Board {
     if (this.stopped) return;
     const now = Date.now();
     if (this.staleKey(this.beads ?? [], now) !== this.drawnStale) return this.render();
+    for (const el of this.el.querySelectorAll<HTMLElement>(".card-ship")) this.shipReads.get(el)?.();
     for (const el of this.el.querySelectorAll<HTMLElement>(".card-age[data-moved]")) {
       const text = lastUpdateText(now - Number(el.dataset.moved));
       if (el.textContent !== text) el.textContent = text;
@@ -1406,6 +1418,31 @@ class Board {
       if (!same || first) this.render();
     }
     if (owed && got && this.commentsStale()) void this.readLastComments();
+  }
+
+  /** How far a done task has shipped, from the pull requests its close reason names: nothing for
+   *  plain Done. Hidden until GitHub answers, and asked again as the ages tick, since a stage moves
+   *  on (Merged to In production) without the task list changing. */
+  private shipping(b: Bead): HTMLElement | null {
+    if (!shippedIn(b.close_reason).length) return null;
+    const el = h("p", { class: "card-ship" });
+    const show = (s: Shipping | null) => {
+      // Unchanged on a tick: left alone, so its tooltip and any selection stay.
+      if (s ? !el.hidden && el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
+      el.hidden = !s;
+      if (!s) return void el.replaceChildren();
+      el.dataset.stage = s.key;
+      el.title = s.title;
+      el.replaceChildren(icon(s.key === "pr_open" ? GitPullRequest : s.key === "merged" ? GitMerge : Rocket, 12), s.words);
+    };
+    const read = () => {
+      const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
+      show(now);
+      void next?.then((s) => { if (s) show(s); });
+    };
+    this.shipReads.set(el, read);
+    read();
+    return el;
   }
 
   /** The bottom line of an in-progress card: how long since the task last moved. */
@@ -1753,6 +1790,7 @@ class Board {
       blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
       column === "in_progress" && !this.room ? this.age(b) : null,
+      column === "done" && !this.room ? this.shipping(b) : null,
       // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
       column === "backlog" ? this.place(b) : null,
     );

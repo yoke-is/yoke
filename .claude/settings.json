@@ -5,7 +5,15 @@
       {
         "hooks": [
           {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-push-protected-keys.sh\"",
+            "type": "command"
+          },
+          {
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-app-window.sh\"",
+            "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-linked-npm-install.sh\"",
             "type": "command"
           }
         ],

@@ -53,7 +53,7 @@ it("lists no Agent conversations: they open from the agents panel", () => {
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {
-  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher")]
+  const order = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-switcher, nav.side > .project-sections > button")]
     .map((el) => (el.classList.contains("project-switcher") ? "projects" : el.textContent!.replace(/\d+$/, "")));
   // The Inbox lists what only the person can do: there is no Hands row of its own.
   expect(order()).toEqual(["Inbox", "projects", "People"]);
@@ -63,7 +63,7 @@ it("puts Inbox first, above the projects and the other rows; a guest's sidebar s
 });
 
 it("gives a guest Mac the People row only where it is an admitted Owner", () => {
-  const rows = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button")].map((el) => el.textContent);
+  const rows = () => [...sidebar().querySelectorAll<HTMLElement>("nav.side > button, nav.side > .project-sections > button")].map((el) => el.textContent);
   const st = app.state as typeof app.state & { joined?: unknown };
   app.state.role = "guest";
   app.state.selected = "q";

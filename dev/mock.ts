@@ -36,6 +36,7 @@
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
 //                       With mode=guest, the host wrote Sam one instead
+//   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
@@ -90,6 +91,7 @@
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
+//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
 //   removed             the host removed the guest (mode=guest) from the room; it is still on screen
@@ -444,6 +446,15 @@ if (params.has("epics")) {
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
+// `?donestages`: done tasks closed with a pull request each: one still open, one merged after the
+// latest release and one in it (`pull_request_stage` below), beside the plain Done one.
+if (params.has("donestages")) {
+  SAMPLE_BEADS.push(
+    { id: "yoke-7k2.2", title: "Show the transcript as it arrives", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Fixed by #301; it merges with the next review" },
+    { id: "yoke-7k2.3", title: "Send on a long pause", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Closed on merge: yoke-is/yoke#330 merged as 4ba38eac0a" },
+    { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
+  );
+}
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar. Hooli's fixture is
 // shared, so its list gets them where it is returned instead.
 const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
@@ -695,6 +706,8 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
+let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -1424,6 +1437,14 @@ mockIPC(async (cmd, args) => {
       const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
+    // The pull requests the sample's done tasks name: one open, one merged after the latest
+    // release and one in it. `?prs=unavailable` reads none.
+    case "pull_request_stage": {
+      const number = Number(a.number);
+      const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
+      const state = params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
+    }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
       const all = load();
@@ -2104,10 +2125,11 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null };
+      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
+      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.

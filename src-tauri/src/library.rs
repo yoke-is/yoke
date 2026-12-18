@@ -106,6 +106,23 @@ impl Item {
     }
 }
 
+/// An item as the window lists it: with whether Open hands its file to its default app on this
+/// Mac ([`Library::openable`]), so the window offers Open only where it works.
+#[derive(Serialize, Debug)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub item: Item,
+    pub opens: bool,
+}
+
+impl Item {
+    /// The item for the window. `host`: the Library is this Mac's; a guest's never opens a file.
+    pub fn shown(self, host: bool) -> Shown {
+        let opens = host && self.file.as_deref().is_some_and(opens_file);
+        Shown { item: self, opens }
+    }
+}
+
 /// An artifact from a successful action on this Mac.
 pub(crate) enum Artifact<'a> {
     Preview {
@@ -741,13 +758,8 @@ impl Library {
     /// (an app, a script, a shortcut, a web page, a format that carries macros or script) is
     /// refused here and can only be downloaded, where the copy is quarantined.
     pub fn openable(&self, item: &str) -> io::Result<PathBuf> {
-        let (_, path) = self.stored(item)?;
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if OPENS.contains(&ext.as_str()) {
+        let (found, path) = self.stored(item)?;
+        if found.file.as_deref().is_some_and(opens_file) {
             Ok(path)
         } else {
             Err(invalid("This file can only be downloaded."))
@@ -1326,6 +1338,14 @@ const OPENS: &[&str] = &[
     "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov",
     "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages",
 ];
+
+/// Whether a saved file of this name is one [`OPENS`] lets open.
+fn opens_file(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
+}
 
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
@@ -1932,7 +1952,18 @@ mod tests {
         ] {
             let i = add_file(&l, risky, "", b"#!");
             assert!(l.openable(&i.id).is_err(), "{risky}");
+            assert!(!i.shown(true).opens, "{risky}");
         }
+        // The window is told the same, so it offers Open only where Open works.
+        assert!(deck.clone().shown(true).opens);
+        assert!(shouty.shown(true).opens);
+        // The window reads the item's fields and `opens` side by side.
+        let v = serde_json::to_value(deck.clone().shown(true)).unwrap();
+        assert_eq!(v["opens"], true);
+        assert_eq!(v["id"], deck.id.as_str());
+        assert!(v.get("item").is_none());
+        // A guest's Library never opens a file on the host's Mac.
+        assert!(!deck.shown(false).opens);
         let link = l
             .add(
                 NewItem {
@@ -1945,6 +1976,7 @@ mod tests {
             )
             .unwrap();
         assert!(l.openable(&link.id).is_err());
+        assert!(!link.clone().shown(true).opens);
         assert!(l.download(&link.id, Path::new("/nonexistent")).is_err());
         assert!(l.openable("missing").is_err());
     }

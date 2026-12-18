@@ -136,10 +136,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
+  const sections = [peopleRow(navigate), browserGuest ? null : libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), drawer ? null : sideToggle(rail)),
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -154,12 +156,13 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         )
       : null,
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    rail ? h("div", { class: "side-lists" }, list) : projectSwitcher(navigate, list, rows),
+    switcher?.el ?? h("div", { class: "side-lists" }, list),
+    // Open, the current project's own pages sit indented under its name, and follow it when it changes;
+    // other projects that need the person come after them.
+    rail ? null : projectSections(sections),
+    switcher?.needs ?? null,
     h("div", { class: "grow" }),
-    peopleRow(navigate),
-    browserGuest ? null : libraryRow(navigate),
-    memoryRow(),
-    browserGuest ? null : commandPaletteButton(beforeCommand),
+    ...(rail ? sections : []),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -182,9 +185,9 @@ function openProject(id: string): void {
   }
 }
 
-/** The current project as a button that opens every project in a menu, with New project under them.
- *  Closed, it still shows what the other projects hold that needs the person. */
-function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
+/** The current project as a button that opens every project in a menu, with New project under them;
+ *  and, while it is closed, what the other projects hold that needs the person (`needs`). */
+function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): { el: HTMLElement; needs: HTMLElement | null } {
   listenForMenuClose();
   // A rename happens in its row, so the menu stays open through it.
   const open = menuOpen || state.mode.kind === "rename";
@@ -234,7 +237,15 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const needYou = open || !hidden.needYou.length
     ? null
     : h("ul", { class: "switch-needs" }, ...hidden.needYou.map((x) => h("li", {}, button([h("span", { class: "mono red", "aria-hidden": "true" }, initial(x.name)), h("span", {}, `${x.name} needs you: ${x.why}`)], () => navigate(() => openProject(x.id)), "switch-need"))));
-  return h("div", { class: "project-switcher" }, trigger, menu, needYou);
+  return { el: h("div", { class: "project-switcher" }, trigger, menu), needs: needYou };
+}
+
+/** People, Library and Memory as the selected project's own pages, grouped under its name. */
+function projectSections(rows: HTMLElement[]): HTMLElement | null {
+  if (!rows.length) return null;
+  const p = selectedProject();
+  const names = rows.map((r) => r.querySelector(".label")?.textContent ?? "").filter(Boolean).join(", ");
+  return h("div", { class: "project-sections", role: "group", "aria-label": `${p?.name ?? "This project"}: ${names}` }, ...rows);
 }
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */

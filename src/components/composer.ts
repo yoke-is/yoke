@@ -90,15 +90,17 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's other people whose handle starts with `query`, each once, by the handle the
- *  chat shows as theirs. */
+/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
+ *  as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
-  return knownMentions(p).filter(isPersonMention).flatMap((m) => {
-    if (m.person.self || !mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
+  const people = knownMentions(p).filter(isPersonMention);
+  return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
+    if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.handle === m.label ? "Person here" : `${m.label}, person here` }];
+    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
+    return [{ insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
   });
 }
 
